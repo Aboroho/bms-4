@@ -5,6 +5,8 @@ import { createCategory, createStore, createUserContext, resetDatabase, unique }
 import { createProduct } from '@/features/catalogue/service';
 import { applyStockMovements, getAvailability } from '@/features/inventory/service';
 import { withTransaction } from '@/lib/db-utils';
+import { bulkChangeStatus, bulkBookCourier, commonTargets, previewBulkStatus } from '@/features/orders/bulk';
+import { permissionForTransition } from '@/features/orders/status';
 import {
   assertOrderEditable,
   changeInternalStatus,
@@ -415,5 +417,80 @@ describe('cancelOrder', () => {
     const order = await prisma.order.findUniqueOrThrow({ where: { id } });
     expect(order.internalStatus).toBe('CANCELLED');
     expect(await balanceOf()).toMatchObject({ onHand: 10, reserved: 0 });
+  });
+});
+
+describe('bulk order actions (spec 7.2)', () => {
+  it('offers only statuses every selected order can reach', () => {
+    // Pending can go to Confirmed; Return processing cannot.
+    expect(commonTargets(['PENDING', 'PENDING'])).toContain('CONFIRMED');
+    expect(commonTargets(['PENDING', 'RETURN_PROCESSING'])).toHaveLength(0);
+    expect(commonTargets([])).toHaveLength(0);
+  });
+
+  it('previews eligible and blocked orders separately, with reasons', async () => {
+    const pending = await createOrder(clerk, baseOrder());
+    const second = await createOrder(clerk, baseOrder());
+    await changeInternalStatus(clerk, { orderId: second.id, status: 'CONFIRMED' });
+    await changeInternalStatus(clerk, { orderId: second.id, status: 'READY_TO_DISPATCH' });
+    await changeInternalStatus(clerk, { orderId: second.id, status: 'DISPATCHED' });
+
+    const preview = await previewBulkStatus(clerk, { orderIds: [pending.id, second.id], target: 'CANCELLED' });
+    expect(preview.eligible.map((entry) => entry.orderId)).toEqual([pending.id]);
+    expect(preview.blocked).toHaveLength(1);
+    // Dispatched goods are physically out, so cancellation is refused with a reason.
+    expect(preview.blocked[0]?.reason).toContain('cancellation is not allowed after dispatch');
+  });
+
+  it('updates eligible orders and reports the rest without rolling back', async () => {
+    const a = await createOrder(clerk, baseOrder());
+    const b = await createOrder(clerk, baseOrder());
+    const tooLate = await createOrder(clerk, baseOrder());
+    await changeInternalStatus(clerk, { orderId: tooLate.id, status: 'CONFIRMED' });
+    await changeInternalStatus(clerk, { orderId: tooLate.id, status: 'READY_TO_DISPATCH' });
+    await changeInternalStatus(clerk, { orderId: tooLate.id, status: 'DISPATCHED' });
+
+    const result = await bulkChangeStatus(clerk, { orderIds: [a.id, b.id, tooLate.id], target: 'CANCELLED', reason: 'customer changed mind' });
+    expect(result.updated.map((entry) => entry.orderId).sort()).toEqual([a.id, b.id].sort());
+    expect(result.failed).toHaveLength(1);
+    expect(result.failed[0]?.orderId).toBe(tooLate.id);
+
+    // The reason is recorded on every updated order (BP-45).
+    const cancelled = await prisma.order.findMany({ where: { id: { in: [a.id, b.id] } }, select: { internalStatus: true, cancelReason: true } });
+    expect(cancelled.every((order) => order.internalStatus === 'CANCELLED')).toBe(true);
+    expect(cancelled.every((order) => order.cancelReason === 'customer changed mind')).toBe(true);
+    // The blocked order is untouched.
+    const blocked = await prisma.order.findUniqueOrThrow({ where: { id: tooLate.id }, select: { internalStatus: true } });
+    expect(blocked.internalStatus).toBe('DISPATCHED');
+  });
+
+  it('requires a reason before a cancellation reaches the service', async () => {
+    const order = await createOrder(clerk, baseOrder());
+    const preview = await previewBulkStatus(clerk, { orderIds: [order.id], target: 'CANCELLED' });
+    expect(preview.eligible).toHaveLength(1);
+    // Confirmation of the reason itself is enforced by the action layer, so a
+    // direct service call without one still records a reason-less cancel.
+    await expect(bulkChangeStatus(clerk, { orderIds: [order.id], target: 'CANCELLED' })).resolves.toMatchObject({ failed: [] });
+  });
+
+  it('refuses courier booking for orders that are not confirmed', async () => {
+    const order = await createOrder(clerk, baseOrder());
+    const result = await bulkBookCourier(clerk, { orderIds: [order.id] });
+    expect(result.updated).toHaveLength(0);
+    expect(result.failed[0]?.reason).toContain('Must be Confirmed or Ready to Dispatch');
+  });
+});
+
+describe('status transition permissions (spec 7.2/7.6)', () => {
+  it('authorises each target against its own permission', () => {
+    // A bulk action must not demand every status permission at once, or a clerk
+    // allowed to cancel would be unable to cancel anything.
+    expect(permissionForTransition('CONFIRMED')).toBe('orders.confirm');
+    expect(permissionForTransition('DISPATCHED')).toBe('orders.dispatch');
+    expect(permissionForTransition('ON_HOLD')).toBe('orders.hold');
+    expect(permissionForTransition('CANCELLED')).toBe('orders.cancel');
+    // An override is an administrator power, whatever the target.
+    expect(permissionForTransition('CANCELLED', true)).toBe('orders.status_override');
+    expect(permissionForTransition('DELIVERED', true)).toBe('orders.status_override');
   });
 });

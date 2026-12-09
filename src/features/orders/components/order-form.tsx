@@ -6,16 +6,18 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { toast } from 'sonner';
-import { ShoppingBag } from 'lucide-react';
+import { PackagePlus, ShoppingBag } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
 import { CustomerPanel } from '@/features/orders/components/customer-panel';
-import { OrderLineEditor, type OrderDraftLine } from '@/features/orders/components/order-line-editor';
+import { OrderLineTable, type OrderDraftLine } from '@/features/orders/components/order-line-table';
+import { OrderProductPicker, type PickedOrderLine } from '@/features/orders/components/order-product-picker';
 import { createOrderAction, updateOrderAction } from '@/features/orders/actions';
 import type { CustomerMatch } from '@/features/customers/service';
 import { formatMoney, dec } from '@/lib/money';
@@ -59,15 +61,46 @@ export function OrderForm({
   stores,
   activeStoreId,
   initial,
+  canEditPrice = false,
+  categories = [],
+  brands = [],
 }: {
   stores: Array<{ id: string; name: string }>;
   activeStoreId: string;
   /** Present when editing an existing order instead of creating one. */
   initial?: OrderFormInitial;
+  /** orders.edit_price — without it the picker's price is fixed. */
+  canEditPrice?: boolean;
+  categories?: Array<{ id: string; name: string }>;
+  brands?: Array<{ id: string; name: string }>;
 }) {
   const router = useRouter();
   const isEdit = Boolean(initial);
   const [lines, setLines] = React.useState<OrderDraftLine[]>(initial?.lines ?? []);
+  // The picker owns variant identity; the table owns the money. Keeping both in
+  // sync means reopening the picker always shows the real quantities.
+  const [picked, setPicked] = React.useState<PickedOrderLine[]>(
+    (initial?.lines ?? []).map((line) => ({
+      variantId: line.key,
+      stockItemId: line.stockItemId,
+      sku: line.sku,
+      productTitle: line.title,
+      variantLabel: line.variantLabel,
+      imageUrl: line.imageUrl,
+      chips: line.chips,
+      unitPrice: line.unitPrice,
+      listPrice: line.listPrice,
+      quantity: Number(line.quantity) || 1,
+    })),
+  );
+  const [available] = React.useState<Record<string, number>>({});
+  const [pickerOpen, setPickerOpen] = React.useState(false);
+  const syncAvailability = React.useCallback((stockItemId: string, quantity: number) => {
+    setLines((current) => current.map((line) => (line.stockItemId === stockItemId ? { ...line, available: quantity } : line)));
+  }, []);
+  void syncAvailability;
+  const [inStoreConfirmed, setInStoreConfirmed] = React.useState(false);
+  const [showInStoreDialog, setShowInStoreDialog] = React.useState(false);
   const [customer, setCustomer] = React.useState({
     id: (initial?.customer.id ?? null) as string | null,
     name: initial?.customer.name ?? '',
@@ -129,6 +162,73 @@ export function OrderForm({
     [lines, form.watch('deliveryCharge'), form.watch('orderDiscountValue'), form.watch('orderDiscountType')],
   );
 
+  // Picker -> table. Quantities typed in the table are preserved by key so the
+  // two views never fight over the same line.
+  const applyPicked = (next: PickedOrderLine[]) => {
+    setPicked(next);
+    setLines((current) =>
+      next.map((pick) => {
+        const existing = current.find((line) => line.key === pick.variantId);
+        return {
+          key: pick.variantId,
+          stockItemId: pick.stockItemId,
+          sku: pick.sku,
+          title: pick.productTitle,
+          variantLabel: pick.variantLabel,
+          imageUrl: pick.imageUrl,
+          chips: pick.chips,
+          available: existing?.available ?? available[pick.stockItemId] ?? 0,
+          listPrice: pick.listPrice,
+          quantity: String(pick.quantity),
+          unitPrice: existing?.unitPrice ?? pick.unitPrice,
+          discountType: existing?.discountType ?? 'FIXED',
+          discountValue: existing?.discountValue ?? '',
+        };
+      }),
+    );
+    setErrors((previous) => ({ ...previous, lines: '' }));
+  };
+
+  // Table -> picker. Removing or re-quantifying a row must be reflected in the
+  // selected-items panel when the picker is reopened.
+  const applyLines = (next: OrderDraftLine[]) => {
+    setLines(next);
+    setErrors((previous) => ({ ...previous, lines: '' }));
+    setPicked((current) =>
+      next.map((line) => {
+        const existing = current.find((pick) => pick.variantId === line.key);
+        return {
+          variantId: line.key,
+          stockItemId: line.stockItemId,
+          sku: line.sku,
+          productTitle: line.title,
+          variantLabel: line.variantLabel,
+          imageUrl: line.imageUrl,
+          chips: line.chips,
+          unitPrice: existing?.unitPrice ?? line.unitPrice,
+          listPrice: line.listPrice,
+          quantity: Number(line.quantity) || 1,
+        };
+      }),
+    );
+  };
+
+  const channel = form.watch('channel');
+  const inStore = channel === 'IN_STORE';
+
+  // Spec 7.4 A: switching to In-store changes what is being promised, so the
+  // consequences are spelled out and delivery fields stop applying.
+  React.useEffect(() => {
+    if (inStore) {
+      form.setValue('deliveryCharge', '');
+      setInStoreConfirmed(false);
+    }
+  }, [inStore, form]);
+
+  // Spec 7.4 F: online orders may exceed stock, but the consequence must be on
+  // screen before saving, not discovered afterwards.
+  const shortLines = inStore ? [] : lines.filter((line) => Number(line.quantity) > line.available);
+
   const pickCustomer = (match: CustomerMatch) => {
     setCustomer({
       id: match.id,
@@ -161,7 +261,7 @@ export function OrderForm({
     return Object.keys(next).length === 0;
   };
 
-  const onSubmit = form.handleSubmit(async (values) => {
+  const sendOrder = async (values: FormValues) => {
     setServerError(null);
     if (!validate()) return;
     if (totals.customerCollectable.lessThan(0)) {
@@ -230,7 +330,20 @@ export function OrderForm({
       for (const [field, messages] of Object.entries(result.fieldErrors)) mapped[field] = messages[0] ?? '';
       setErrors(mapped);
     }
-  });
+  };
+
+  const submitOrder = form.handleSubmit(sendOrder);
+
+  const onSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    // In-store orders deduct stock immediately, so they get a confirmation step
+    // listing exactly what is leaving the shelf (spec 7.4 F).
+    if (inStore && !isEdit && !inStoreConfirmed) {
+      event.preventDefault();
+      if (validate()) setShowInStoreDialog(true);
+      return;
+    }
+    void submitOrder();
+  };
 
   return (
     <form onSubmit={onSubmit} className="grid gap-5 lg:grid-cols-[1fr_360px]" noValidate>
@@ -301,6 +414,11 @@ export function OrderForm({
               <Input id="orderDate" type="date" {...form.register('orderDate')} />
             </FormField>
           </CardContent>
+          {inStore ? (
+            <div className="mx-6 mb-4 rounded-md border border-info/40 bg-info/5 p-2 text-xs">
+              In-store orders are marked Delivered, fully paid, and stock is deducted immediately. No courier is used.
+            </div>
+          ) : null}
         </Card>
 
         <Card>
@@ -339,11 +457,32 @@ export function OrderForm({
         </Card>
 
         <Card>
-          <CardHeader>
+          <CardHeader className="flex-row items-center justify-between">
             <CardTitle className="text-base">Items</CardTitle>
+            <Button type="button" size="sm" variant="outline" onClick={() => setPickerOpen(true)}>
+              <PackagePlus className="size-4" /> Add products
+            </Button>
           </CardHeader>
           <CardContent className="space-y-2">
-            <OrderLineEditor storeId={storeId} lines={lines} onChange={(next) => { setLines(next); setErrors((previous) => ({ ...previous, lines: '' })); }} />
+            {lines.length === 0 ? (
+              <div className="rounded-lg border border-dashed p-8 text-center">
+                <p className="text-sm font-medium">No items yet</p>
+                <p className="mt-1 text-xs text-muted-foreground">Use “Add products” to choose variants and quantities.</p>
+              </div>
+            ) : (
+              <OrderLineTable
+                lines={lines}
+                onChange={applyLines}
+                inStore={inStore}
+                canEditPrice={canEditPrice}
+                storeName={stores.find((store) => store.id === storeId)?.name ?? 'this store'}
+              />
+            )}
+            {inStore ? (
+              <p className="text-xs text-muted-foreground">
+                In-store sales are limited to available stock and are marked Delivered and fully paid on save.
+              </p>
+            ) : null}
             {errors.lines ? (
               <p className="text-xs font-medium text-destructive" role="alert">
                 {errors.lines}
@@ -352,6 +491,17 @@ export function OrderForm({
           </CardContent>
         </Card>
       </div>
+
+      <OrderProductPicker
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        storeId={storeId}
+        channel={channel}
+        lines={picked}
+        onLinesChange={applyPicked}
+        categories={categories}
+        brands={brands}
+      />
 
       <div className="space-y-4 lg:sticky lg:top-20 lg:self-start">
         <Card>
@@ -367,9 +517,11 @@ export function OrderForm({
               <span className="text-muted-foreground">Line discounts</span>
               <span className="tabular-nums">−{formatMoney(totals.lineDiscountTotal)}</span>
             </div>
-            <FormField id="deliveryCharge" label="Delivery charge (৳)">
-              <Input id="deliveryCharge" inputMode="decimal" className="text-right tabular-nums" {...form.register('deliveryCharge')} />
-            </FormField>
+            {!inStore ? (
+              <FormField id="deliveryCharge" label="Delivery charge (৳)">
+                <Input id="deliveryCharge" inputMode="decimal" className="text-right tabular-nums" {...form.register('deliveryCharge')} />
+              </FormField>
+            ) : null}
             <div className="grid grid-cols-2 gap-2">
               <FormField id="orderDiscountType" label="Order discount">
                 <Select value={form.watch('orderDiscountType')} onValueChange={(value) => form.setValue('orderDiscountType', value as 'FIXED' | 'PERCENT')}>
@@ -396,14 +548,27 @@ export function OrderForm({
               <span>Customer pays</span>
               <span className="tabular-nums">{formatMoney(totals.customerCollectable)}</span>
             </div>
-            <FormField id="amountPaid" label="Advance / already paid (৳)" hint="Cannot exceed the amount payable.">
-              <Input id="amountPaid" inputMode="decimal" className="text-right tabular-nums" {...form.register('amountPaid')} />
-            </FormField>
+            {inStore ? (
+              <div className="flex justify-between rounded-md bg-muted/40 px-2 py-1.5 text-xs">
+                <span className="text-muted-foreground">Amount paid (automatic)</span>
+                <span className="font-medium tabular-nums">{formatMoney(totals.customerCollectable)}</span>
+              </div>
+            ) : (
+              <FormField id="amountPaid" label="Advance / already paid (৳)" hint="Cannot exceed the amount payable.">
+                <Input id="amountPaid" inputMode="decimal" className="text-right tabular-nums" {...form.register('amountPaid')} />
+              </FormField>
+            )}
             <FormField id="internalNote" label="Internal note">
               <Textarea id="internalNote" rows={2} {...form.register('internalNote')} />
             </FormField>
           </CardContent>
         </Card>
+        {shortLines.length > 0 ? (
+          <div className="rounded-md border border-info/40 bg-info/5 p-2 text-xs">
+            {shortLines.length} {shortLines.length === 1 ? 'line exceeds' : 'lines exceed'} available stock. The order will be created as Pre-order
+            and cannot be confirmed until stock is available.
+          </div>
+        ) : null}
         <div className="flex flex-col gap-2">
           <Button type="submit" loading={pending}>
             {!pending ? <ShoppingBag className="size-4" /> : null} {isEdit ? 'Save changes' : 'Create order'}
@@ -418,6 +583,46 @@ export function OrderForm({
           </Button>
         </div>
       </div>
+
+      <Dialog open={showInStoreDialog} onOpenChange={setShowInStoreDialog}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Mark this sale as delivered now?</DialogTitle>
+            <DialogDescription>
+              This order will be marked Delivered and stock will be deducted from {stores.find((store) => store.id === storeId)?.name ?? 'this store'} now.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-40 space-y-1 overflow-y-auto rounded-md border p-2 text-xs">
+            {lines.map((line) => (
+              <p key={line.key} className="flex justify-between gap-2">
+                <span className="min-w-0 truncate">
+                  {line.title}
+                  {line.variantLabel ? ` · ${line.variantLabel}` : ''}
+                </span>
+                <span className="tabular-nums">
+                  {line.quantity} × {formatMoney(line.unitPrice)}
+                </span>
+              </p>
+            ))}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => setShowInStoreDialog(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                setShowInStoreDialog(false);
+                setInStoreConfirmed(true);
+                // Submitting directly bypasses the gate that just approved it.
+                void form.handleSubmit(sendOrder)();
+              }}
+            >
+              Confirm sale
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </form>
   );
 }

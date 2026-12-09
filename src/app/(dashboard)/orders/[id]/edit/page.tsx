@@ -4,6 +4,7 @@ import { requireUser, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { OrderForm, type OrderFormInitial } from '@/features/orders/components/order-form';
 import { getOrderDetail } from '@/features/orders/service';
+import { purchasePickerFilters } from '@/features/purchases/picker';
 import { getAvailability } from '@/features/inventory/service';
 import { dec } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
@@ -36,6 +37,8 @@ export default async function EditOrderPage({ params }: { params: Promise<{ id: 
     order.lines.map((line) => line.stockItemId),
   );
 
+  const filters = await purchasePickerFilters();
+
   const initial: OrderFormInitial = {
     orderId: order.id,
     code: order.code,
@@ -62,6 +65,8 @@ export default async function EditOrderPage({ params }: { params: Promise<{ id: 
       sku: line.sku,
       title: line.productTitle,
       variantLabel: line.variantLabel,
+      imageUrl: line.imageUrl ?? null,
+      chips: [],
       // The order's own units are already held for it, so they stay selectable.
       available: (balances.get(line.stockItemId)?.available ?? 0) + line.quantity,
       listPrice: inputAmount(line.listPrice),
@@ -83,6 +88,9 @@ export default async function EditOrderPage({ params }: { params: Promise<{ id: 
         stores={stores.map((store) => ({ id: store.id, name: store.name }))}
         activeStoreId={order.storeId}
         initial={initial}
+        canEditPrice={user.isAdministrator || user.permissions.has('orders.edit_price')}
+        categories={filters.categories}
+        brands={filters.brands}
       />
     </div>
   );

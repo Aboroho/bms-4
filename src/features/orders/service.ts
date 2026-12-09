@@ -49,8 +49,22 @@ const ORDER_LIST_SELECT = {
   orderDate: true,
   createdAt: true,
   isExchange: true,
+  originalOrderId: true,
+  lineResolutionNeeded: true,
+  courierSyncStatus: true,
+  consignment: { select: { trackingCode: true, provider: true } },
+  refunds: { select: { id: true } },
   store: { select: { id: true, name: true } },
-  lines: { select: { quantity: true, status: true, returnedQuantity: true, exchangedQuantity: true } },
+  lines: {
+    select: {
+      quantity: true,
+      status: true,
+      returnedQuantity: true,
+      exchangedQuantity: true,
+      inspectionStatus: true,
+      pendingInspectionQuantity: true,
+    },
+  },
 } satisfies Prisma.OrderSelect;
 
 export type OrderListRow = Prisma.OrderGetPayload<{ select: typeof ORDER_LIST_SELECT }>;
@@ -764,21 +778,63 @@ export async function getOrderDetail(id: string) {
   return order;
 }
 
-export async function listOrders(params: {
+type OrderListFilters = {
   q?: string;
   status?: OrderInternalStatus | 'ALL';
+  statuses?: OrderInternalStatus[];
   courierStatus?: string;
   settlement?: string;
   storeId?: string | null;
+  storeIds?: string[];
   flag?: string;
-  page: number;
-  pageSize: number;
-}) {
+  channel?: string;
+  customerName?: string;
+  phone?: string;
+  courierProvider?: string;
+  paymentStatus?: string;
+  product?: string;
+  isExchange?: 'yes' | 'no';
+  district?: string;
+  from?: string;
+  to?: string;
+};
+
+/** Shared predicate so the list and its status counts can never diverge. */
+function orderListConditions(params: OrderListFilters, includeStatus: boolean): Prisma.OrderWhereInput[] {
   const conditions: Prisma.OrderWhereInput[] = [];
   if (params.storeId) conditions.push({ storeId: params.storeId });
-  if (params.status && params.status !== 'ALL') conditions.push({ internalStatus: params.status });
+  else if (params.storeIds && params.storeIds.length > 0) conditions.push({ storeId: { in: params.storeIds } });
+  if (includeStatus) {
+    if (params.statuses && params.statuses.length > 0) conditions.push({ internalStatus: { in: params.statuses } });
+    else if (params.status && params.status !== 'ALL') conditions.push({ internalStatus: params.status });
+  }
   if (params.courierStatus) conditions.push({ courierStatus: params.courierStatus as never });
   if (params.settlement) conditions.push({ settlementStatus: params.settlement as never });
+  if (params.channel) conditions.push({ channel: params.channel as never });
+  if (params.customerName) conditions.push({ customerName: { contains: params.customerName } });
+  if (params.district) conditions.push({ deliveryDistrict: { contains: params.district } });
+  if (params.isExchange === 'yes') conditions.push({ isExchange: true });
+  if (params.isExchange === 'no') conditions.push({ isExchange: false });
+  if (params.courierProvider) conditions.push({ consignment: { provider: params.courierProvider } });
+  // Payment status is about the courier payout, not the customer's balance.
+  if (params.paymentStatus === 'PENDING') conditions.push({ settlementStatus: { in: ['UNSETTLED', 'IN_PAYMENT'] } });
+  if (params.paymentStatus === 'UNPAID') conditions.push({ settlementStatus: 'UNSETTLED' });
+  if (params.paymentStatus === 'PAID') conditions.push({ settlementStatus: 'SETTLED' });
+  if (params.product) {
+    conditions.push({
+      lines: {
+        some: {
+          OR: [
+            { productTitle: { contains: params.product } },
+            { sku: { contains: params.product } },
+            { variantLabel: { contains: params.product } },
+          ],
+        },
+      },
+    });
+  }
+  if (params.from) conditions.push({ orderDate: { gte: new Date(`${params.from}T00:00:00.000Z`) } });
+  if (params.to) conditions.push({ orderDate: { lte: new Date(`${params.to}T23:59:59.999Z`) } });
   if (params.q) {
     const digits = params.q.replace(/[^\d]/g, '');
     conditions.push({
@@ -786,7 +842,9 @@ export async function listOrders(params: {
         { code: { contains: params.q } },
         { customerName: { contains: params.q } },
         { customerPhone: { contains: params.q } },
-        ...(digits.length >= 3 ? [{ customerPhone: { contains: digits } }] : []),
+        { customerAltPhone: { contains: params.q } },
+        { consignment: { trackingCode: { contains: params.q } } },
+        ...(digits.length >= 3 ? [{ customerPhone: { contains: digits } }, { customerAltPhone: { contains: digits } }] : []),
       ],
     });
   }
@@ -809,6 +867,11 @@ export async function listOrders(params: {
     default:
       break;
   }
+  return conditions;
+}
+
+export async function listOrders(params: OrderListFilters & { page: number; pageSize: number }) {
+  const conditions = orderListConditions(params, true);
   const where: Prisma.OrderWhereInput = conditions.length > 0 ? { AND: conditions } : {};
   const [rows, total] = await Promise.all([
     prisma.order.findMany({
@@ -821,6 +884,18 @@ export async function listOrders(params: {
     prisma.order.count({ where }),
   ]);
   return { rows, total };
+}
+
+/**
+ * Counts for the summary indicators and quick filters (spec 7.1).
+ *
+ * They honour the current search and filters but ignore the status filter
+ * itself — otherwise every other chip would read zero the moment one is picked.
+ */
+export async function orderStatusCountsFor(params: OrderListFilters): Promise<Record<string, number>> {
+  const where: Prisma.OrderWhereInput = { AND: orderListConditions(params, false) };
+  const groups = await prisma.order.groupBy({ by: ['internalStatus'], where, _count: { _all: true } });
+  return Object.fromEntries(groups.map((group) => [group.internalStatus, group._count._all]));
 }
 
 /** Convenience summary numbers for the list page header. */

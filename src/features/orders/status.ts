@@ -1,4 +1,5 @@
 import type { CourierStatus, OrderInternalStatus, SettlementStatus } from '@prisma/client';
+import type { PermissionKey } from '@/lib/permissions';
 
 /**
  * Order status rules.
@@ -111,6 +112,21 @@ export function statusIsDispatchable(status: OrderInternalStatus): boolean {
 
 export function statusIsCancelled(status: OrderInternalStatus): boolean {
   return status === 'CANCELLED';
+}
+
+/**
+ * The permission that authorises moving an order into a given status (spec 7.6).
+ *
+ * One person deciding several orders at once must hold the permission for what
+ * they are actually doing, not every status permission in the module: a clerk
+ * allowed to cancel should not need dispatch rights to cancel a batch.
+ */
+export function permissionForTransition(to: OrderInternalStatus, override = false): PermissionKey {
+  if (override) return 'orders.status_override';
+  if (to === 'CANCELLED') return 'orders.cancel';
+  if (to === 'ON_HOLD') return 'orders.hold';
+  if (to === 'DISPATCHED') return 'orders.dispatch';
+  return 'orders.confirm';
 }
 
 /** Settlement becomes applicable once a courier is involved. */

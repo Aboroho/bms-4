@@ -2,7 +2,8 @@
 
 import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
-import { requireStoreAccess } from '@/lib/auth/session';
+import { DomainError, ValidationError } from '@/lib/errors';
+import { requirePermission, requireStoreAccess } from '@/lib/auth/session';
 import {
   cancelOrderSchema,
   changeOrderStatusSchema,
@@ -19,6 +20,8 @@ import {
   setLineStatus,
   updateOrder,
 } from '@/features/orders/service';
+import { bulkBookCourier, bulkChangeStatus, previewBulkStatus } from '@/features/orders/bulk';
+import { permissionForTransition } from '@/features/orders/status';
 import { z } from 'zod';
 
 export const createOrderAction = guardedAction(
@@ -52,9 +55,11 @@ export const updateOrderAction = guardedAction(
 );
 
 export const changeOrderStatusAction = guardedAction(
-  { permissions: ['orders.confirm', 'orders.dispatch', 'orders.hold', 'orders.cancel'], schema: changeOrderStatusSchema, module: 'orders', action: 'STATUS', entityType: 'Order' },
+  { permissions: ['orders.view'], schema: changeOrderStatusSchema, module: 'orders', action: 'STATUS', entityType: 'Order' },
   async ({ input, user }) => {
     const canOverride = user.isAdministrator || user.permissions.has('orders.status_override');
+    // Authorise the transition being made, not every status permission at once.
+    await requirePermission(permissionForTransition(input.status, input.override && canOverride));
     const result = await changeInternalStatus(user, {
       orderId: input.orderId,
       status: input.status,
@@ -97,6 +102,68 @@ export const recordCollectedAction = guardedAction(
     await recordCollectedAmount(user, input.orderId, input.collectedAmount, input.note);
     revalidatePath(`/orders/${input.orderId}`);
     return { id: input.orderId };
+  },
+);
+
+const bulkIds = z.array(z.string().min(1)).min(1, 'Select at least one order').max(100, 'Select at most 100 orders');
+const orderStatusEnum = z.enum([
+  'PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED', 'DELIVERED',
+  'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING',
+  'PARTIALLY_EXCHANGED', 'EXCHANGED', 'CANCELLED',
+]);
+
+/** Eligibility preview for the bulk Change Status dialog (spec 7.2). */
+export const previewBulkStatusAction = guardedAction(
+  {
+    permissions: ['orders.view'],
+    schema: z.object({ orderIds: bulkIds, target: orderStatusEnum, override: z.boolean().optional() }),
+    module: 'orders',
+    action: 'BULK_PREVIEW',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => previewBulkStatus(user, input),
+);
+
+export const bulkOrderStatusAction = guardedAction(
+  {
+    permissions: ['orders.view'],
+    schema: z.object({ orderIds: bulkIds, target: orderStatusEnum, reason: z.string().trim().max(500).nullish(), override: z.boolean().optional() }),
+    module: 'orders',
+    action: 'BULK_STATUS',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => {
+    // An override is an administrator power; the flag is dropped otherwise.
+    const canOverride = user.isAdministrator || user.permissions.has('orders.status_override');
+    const reasonRequired = input.override || input.target === 'ON_HOLD' || input.target === 'CANCELLED';
+    if (input.override && !canOverride) {
+      throw new DomainError('Only administrators can override the workflow.', 'FORBIDDEN');
+    }
+    await requirePermission(permissionForTransition(input.target, input.override && canOverride));
+    if (reasonRequired && (!input.reason || input.reason.trim().length < 5)) {
+      throw new ValidationError('A reason of at least 5 characters is required.', { reason: ['Required'] });
+    }
+    const result = await bulkChangeStatus(user, { ...input, override: input.override && canOverride });
+    revalidatePath('/orders');
+    revalidatePath('/overview');
+    revalidatePath('/inventory');
+    return result;
+  },
+);
+
+export const bulkCourierBookingAction = guardedAction(
+  {
+    permissions: ['orders.courier'],
+    schema: z.object({ orderIds: bulkIds, provider: z.string().trim().max(40).optional() }),
+    module: 'orders',
+    action: 'BULK_COURIER',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => {
+    const result = await bulkBookCourier(user, input);
+    revalidatePath('/orders');
+    revalidatePath('/overview');
+    return result;
   },
 );
 
