@@ -30,3 +30,6 @@ next-env.d.ts
 
 # debug
 npm-debug.log*
+
+# local scratch (engine caches, ad-hoc scripts)
+/.cache
