@@ -44,19 +44,34 @@ export function ItemPicker({
 
   React.useEffect(() => {
     if (!open) return;
+    // `cancelled` guards against a slow earlier search landing after a newer
+    // one and showing results for a query the user has already moved on from.
+    let cancelled = false;
     const handle = setTimeout(async () => {
       setLoading(true);
       setError(null);
-      const result = await searchStockItemsAction({ query, storeId });
-      setLoading(false);
-      if (result.ok) {
-        setResults(result.data.filter((item) => !excludeIds.includes(item.id)));
-      } else {
-        setError(result.error);
-        setResults([]);
+      try {
+        const result = await searchStockItemsAction({ query, storeId });
+        if (cancelled) return;
+        if (result.ok) {
+          setResults(result.data.filter((item) => !excludeIds.includes(item.id)));
+        } else {
+          setError(result.error);
+          setResults([]);
+        }
+      } catch {
+        if (!cancelled) {
+          setError('Could not search right now. Check the connection and try again.');
+          setResults([]);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
       }
     }, 220);
-    return () => clearTimeout(handle);
+    return () => {
+      cancelled = true;
+      clearTimeout(handle);
+    };
   }, [query, open, storeId, excludeIds]);
 
   return (

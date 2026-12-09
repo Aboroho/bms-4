@@ -25,10 +25,12 @@ export type DemoParcel = { orderId: string; code: string; trackingCode: string; 
 export function DemoSimulator({ parcels }: { parcels: DemoParcel[] }) {
   const router = useRouter();
   const [pending, startTransition] = React.useTransition();
-  const [busyOrder, setBusyOrder] = React.useState<string | null>(null);
+  // Track *which* button is working, so the other one does not spin for the
+  // same parcel — two independent operations on two independent buttons.
+  const [busy, setBusy] = React.useState<{ orderId: string; action: 'tick' | 'poll' } | null>(null);
 
   const run = (orderId: string, action: 'tick' | 'poll') => {
-    setBusyOrder(orderId);
+    setBusy({ orderId, action });
     startTransition(async () => {
       if (action === 'tick') {
         const result = await simulateDemoTickAction({ orderId });
@@ -40,7 +42,7 @@ export function DemoSimulator({ parcels }: { parcels: DemoParcel[] }) {
         else if (result.data.needsSync) toast.warning(result.data.note ?? 'The courier reported a status that needs review.');
         else toast.success(result.data.changed ? `Courier status is now ${result.data.status}.` : `No change — still ${result.data.status}.`);
       }
-      setBusyOrder(null);
+      setBusy(null);
       router.refresh();
     });
   };
@@ -76,11 +78,22 @@ export function DemoSimulator({ parcels }: { parcels: DemoParcel[] }) {
                 </p>
               </div>
               <div className="flex gap-1.5">
-                <Button size="sm" variant="outline" onClick={() => run(parcel.orderId, 'poll')} disabled={pending || busyOrder === parcel.orderId}>
-                  <RefreshCw className="size-3.5" /> Poll
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => run(parcel.orderId, 'poll')}
+                  loading={pending && busy?.orderId === parcel.orderId && busy.action === 'poll'}
+                  disabled={pending && busy?.orderId === parcel.orderId && busy.action === 'poll'}
+                >
+                  {pending && busy?.orderId === parcel.orderId && busy.action === 'poll' ? null : <RefreshCw className="size-3.5" />} Poll
                 </Button>
-                <Button size="sm" onClick={() => run(parcel.orderId, 'tick')} loading={pending && busyOrder === parcel.orderId}>
-                  <Play className="size-3.5" /> Advance journey
+                <Button
+                  size="sm"
+                  onClick={() => run(parcel.orderId, 'tick')}
+                  loading={pending && busy?.orderId === parcel.orderId && busy.action === 'tick'}
+                  disabled={pending && busy?.orderId === parcel.orderId && busy.action === 'tick'}
+                >
+                  {pending && busy?.orderId === parcel.orderId && busy.action === 'tick' ? null : <Play className="size-3.5" />} Advance journey
                 </Button>
               </div>
             </div>
