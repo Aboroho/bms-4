@@ -724,6 +724,27 @@ model TransferLine {
 // Purchasing
 // ---------------------------------------------------------------------------
 
+model Supplier {
+  id            String   @id @default(cuid())
+  code          String   @unique @db.VarChar(30)
+  name          String   @db.VarChar(200)
+  contactPerson String?  @db.VarChar(200)
+  phone         String?  @db.VarChar(30)
+  email         String?  @db.VarChar(191)
+  address       String?  @db.VarChar(500)
+  note          String?  @db.VarChar(1000)
+  isActive      Boolean  @default(true)
+  purchases     Purchase[]
+  createdById   String?
+  createdByName String?  @db.VarChar(150)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([name])
+  @@index([isActive])
+  @@index([name])
+}
+
 model Purchase {
   id                String         @id @default(cuid())
   code              String         @unique @db.VarChar(30)
@@ -731,6 +752,8 @@ model Purchase {
   storeId           String
   store             Store          @relation(fields: [storeId], references: [id])
   purchaseDate      DateTime
+  supplierId        String?
+  supplier          Supplier?      @relation(fields: [supplierId], references: [id])
   supplierName      String?        @db.VarChar(200)
   supplierContactPerson String?    @db.VarChar(200)
   supplierPhone     String?        @db.VarChar(30)
@@ -755,6 +778,7 @@ model Purchase {
   @@index([storeId, status])
   @@index([purchaseDate])
   @@index([status])
+  @@index([supplierId])
 }
 
 model PurchaseLine {

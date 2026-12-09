@@ -24,6 +24,8 @@ export type PermissionKey =
   | 'purchases.cancel'
   | 'purchases.receive'
   | 'purchases.receive_over'
+  | 'suppliers.view'
+  | 'suppliers.manage'
   | 'customers.view'
   | 'customers.create'
   | 'customers.edit'
@@ -96,6 +98,8 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'purchases.cancel', label: 'Cancel purchases', group: 'Purchasing', adminOnly: false },
   { key: 'purchases.receive', label: 'Receive purchase stock', group: 'Purchasing', adminOnly: false },
   { key: 'purchases.receive_over', label: 'Receive above ordered quantity', group: 'Purchasing', adminOnly: true },
+  { key: 'suppliers.view', label: 'View suppliers', group: 'Purchasing', adminOnly: false },
+  { key: 'suppliers.manage', label: 'Create, edit and archive suppliers', group: 'Purchasing', adminOnly: false },
 
   // Customers
   { key: 'customers.view', label: 'View customers', group: 'Customers', adminOnly: false },

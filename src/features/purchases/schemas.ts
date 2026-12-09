@@ -10,6 +10,8 @@ export const purchaseLineSchema = z.object({
 export const purchaseSchema = z.object({
   storeId: z.string().min(1, 'Choose the receiving store'),
   purchaseDate: dateInput,
+  /** Optional link to the supplier directory; the snapshot below stays authoritative. */
+  supplierId: z.string().trim().max(40).nullish(),
   supplierName: optionalText(200),
   supplierContactPerson: optionalText(200),
   supplierPhone: optionalPhoneField,
@@ -27,6 +29,7 @@ export const purchaseHeaderSchema = z.object({
   purchaseId: z.string().min(1),
   expectedVersion: z.coerce.number().int().min(0),
   purchaseDate: dateInput,
+  supplierId: z.string().trim().max(40).nullish(),
   supplierName: optionalText(200),
   supplierContactPerson: optionalText(200),
   supplierPhone: optionalPhoneField,

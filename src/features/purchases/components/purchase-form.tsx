@@ -26,6 +26,7 @@ import { useLocalDraft } from '@/lib/use-local-draft';
 const formSchema = z.object({
   storeId: z.string().min(1, 'Choose a store'),
   purchaseDate: z.string().min(1, 'Choose a date'),
+  supplierId: z.string(),
   supplierName: z.string(),
   supplierContactPerson: z.string(),
   supplierPhone: z.string(),
@@ -51,10 +52,13 @@ export function PurchaseForm({
   stores,
   activeStoreId,
   showCosts,
+  suppliers = [],
 }: {
   stores: Array<{ id: string; name: string }>;
   activeStoreId: string;
   showCosts: boolean;
+  /** Active suppliers offered by the supplier directory, if the user may read it. */
+  suppliers?: Array<{ id: string; name: string; contactPerson: string | null; phone: string | null }>;
 }) {
   const router = useRouter();
   const [serverError, setServerError] = React.useState<string | null>(null);
@@ -67,6 +71,7 @@ export function PurchaseForm({
     defaultValues: {
       storeId: activeStoreId && activeStoreId !== 'all' ? activeStoreId : stores[0]?.id ?? '',
       purchaseDate: toDateInputValue(new Date()),
+      supplierId: '',
       supplierName: '',
       supplierContactPerson: '',
       supplierPhone: '',
@@ -149,6 +154,7 @@ export function PurchaseForm({
     setPending(true);
     const result = await createPurchaseAction({
       ...values,
+      supplierId: values.supplierId || null,
       supplierName: values.supplierName || null,
       supplierContactPerson: values.supplierContactPerson || null,
       supplierPhone: values.supplierPhone || undefined,
@@ -219,7 +225,37 @@ export function PurchaseForm({
             <FormField id="purchaseDate" label="Purchase date" required error={form.formState.errors.purchaseDate?.message}>
               <Input id="purchaseDate" type="date" {...form.register('purchaseDate')} />
             </FormField>
-            <FormField id="supplierName" label="Supplier name" description="Snapshot only — there is no supplier module.">
+            <FormField
+              id="supplierId"
+              label="Supplier"
+              description="Picks from the supplier directory; the purchase keeps its own copy of these details."
+            >
+              <Select
+                value={form.watch('supplierId') || 'none'}
+                onValueChange={(value) => {
+                  const picked = suppliers.find((supplier) => supplier.id === value);
+                  form.setValue('supplierId', picked ? picked.id : '');
+                  if (picked) {
+                    form.setValue('supplierName', picked.name);
+                    form.setValue('supplierContactPerson', picked.contactPerson ?? '');
+                    form.setValue('supplierPhone', picked.phone ?? '');
+                  }
+                }}
+              >
+                <SelectTrigger id="supplierId">
+                  <SelectValue placeholder="Choose a supplier" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">No supplier record</SelectItem>
+                  {suppliers.map((supplier) => (
+                    <SelectItem key={supplier.id} value={supplier.id}>
+                      {supplier.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </FormField>
+            <FormField id="supplierName" label="Supplier name on this purchase">
               <Input id="supplierName" {...form.register('supplierName')} />
             </FormField>
             <FormField id="supplierContactPerson" label="Contact person">

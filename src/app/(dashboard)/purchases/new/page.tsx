@@ -3,6 +3,7 @@ import { requirePermission, getStoreContext, requireStoreAccess } from '@/lib/au
 import { PageHeader } from '@/components/shared/page-header';
 import { PurchaseForm } from '@/features/purchases/components/purchase-form';
 import { getSettings } from '@/lib/settings';
+import { activeSupplierOptions } from '@/features/suppliers/service';
 
 export const metadata: Metadata = { title: 'New purchase' };
 
@@ -13,6 +14,10 @@ export default async function NewPurchasePage() {
   const activeStoreId = stores[0]?.id ?? '';
   if (activeStoreId) await requireStoreAccess(activeStoreId, user);
   await getSettings();
+  // Suppliers are optional here: a purchase can still be recorded against a
+  // name typed by hand, but the directory is offered when the user may read it.
+  const canSeeSuppliers = user.isAdministrator || user.permissions.has('suppliers.view');
+  const suppliers = canSeeSuppliers ? await activeSupplierOptions() : [];
   return (
     <div className="space-y-5">
       <PageHeader
@@ -24,6 +29,7 @@ export default async function NewPurchasePage() {
         stores={stores.map((store) => ({ id: store.id, name: store.name }))}
         activeStoreId={context.isAllStores ? '' : context.activeStoreId}
         showCosts={user.isAdministrator || user.permissions.has('costs.view')}
+        suppliers={suppliers}
       />
     </div>
   );

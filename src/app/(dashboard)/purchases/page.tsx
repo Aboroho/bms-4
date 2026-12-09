@@ -25,9 +25,11 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
   const q = first('q');
   const status = (first('status') || 'ALL') as 'ALL' | 'PENDING' | 'PARTIALLY_RECEIVED' | 'RECEIVED' | 'CANCELLED';
   const page = Math.max(1, Number(first('page') || 1));
+  const supplierId = first('supplierId');
   const { rows, total } = await listPurchases({
     q,
     status,
+    supplierId,
     storeId: context.isAllStores ? null : context.activeStoreId,
     page,
     pageSize: PAGE_SIZE,
@@ -38,6 +40,7 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
     const search = new URLSearchParams();
     if (q) search.set('q', q);
     if (status !== 'ALL') search.set('status', status);
+    if (supplierId) search.set('supplierId', supplierId);
     search.set('page', String(nextPage));
     return `/purchases?${search.toString()}`;
   };

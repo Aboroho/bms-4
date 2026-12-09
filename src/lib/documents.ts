@@ -4,7 +4,8 @@ import { prisma, type Tx } from '@/lib/db';
 
 /**
  * Human-readable document sequences (ORD-000001, PUR-000001, TR-000001,
- * ADJ-000001, RCV-000001, RET-000001, RFD-000001, CUS-000001, EXC-000001).
+ * ADJ-000001, RCV-000001, RET-000001, RFD-000001, CUS-000001, SUP-000001,
+ * EXC-000001).
  *
  * The counter row is locked and incremented inside the caller's transaction, so
  * numbers are unique and never reused even under concurrency. A rolled-back
@@ -19,6 +20,7 @@ export type DocumentKind =
   | 'RETURN'
   | 'REFUND'
   | 'CUSTOMER'
+  | 'SUPPLIER'
   | 'EXCHANGE_RETURN';
 
 const PREFIX: Record<DocumentKind, string> = {
@@ -30,6 +32,7 @@ const PREFIX: Record<DocumentKind, string> = {
   RETURN: 'RET',
   REFUND: 'RFD',
   CUSTOMER: 'CUS',
+  SUPPLIER: 'SUP',
   EXCHANGE_RETURN: 'EXR',
 };
 

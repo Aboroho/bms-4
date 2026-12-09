@@ -57,6 +57,7 @@ export async function createPurchase(user: SessionUser, input: PurchaseInput): P
         status: 'PENDING',
         storeId: input.storeId,
         purchaseDate: input.purchaseDate ? parseBusinessDate(input.purchaseDate) : new Date(),
+        supplierId: input.supplierId ?? null,
         supplierName: input.supplierName,
         supplierContactPerson: input.supplierContactPerson,
         supplierPhone: input.supplierPhone,
@@ -115,6 +116,7 @@ export async function updatePurchase(user: SessionUser, input: PurchaseHeaderInp
       where: { id: purchase.id },
       data: {
         purchaseDate: input.purchaseDate ? parseBusinessDate(input.purchaseDate) : undefined,
+        supplierId: input.supplierId ?? null,
         supplierName: input.supplierName,
         supplierContactPerson: input.supplierContactPerson,
         supplierPhone: input.supplierPhone,
@@ -320,9 +322,18 @@ export async function getPurchaseDetail(id: string) {
   return purchase;
 }
 
-export async function listPurchases(params: { q?: string; status?: PurchaseStatus | 'ALL'; storeId?: string | null; page: number; pageSize: number }) {
+export async function listPurchases(params: {
+  q?: string;
+  status?: PurchaseStatus | 'ALL';
+  storeId?: string | null;
+  /** Restricts to one supplier in the directory (the supplier page links here). */
+  supplierId?: string | null;
+  page: number;
+  pageSize: number;
+}) {
   const where: Prisma.PurchaseWhereInput = {
     ...(params.storeId ? { storeId: params.storeId } : {}),
+    ...(params.supplierId ? { supplierId: params.supplierId } : {}),
     ...(params.status && params.status !== 'ALL' ? { status: params.status } : {}),
     ...(params.q
       ? { OR: [{ code: { contains: params.q } }, { supplierName: { contains: params.q } }, { supplierInvoiceNo: { contains: params.q } }] }
