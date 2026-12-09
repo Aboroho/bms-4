@@ -18,10 +18,11 @@ import {
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ThemeToggle } from '@/components/theme-toggle';
-import { initials } from '@/lib/utils';
+import { cn, initials } from '@/lib/utils';
 import type { ShellStore, ShellUser } from '@/components/layout/app-shell';
 import { signOutAction } from '@/features/auth/actions';
 import { setActiveStoreAction } from '@/features/auth/store-actions';
+import { RouteProgress } from '@/components/layout/route-progress';
 
 export function Topbar({
   user,
@@ -53,12 +54,15 @@ export function Topbar({
 
   return (
     <header className="sticky top-0 z-40 flex h-14 items-center gap-2 border-b bg-background/95 px-3 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:px-4">
+      <React.Suspense fallback={null}>
+        <RouteProgress />
+      </React.Suspense>
       {leading}
       <div className="ml-auto flex items-center gap-1.5">
         <div className="hidden items-center gap-1.5 sm:flex">
-          <StoreIcon className="size-4 text-muted-foreground" aria-hidden />
+          <StoreIcon className={cn('size-4 text-muted-foreground', storePending && 'animate-pulse text-primary')} aria-hidden />
           <Select value={activeStoreId || stores[0]?.id || 'all'} onValueChange={onStoreChange} disabled={stores.length === 0 || storePending}>
-            <SelectTrigger size="sm" className="w-[170px]" aria-label="Active store">
+            <SelectTrigger size="sm" className="w-[170px]" aria-label="Active store" aria-busy={storePending}>
               <SelectValue placeholder="Select store" />
             </SelectTrigger>
             <SelectContent>

@@ -14,6 +14,9 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
+import { FormErrorSummary } from '@/components/shared/form-error-summary';
+import { FormStages, type FormStage } from '@/components/shared/form-stages';
+import { applyServerFieldErrors, focusField, focusOnInvalid } from '@/lib/forms/focus';
 import { PurchaseProductPicker } from '@/features/purchases/components/purchase-product-picker';
 import {
   PurchaseProductList,
@@ -288,11 +291,13 @@ export function PurchaseForm({
     setServerError(result.error);
     if (result.fieldErrors?.lines) setLineError(result.fieldErrors.lines[0] ?? null);
     if (result.fieldErrors) {
+      const fields: Record<string, string[]> = {};
       for (const [field, messages] of Object.entries(result.fieldErrors)) {
-        if (field in form.getValues() && field !== 'lines') form.setError(field as keyof FormValues, { message: messages[0] });
+        if (field in form.getValues() && field !== 'lines') fields[field] = messages;
       }
+      applyServerFieldErrors(form, fields, ['storeId', 'purchaseDate', 'supplierId', 'supplierName']);
     }
-  });
+  }, focusOnInvalid(form));
 
   const onSubmit = submit;
   const onSaveAndCreateAnother = (event: React.MouseEvent) => {
@@ -301,9 +306,27 @@ export function PurchaseForm({
     void submit();
   };
 
+  const formErrors = form.formState.errors;
+  const lineIssue = Boolean(lineError) || products.length === 0;
+  const detailIssue = Boolean(formErrors.storeId || formErrors.purchaseDate || formErrors.supplierId || formErrors.supplierName);
+  const stages: FormStage[] = [
+    { id: 'stage-details', label: 'Details', hint: 'Store, supplier & date', done: Boolean(storeId), error: detailIssue },
+    { id: 'stage-products', label: 'Products', hint: `${products.length} item${products.length === 1 ? '' : 's'}`, done: products.length > 0, error: lineIssue },
+    { id: 'stage-totals', label: 'Review', hint: 'Totals & save', done: false, error: Boolean(serverError) },
+  ];
+  const errorEntries = Object.entries(formErrors).filter(([, value]) => Boolean(value));
+
   return (
     <form onSubmit={onSubmit} className="grid gap-5 lg:grid-cols-[1fr_340px]" noValidate>
+      <div className="space-y-5 lg:col-span-2">
+        <FormStages stages={stages} />
+      </div>
       <div className="space-y-5">
+        <FormErrorSummary
+          count={errorEntries.length + (lineError ? 1 : 0)}
+          fields={errorEntries.map(([field]) => ({ name: field, label: field.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase()) }))}
+          onFieldClick={focusField}
+        />
         {serverError ? <FormBanner title={initial ? 'Could not update purchase' : 'Could not save purchase'} description={serverError} /> : null}
         {initial?.hasReceipts ? (
           <FormBanner
@@ -323,9 +346,9 @@ export function PurchaseForm({
             }
           />
         ) : null}
-        <Card>
+        <Card id="stage-details" className="scroll-mt-32">
           <CardHeader>
-            <CardTitle className="text-base">Purchase details</CardTitle>
+            <CardTitle className="text-base">1. Purchase details</CardTitle>
           </CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
             <FormField id="storeId" label="Receiving store" required error={form.formState.errors.storeId?.message} description="Stock lands in this store when received.">
@@ -399,9 +422,9 @@ export function PurchaseForm({
           </CardContent>
         </Card>
 
-        <Card>
+        <Card id="stage-products" className="scroll-mt-32">
           <CardHeader className="flex-row items-center justify-between gap-2">
-            <CardTitle className="text-base">Products</CardTitle>
+            <CardTitle className="text-base">2. Products</CardTitle>
             {!initial?.hasReceipts ? (
               <Button type="button" size="sm" variant="outline" onClick={() => setPickerOpen(true)}>
                 <PackagePlus className="size-4" /> Add products
@@ -451,9 +474,9 @@ export function PurchaseForm({
       ) : null}
 
       <div className="space-y-5">
-        <Card>
+        <Card id="stage-totals" className="scroll-mt-32">
           <CardHeader>
-            <CardTitle className="text-base">Totals</CardTitle>
+            <CardTitle className="text-base">3. Totals</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3 text-sm">
             {showCosts ? (

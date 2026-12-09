@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { AlertTriangle, Plus, ShoppingBag } from 'lucide-react';
+import { AlertTriangle, Check, Plus, ShoppingBag } from 'lucide-react';
 import type { OrderInternalStatus } from '@prisma/client';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
@@ -256,38 +256,22 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         }
       />
 
-      {/* Summary indicators: each is a shortcut to its own status filter. */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
+      {/*
+        One status control, not two. The cards carry the count and act as the
+        filter chip, so the same information is not shown twice and the page
+        keeps a single, obvious "which orders am I looking at" control.
+      */}
+      <div className="scrollbar-thin -mx-1 flex gap-2 overflow-x-auto px-1 pb-1 sm:grid sm:grid-cols-3 sm:overflow-visible lg:grid-cols-6">
         <Link
           href={query({ status: undefined, page: undefined }) ? `/orders?${query({ status: undefined, page: undefined }).toString()}` : '/orders'}
-          className={cn('rounded-lg border bg-card px-3 py-2 transition-colors hover:bg-accent', statuses.length === 0 && 'border-primary')}
-        >
-          <p className="text-xs text-muted-foreground">Total orders</p>
-          <p className="text-lg font-semibold tabular-nums">{grandTotal}</p>
-        </Link>
-        {STATUS_ORDER.map((status) => (
-          <Link
-            key={status}
-            href={toggleStatus(status)}
-            className={cn('rounded-lg border bg-card px-3 py-2 transition-colors hover:bg-accent', statuses.includes(status) && 'border-primary')}
-          >
-            <p className="truncate text-xs text-muted-foreground">{INTERNAL_STATUS_LABELS[status]}</p>
-            <p className="text-lg font-semibold tabular-nums">{totalsByStatus[status]}</p>
-          </Link>
-        ))}
-      </div>
-
-      {/* Quick status chips */}
-      <div className="scrollbar-thin -mx-1 flex gap-1 overflow-x-auto px-1 pb-1">
-        <Link
-          href={query({ status: undefined, page: undefined }) ? `/orders?${query({ status: undefined, page: undefined }).toString()}` : '/orders'}
+          aria-current={statuses.length === 0 ? 'true' : undefined}
           className={cn(
-            'flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors',
-            statuses.length === 0 ? 'border-primary bg-primary text-primary-foreground' : 'bg-card hover:bg-accent',
+            'group min-w-[130px] shrink-0 rounded-lg border bg-card px-3 py-2 transition-colors hover:bg-accent',
+            statuses.length === 0 && 'border-primary bg-primary/5 ring-1 ring-primary/30',
           )}
         >
-          All
-          <span className={cn('rounded-full px-1.5 text-[10px] tabular-nums', statuses.length === 0 ? 'bg-primary-foreground/20' : 'bg-muted text-muted-foreground')}>{grandTotal}</span>
+          <p className={cn('truncate text-xs', statuses.length === 0 ? 'font-medium text-primary' : 'text-muted-foreground')}>All orders</p>
+          <p className="text-lg font-semibold tabular-nums">{grandTotal}</p>
         </Link>
         {STATUS_ORDER.map((status) => {
           const active = statuses.includes(status);
@@ -295,13 +279,18 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
             <Link
               key={status}
               href={toggleStatus(status)}
+              aria-current={active ? 'true' : undefined}
+              aria-pressed={active}
               className={cn(
-                'flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors',
-                active ? 'border-primary bg-primary text-primary-foreground' : 'bg-card hover:bg-accent',
+                'group min-w-[130px] shrink-0 rounded-lg border bg-card px-3 py-2 transition-colors hover:bg-accent',
+                active && 'border-primary bg-primary/5 ring-1 ring-primary/30',
               )}
             >
-              {INTERNAL_STATUS_LABELS[status]}
-              <span className={cn('rounded-full px-1.5 text-[10px] tabular-nums', active ? 'bg-primary-foreground/20' : 'bg-muted text-muted-foreground')}>{totalsByStatus[status]}</span>
+              <p className={cn('flex items-center gap-1 truncate text-xs', active ? 'font-medium text-primary' : 'text-muted-foreground')}>
+                {INTERNAL_STATUS_LABELS[status]}
+                {active ? <Check className="size-3" /> : null}
+              </p>
+              <p className="text-lg font-semibold tabular-nums">{totalsByStatus[status]}</p>
             </Link>
           );
         })}

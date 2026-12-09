@@ -16,6 +16,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
+import { FormErrorSummary } from '@/components/shared/form-error-summary';
+import { applyServerFieldErrors, focusField, focusOnInvalid } from '@/lib/forms/focus';
 import { createProductAction, updateProductAction } from '@/features/catalogue/actions';
 import type { AttributeOption, VariantRow } from '@/features/catalogue/components/variant-matrix';
 import { VariantMatrix } from '@/features/catalogue/components/variant-matrix';
@@ -197,19 +199,39 @@ export function ProductForm({
     }
     setServerError(result.error);
     if (result.fieldErrors) {
+      const formFields: Record<string, string[]> = {};
       for (const [field, messages] of Object.entries(result.fieldErrors)) {
         if (field in form.getValues()) {
-          form.setError(field as keyof FormValues, { message: messages[0] });
+          formFields[field] = messages;
         } else if (field === 'variants') {
           setVariantError(messages[0]);
         }
       }
+      // Server-rejected fields get the same treatment as client validation:
+      // message under the input, cursor in the first one.
+      applyServerFieldErrors(form, formFields);
+      if (Object.keys(formFields).length > 0) toast.error(formFields[Object.keys(formFields)[0]][0]);
     }
-  });
+  }, focusOnInvalid(form));
+
+  const errorEntries = Object.entries(form.formState.errors).filter(([field]) => field !== 'variants');
+  const FIELD_LABELS: Record<string, string> = {
+    title: 'Title', baseSku: 'Base SKU', categoryId: 'Category', sellingPrice: 'Selling price',
+    discountPrice: 'Discount price', purchaseCost: 'Purchase cost', lowStockThreshold: 'Low stock threshold',
+    description: 'Description', seoTitle: 'SEO title', seoDescription: 'SEO description',
+  };
 
   return (
     <form onSubmit={onSubmit} className="space-y-5" noValidate>
       {serverError ? <FormBanner title="Could not save product" description={serverError} /> : null}
+      <FormErrorSummary
+        count={errorEntries.length + (variantError ? 1 : 0)}
+        fields={errorEntries.map(([field]) => ({ name: field, label: FIELD_LABELS[field] ?? field }))}
+        onFieldClick={focusField}
+      />
+      {variantError && errorEntries.length === 0 ? (
+        <FormBanner tone="error" title="Variants need attention" description={variantError} />
+      ) : null}
 
       <div className="grid gap-5 lg:grid-cols-[1fr_340px]">
         <div className="space-y-5">

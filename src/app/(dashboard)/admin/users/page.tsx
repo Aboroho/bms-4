@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
+import { SectionTabs } from '@/components/shared/section-tabs';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Badge } from '@/components/ui/badge';
 import { Users } from 'lucide-react';
@@ -91,6 +92,15 @@ export default async function UsersPage() {
         description="Who can sign in and what they can do. Roles carry the permissions; store access decides which branch they see."
         breadcrumbs={[{ label: 'Administration' }, { label: 'Users' }]}
         actions={<UserDialog mode="create" roles={roleOptions} stores={storeOptions} />}
+      />
+      <SectionTabs
+        label="Administration sections"
+        items={[
+          { href: '/admin/users', label: 'Users' },
+          { href: '/admin/roles', label: 'Roles' },
+          { href: '/admin/employees', label: 'Employees' },
+          { href: '/settings/general', label: 'Settings' },
+        ]}
       />
       <DataTable
         columns={columns}

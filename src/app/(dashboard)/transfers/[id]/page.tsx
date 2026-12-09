@@ -1,5 +1,4 @@
 import type { Metadata } from 'next';
-import { notFound } from 'next/navigation';
 import Link from 'next/link';
 import { ArrowRight, Pencil, Truck } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
@@ -10,8 +9,8 @@ import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TransferActions } from '@/features/inventory/components/transfer-actions';
 import { getTransferDetail, transferAvailability } from '@/features/inventory/transfers';
-import { DomainError } from '@/lib/errors';
 import { formatDateTime } from '@/lib/dates';
+import { loadOr404 } from '@/lib/not-found';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
@@ -22,10 +21,7 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 export default async function TransferDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('transfers.view');
   const { id } = await params;
-  const transfer = await getTransferDetail(id).catch((error) => {
-    if (error instanceof DomainError && error.code === 'NOT_FOUND') notFound();
-    throw error;
-  });
+  const transfer = await loadOr404(() => getTransferDetail(id));
   const sendingAvailability =
     transfer.status === 'DRAFT' ? await transferAvailability(transfer.fromStoreId, transfer.lines.map((line) => line.stockItemId)) : [];
   const canSend = user.isAdministrator || user.permissions.has('transfers.create');

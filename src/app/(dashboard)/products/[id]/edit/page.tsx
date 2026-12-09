@@ -1,12 +1,11 @@
 import type { Metadata } from 'next';
-import { notFound } from 'next/navigation';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { ProductForm } from '@/features/catalogue/components/product-form';
 import { getCatalogueOptions } from '@/features/catalogue/queries';
 import { getProductDetail, costVisible } from '@/features/catalogue/service';
-import { DomainError } from '@/lib/errors';
 import { prisma } from '@/lib/db';
+import { loadOr404 } from '@/lib/not-found';
 
 export const metadata: Metadata = { title: 'Edit product' };
 
@@ -15,10 +14,7 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
   const { id } = await params;
   const [options, product] = await Promise.all([
     getCatalogueOptions(),
-    getProductDetail(id, user).catch((error) => {
-      if (error instanceof DomainError && error.code === 'NOT_FOUND') notFound();
-      throw error;
-    }),
+    loadOr404(() => getProductDetail(id, user)),
   ]);
   const productAttributes = await prisma.productAttribute.findMany({
     where: { productId: id },

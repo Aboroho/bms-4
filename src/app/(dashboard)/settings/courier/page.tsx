@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
+import { SectionTabs } from '@/components/shared/section-tabs';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { CourierSettings } from '@/features/courier/components/courier-settings';
@@ -22,6 +23,16 @@ export default async function CourierSettingsPage() {
         title="Courier settings"
         description="API credentials per courier. Until a live courier is active, development builds simulate the whole booking and tracking journey."
         breadcrumbs={[{ label: 'Administration' }, { label: 'Courier settings' }]}
+      />
+      <SectionTabs
+        label="Settings sections"
+        items={[
+          { href: '/settings/general', label: 'General' },
+          { href: '/settings/catalog', label: 'Catalogue' },
+          { href: '/settings/courier', label: 'Courier' },
+          { href: '/admin/users', label: 'Users' },
+          { href: '/admin/roles', label: 'Roles' },
+        ]}
       />
 
       <CourierSettings

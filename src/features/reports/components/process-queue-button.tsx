@@ -14,6 +14,7 @@ export function ProcessQueueButton() {
   return (
     <Button
       variant="outline"
+      loading={pending}
       disabled={pending}
       onClick={() =>
         startTransition(async () => {
@@ -27,7 +28,7 @@ export function ProcessQueueButton() {
         })
       }
     >
-      <RefreshCw className={pending ? 'size-4 animate-spin' : 'size-4'} /> Process queue
+      {pending ? null : <RefreshCw className="size-4" />} {pending ? 'Processing…' : 'Process queue'}
     </Button>
   );
 }

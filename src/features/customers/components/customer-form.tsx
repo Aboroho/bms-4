@@ -13,6 +13,7 @@ import { Switch } from '@/components/ui/switch';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
+import { applyServerFieldErrors, focusOnInvalid } from '@/lib/forms/focus';
 import { createCustomerAction, updateCustomerAction } from '@/features/customers/actions';
 import type { CustomerInput } from '@/features/customers/schemas';
 import { customerSchema } from '@/features/customers/schemas';
@@ -81,14 +82,16 @@ export function CustomerForm({ initial }: { initial: (CustomerInput & { id?: str
     }
     setServerError(result.error);
     if (result.fieldErrors) {
+      const fields: Record<string, string[]> = {};
       for (const [field, messages] of Object.entries(result.fieldErrors)) {
         const path = field.split('.');
         if ((path[0] === 'name' || path[0] === 'primaryPhone' || path[0] === 'altPhone' || path[0] === 'email') && path.length === 1) {
-          form.setError(path[0] as keyof FormValues, { message: messages[0] });
+          fields[path[0]] = messages;
         }
       }
+      applyServerFieldErrors(form, fields, ['name', 'primaryPhone', 'altPhone', 'email']);
     }
-  });
+  }, focusOnInvalid(form));
 
   return (
     <form onSubmit={onSubmit} className="grid gap-5 lg:grid-cols-[1fr_360px]" noValidate>

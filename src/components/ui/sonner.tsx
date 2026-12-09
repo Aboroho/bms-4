@@ -10,7 +10,11 @@ const Toaster = ({ ...props }: ToasterProps) => {
       theme={resolvedTheme as ToasterProps['theme']}
       className="toaster group"
       closeButton
-      duration={4000}
+      // Errors stay long enough to read and to copy a reference from; confirmations
+      // get out of the way. Hovering a toast pauses the timer (sonner default).
+      duration={5000}
+      visibleToasts={4}
+      expand
       style={
         {
           '--normal-bg': 'var(--popover)',

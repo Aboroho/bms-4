@@ -15,6 +15,8 @@ import { ItemPicker, type PickedStockItem } from '@/features/purchases/component
 import { createAdjustmentAction } from '@/features/inventory/adjustment-actions';
 import { ADJUSTABLE_BUCKETS, ADJUSTMENT_REASON_LABELS } from '@/features/inventory/adjustment-constants';
 import { cn } from '@/lib/utils';
+import { FieldError } from '@/components/shared/form-field';
+import { useFieldErrors } from '@/lib/forms/field-errors';
 import type { AdjustmentReasonKind, StockBucket } from '@prisma/client';
 
 type BucketOption = { value: StockBucket; label: string };
@@ -51,6 +53,12 @@ export function AdjustmentForm({
   const [allowNegative, setAllowNegative] = React.useState(false);
   const [overrideReason, setOverrideReason] = React.useState('');
   const [pending, startTransition] = React.useTransition();
+  const fieldErrors = useFieldErrors<'stockItemId' | 'quantity' | 'reason' | 'overrideReason'>({
+    stockItemId: 'stockItem',
+    quantity: 'quantity',
+    reason: 'reasonText',
+    overrideReason: 'overrideReason',
+  });
   const idempotencyRef = React.useRef<string>(crypto.randomUUID());
 
   const submit = (event: React.FormEvent) => {
@@ -83,8 +91,8 @@ export function AdjustmentForm({
         setAllowNegative(false);
         router.refresh();
       } else {
-        const fieldMessage = result.fieldErrors ? Object.values(result.fieldErrors).flat()[0] : null;
-        toast.error(fieldMessage ?? result.error);
+        // Field-level messages go under their control; the toast carries the summary.
+        if (!fieldErrors.setFromServer(result.fieldErrors)) toast.error(result.error);
       }
     });
   };
@@ -97,7 +105,7 @@ export function AdjustmentForm({
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-2">
-            <Label>Stock item</Label>
+            <Label htmlFor="stockItem">Stock item</Label>
             {item ? (
               <div className="flex items-start justify-between gap-3 rounded-lg border bg-muted/30 p-3">
                 <div className="min-w-0">
@@ -112,8 +120,9 @@ export function AdjustmentForm({
                 </Button>
               </div>
             ) : (
-              <ItemPicker storeId={storeId} onPick={setItem} placeholder="Search by product name or SKU…" />
+              <ItemPicker storeId={storeId} onPick={(picked) => { fieldErrors.clear('stockItemId'); setItem(picked); }} placeholder="Search by product name or SKU…" />
             )}
+            <FieldError id="stockItem" message={fieldErrors.errors.stockItemId} />
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -151,6 +160,7 @@ export function AdjustmentForm({
                 inputMode="numeric"
                 required
               />
+              <FieldError id="quantity" message={fieldErrors.errors.quantity} />
             </div>
           </div>
 
@@ -200,6 +210,7 @@ export function AdjustmentForm({
               placeholder="What happened? e.g. Counted 3 pairs missing during monthly stock take"
               required
             />
+            <FieldError id="reasonText" message={fieldErrors.errors.reason} />
           </div>
           <div className="space-y-2">
             <Label htmlFor="note">Note (optional)</Label>

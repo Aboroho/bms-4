@@ -16,7 +16,8 @@
     "test:unit": "vitest run tests/unit",
     "test:integration": "node scripts/test-db.mjs && vitest run tests/integration",
     "typecheck": "tsc --noEmit",
-    "db:test:setup": "node scripts/test-db.mjs"
+    "db:test:setup": "node scripts/test-db.mjs",
+    "test:e2e": "node scripts/e2e.mjs"
   },
   "dependencies": {
     "@date-fns/tz": "^1.5.0",

@@ -38,7 +38,9 @@ export function SupplierRowActions({
   };
 
   const remove = async () => {
+    setPending(true);
     const result = await deleteSupplierAction({ id: supplier.id });
+    setPending(false);
     if (result.ok) {
       toast.success('Supplier deleted.');
       router.refresh();
@@ -50,8 +52,8 @@ export function SupplierRowActions({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" aria-label={`Actions for ${supplier.name}`} disabled={pending}>
-          <MoreHorizontal className="size-4" />
+        <Button variant="ghost" size="icon" aria-label={`Actions for ${supplier.name}`} disabled={pending} loading={pending}>
+          {pending ? null : <MoreHorizontal className="size-4" />}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">

@@ -7,6 +7,8 @@ import { Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { FieldError } from '@/components/shared/form-field';
+import { useFieldErrors } from '@/lib/forms/field-errors';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { saveGeneralSettingsAction } from '@/features/settings/actions';
@@ -21,6 +23,7 @@ export function GeneralSettingsForm({ settings, canManage }: { settings: Setting
   const [general, setGeneral] = React.useState(settings.general);
   const [inventory, setInventory] = React.useState(settings.inventory);
   const [finance, setFinance] = React.useState(settings.finance);
+  const fieldErrors = useFieldErrors();
   const [pending, startTransition] = React.useTransition();
 
   const submit = (event: React.FormEvent) => {
@@ -43,7 +46,7 @@ export function GeneralSettingsForm({ settings, canManage }: { settings: Setting
         toast.success('Settings saved.');
         router.refresh();
       } else {
-        toast.error(result.fieldErrors ? Object.values(result.fieldErrors).flat()[0] ?? result.error : result.error);
+        if (!fieldErrors.setFromServer(result.fieldErrors)) toast.error(result.error);
       }
     });
   };
@@ -60,7 +63,8 @@ export function GeneralSettingsForm({ settings, canManage }: { settings: Setting
         <CardContent className="space-y-3">
           <div className="space-y-1.5">
             <Label htmlFor="businessName">Business name</Label>
-            <Input id="businessName" value={general.businessName} onChange={(event) => setGeneral({ ...general, businessName: event.target.value })} disabled={disabled} maxLength={100} />
+            <Input id="businessName" value={general.businessName} onChange={(event) => { fieldErrors.clear('businessName'); setGeneral({ ...general, businessName: event.target.value }); }} disabled={disabled} maxLength={100} />
+            <FieldError id="businessName" message={fieldErrors.errors.businessName} />
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="address">Address</Label>
@@ -69,11 +73,13 @@ export function GeneralSettingsForm({ settings, canManage }: { settings: Setting
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="phone">Phone</Label>
-              <Input id="phone" value={general.phone} onChange={(event) => setGeneral({ ...general, phone: event.target.value })} disabled={disabled} maxLength={30} />
+              <Input id="phone" value={general.phone} onChange={(event) => { fieldErrors.clear('phone'); setGeneral({ ...general, phone: event.target.value }); }} disabled={disabled} maxLength={30} />
+              <FieldError id="phone" message={fieldErrors.errors.phone} />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="email">Email</Label>
-              <Input id="email" type="email" value={general.email} onChange={(event) => setGeneral({ ...general, email: event.target.value })} disabled={disabled} maxLength={150} />
+              <Input id="email" type="email" value={general.email} onChange={(event) => { fieldErrors.clear('email'); setGeneral({ ...general, email: event.target.value }); }} disabled={disabled} maxLength={150} />
+              <FieldError id="email" message={fieldErrors.errors.email} />
             </div>
           </div>
           <div className="space-y-1.5">

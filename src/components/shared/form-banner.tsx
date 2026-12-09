@@ -7,14 +7,17 @@ export function FormBanner({
   tone = 'error',
   title,
   description,
+  id,
 }: {
   tone?: 'error' | 'success' | 'info';
   title?: string;
   description?: React.ReactNode;
+  /** Anchor for `focusById`/scroll-to-banner when a submit fails for a non-field reason. */
+  id?: string;
 }) {
   if (tone === 'success') {
     return (
-      <Alert variant="success">
+      <Alert variant="success" id={id}>
         <CheckCircle2 />
         <AlertTitle>{title ?? 'Saved'}</AlertTitle>
         {description ? <AlertDescription>{description}</AlertDescription> : null}
@@ -23,7 +26,7 @@ export function FormBanner({
   }
   if (tone === 'info') {
     return (
-      <Alert variant="info">
+      <Alert variant="info" id={id}>
         <Info />
         <AlertTitle>{title ?? 'Heads up'}</AlertTitle>
         {description ? <AlertDescription>{description}</AlertDescription> : null}
@@ -31,7 +34,7 @@ export function FormBanner({
     );
   }
   return (
-    <Alert variant="destructive">
+    <Alert variant="destructive" id={id}>
       <AlertTriangle />
       <AlertTitle>{title ?? 'Something went wrong'}</AlertTitle>
       {description ? <AlertDescription>{description}</AlertDescription> : null}

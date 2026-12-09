@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { IdCard } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
+import { SectionTabs } from '@/components/shared/section-tabs';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Badge } from '@/components/ui/badge';
 import { EmployeeDialog } from '@/features/admin/components/employee-dialog';
@@ -85,6 +86,15 @@ export default async function EmployeesPage() {
         description="The people who work here. A login is optional — an employee record can exist before (or without) one."
         breadcrumbs={[{ label: 'Administration' }, { label: 'Employees' }]}
         actions={<EmployeeDialog mode="create" users={userOptions} />}
+      />
+      <SectionTabs
+        label="Administration sections"
+        items={[
+          { href: '/admin/users', label: 'Users' },
+          { href: '/admin/roles', label: 'Roles' },
+          { href: '/admin/employees', label: 'Employees' },
+          { href: '/settings/general', label: 'Settings' },
+        ]}
       />
       <DataTable
         columns={columns}

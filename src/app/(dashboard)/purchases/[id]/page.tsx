@@ -1,6 +1,5 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
 import { PackageCheck, Pencil, Truck } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
@@ -14,9 +13,9 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { ReceiveDialog } from '@/features/purchases/components/receive-dialog';
 import { PurchaseActions } from '@/features/purchases/components/purchase-actions';
 import { getPurchaseDetail, receivedValueOf } from '@/features/purchases/service';
-import { DomainError } from '@/lib/errors';
 import { formatMoney } from '@/lib/money';
 import { formatDate, formatDateTime } from '@/lib/dates';
+import { loadOr404 } from '@/lib/not-found';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
@@ -27,10 +26,7 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 export default async function PurchaseDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('purchases.view');
   const { id } = await params;
-  const purchase = await getPurchaseDetail(id).catch((error) => {
-    if (error instanceof DomainError && error.code === 'NOT_FOUND') notFound();
-    throw error;
-  });
+  const purchase = await loadOr404(() => getPurchaseDetail(id));
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
   const canReceive = (user.isAdministrator || user.permissions.has('purchases.receive')) && purchase.status !== 'RECEIVED' && purchase.status !== 'CANCELLED';
   const canOverReceive = user.isAdministrator || user.permissions.has('purchases.receive_over');

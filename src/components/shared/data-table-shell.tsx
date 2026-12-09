@@ -5,6 +5,18 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Skeleton } from '@/components/ui/skeleton';
 import type { LucideIcon } from 'lucide-react';
 
+const HEAD_ALIGN = {
+  left: 'text-left',
+  right: 'text-right',
+  center: 'text-center',
+} as const;
+
+const CELL_ALIGN = {
+  left: 'text-left',
+  right: 'text-right tabular-nums',
+  center: 'text-center',
+} as const;
+
 export type Column<T> = {
   key: string;
   header: React.ReactNode;
@@ -13,6 +25,14 @@ export type Column<T> = {
   align?: 'left' | 'right' | 'center';
   hideOnMobile?: boolean;
 };
+
+/**
+ * Numeric columns get right alignment and tabular figures, so digits line up
+ * in a column instead of drifting with the width of each glyph.
+ */
+export function numericColumn<T>(column: Omit<Column<T>, 'align'> & { align?: 'right' }): Column<T> {
+  return { ...column, align: 'right', className: cn('tabular-nums', column.className) };
+}
 
 /**
  * Lightweight server-rendered table. Rows link to the detail page by default,
@@ -53,12 +73,12 @@ export function DataTable<T>({
     <div className={cn('overflow-hidden rounded-xl border bg-card', className)}>
       {bulkBar ? <div className="border-b bg-muted/20 px-4 py-2">{bulkBar}</div> : null}
       {/* Desktop table */}
-      <div className="hidden md:block">
+      <div className="scrollbar-thin hidden overflow-x-auto md:block">
         <Table>
           <TableHeader>
             <TableRow className="bg-muted/40 hover:bg-muted/40">
               {columns.map((column) => (
-                <TableHead key={column.key} className={cn(column.align === 'right' && 'text-right', column.align === 'center' && 'text-center', column.className)}>
+                <TableHead key={column.key} className={cn(HEAD_ALIGN[column.align ?? 'left'], column.className)}>
                   {column.header}
                 </TableHead>
               ))}
@@ -70,7 +90,7 @@ export function DataTable<T>({
               return (
                 <TableRow key={getRowKey(row)} className={cn(href && 'cursor-pointer')}>
                   {columns.map((column, index) => (
-                    <TableCell key={column.key} className={cn(column.align === 'right' && 'text-right', column.align === 'center' && 'text-center', column.className)}>
+                    <TableCell key={column.key} className={cn(CELL_ALIGN[column.align ?? 'left'], column.className)}>
                       {index === 0 && href ? (
                         <Link href={href} className="block focus-visible:underline" aria-label="Open record">
                           {column.cell(row)}
@@ -92,13 +112,16 @@ export function DataTable<T>({
           mobileCard ? (
             <div key={getRowKey(row)}>{mobileCard(row)}</div>
           ) : (
-            <Link key={getRowKey(row)} href={getRowHref?.(row) ?? '#'} className="block space-y-1 p-4">
+            <Link key={getRowKey(row)} href={getRowHref?.(row) ?? '#'} className="block space-y-1.5 p-4">
+              {/* First column is the row's identity: give it the full width, then
+                  label/value pairs below so nothing is a mystery on a phone. */}
+              {columns[0] ? <div className="text-sm font-medium">{columns[0].cell(row)}</div> : null}
               {columns
-                .filter((column) => !column.hideOnMobile)
+                .filter((column, index) => index > 0 && !column.hideOnMobile)
                 .map((column) => (
-                  <div key={column.key} className="flex items-center justify-between gap-3 text-sm">
-                    <span className="text-muted-foreground">{column.header}</span>
-                    <span className="text-right">{column.cell(row)}</span>
+                  <div key={column.key} className="flex items-baseline justify-between gap-3 text-sm">
+                    <span className="shrink-0 text-xs text-muted-foreground">{column.header}</span>
+                    <span className={cn('min-w-0 text-right', column.align === 'right' && 'tabular-nums')}>{column.cell(row)}</span>
                   </div>
                 ))}
             </Link>

@@ -12,6 +12,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
+import { focusOnInvalid, focusField } from '@/lib/forms/focus';
 import { createSupplierAction, updateSupplierAction } from '@/features/suppliers/actions';
 import { supplierSchema } from '@/features/suppliers/schemas';
 
@@ -82,8 +83,11 @@ export function SupplierDialog({
       const mapped: Record<string, string> = {};
       for (const [field, messages] of Object.entries(result.fieldErrors)) mapped[field] = messages[0] ?? '';
       setFieldErrors(mapped);
+      const first = Object.keys(mapped)[0];
+      // Dialog field ids are prefixed with the model name.
+      if (first) window.setTimeout(() => focusField(`supplier-${first}`), 60);
     }
-  });
+  }, focusOnInvalid(form));
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>

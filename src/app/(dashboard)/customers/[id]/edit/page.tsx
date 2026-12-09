@@ -1,20 +1,16 @@
 import type { Metadata } from 'next';
-import { notFound } from 'next/navigation';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { CustomerForm } from '@/features/customers/components/customer-form';
 import { getCustomer } from '@/features/customers/service';
-import { DomainError } from '@/lib/errors';
+import { loadOr404 } from '@/lib/not-found';
 
 export const metadata: Metadata = { title: 'Edit customer' };
 
 export default async function EditCustomerPage({ params }: { params: Promise<{ id: string }> }) {
   await requirePermission('customers.edit');
   const { id } = await params;
-  const customer = await getCustomer(id).catch((error) => {
-    if (error instanceof DomainError && error.code === 'NOT_FOUND') notFound();
-    throw error;
-  });
+  const customer = await loadOr404(() => getCustomer(id));
   return (
     <div className="space-y-5">
       <PageHeader title="Edit customer" description={customer.name} breadcrumbs={[{ label: 'Customers', href: '/customers' }, { label: customer.name, href: `/customers/${customer.id}` }, { label: 'Edit' }]} />

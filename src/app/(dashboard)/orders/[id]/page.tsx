@@ -37,10 +37,15 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 export default async function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('orders.view');
   const { id } = await params;
-  const order = await getOrderDetail(id).catch((error) => {
+  // Fetch first, then translate "missing" into a 404 outside the catch: calling
+  // notFound() from inside .catch() renders the 404 UI but leaves the response a 200.
+  let order: Awaited<ReturnType<typeof getOrderDetail>>;
+  try {
+    order = await getOrderDetail(id);
+  } catch (error) {
     if (error instanceof DomainError && error.code === 'NOT_FOUND') notFound();
     throw error;
-  });
+  }
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
   const canChangeStatus =
     user.isAdministrator ||

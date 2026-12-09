@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { notFound, redirect } from 'next/navigation';
+import { redirect } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
@@ -9,8 +9,8 @@ import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { ReceiveForm } from '@/features/purchases/components/receive-form';
 import { getPurchaseDetail } from '@/features/purchases/service';
-import { DomainError } from '@/lib/errors';
 import { toDateInputValue } from '@/lib/dates';
+import { loadOr404 } from '@/lib/not-found';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
@@ -26,10 +26,7 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 export default async function ReceivePurchasePage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('purchases.receive');
   const { id } = await params;
-  const purchase = await getPurchaseDetail(id).catch((error) => {
-    if (error instanceof DomainError && error.code === 'NOT_FOUND') notFound();
-    throw error;
-  });
+  const purchase = await loadOr404(() => getPurchaseDetail(id));
 
   // Nothing left to receive, or a closed purchase: send people back to the
   // record instead of showing a form that cannot be submitted.

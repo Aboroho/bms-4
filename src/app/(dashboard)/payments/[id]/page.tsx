@@ -1,6 +1,5 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
 import { AlertTriangle, Wallet } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
@@ -13,9 +12,9 @@ import { AllocateDialog, UnmatchButton } from '@/features/payments/components/al
 import { AllocateDeductionDialog, MatchOrderDialog } from '@/features/payments/components/payment-match-dialogs';
 import { PaymentWarningChips, VerifyPaymentButton } from '@/features/payments/components/payment-sync-dialogs';
 import { getCourierPayment, matchableOrders, paymentWarnings } from '@/features/payments/service';
-import { DomainError } from '@/lib/errors';
 import { formatMoney } from '@/lib/money';
 import { formatDate, formatDateTime } from '@/lib/dates';
+import { loadOr404 } from '@/lib/not-found';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
@@ -26,10 +25,7 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 export default async function CourierPaymentDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('payments.view');
   const { id } = await params;
-  const payment = await getCourierPayment(id).catch((error) => {
-    if (error instanceof DomainError && error.code === 'NOT_FOUND') notFound();
-    throw error;
-  });
+  const payment = await loadOr404(() => getCourierPayment(id));
   const canMatch = user.isAdministrator || user.permissions.has('payments.match');
   const canVerify = user.isAdministrator || user.permissions.has('payments.create');
   const open = payment.unallocatedAmount ?? payment.amount;

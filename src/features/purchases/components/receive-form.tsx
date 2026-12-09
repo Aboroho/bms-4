@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { AlertTriangle, PackageCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { FormStages, type FormStage } from '@/components/shared/form-stages';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
@@ -133,11 +134,24 @@ export function ReceiveForm({
     });
   };
 
+  const stages: FormStage[] = [
+    { id: 'stage-delivery', label: 'Delivery', hint: 'When it arrived', done: Boolean(receivedAt) },
+    {
+      id: 'stage-quantity',
+      label: 'Quantities',
+      hint: `${totalQuantity} unit${totalQuantity === 1 ? '' : 's'}`,
+      done: totalQuantity > 0,
+      error: invalid && totalQuantity > 0,
+    },
+    { id: 'stage-review', label: 'Review', hint: 'Confirm & receive', done: false, error: Boolean(error) },
+  ];
+
   return (
     <form onSubmit={submit} className="space-y-4">
-      <Card>
+      <FormStages stages={stages} />
+      <Card id="stage-delivery" className="scroll-mt-32">
         <CardHeader>
-          <CardTitle className="text-base">Delivery</CardTitle>
+          <CardTitle className="text-base">1. Delivery</CardTitle>
         </CardHeader>
         <CardContent className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">
@@ -155,9 +169,9 @@ export function ReceiveForm({
         </CardContent>
       </Card>
 
-      <Card>
+      <Card id="stage-quantity" className="scroll-mt-32">
         <CardHeader className="flex-row items-center justify-between">
-          <CardTitle className="text-base">What arrived</CardTitle>
+          <CardTitle className="text-base">2. What arrived</CardTitle>
           <Button type="button" variant="ghost" size="sm" onClick={fillRemaining}>
             Fill all with the remaining quantity
           </Button>
@@ -234,6 +248,7 @@ export function ReceiveForm({
         </CardContent>
       </Card>
 
+      <div id="stage-review" className="scroll-mt-32 space-y-4">
       {hasOver ? (
         <Alert variant="warning">
           <AlertTriangle className="size-4" />
@@ -270,10 +285,11 @@ export function ReceiveForm({
           <Button type="button" variant="ghost" onClick={() => router.back()} disabled={pending}>
             Cancel
           </Button>
-          <Button type="submit" disabled={pending || invalid || totalQuantity <= 0}>
-            <PackageCheck className="size-4" /> {pending ? 'Receiving…' : 'Receive goods'}
+          <Button type="submit" loading={pending} disabled={invalid || totalQuantity <= 0}>
+            {pending ? null : <PackageCheck className="size-4" />} {pending ? 'Receiving…' : 'Receive goods'}
           </Button>
         </div>
+      </div>
       </div>
     </form>
   );

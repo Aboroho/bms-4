@@ -41,6 +41,7 @@ demo-only.
 | `npm test` | Vitest (unit + integration) |
 | `npm run test:unit` | Unit tests only |
 | `npm run test:integration` | Recreates `bms_test`, then runs the integration suite |
+| `npm run test:e2e` | End-to-end smoke against a running server (`--base` to point elsewhere) |
 | `npm run db:migrate` / `db:reset` / `db:generate` | Prisma schema push / reset / client generation |
 | `npm run db:seed` | Re-runnable seed |
 
@@ -132,6 +133,16 @@ asserting the invariant rather than a particular interleaving.
 
 Integration tests reset only the test database and never truncate shared tables;
 they delete child rows first and use unique factories, so runs are safe to repeat.
+
+`scripts/e2e.mjs` drives a running server over HTTP with real sign-in cookies:
+every rail page renders, the list filters work, the stage-navigated forms serve
+their rails, exports are permission-checked per role, and a missing record shows
+the not-found screen. Run it against a production build:
+
+```bash
+npm run build && npm start &
+npm run test:e2e
+```
 
 ## Business rules worth knowing
 

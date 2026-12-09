@@ -11,6 +11,9 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { EmptyState } from '@/components/ui/empty-state';
+import { FormStages, type FormStage } from '@/components/shared/form-stages';
+import { FieldError } from '@/components/shared/form-field';
+import { useFieldErrors } from '@/lib/forms/field-errors';
 import { ItemPicker, type PickedStockItem } from '@/features/purchases/components/item-picker';
 import { createTransferAction, updateTransferAction } from '@/features/inventory/transfer-actions';
 import { useLocalDraft } from '@/lib/use-local-draft';
@@ -53,6 +56,11 @@ export function TransferForm({
     if (saved) setDraft({ ...saved, fromStoreId: saved.fromStoreId || defaultFromStoreId });
   });
   const [pending, startTransition] = React.useTransition();
+  const fieldErrors = useFieldErrors<'fromStoreId' | 'toStoreId' | 'lines'>({
+    fromStoreId: 'transfer-from-store',
+    toStoreId: 'transfer-to-store',
+    lines: 'transfer-items',
+  });
   const idempotencyRef = React.useRef<string>(crypto.randomUUID());
 
   const addItem = (item: PickedStockItem) => {
@@ -121,8 +129,12 @@ export function TransferForm({
         toast.success(`Transfer ${result.data.code} saved as a draft.`);
         router.push(`/transfers/${result.data.id}`);
       } else {
-        const fieldMessage = result.fieldErrors ? Object.values(result.fieldErrors).flat()[0] : null;
-        toast.error(fieldMessage ?? result.error);
+        // Put the message under the control it belongs to, and move the cursor there.
+        if (!fieldErrors.setFromServer(result.fieldErrors)) {
+          toast.error(result.error);
+        } else {
+          toast.error(result.error);
+        }
       }
     });
   };
@@ -130,18 +142,27 @@ export function TransferForm({
   const totalUnits = draft.lines.reduce((sum, line) => sum + (Number.isFinite(line.quantity) ? line.quantity : 0), 0);
   const destinationStores = stores.filter((store) => store.id !== draft.fromStoreId);
 
+  const stages: FormStage[] = [
+    { id: 'stage-route', label: 'Route', hint: 'From & to store', done: Boolean(draft.fromStoreId && draft.toStoreId) },
+    { id: 'stage-items', label: 'Items', hint: `${totalUnits} unit${totalUnits === 1 ? '' : 's'}`, done: draft.lines.length > 0, error: draft.lines.length === 0 },
+    { id: 'stage-save', label: 'Review', hint: 'Save draft', done: false },
+  ];
+
   return (
     <form onSubmit={submit} className="grid gap-4 lg:grid-cols-[1fr_300px]">
+      <div className="space-y-4 lg:col-span-2">
+        <FormStages stages={stages} />
+      </div>
       <div className="space-y-4">
-        <Card>
+        <Card id="stage-route" className="scroll-mt-32">
           <CardHeader>
-            <CardTitle className="text-base">Route</CardTitle>
+            <CardTitle className="text-base">1. Route</CardTitle>
           </CardHeader>
           <CardContent className="grid gap-3 sm:grid-cols-[1fr_auto_1fr] sm:items-end">
             <div className="space-y-2">
-              <Label>From store</Label>
+              <Label htmlFor="transfer-from-store">From store</Label>
               <Select value={draft.fromStoreId} onValueChange={(value) => setDraft((current) => ({ ...current, fromStoreId: value, toStoreId: current.toStoreId === value ? '' : current.toStoreId }))}>
-                <SelectTrigger>
+                <SelectTrigger id="transfer-from-store">
                   <SelectValue placeholder="Choose store" />
                 </SelectTrigger>
                 <SelectContent>
@@ -152,12 +173,13 @@ export function TransferForm({
                   ))}
                 </SelectContent>
               </Select>
+              <FieldError id="transfer-from-store" message={fieldErrors.errors.fromStoreId} />
             </div>
             <ArrowRight className="mb-2 hidden size-5 text-muted-foreground sm:block" aria-hidden />
             <div className="space-y-2">
-              <Label>To store</Label>
-              <Select value={draft.toStoreId} onValueChange={(value) => setDraft((current) => ({ ...current, toStoreId: value }))}>
-                <SelectTrigger>
+              <Label htmlFor="transfer-to-store">To store</Label>
+              <Select value={draft.toStoreId} onValueChange={(value) => { fieldErrors.clear('toStoreId'); setDraft((current) => ({ ...current, toStoreId: value })); }}>
+                <SelectTrigger id="transfer-to-store">
                   <SelectValue placeholder="Choose store" />
                 </SelectTrigger>
                 <SelectContent>
@@ -168,16 +190,18 @@ export function TransferForm({
                   ))}
                 </SelectContent>
               </Select>
+              <FieldError id="transfer-to-store" message={fieldErrors.errors.toStoreId} />
             </div>
           </CardContent>
         </Card>
 
-        <Card>
+        <Card id="stage-items" className="scroll-mt-32">
           <CardHeader>
-            <CardTitle className="text-base">Items</CardTitle>
+            <CardTitle className="text-base">2. Items</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
             <ItemPicker storeId={draft.fromStoreId || null} onPick={addItem} excludeIds={draft.lines.map((line) => line.stockItemId)} placeholder="Search items to move…" />
+            <FieldError id="transfer-items" message={fieldErrors.errors.lines} />
             {draft.lines.length === 0 ? (
               <EmptyState icon={Package} title="No items yet" description="Availability shown in the picker is for the sending store." />
             ) : (
@@ -228,9 +252,9 @@ export function TransferForm({
         </Card>
       </div>
 
-      <Card className="h-fit">
+      <Card id="stage-save" className="h-fit scroll-mt-32">
         <CardHeader>
-          <CardTitle className="text-base">Summary</CardTitle>
+          <CardTitle className="text-base">3. Review &amp; save</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
           <dl className="space-y-1.5 text-xs">
@@ -251,8 +275,13 @@ export function TransferForm({
             Saving a draft does not move stock. Stock leaves the sending store only when you send it, and reaches the destination when it is received.
           </p>
           <Button type="submit" className="w-full" loading={pending} disabled={pending || draft.lines.length === 0 || !draft.toStoreId}>
-            <Plus className="size-4" /> {initial ? 'Save changes' : 'Save draft transfer'}
+            {pending ? null : <Plus className="size-4" />} {pending ? 'Saving…' : initial ? 'Save changes' : 'Save draft transfer'}
           </Button>
+          {!pending && (draft.lines.length === 0 || !draft.toStoreId) ? (
+            <p className="text-center text-xs text-muted-foreground">
+              {!draft.toStoreId ? 'Choose a destination store to continue.' : 'Add at least one item to continue.'}
+            </p>
+          ) : null}
         </CardContent>
       </Card>
     </form>

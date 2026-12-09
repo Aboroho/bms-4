@@ -15,6 +15,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
+import { FormStages, type FormStage } from '@/components/shared/form-stages';
+import { focusField } from '@/lib/forms/focus';
 import { CustomerPanel } from '@/features/orders/components/customer-panel';
 import { OrderLineTable, type OrderDraftLine } from '@/features/orders/components/order-line-table';
 import { OrderProductPicker, type PickedOrderLine } from '@/features/orders/components/order-product-picker';
@@ -284,6 +286,15 @@ export function OrderForm({
     if (customer.address.trim().length < 3) next.deliveryAddress = 'Enter the delivery address';
     if (customer.district.trim().length < 2) next.deliveryDistrict = 'Enter the district';
     setErrors(next);
+    const firstError = Object.keys(next)[0];
+    if (firstError) {
+      // Jump to the section that owns the problem before focusing its input.
+      const anchor = firstError === 'lines' ? 'stage-items' : 'stage-customer';
+      document.getElementById(anchor)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const target = firstError === 'lines' ? null : firstError;
+      if (target) window.setTimeout(() => focusField(target), 260);
+      if (firstError === 'lines') toast.error(next.lines ?? 'Add at least one item.');
+    }
     return Object.keys(next).length === 0;
   };
 
@@ -428,8 +439,31 @@ export function OrderForm({
     void submitOrder();
   };
 
+  const hasLineError = Boolean(errors.lines) || lines.length === 0;
+  const hasCustomerError = Boolean(errors.customerName || errors.customerPhone || errors.deliveryAddress || errors.deliveryDistrict);
+  const amountPaidValue = form.watch('amountPaid');
+  const hasPaymentError =
+    totals.customerCollectable.lessThan(0) || Boolean(amountPaidValue && dec(amountPaidValue || '0').greaterThan(totals.customerCollectable));
+  const stages: FormStage[] = [
+    { id: 'stage-setup', label: 'Setup', hint: 'Channel & store', done: Boolean(storeId) },
+    { id: 'stage-customer', label: 'Customer', hint: 'Who receives it', done: Boolean(customer.name && customer.phone), error: hasCustomerError },
+    { id: 'stage-items', label: 'Items', hint: `${lines.length} line${lines.length === 1 ? '' : 's'}`, done: lines.length > 0, error: hasLineError },
+    { id: 'stage-payment', label: 'Payment', hint: formatMoney(totals.customerCollectable), done: !hasPaymentError, error: hasPaymentError },
+  ];
+  const missing = [
+    !storeId && 'store',
+    lines.length === 0 && 'at least one item',
+    !customer.name && 'customer name',
+    !customer.phone && 'mobile number',
+    !customer.address && 'delivery address',
+    !customer.district && 'district',
+  ].filter(Boolean) as string[];
+
   return (
     <form onSubmit={onSubmit} className="grid gap-5 lg:grid-cols-[1fr_360px]" noValidate>
+      <div className="space-y-5 lg:col-span-2">
+        <FormStages stages={stages} />
+      </div>
       <div className="space-y-5">
         {serverError ? <FormBanner title={isEdit ? 'Could not update order' : 'Could not create order'} description={serverError} /> : null}
         {hasDraft && !isEdit ? (
@@ -455,9 +489,9 @@ export function OrderForm({
             }
           />
         ) : null}
-        <Card>
+        <Card id="stage-setup" className="scroll-mt-32">
           <CardHeader>
-            <CardTitle className="text-base">Order setup</CardTitle>
+            <CardTitle className="text-base">1. Order setup</CardTitle>
           </CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-3">
             <FormField
@@ -504,9 +538,9 @@ export function OrderForm({
           ) : null}
         </Card>
 
-        <Card>
+        <Card id="stage-customer" className="scroll-mt-32">
           <CardHeader>
-            <CardTitle className="text-base">Customer & delivery</CardTitle>
+            <CardTitle className="text-base">2. Customer &amp; delivery</CardTitle>
           </CardHeader>
           <CardContent>
             <CustomerPanel
@@ -587,9 +621,9 @@ export function OrderForm({
       />
 
       <div className="space-y-4 lg:sticky lg:top-20 lg:self-start">
-        <Card>
+        <Card id="stage-payment" className="scroll-mt-32">
           <CardHeader>
-            <CardTitle className="text-base">Payment summary</CardTitle>
+            <CardTitle className="text-base">4. Payment summary</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3 text-sm">
             <div className="flex justify-between">
@@ -655,6 +689,11 @@ export function OrderForm({
           <div className="rounded-md border border-info/40 bg-info/5 p-2 text-xs">
             {shortLines.length} {shortLines.length === 1 ? 'line exceeds' : 'lines exceed'} available stock. The order will be created as Pre-order
             and cannot be confirmed until stock is available.
+          </div>
+        ) : null}
+        {missing.length > 0 ? (
+          <div className="rounded-lg border border-info/40 bg-info/5 px-3 py-2 text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">Still needed:</span> {missing.join(', ')}.
           </div>
         ) : null}
         <div className="flex flex-col gap-2">
