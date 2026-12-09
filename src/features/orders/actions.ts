@@ -36,10 +36,11 @@ export const createOrderAction = guardedAction(
 export const updateOrderAction = guardedAction(
   { permissions: ['orders.edit'], schema: updateOrderSchema, module: 'orders', action: 'UPDATE', entityType: 'Order' },
   async ({ input, user }) => {
-    // Pending and Confirmed orders are still ordinary work, so taking an order
-    // (orders.create) is enough to correct one. Once an order is past that it
-    // has moved stock and money, and rewriting it is an administrator decision.
-    const staffMayEdit = user.permissions.has('orders.create');
+    // Spec 7.7: editing is its own permission, granted separately from taking
+    // orders. Staff may correct an order up to "ready to dispatch"; anything
+    // later (dispatched, delivered, returns, cancelled) additionally needs
+    // orders.edit_after_dispatch because stock or money has already moved.
+    const staffMayEdit = user.permissions.has('orders.edit');
     const canEditAfterDispatch = user.isAdministrator || user.permissions.has('orders.edit_after_dispatch');
     await assertOrderEditable(user.isAdministrator, staffMayEdit, input.orderId);
     await updateOrder(canEditAfterDispatch, user, input);

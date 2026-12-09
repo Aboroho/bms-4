@@ -256,18 +256,23 @@ export async function createOrder(user: SessionUser, input: CreateOrderInput): P
  * status has already reserved, dispatched or settled stock and money, so only a
  * full administrator may touch it. The per-field rules below still apply on top.
  */
+/**
+ * Statuses an ordinary order editor may rewrite (spec 7.7). Everything else is
+ * past the point where stock or money has moved, so it needs
+ * `orders.edit_after_dispatch`.
+ */
+const STAFF_EDITABLE_STATUSES = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'] as const;
+
 export async function assertOrderEditable(isAdministrator: boolean, staffMayEdit: boolean, orderId: string): Promise<void> {
   if (isAdministrator) return;
   const order = await prisma.order.findUnique({ where: { id: orderId }, select: { internalStatus: true } });
   if (!order) throw new NotFoundError('Order');
-  if (['PENDING', 'CONFIRMED'].includes(order.internalStatus)) {
-    if (!staffMayEdit) {
-      throw new DomainError('You need the "orders.edit" permission to change this order.', 'FORBIDDEN');
-    }
-    return;
+  if (!staffMayEdit) {
+    throw new DomainError('You need the "orders.edit" permission to change this order.', 'FORBIDDEN');
   }
+  if ((STAFF_EDITABLE_STATUSES as readonly string[]).includes(order.internalStatus)) return;
   throw new DomainError(
-    `A ${order.internalStatus.replaceAll('_', ' ').toLowerCase()} order can only be edited by an administrator.`,
+    `A ${order.internalStatus.replaceAll('_', ' ').toLowerCase()} order can only be edited with the "orders.edit_after_dispatch" permission.`,
     'EDIT_REQUIRES_ADMIN',
   );
 }
@@ -291,7 +296,7 @@ export async function updateOrder(canEditAfterDispatch: boolean, user: SessionUs
     });
     if (!order) throw new NotFoundError('Order');
     if (order.version !== input.expectedVersion) throw new VersionConflictError('order');
-    const dispatchLocked = ['DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURNED', 'RETURN_PROCESSING', 'CANCELLED'].includes(order.internalStatus);
+    const dispatchLocked = !(STAFF_EDITABLE_STATUSES as readonly string[]).includes(order.internalStatus);
     // Dispatch is the point where stock has physically left: the reservation was
     // consumed and on-hand reduced. Rewriting the order after that would desync
     // the ledger, so it needs an explicit permission — with or without a courier

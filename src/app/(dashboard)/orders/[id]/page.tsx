@@ -46,11 +46,14 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const refunded = order.refundedAmount;
   const canManageCourier = user.isAdministrator || user.permissions.has('orders.courier');
   const can = (permission: string) => user.isAdministrator || user.permissions.has(permission as never);
-  // Pending and Confirmed orders are ordinary work, so anyone who can take an
-  // order can correct one. Past that point the order has moved stock and money,
-  // and only a full administrator may rewrite it.
+  // Spec 7.7: orders.edit covers everything up to "ready to dispatch". Later
+  // statuses have already moved stock or money and need the separate
+  // edit-after-dispatch permission.
+  const EDITABLE_STATUSES = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'];
   const canEditOrder =
-    user.isAdministrator || (can('orders.create') && ['PENDING', 'CONFIRMED'].includes(order.internalStatus));
+    user.isAdministrator ||
+    (can('orders.edit') &&
+      (EDITABLE_STATUSES.includes(order.internalStatus) || can('orders.edit_after_dispatch')));
   const returns = await getReturnContext(order.id);
   const courierOptions = canManageCourier
     ? (await courierConfigurationSummary())

@@ -245,23 +245,34 @@ describe('changeInternalStatus', () => {
   });
 });
 
-describe('assertOrderEditable', () => {
-  it('lets anyone who can take an order edit a Pending or Confirmed one', async () => {
+describe('assertOrderEditable (spec 7.7)', () => {
+  it('lets an order editor rewrite every status up to ready to dispatch', async () => {
     const { id } = await createOrder(clerk, baseOrder());
     await expect(assertOrderEditable(false, true, id)).resolves.toBeUndefined();
     await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
     await expect(assertOrderEditable(false, true, id)).resolves.toBeUndefined();
+    await changeInternalStatus(clerk, { orderId: id, status: 'READY_TO_DISPATCH' });
+    await expect(assertOrderEditable(false, true, id)).resolves.toBeUndefined();
   });
 
-  it('sends later statuses to an administrator only', async () => {
+  it('treats on hold and pre-order as ordinary editable work', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await changeInternalStatus(clerk, { orderId: id, status: 'ON_HOLD' });
+    await expect(assertOrderEditable(false, true, id)).resolves.toBeUndefined();
+  });
+
+  it('locks dispatched orders to the after-dispatch permission', async () => {
     const { id } = await createOrder(clerk, baseOrder());
     await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
     await changeInternalStatus(clerk, { orderId: id, status: 'READY_TO_DISPATCH' });
+    await changeInternalStatus(clerk, { orderId: id, status: 'DISPATCHED' });
     await expect(assertOrderEditable(false, true, id)).rejects.toMatchObject({ code: 'EDIT_REQUIRES_ADMIN' });
+    // An administrator bypasses the status check entirely; the action layer
+    // then requires orders.edit_after_dispatch for the in-transaction guard.
     await expect(assertOrderEditable(true, false, id)).resolves.toBeUndefined();
   });
 
-  it('rejects a user without the create permission on an editable order', async () => {
+  it('rejects a user without orders.edit even on an editable order', async () => {
     const { id } = await createOrder(clerk, baseOrder());
     await expect(assertOrderEditable(false, false, id)).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });

@@ -63,7 +63,9 @@ async function main() {
     });
   }
 
-  const staffKeys = ['products.view', 'inventory.view', 'orders.view', 'orders.confirm', 'orders.courier', 'orders.dispatch', 'customers.view', 'transfers.view'];
+  // Order Staff correct the orders they take, so they hold orders.edit (spec
+  // 7.7). Narrower than before: editing is no longer implied by creating.
+  const staffKeys = ['products.view', 'inventory.view', 'orders.view', 'orders.edit', 'orders.confirm', 'orders.courier', 'orders.dispatch', 'customers.view', 'transfers.view'];
   const staffRole = await prisma.role.upsert({
     where: { name: 'Order Staff' },
     create: { name: 'Order Staff', description: 'Processes and dispatches online orders.' },
