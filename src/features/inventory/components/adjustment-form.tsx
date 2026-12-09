@@ -49,6 +49,7 @@ export function AdjustmentForm({
   const [reason, setReason] = React.useState('');
   const [note, setNote] = React.useState('');
   const [allowNegative, setAllowNegative] = React.useState(false);
+  const [overrideReason, setOverrideReason] = React.useState('');
   const [pending, startTransition] = React.useTransition();
   const idempotencyRef = React.useRef<string>(crypto.randomUUID());
 
@@ -69,6 +70,7 @@ export function AdjustmentForm({
         reason,
         note,
         allowNegative,
+        overrideReason: allowNegative ? overrideReason || null : null,
         idempotencyKey: idempotencyRef.current,
       });
       if (result.ok) {
@@ -204,15 +206,32 @@ export function AdjustmentForm({
             <Textarea id="note" value={note} onChange={(event) => setNote(event.target.value)} rows={2} maxLength={500} placeholder="Any extra context for the ledger" />
           </div>
           {canOverrideNegative && direction === -1 ? (
-            <label className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs">
-              <Checkbox checked={allowNegative} onCheckedChange={(checked) => setAllowNegative(checked === true)} />
-              <span>
-                <span className="font-medium">Allow negative stock</span>
-                <span className="block text-muted-foreground">
-                  Administrator override for a stock-count correction that empties an already-negative bucket. It is recorded as an override.
+            <div className="space-y-2 rounded-md border border-destructive/30 bg-destructive/5 p-2">
+              <label className="flex items-start gap-2 text-xs">
+                <Checkbox checked={allowNegative} onCheckedChange={(checked) => setAllowNegative(checked === true)} />
+                <span>
+                  <span className="font-medium">Override — allow Available to go negative</span>
+                  <span className="block text-muted-foreground">
+                    Reserved stock exceeds the resulting On-hand quantity. Overriding is recorded on the adjustment and flagged in the ledger.
+                  </span>
                 </span>
-              </span>
-            </label>
+              </label>
+              {allowNegative ? (
+                <div className="space-y-1 pl-6">
+                  <Label htmlFor="overrideReason" className="text-xs">
+                    Override reason <span className="text-destructive">*</span>
+                  </Label>
+                  <Textarea
+                    id="overrideReason"
+                    value={overrideReason}
+                    onChange={(event) => setOverrideReason(event.target.value)}
+                    rows={2}
+                    maxLength={500}
+                    placeholder="Why the reserved quantity must be exceeded (at least 5 characters)"
+                  />
+                </div>
+              ) : null}
+            </div>
           ) : null}
         </CardContent>
       </Card>

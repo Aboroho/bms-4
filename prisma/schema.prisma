@@ -669,6 +669,8 @@ model InventoryAdjustment {
   onHandBefore Int
   onHandAfter  Int
   isOverride   Boolean     @default(false)
+  /** Mandatory explanation when the override checkbox was used (spec 4.3). */
+  overrideReason String?   @db.VarChar(500)
   actorId      String?
   actorName    String?     @db.VarChar(150)
   idempotencyKey String?   @unique @db.VarChar(80)

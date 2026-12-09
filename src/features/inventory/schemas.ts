@@ -11,5 +11,7 @@ export const createAdjustmentSchema = z.object({
   reason: z.string().trim().min(5, 'Describe the reason (at least 5 characters)').max(500),
   note: z.string().trim().max(500).nullish().transform((value) => (value ? value : null)),
   allowNegative: z.boolean().default(false),
+  /** Required when allowNegative is used; the service enforces the pairing. */
+  overrideReason: z.string().trim().max(500).nullish().transform((value) => (value ? value : null)),
   idempotencyKey,
 });

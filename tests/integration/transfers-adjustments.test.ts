@@ -202,7 +202,21 @@ describe('inventory adjustments', () => {
         reasonKind: 'STOCK_COUNT',
         reason: 'Monthly count found a shortfall',
       }),
-    ).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });
+    ).rejects.toMatchObject({ code: 'RESERVED_EXCEEDS' });
+
+    // The override now requires an explicit reason (spec 4.3).
+    await expect(
+      createAdjustment(admin, {
+        storeId: storeA,
+        stockItemId,
+        bucket: 'SELLABLE',
+        direction: -1,
+        quantity: 12,
+        reasonKind: 'STOCK_COUNT',
+        reason: 'Monthly count found a shortfall',
+        allowNegative: true,
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
 
     const { code } = await createAdjustment(admin, {
       storeId: storeA,
@@ -213,6 +227,7 @@ describe('inventory adjustments', () => {
       reasonKind: 'STOCK_COUNT',
       reason: 'Monthly count found a shortfall',
       allowNegative: true,
+      overrideReason: 'Counted twice; the goods are genuinely missing',
     });
     expect(await balance(storeA)).toMatchObject({ onHand: -2 });
     const doc = await prisma.inventoryAdjustment.findFirstOrThrow({ where: { code } });

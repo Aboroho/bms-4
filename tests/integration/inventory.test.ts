@@ -4,6 +4,7 @@ import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { applyStockMovements, getAvailability } from '@/features/inventory/service';
+import { createAdjustment } from '@/features/inventory/adjustments';
 import { withTransaction, lockStockBalances } from '@/lib/db-utils';
 
 let prisma: PrismaClient;
@@ -192,5 +193,53 @@ describe('inventory ledger', () => {
     });
     const balance = await prisma.inventoryStockBalance.findFirstOrThrow({ where: { stockItemId, storeId } });
     expect(balance.onHand).toBe(-2);
+  });
+});
+
+describe('adjustment against reserved stock (spec 4.3)', () => {
+  const base = () => ({
+    storeId,
+    stockItemId,
+    bucket: 'SELLABLE' as const,
+    direction: -1 as const,
+    quantity: 6,
+    reasonKind: 'STOCK_COUNT' as const,
+    reason: 'Physical count found fewer units',
+    note: null,
+  });
+
+  it('blocks a decrease that would push available below zero', async () => {
+    // 10 on hand, 5 reserved: dropping by 6 would leave 4, below the 5 reserved.
+    await withTransaction(async (tx) => {
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 10, type: 'ADJUSTMENT_IN' }], context);
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 5, type: 'RESERVATION' }], context);
+    });
+    await expect(createAdjustment(actor, base())).rejects.toMatchObject({
+      code: 'RESERVED_EXCEEDS',
+      message: 'Reserved stock exceeds the resulting On-hand quantity.',
+    });
+  });
+
+  it('requires a reason before the override can bypass the block', async () => {
+    await withTransaction(async (tx) => {
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 10, type: 'ADJUSTMENT_IN' }], context);
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 5, type: 'RESERVATION' }], context);
+    });
+    await expect(createAdjustment(actor, { ...base(), allowNegative: true })).rejects.toMatchObject({ code: 'VALIDATION' });
+
+    const result = await createAdjustment(actor, { ...base(), allowNegative: true, overrideReason: 'Recount confirmed the goods are gone' });
+    const saved = await prisma.inventoryAdjustment.findUniqueOrThrow({ where: { id: result.id } });
+    expect(saved.isOverride).toBe(true);
+    expect(saved.overrideReason).toBe('Recount confirmed the goods are gone');
+    expect(saved.onHandAfter).toBe(4);
+  });
+
+  it('allows a decrease that keeps available positive', async () => {
+    await withTransaction(async (tx) => {
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 10, type: 'ADJUSTMENT_IN' }], context);
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 2, type: 'RESERVATION' }], context);
+    });
+    const result = await createAdjustment(actor, { ...base(), quantity: 3 });
+    expect(result.code).toMatch(/^ADJ-/);
   });
 });

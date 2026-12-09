@@ -22,6 +22,8 @@ export type AdjustmentInput = {
   reason: string;
   note?: string | null;
   allowNegative?: boolean;
+  /** Required with the inventory.override checkbox, and stored on the record. */
+  overrideReason?: string | null;
   idempotencyKey?: string | null;
 };
 
@@ -63,6 +65,26 @@ export async function createAdjustment(user: SessionUser, input: AdjustmentInput
         ? 'DAMAGE_WRITE_OFF'
         : 'ADJUSTMENT_OUT';
 
+    // Spec 4.3: a decrease that would leave available stock below zero (that is,
+    // On-hand under the reserved quantity) is blocked unless the user holds
+    // inventory.override and gives an explicit reason for it.
+    if (input.direction === -1 && input.bucket === 'SELLABLE') {
+      const balance = await tx.inventoryStockBalance.findUnique({
+        where: { stockItemId_storeId: { stockItemId: input.stockItemId, storeId: input.storeId } },
+        select: { onHand: true, reserved: true },
+      });
+      const onHand = balance?.onHand ?? 0;
+      const reserved = balance?.reserved ?? 0;
+      if (onHand - input.quantity < reserved) {
+        if (!input.allowNegative) {
+          throw new DomainError('Reserved stock exceeds the resulting On-hand quantity.', 'RESERVED_EXCEEDS');
+        }
+        if (!input.overrideReason || input.overrideReason.trim().length < 5) {
+          throw new ValidationError('An override reason is required (at least 5 characters).', { overrideReason: ['Provide a reason'] });
+        }
+      }
+    }
+
     const balanceBefore = await readBucket(tx, input.stockItemId, input.storeId, input.bucket);
     const adjustment = await tx.inventoryAdjustment.create({
       data: {
@@ -78,6 +100,7 @@ export async function createAdjustment(user: SessionUser, input: AdjustmentInput
         onHandBefore: balanceBefore,
         onHandAfter: balanceBefore,
         isOverride: Boolean(input.allowNegative),
+        overrideReason: input.allowNegative ? (input.overrideReason ?? null) : null,
         actorId: user.id,
         actorName: user.name,
         idempotencyKey: input.idempotencyKey ?? null,
