@@ -12,9 +12,13 @@ const skuSchema = z
 
 export const variantInputSchema = z.object({
   /** Existing variant id when editing, so stock identity can be preserved. */
-  id: z.string().optional(),
+  id: z.string().nullish(),
   sku: skuSchema,
-  label: z.string().trim().max(200).optional(),
+  /**
+   * A cleared label arrives as null, which is accepted and normalised away. The
+   * service derives the stored label from the attribute values.
+   */
+  label: z.string().trim().max(200).nullish(),
   /** attributeId -> attributeValueId */
   attributeValueIds: z.record(z.string(), z.string()).default({}),
   sellingPrice: optionalMoney,
@@ -35,7 +39,15 @@ export const productBaseSchema = z.object({
   lowStockThreshold: z.coerce.number().int().min(0).max(100000).optional().nullable(),
   isFeatured: z.boolean().default(false),
   primaryImage: z.string().trim().max(1000).optional().nullable(),
-  images: z.array(z.object({ url: z.string().trim().min(1).max(1000), alt: z.string().trim().max(200).optional() })).max(8).default([]),
+  images: z
+    .array(
+      z.object({
+        url: z.string().trim().min(1).max(1000),
+        alt: z.string().trim().max(200).nullish(),
+      }),
+    )
+    .max(8)
+    .default([]),
   seoTitle: optionalText(200),
   seoDescription: optionalText(400),
 });

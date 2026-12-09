@@ -23,7 +23,7 @@ type FormValues = {
   altPhone: string;
   email: string;
   notes: string;
-  addresses: Array<{ id?: string; label: string; addressLine: string; district: string; upazila: string; postCode: string; isDefault: boolean }>;
+  addresses: Array<{ id?: string | null; label: string; addressLine: string; district: string; upazila: string; postCode: string; isDefault: boolean }>;
 };
 
 export function CustomerForm({ initial }: { initial: (CustomerInput & { id?: string }) | null }) {
@@ -63,7 +63,7 @@ export function CustomerForm({ initial }: { initial: (CustomerInput & { id?: str
       ...values,
       altPhone: values.altPhone || undefined,
       email: values.email || '',
-      addresses: values.addresses.map((address) => ({
+      addresses: values.addresses.map((address: FormValues['addresses'][number]) => ({
         ...address,
         label: address.label || undefined,
         upazila: address.upazila || undefined,

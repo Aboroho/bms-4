@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { optionalPhoneField, optionalText, phoneField } from '@/lib/validation/primitives';
 
 export const customerAddressSchema = z.object({
-  id: z.string().optional(),
+  /** Null for a row the user just added; the service creates a new address. */
+  id: z.string().nullish(),
   label: optionalText(80),
   addressLine: z.string().trim().min(3, 'Enter the address').max(500),
   district: z.string().trim().min(2, 'Enter the district').max(100),

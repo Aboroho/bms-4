@@ -43,10 +43,14 @@ export const receiveTransferSchema = z.object({
   transferId: z.string().min(1),
   expectedVersion: z.coerce.number().int().min(0),
   receiveNote: optionalText(500),
-  /** Omitted lines are received in full; send them only to record shortfalls. */
+  /**
+   * Omitted (or cleared) lines mean "receive everything in full"; send them only
+   * to record shortfalls. A form that empties this control submits null.
+   */
   lines: z
     .array(z.object({ lineId: z.string().min(1), receivedQuantity: z.coerce.number().int().min(0) }))
-    .optional(),
+    .nullish()
+    .transform((value) => value ?? undefined),
 });
 
 export const cancelTransferSchema = z.object({
