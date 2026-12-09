@@ -1,0 +1,132 @@
+'use client';
+
+import * as React from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { Bell, ChevronDown, LogOut, Store as StoreIcon, User } from 'lucide-react';
+import { toast } from 'sonner';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Avatar, AvatarFallback } from '@/components/ui/avatar';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { ThemeToggle } from '@/components/theme-toggle';
+import { initials } from '@/lib/utils';
+import type { ShellStore, ShellUser } from '@/components/layout/app-shell';
+import { signOutAction } from '@/features/auth/actions';
+import { setActiveStoreAction } from '@/features/auth/store-actions';
+
+export function Topbar({
+  user,
+  stores,
+  activeStoreId,
+  notificationsUnread,
+  leading,
+}: {
+  user: ShellUser;
+  stores: ShellStore[];
+  activeStoreId: string;
+  notificationsUnread: number;
+  leading?: React.ReactNode;
+}) {
+  const router = useRouter();
+  const [pending, startTransition] = React.useTransition();
+  const [storePending, startStoreTransition] = React.useTransition();
+
+  const onStoreChange = (value: string) => {
+    startStoreTransition(async () => {
+      const result = await setActiveStoreAction(value);
+      if (!result.ok) {
+        toast.error('You do not have access to that store.');
+        return;
+      }
+      router.refresh();
+    });
+  };
+
+  return (
+    <header className="sticky top-0 z-40 flex h-14 items-center gap-2 border-b bg-background/95 px-3 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:px-4">
+      {leading}
+      <div className="ml-auto flex items-center gap-1.5">
+        <div className="hidden items-center gap-1.5 sm:flex">
+          <StoreIcon className="size-4 text-muted-foreground" aria-hidden />
+          <Select value={activeStoreId || stores[0]?.id || 'all'} onValueChange={onStoreChange} disabled={stores.length === 0 || storePending}>
+            <SelectTrigger size="sm" className="w-[170px]" aria-label="Active store">
+              <SelectValue placeholder="Select store" />
+            </SelectTrigger>
+            <SelectContent>
+              {user.isAdministrator ? <SelectItem value="all">All stores</SelectItem> : null}
+              {stores.map((store) => (
+                <SelectItem key={store.id} value={store.id}>
+                  {store.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <Button variant="ghost" size="icon" className="relative text-muted-foreground" asChild>
+          <Link href="/notifications" aria-label={`Notifications${notificationsUnread ? `, ${notificationsUnread} unread` : ''}`}>
+            <Bell className="size-4" />
+            {notificationsUnread > 0 ? (
+              <span className="absolute right-1.5 top-1.5 flex min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-semibold leading-4 text-destructive-foreground">
+                {notificationsUnread > 99 ? '99+' : notificationsUnread}
+              </span>
+            ) : null}
+          </Link>
+        </Button>
+        <ThemeToggle />
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" className="gap-2 px-1.5" aria-label="Open user menu">
+              <Avatar className="size-7">
+                <AvatarFallback className="bg-primary/15 text-xs font-semibold text-primary">{initials(user.name)}</AvatarFallback>
+              </Avatar>
+              <span className="hidden text-left sm:block">
+                <span className="block max-w-[120px] truncate text-xs font-medium leading-tight">{user.name}</span>
+                <span className="block text-[10px] leading-tight text-muted-foreground">{user.roleName}</span>
+              </span>
+              <ChevronDown className="hidden size-3.5 text-muted-foreground sm:block" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-56">
+            <DropdownMenuLabel>
+              <span className="block text-sm font-medium">{user.name}</span>
+              <span className="block truncate text-xs font-normal text-muted-foreground">{user.email}</span>
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem asChild>
+              <Link href="/profile">
+                <User className="size-4" /> My profile
+              </Link>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              variant="destructive"
+              disabled={pending}
+              onSelect={(event) => {
+                event.preventDefault();
+                startTransition(async () => {
+                  await signOutAction();
+                });
+              }}
+            >
+              <LogOut className="size-4" /> Sign out
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        {user.isAdministrator ? (
+          <Badge variant="outline" className="hidden lg:inline-flex">
+            Administrator
+          </Badge>
+        ) : null}
+      </div>
+    </header>
+  );
+}

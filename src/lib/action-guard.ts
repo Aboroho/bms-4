@@ -12,7 +12,7 @@ import type { PermissionKey } from '@/lib/permissions';
  * and normalises errors into a predictable ActionResult. Business rules stay in
  * the feature services that the handler calls.
  */
-export async function guardedAction<S extends z.ZodTypeAny, T>(
+export function guardedAction<S extends z.ZodTypeAny, T>(
   options: {
     permissions: PermissionKey[];
     schema: S;
@@ -21,7 +21,7 @@ export async function guardedAction<S extends z.ZodTypeAny, T>(
     entityType?: string;
   },
   handler: (args: { input: z.infer<S>; user: SessionUser }) => Promise<T>,
-) {
+): (rawInput: unknown) => Promise<ActionResult<T>> {
   return async (rawInput: unknown): Promise<ActionResult<T>> => {
     let user: SessionUser | null = null;
     try {

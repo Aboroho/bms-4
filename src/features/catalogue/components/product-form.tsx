@@ -1,0 +1,431 @@
+'use client';
+
+import * as React from 'react';
+import { useRouter } from 'next/navigation';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { z } from 'zod';
+import { toast } from 'sonner';
+import { ImagePlus, Loader2, Save, Trash2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
+import { FormField } from '@/components/shared/form-field';
+import { FormBanner } from '@/components/shared/form-banner';
+import { createProductAction, updateProductAction } from '@/features/catalogue/actions';
+import type { AttributeOption, VariantRow } from '@/features/catalogue/components/variant-matrix';
+import { VariantMatrix } from '@/features/catalogue/components/variant-matrix';
+import { DEFAULT_VARIANT_LABEL } from '@/features/catalogue/constants';
+
+const formSchema = z.object({
+  title: z.string().trim().min(2, 'Enter a product title'),
+  baseSku: z.string().trim().min(2, 'Enter a base SKU'),
+  productType: z.enum(['REGULAR', 'VARIANT']),
+  categoryId: z.string().min(1, 'Choose a category'),
+  brandId: z.string(),
+  description: z.string(),
+  sellingPrice: z.string().min(1, 'Enter a selling price'),
+  discountPrice: z.string(),
+  purchaseCost: z.string(),
+  lowStockThreshold: z.string(),
+  isFeatured: z.boolean(),
+  seoTitle: z.string(),
+  seoDescription: z.string(),
+});
+type FormValues = z.infer<typeof formSchema>;
+
+export type ProductFormInitial = {
+  id?: string;
+  version?: number;
+  title: string;
+  baseSku: string;
+  productType: 'REGULAR' | 'VARIANT';
+  categoryId: string;
+  brandId: string;
+  description: string;
+  sellingPrice: string;
+  discountPrice: string;
+  purchaseCost: string;
+  lowStockThreshold: string;
+  isFeatured: boolean;
+  seoTitle: string;
+  seoDescription: string;
+  attributeIds: string[];
+  variants: VariantRow[];
+  images: Array<{ url: string; alt?: string }>;
+  canEditCost: boolean;
+  canCreate: boolean;
+};
+
+export function ProductForm({
+  initial,
+  categories,
+  brands,
+  attributes,
+}: {
+  initial: ProductFormInitial;
+  categories: Array<{ id: string; name: string; parentId: string | null }>;
+  brands: Array<{ id: string; name: string }>;
+  attributes: AttributeOption[];
+}) {
+  const router = useRouter();
+  const isEdit = Boolean(initial.id);
+  const [serverError, setServerError] = React.useState<string | null>(null);
+  const [pending, setPending] = React.useState(false);
+  const [attributeIds, setAttributeIds] = React.useState<string[]>(initial.attributeIds);
+  const [variants, setVariants] = React.useState<VariantRow[]>(initial.variants);
+  const [images, setImages] = React.useState(initial.images);
+  const [uploading, setUploading] = React.useState(false);
+  const [variantError, setVariantError] = React.useState<string | undefined>();
+  const [idempotencyKey] = React.useState(() => initial.id ?? (typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date.now())));
+
+  const form = useForm<FormValues>({
+    resolver: zodResolver(formSchema),
+    defaultValues: {
+      title: initial.title,
+      baseSku: initial.baseSku,
+      productType: initial.productType,
+      categoryId: initial.categoryId,
+      brandId: initial.brandId || 'none',
+      description: initial.description,
+      sellingPrice: initial.sellingPrice,
+      discountPrice: initial.discountPrice,
+      purchaseCost: initial.purchaseCost,
+      lowStockThreshold: initial.lowStockThreshold,
+      isFeatured: initial.isFeatured,
+      seoTitle: initial.seoTitle,
+      seoDescription: initial.seoDescription,
+    },
+  });
+
+  const productType = form.watch('productType');
+  const selectedAxes = attributes.filter((attribute) => attributeIds.includes(attribute.id));
+
+  const toggleAxis = (attributeId: string) => {
+    setAttributeIds((previous) => (previous.includes(attributeId) ? previous.filter((id) => id !== attributeId) : [...previous, attributeId]));
+  };
+
+  const uploadImage = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setUploading(true);
+    try {
+      for (const file of Array.from(files)) {
+        if (images.length >= 8) {
+          toast.error('You can attach up to 8 images.');
+          break;
+        }
+        const body = new FormData();
+        body.append('file', file);
+        const response = await fetch('/api/uploads', { method: 'POST', body });
+        const payload = (await response.json()) as { url?: string; error?: string };
+        if (!response.ok || !payload.url) {
+          toast.error(payload.error ?? 'Upload failed.');
+          continue;
+        }
+        setImages((previous) => [...previous, { url: payload.url as string }]);
+      }
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const onSubmit = form.handleSubmit(async (values) => {
+    setServerError(null);
+    setVariantError(undefined);
+    if (values.productType === 'VARIANT' && selectedAxes.length > 0 && variants.length === 0) {
+      setVariantError('Generate variants from your selected options.');
+      return;
+    }
+    const variantPayload =
+      values.productType === 'VARIANT'
+        ? variants.length > 0
+          ? variants.map((row) => ({
+              id: row.id,
+              sku: row.sku,
+              label: row.label,
+              attributeValueIds: row.attributeValueIds,
+              sellingPrice: row.sellingPrice || values.sellingPrice,
+              purchaseCost: initial.canEditCost ? row.purchaseCost || null : null,
+              isActive: row.isActive,
+            }))
+          : [
+              {
+                sku: values.baseSku,
+                label: DEFAULT_VARIANT_LABEL,
+                attributeValueIds: {},
+                sellingPrice: values.sellingPrice,
+                purchaseCost: initial.canEditCost ? values.purchaseCost || null : null,
+                isActive: true,
+              },
+            ]
+        : [];
+
+    const payload = {
+      ...(isEdit ? { productId: initial.id, expectedVersion: initial.version ?? 0 } : {}),
+      title: values.title,
+      baseSku: values.baseSku,
+      productType: values.productType,
+      categoryId: values.categoryId,
+      brandId: values.brandId === 'none' ? null : values.brandId,
+      description: values.description || null,
+      sellingPrice: values.sellingPrice,
+      discountPrice: values.discountPrice || null,
+      purchaseCost: initial.canEditCost ? values.purchaseCost || null : null,
+      lowStockThreshold: values.lowStockThreshold ? Number(values.lowStockThreshold) : null,
+      isFeatured: values.isFeatured,
+      primaryImage: images[0]?.url ?? null,
+      images: images.map((image) => ({ url: image.url, alt: image.alt })),
+      seoTitle: values.seoTitle || null,
+      seoDescription: values.seoDescription || null,
+      attributeIds,
+      variants: variantPayload,
+      ...(isEdit ? {} : { idempotencyKey }),
+    };
+
+    setPending(true);
+    const result = isEdit ? await updateProductAction(payload) : await createProductAction(payload);
+    setPending(false);
+    if (result.ok) {
+      toast.success(isEdit ? 'Product updated.' : 'Product created.');
+      router.push(`/products/${result.data.id}`);
+      router.refresh();
+      return;
+    }
+    setServerError(result.error);
+    if (result.fieldErrors) {
+      for (const [field, messages] of Object.entries(result.fieldErrors)) {
+        if (field in form.getValues()) {
+          form.setError(field as keyof FormValues, { message: messages[0] });
+        } else if (field === 'variants') {
+          setVariantError(messages[0]);
+        }
+      }
+    }
+  });
+
+  return (
+    <form onSubmit={onSubmit} className="space-y-5" noValidate>
+      {serverError ? <FormBanner title="Could not save product" description={serverError} /> : null}
+
+      <div className="grid gap-5 lg:grid-cols-[1fr_340px]">
+        <div className="space-y-5">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Product details</CardTitle>
+            </CardHeader>
+            <CardContent className="grid gap-4 sm:grid-cols-2">
+              <FormField id="title" label="Title" required error={form.formState.errors.title?.message} className="sm:col-span-2">
+                <Input id="title" {...form.register('title')} />
+              </FormField>
+              <FormField id="productType" label="Product type" required description={isEdit ? 'Type cannot be changed after creation.' : 'Regular: one SKU. Variant: one SKU per variant.'}>
+                <Select
+                  value={productType}
+                  onValueChange={(value) => form.setValue('productType', value as 'REGULAR' | 'VARIANT')}
+                  disabled={isEdit}
+                >
+                  <SelectTrigger id="productType">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="REGULAR">Regular</SelectItem>
+                    <SelectItem value="VARIANT">Variant</SelectItem>
+                  </SelectContent>
+                </Select>
+              </FormField>
+              <FormField id="baseSku" label="Base SKU" required error={form.formState.errors.baseSku?.message}>
+                <Input id="baseSku" className="font-mono uppercase" {...form.register('baseSku')} />
+              </FormField>
+              <FormField id="categoryId" label="Category" required error={form.formState.errors.categoryId?.message}>
+                <Select value={form.watch('categoryId')} onValueChange={(value) => form.setValue('categoryId', value, { shouldValidate: true })}>
+                  <SelectTrigger id="categoryId">
+                    <SelectValue placeholder="Choose category" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {categories.map((category) => (
+                      <SelectItem key={category.id} value={category.id}>
+                        {category.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FormField>
+              <FormField id="brandId" label="Brand">
+                <Select value={form.watch('brandId')} onValueChange={(value) => form.setValue('brandId', value)}>
+                  <SelectTrigger id="brandId">
+                    <SelectValue placeholder="No brand" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">No brand</SelectItem>
+                    {brands.map((brand) => (
+                      <SelectItem key={brand.id} value={brand.id}>
+                        {brand.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FormField>
+              <FormField id="description" label="Description" className="sm:col-span-2">
+                <Textarea id="description" rows={4} {...form.register('description')} />
+              </FormField>
+            </CardContent>
+          </Card>
+
+          {productType === 'VARIANT' ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Variants</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="space-y-2">
+                  <p className="text-sm font-medium">Attributes used for this product</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {attributes.map((attribute) => (
+                      <button
+                        key={attribute.id}
+                        type="button"
+                        onClick={() => toggleAxis(attribute.id)}
+                        aria-pressed={attributeIds.includes(attribute.id)}
+                        className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                          attributeIds.includes(attribute.id) ? 'border-primary bg-primary text-primary-foreground' : 'hover:bg-accent'
+                        }`}
+                      >
+                        {attribute.name}
+                      </button>
+                    ))}
+                    {attributes.length === 0 ? <p className="text-sm text-muted-foreground">No attributes configured yet.</p> : null}
+                  </div>
+                </div>
+                <VariantMatrix
+                  axes={selectedAxes.map((axis) => ({ id: axis.id, name: axis.name, values: axis.values }))}
+                  baseSku={form.watch('baseSku')}
+                  defaultPrice={form.watch('sellingPrice')}
+                  showCosts={initial.canEditCost}
+                  initialRows={variants}
+                  onChange={(rows) => {
+                    setVariants(rows);
+                    setVariantError(undefined);
+                  }}
+                  error={variantError}
+                />
+                {selectedAxes.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    Without attributes the product is saved with a single “{DEFAULT_VARIANT_LABEL}” variant using the base SKU.
+                  </p>
+                ) : null}
+              </CardContent>
+            </Card>
+          ) : null}
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Images</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="flex flex-wrap gap-2">
+                {images.map((image, index) => (
+                  <div key={`${image.url}-${index}`} className="group relative size-20 overflow-hidden rounded-lg border bg-muted">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={image.url} alt={image.alt ?? ''} className="size-full object-cover" />
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="destructive"
+                      className="absolute right-0.5 top-0.5 size-6 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
+                      onClick={() => setImages((previous) => previous.filter((_, i) => i !== index))}
+                      aria-label="Remove image"
+                    >
+                      <Trash2 className="size-3" />
+                    </Button>
+                    {index === 0 ? (
+                      <Badge variant="secondary" className="absolute bottom-0.5 left-0.5 px-1 py-0 text-[9px]">
+                        Primary
+                      </Badge>
+                    ) : null}
+                  </div>
+                ))}
+                {images.length < 8 ? (
+                  <label className="flex size-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-dashed text-xs text-muted-foreground hover:bg-accent">
+                    {uploading ? <Loader2 className="size-4 animate-spin" /> : <ImagePlus className="size-4" />}
+                    <span>Upload</span>
+                    <input type="file" accept="image/*" className="sr-only" onChange={(event) => uploadImage(event.target.files)} disabled={uploading} />
+                  </label>
+                ) : null}
+              </div>
+              <p className="text-xs text-muted-foreground">JPEG, PNG, WEBP, GIF or AVIF up to 5 MB each. First image is the primary image.</p>
+            </CardContent>
+          </Card>
+        </div>
+
+        <div className="space-y-5">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Pricing</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <FormField id="sellingPrice" label="Selling price (৳)" required error={form.formState.errors.sellingPrice?.message}>
+                <Input id="sellingPrice" inputMode="decimal" className="text-right tabular-nums" {...form.register('sellingPrice')} />
+              </FormField>
+              <FormField
+                id="discountPrice"
+                label="Discount price (৳)"
+                hint="Optional. Must be lower than the selling price."
+                error={form.formState.errors.discountPrice?.message}
+              >
+                <Input id="discountPrice" inputMode="decimal" className="text-right tabular-nums" {...form.register('discountPrice')} />
+              </FormField>
+              {initial.canEditCost ? (
+                <FormField
+                  id="purchaseCost"
+                  label="Purchase cost (৳)"
+                  hint="Manual only. Orders and receipts never change this automatically."
+                  error={form.formState.errors.purchaseCost?.message}
+                >
+                  <Input id="purchaseCost" inputMode="decimal" className="text-right tabular-nums" {...form.register('purchaseCost')} />
+                </FormField>
+              ) : (
+                <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground">Cost fields are hidden for your role.</p>
+              )}
+              <FormField id="lowStockThreshold" label="Low stock threshold" hint="Overrides the global threshold for this product.">
+                <Input id="lowStockThreshold" inputMode="numeric" className="text-right tabular-nums" {...form.register('lowStockThreshold')} />
+              </FormField>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Visibility</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-medium">Featured product</p>
+                  <p className="text-xs text-muted-foreground">Highlighted on reports and pickers.</p>
+                </div>
+                <Switch checked={form.watch('isFeatured')} onCheckedChange={(checked) => form.setValue('isFeatured', checked)} aria-label="Featured product" />
+              </div>
+              <FormField id="seoTitle" label="SEO title">
+                <Input id="seoTitle" {...form.register('seoTitle')} />
+              </FormField>
+              <FormField id="seoDescription" label="SEO description">
+                <Textarea id="seoDescription" rows={3} {...form.register('seoDescription')} />
+              </FormField>
+            </CardContent>
+          </Card>
+
+          <div className="flex flex-col gap-2">
+            <Button type="submit" loading={pending} disabled={!initial.canCreate && !isEdit && !initial.canEditCost}>
+              <Save className="size-4" /> {isEdit ? 'Save changes' : 'Create product'}
+            </Button>
+            <Button type="button" variant="outline" onClick={() => router.back()}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      </div>
+    </form>
+  );
+}

@@ -1,0 +1,37 @@
+import { Package2 } from 'lucide-react';
+import { ThemeToggle } from '@/components/theme-toggle';
+
+export default function AuthLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="grid min-h-dvh lg:grid-cols-2">
+      <div className="relative hidden flex-col justify-between bg-primary p-10 text-primary-foreground lg:flex">
+        <div className="flex items-center gap-2 text-lg font-semibold">
+          <span className="flex size-9 items-center justify-center rounded-lg bg-primary-foreground/15">
+            <Package2 className="size-5" />
+          </span>
+          Shoes &amp; Bags BMS
+        </div>
+        <div className="space-y-4">
+          <h2 className="text-3xl font-semibold leading-tight">Run every store, order and courier from one place.</h2>
+          <p className="max-w-md text-sm/6 text-primary-foreground/80">
+            Multi-store inventory, purchases, order lifecycle, courier booking, returns &amp; exchanges and payment reconciliation —
+            audited end to end.
+          </p>
+          <ul className="space-y-2 text-sm text-primary-foreground/80">
+            <li>• Regular &amp; variant products with per-SKU stock</li>
+            <li>• Transaction-safe reservations and dispatch</li>
+            <li>• Steadfast courier with webhook reconciliation</li>
+            <li>• Role-based permissions and immutable activity history</li>
+          </ul>
+        </div>
+        <p className="text-xs text-primary-foreground/60">৳ BDT · Asia/Dhaka · Light / Dark / System</p>
+      </div>
+      <div className="relative flex flex-col items-center justify-center px-4 py-10 sm:px-8">
+        <div className="absolute right-4 top-4">
+          <ThemeToggle />
+        </div>
+        <div className="w-full max-w-sm">{children}</div>
+      </div>
+    </div>
+  );
+}

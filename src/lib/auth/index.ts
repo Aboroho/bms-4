@@ -13,9 +13,30 @@ import { prisma } from '@/lib/db';
  * The username plugin allows staff to sign in with a short username as well as
  * an email address.
  */
+/**
+ * Origins allowed to call the auth API. In addition to the configured base URL,
+ * sandbox/preview hosts are trusted so sign-in works behind a proxy domain.
+ * Never widen this to a scheme-less wildcard in production: every entry is an
+ * explicit origin or a host-suffix pattern for the preview domain.
+ */
+function trustedOrigins(): string[] {
+  const configured = (process.env.BETTER_AUTH_TRUSTED_ORIGINS ?? '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const defaults = ['http://localhost:3000', 'http://127.0.0.1:3000'];
+  if (process.env.BETTER_AUTH_URL) defaults.push(process.env.BETTER_AUTH_URL);
+  // Host-suffix patterns for the hosted preview domains (http and https).
+  for (const suffix of ['.e2b.app', '.arena.ai']) {
+    defaults.push(`https://*${suffix}`, `http://*${suffix}`);
+  }
+  return Array.from(new Set([...defaults, ...configured]));
+}
+
 export const auth = betterAuth({
   appName: process.env.NEXT_PUBLIC_APP_NAME ?? 'Shoes & Bags BMS',
   baseURL: process.env.BETTER_AUTH_URL ?? 'http://localhost:3000',
+  trustedOrigins: trustedOrigins(),
   secret: process.env.BETTER_AUTH_SECRET,
   database: prismaAdapter(prisma, { provider: 'mysql' }),
   emailAndPassword: {

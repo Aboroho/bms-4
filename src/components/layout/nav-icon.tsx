@@ -1,0 +1,49 @@
+'use client';
+
+import {
+  ArrowLeftRight,
+  BarChart3,
+  Boxes,
+  FilePlus2,
+  History,
+  IdCard,
+  LayoutDashboard,
+  Package,
+  PlusCircle,
+  Settings,
+  ShieldCheck,
+  ShoppingBag,
+  SlidersHorizontal,
+  Tags,
+  Truck,
+  UserCog,
+  Users,
+  Wallet,
+} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
+
+const ICONS: Record<string, LucideIcon> = {
+  LayoutDashboard,
+  PlusCircle,
+  ShoppingBag,
+  Package,
+  Boxes,
+  ArrowLeftRight,
+  SlidersHorizontal,
+  Truck,
+  FilePlus2,
+  Users,
+  Wallet,
+  BarChart3,
+  UserCog,
+  ShieldCheck,
+  IdCard,
+  Tags,
+  Settings,
+  History,
+};
+
+export function NavIcon({ name, className }: { name: string; className?: string }) {
+  const Icon = ICONS[name] ?? Package;
+  return <Icon className={className ?? 'size-4'} aria-hidden />;
+}

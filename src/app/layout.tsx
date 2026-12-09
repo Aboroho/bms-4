@@ -1,11 +1,7 @@
 import type { Metadata, Viewport } from 'next';
-import { Geist } from 'next/font/google';
 import { ThemeProvider } from '@/components/theme-provider';
 import { Toaster } from '@/components/ui/sonner';
-import { cn } from '@/lib/utils';
 import './globals.css';
-
-const geist = Geist({ subsets: ['latin'], variable: '--font-geist-sans' });
 
 export const metadata: Metadata = {
   title: { default: 'Shoes & Bags BMS', template: '%s · Shoes & Bags BMS' },
@@ -24,7 +20,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning className={cn(geist.variable, 'font-sans')}>
+    <html lang="en" suppressHydrationWarning className="font-sans">
       <body>
         <ThemeProvider>
           {children}

@@ -36,18 +36,27 @@ export type ButtonProps = React.ComponentProps<'button'> &
   };
 
 function Button({ className, variant, size, asChild = false, loading = false, disabled, children, ...props }: ButtonProps) {
-  const Comp = asChild ? Slot : 'button';
+  const classes = cn(buttonVariants({ variant, size }), className);
+  // Slot requires exactly one child, so `asChild` must not render a sibling
+  // spinner. Loading links are rendered with the spinner inside the anchor.
+  if (asChild) {
+    return (
+      <Slot data-slot="button" className={classes} aria-busy={loading || undefined} {...props}>
+        {children}
+      </Slot>
+    );
+  }
   return (
-    <Comp
+    <button
       data-slot="button"
-      className={cn(buttonVariants({ variant, size }), className)}
+      className={classes}
       disabled={disabled || loading}
       aria-busy={loading || undefined}
       {...props}
     >
       {loading ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
       {children}
-    </Comp>
+    </button>
   );
 }
 

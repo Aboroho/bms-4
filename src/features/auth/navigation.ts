@@ -1,0 +1,71 @@
+import type { PermissionKey } from '@/lib/permissions';
+
+export type NavItem = {
+  label: string;
+  href: string;
+  icon: string;
+  permission: PermissionKey | PermissionKey[];
+  exact?: boolean;
+};
+
+export type NavGroup = {
+  label: string;
+  items: NavItem[];
+};
+
+/**
+ * Navigation structure. Items are hidden when the user lacks the view
+ * permission; the server still enforces permissions on every page and action.
+ */
+export const NAV_GROUPS: NavGroup[] = [
+  { label: 'Overview', items: [{ label: 'Overview', href: '/overview', icon: 'LayoutDashboard', permission: 'orders.view' }] },
+  {
+    label: 'Orders',
+    items: [
+      { label: 'Create Order', href: '/orders/new', icon: 'PlusCircle', permission: 'orders.create' },
+      { label: 'Orders', href: '/orders', icon: 'ShoppingBag', permission: 'orders.view', exact: true },
+    ],
+  },
+  {
+    label: 'Catalog',
+    items: [
+      { label: 'Products', href: '/products', icon: 'Package', permission: 'products.view' },
+      { label: 'Inventory', href: '/inventory', icon: 'Boxes', permission: 'inventory.view', exact: true },
+      { label: 'Transfers', href: '/transfers', icon: 'ArrowLeftRight', permission: 'transfers.view' },
+      { label: 'Adjustments', href: '/inventory/adjustments', icon: 'SlidersHorizontal', permission: 'inventory.view' },
+    ],
+  },
+  {
+    label: 'Purchasing',
+    items: [
+      { label: 'Purchases', href: '/purchases', icon: 'Truck', permission: 'purchases.view', exact: true },
+      { label: 'Add Purchase', href: '/purchases/new', icon: 'FilePlus2', permission: 'purchases.create' },
+    ],
+  },
+  { label: 'People', items: [{ label: 'Customers', href: '/customers', icon: 'Users', permission: 'customers.view' }] },
+  { label: 'Payments', items: [{ label: 'Courier Payments', href: '/payments', icon: 'Wallet', permission: 'payments.view' }] },
+  { label: 'Insight', items: [{ label: 'Reports', href: '/reports', icon: 'BarChart3', permission: 'reports.view' }] },
+  {
+    label: 'Administration',
+    items: [
+      { label: 'Users', href: '/admin/users', icon: 'UserCog', permission: 'users.manage' },
+      { label: 'Roles', href: '/admin/roles', icon: 'ShieldCheck', permission: 'roles.manage' },
+      { label: 'Employees', href: '/admin/employees', icon: 'IdCard', permission: 'employees.manage' },
+      { label: 'Catalog Settings', href: '/settings/catalog', icon: 'Tags', permission: 'catalog_settings.manage' },
+      { label: 'General Settings', href: '/settings/general', icon: 'Settings', permission: 'settings.manage' },
+      { label: 'Activity', href: '/activity', icon: 'History', permission: 'activity.view' },
+    ],
+  },
+];
+
+export function visibleGroups(permissions: ReadonlySet<PermissionKey> | string[], isAdministrator: boolean): NavGroup[] {
+  const set = permissions instanceof Set ? permissions : new Set(permissions);
+  const has = (permission: PermissionKey | PermissionKey[]) => {
+    if (isAdministrator) return true;
+    const keys = Array.isArray(permission) ? permission : [permission];
+    return keys.some((key) => set.has(key));
+  };
+  return NAV_GROUPS.map((group) => ({ ...group, items: group.items.filter((item) => has(item.permission)) })).filter(
+    (group) => group.items.length > 0,
+  );
+}

@@ -1,0 +1,108 @@
+'use client';
+
+import * as React from 'react';
+import { usePathname } from 'next/navigation';
+import { Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
+import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
+import { SidebarNav } from '@/components/layout/sidebar';
+import { Topbar } from '@/components/layout/topbar';
+import type { NavGroup } from '@/features/auth/navigation';
+
+export type ShellUser = {
+  name: string;
+  email: string;
+  roleName: string;
+  image: string | null;
+  isAdministrator: boolean;
+};
+
+export type ShellStore = { id: string; name: string; code: string };
+
+export function AppShell({
+  groups,
+  user,
+  stores,
+  activeStoreId,
+  businessName,
+  notificationsUnread,
+  children,
+}: {
+  groups: NavGroup[];
+  user: ShellUser;
+  stores: ShellStore[];
+  activeStoreId: string;
+  businessName: string;
+  notificationsUnread: number;
+  children: React.ReactNode;
+}) {
+  const pathname = usePathname();
+  const [collapsed, setCollapsed] = React.useState(false);
+  const [mobileOpen, setMobileOpen] = React.useState(false);
+
+  // Remember the collapse preference per browser (explicit user choice only).
+  React.useEffect(() => {
+    try {
+      setCollapsed(localStorage.getItem('bms-sidebar-collapsed') === '1');
+    } catch {
+      /* storage unavailable */
+    }
+  }, []);
+  const toggleCollapsed = () => {
+    setCollapsed((value) => {
+      try {
+        localStorage.setItem('bms-sidebar-collapsed', value ? '0' : '1');
+      } catch {
+        /* ignore */
+      }
+      return !value;
+    });
+  };
+
+  React.useEffect(() => setMobileOpen(false), [pathname]);
+
+  return (
+    <div className="flex min-h-dvh bg-background">
+      {/* Desktop sidebar */}
+      <aside
+        className={cn(
+          'hidden shrink-0 border-r bg-sidebar text-sidebar-foreground transition-[width] duration-200 md:sticky md:top-0 md:flex md:h-dvh md:flex-col',
+          collapsed ? 'w-[72px]' : 'w-[260px]',
+        )}
+      >
+        <SidebarNav groups={groups} collapsed={collapsed} businessName={businessName} />
+      </aside>
+
+      {/* Mobile drawer */}
+      <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
+        <SheetContent side="left" className="w-[280px] bg-sidebar p-0 text-sidebar-foreground" showClose={false}>
+          <SheetTitle className="sr-only">Navigation</SheetTitle>
+          <SidebarNav groups={groups} collapsed={false} onNavigate={() => setMobileOpen(false)} businessName={businessName} />
+        </SheetContent>
+      </Sheet>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Topbar
+          user={user}
+          stores={stores}
+          activeStoreId={activeStoreId}
+          notificationsUnread={notificationsUnread}
+          leading={
+            <>
+              <Button variant="ghost" size="icon" className="md:hidden" onClick={() => setMobileOpen(true)} aria-label="Open navigation">
+                <Menu className="size-5" />
+              </Button>
+              <Button variant="ghost" size="icon" className="hidden text-muted-foreground md:inline-flex" onClick={toggleCollapsed} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
+                {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
+              </Button>
+            </>
+          }
+        />
+        <main id="main-content" className="min-w-0 flex-1 px-4 py-5 sm:px-6 sm:py-6">
+          <div className="mx-auto w-full max-w-[1400px]">{children}</div>
+        </main>
+      </div>
+    </div>
+  );
+}

@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { cache } from 'react';
-import { headers } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/lib/db';
@@ -127,11 +127,13 @@ export async function requireActiveStore(storeId: string, user?: SessionUser): P
 }
 
 /**
- * Resolves which stores the user can see and picks the active store from a
- * query/cookie value, falling back to their primary store.
+ * Resolves which stores the user can see and picks the active store from the
+ * `bms_store` cookie, falling back to their primary store. Administrators may
+ * select "all stores"; non-administrators are always scoped to one store.
  */
-export async function getStoreContext(requestedStoreId?: string | null): Promise<StoreContext> {
+export async function getStoreContext(): Promise<StoreContext> {
   const user = await requireUser();
+  const requestedStoreId = (await cookies()).get('bms_store')?.value ?? null;
   const stores = await prisma.store.findMany({
     where: user.isAdministrator ? { isActive: true } : { isActive: true, id: { in: user.storeIds.length ? user.storeIds : ['__none__'] } },
     select: { id: true, name: true, code: true, isActive: true },

@@ -14,35 +14,37 @@ import { Prisma } from '@prisma/client';
 
 const D = Prisma.Decimal;
 export type Decimal = Prisma.Decimal;
+/** Numeric input accepted by the money helpers (Decimal-like values). */
+export type DecimalValue = string | number | Prisma.Decimal;
 
 export const ZERO: Decimal = new D(0);
 export const CURRENCY_SYMBOL = '৳';
 
-export function dec(value: Decimal.Value | null | undefined): Decimal {
+export function dec(value: DecimalValue | null | undefined): Decimal {
   if (value === null || value === undefined || value === '') return new D(0);
   return new D(value);
 }
 
-export function decOrNull(value: Decimal.Value | null | undefined): Decimal | null {
+export function decOrNull(value: DecimalValue | null | undefined): Decimal | null {
   if (value === null || value === undefined || value === '') return null;
   return new D(value);
 }
 
 /** Round to 2 dp, half-up (the behaviour MySQL DECIMAL uses on assignment). */
-export function money(value: Decimal.Value): Decimal {
+export function money(value: DecimalValue): Decimal {
   return new D(value).toDecimalPlaces(2, D.ROUND_HALF_UP);
 }
 
-export function sum(values: Array<Decimal.Value | null | undefined>): Decimal {
+export function sum(values: Array<DecimalValue | null | undefined>): Decimal {
   return values.reduce<Decimal>((acc, v) => acc.plus(dec(v)), new D(0));
 }
 
-export function mul(a: Decimal.Value, b: Decimal.Value): Decimal {
+export function mul(a: DecimalValue, b: DecimalValue): Decimal {
   return new D(a).times(new D(b));
 }
 
 /** qty * unitPrice, rounded to 2dp. */
-export function lineAmount(quantity: number, unitPrice: Decimal.Value): Decimal {
+export function lineAmount(quantity: number, unitPrice: DecimalValue): Decimal {
   return money(new D(quantity).times(new D(unitPrice)));
 }
 
@@ -50,14 +52,14 @@ export type DiscountType = 'FIXED' | 'PERCENT';
 
 export type DiscountInput = {
   type?: DiscountType | null;
-  value?: Decimal.Value | null;
+  value?: DecimalValue | null;
 };
 
 /**
  * Discount amount for an amount, clamped to [0, amount].
  * Percentage is clamped to 0..100 by definition.
  */
-export function discountAmount(amount: Decimal.Value, discount: DiscountInput): Decimal {
+export function discountAmount(amount: DecimalValue, discount: DiscountInput): Decimal {
   const base = dec(amount);
   const value = dec(discount.value);
   if (!discount.type || discount.value === null || discount.value === undefined) return ZERO;
@@ -73,7 +75,7 @@ export function discountAmount(amount: Decimal.Value, discount: DiscountInput): 
  * Split `amount` into `parts` proportional to `weights`; any rounding remainder
  * goes to the retained part (index 0 by default) so the sum is exact.
  */
-export function allocateProportionally(amount: Decimal.Value, weights: number[]): Decimal[] {
+export function allocateProportionally(amount: DecimalValue, weights: number[]): Decimal[] {
   const total = weights.reduce((a, b) => a + b, 0);
   const target = money(amount);
   if (total <= 0 || weights.length === 0) return weights.map(() => ZERO);
@@ -85,7 +87,7 @@ export function allocateProportionally(amount: Decimal.Value, weights: number[])
 }
 
 /** Format as ৳12,500.00 (or ৳-12,500.00 for negatives, error style applied in UI). */
-export function formatMoney(value: Decimal.Value | null | undefined): string {
+export function formatMoney(value: DecimalValue | null | undefined): string {
   const d = money(dec(value));
   const negative = d.isNegative();
   const abs = d.abs().toFixed(2);
@@ -95,26 +97,26 @@ export function formatMoney(value: Decimal.Value | null | undefined): string {
 }
 
 /** Plain grouped number without currency symbol, e.g. for inputs and CSV. */
-export function formatAmount(value: Decimal.Value | null | undefined): string {
+export function formatAmount(value: DecimalValue | null | undefined): string {
   const d = money(dec(value));
   const [whole, frac] = d.abs().toFixed(2).split('.');
   const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   return `${d.isNegative() ? '-' : ''}${grouped}.${frac}`;
 }
 
-export function toNumber(value: Decimal.Value | null | undefined): number {
+export function toNumber(value: DecimalValue | null | undefined): number {
   return dec(value).toNumber();
 }
 
-export function isPositive(value: Decimal.Value | null | undefined): boolean {
+export function isPositive(value: DecimalValue | null | undefined): boolean {
   return dec(value).greaterThan(0);
 }
 
-export function min0(value: Decimal.Value): Decimal {
+export function min0(value: DecimalValue): Decimal {
   return D.max(dec(value), ZERO);
 }
 
-export function pct(numerator: Decimal.Value, denominator: Decimal.Value): Decimal {
+export function pct(numerator: DecimalValue, denominator: DecimalValue): Decimal {
   const d = dec(denominator);
   if (d.isZero()) return ZERO;
   return money(dec(numerator).times(100).dividedBy(d));
