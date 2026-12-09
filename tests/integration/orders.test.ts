@@ -16,6 +16,7 @@ import {
   recordCollectedAmount,
   setCourierStatusFromProvider,
   setLineStatus,
+  stockShortagesFor,
   updateOrder,
 } from '@/features/orders/service';
 
@@ -562,5 +563,49 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
     const settled = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { lineResolutionNeeded: true, internalStatus: true } });
     expect(settled.lineResolutionNeeded).toBe(false);
     expect(settled.internalStatus).toBe('DELIVERED');
+  });
+});
+
+describe('stock shortage on confirm (spec 7.6)', () => {
+  it('reports required, available and short-by per line after stock is consumed elsewhere', async () => {
+    const order = await createOrder(clerk, baseOrder());
+    // 10 on hand, 2 reserved for this order — then sell 9 elsewhere, leaving 1.
+    await withTransaction(async (tx) => {
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -9, type: 'SALE', allowNegative: true }], {
+        actorId: admin.id,
+        actorName: admin.name,
+      });
+    });
+    const shortages = await stockShortagesFor(order.id);
+    expect(shortages).toHaveLength(1);
+    expect(shortages[0]).toMatchObject({ required: 2, available: 1, shortBy: 1 });
+  });
+
+  it('refuses to confirm a short order and allows it with a stock override', async () => {
+    const order = await createOrder(clerk, baseOrder());
+    await withTransaction(async (tx) => {
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -9, type: 'SALE', allowNegative: true }], {
+        actorId: admin.id,
+        actorName: admin.name,
+      });
+    });
+    await expect(changeInternalStatus(clerk, { orderId: order.id, status: 'CONFIRMED' })).rejects.toThrow(/too short/i);
+
+    // Nothing moved on the refusal.
+    const after = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { internalStatus: true } });
+    expect(after.internalStatus).toBe('PENDING');
+
+    // With the override the order confirms even though stock is short.
+    await changeInternalStatus(admin, { orderId: order.id, status: 'CONFIRMED', allowStockOverride: true, reason: 'customer is aware of the wait' });
+    const confirmed = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { internalStatus: true } });
+    expect(confirmed.internalStatus).toBe('CONFIRMED');
+  });
+
+  it('leaves a fully stocked order confirmable', async () => {
+    const order = await createOrder(clerk, baseOrder());
+    expect(await stockShortagesFor(order.id)).toHaveLength(0);
+    await changeInternalStatus(clerk, { orderId: order.id, status: 'CONFIRMED' });
+    const after = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { internalStatus: true } });
+    expect(after.internalStatus).toBe('CONFIRMED');
   });
 });

@@ -106,7 +106,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 </Link>
               </Button>
             ) : null}
-            <OrderStatusActions orderId={order.id} currentStatus={order.internalStatus} version={order.version} canOverride={canOverride} canChangeStatus={canChangeStatus} />
+            <OrderStatusActions orderId={order.id} currentStatus={order.internalStatus} version={order.version} canOverride={canOverride} canChangeStatus={canChangeStatus} canOverrideStock={can('orders.stock_override')} />
           </>
         }
       />

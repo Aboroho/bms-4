@@ -11,7 +11,7 @@ import { recordActivity } from '@/lib/activity';
 import { dec, money } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 import { normalizePhone } from '@/lib/validation/phone';
-import { applyStockMovements } from '@/features/inventory/service';
+import { applyStockMovements, getAvailability } from '@/features/inventory/service';
 import { priceOrder } from '@/features/orders/pricing';
 import {
   canTransitionInternal,
@@ -504,6 +504,46 @@ export async function updateOrder(canEditAfterDispatch: boolean, user: SessionUs
  * record SALE), cancel releases reservations. Courier and settlement fields are
  * never touched here.
  */
+/**
+ * Stock requirements for confirming an order (spec 7.6).
+ *
+ * Confirming is a promise to the customer that the goods exist, so it is
+ * checked *before* the transition rather than discovered at dispatch. The
+ * order's own reservation is already counted inside `reserved`, so the
+ * shrinkable shortfall is `required - (onHand - (reserved - required))`.
+ */
+export async function stockShortagesFor(orderId: string): Promise<
+  Array<{ lineId: string; sku: string; productTitle: string; required: number; available: number; shortBy: number }>
+> {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: {
+      storeId: true,
+      lines: { where: { status: { notIn: ['CANCELLED', 'DISPATCHED', 'DELIVERED'] } }, select: { id: true, stockItemId: true, sku: true, productTitle: true, quantity: true } },
+    },
+  });
+  if (!order) throw new NotFoundError('Order');
+  const availability = await getAvailability(order.storeId, order.lines.map((line) => line.stockItemId));
+  const shortages: Array<{ lineId: string; sku: string; productTitle: string; required: number; available: number; shortBy: number }> = [];
+  for (const line of order.lines) {
+    const balance = availability.get(line.stockItemId);
+    // Available already excludes every reservation, this order's included, so
+    // the reachable total is available + what this line itself holds.
+    const reachable = (balance?.available ?? 0) + line.quantity;
+    if (reachable < line.quantity) {
+      shortages.push({
+        lineId: line.id,
+        sku: line.sku,
+        productTitle: line.productTitle,
+        required: line.quantity,
+        available: Math.max(0, reachable),
+        shortBy: line.quantity - Math.max(0, reachable),
+      });
+    }
+  }
+  return shortages;
+}
+
 export async function changeInternalStatus(
   user: SessionUser,
   input: { orderId: string; status: OrderInternalStatus; reason?: string | null; override?: boolean; allowStockOverride?: boolean },
@@ -523,6 +563,15 @@ export async function changeInternalStatus(
     if (!order) throw new NotFoundError('Order');
     const from = order.internalStatus;
     if (from === input.status) return { status: from };
+    // Spec 7.6: confirm is a promise that the goods exist. Check before moving.
+    if (input.status === 'CONFIRMED' && from !== 'CONFIRMED') {
+      const shortages = await stockShortagesFor(input.orderId);
+      if (shortages.length > 0 && !input.allowStockOverride) {
+        throw new ValidationError('Stock is too short to confirm this order.', {
+          stock: [shortages.map((entry) => `${entry.sku}: short by ${entry.shortBy}`).join(', ')],
+        });
+      }
+    }
     const allowed = canTransitionInternal(from, input.status);
     if (!allowed) {
       if (!input.override) {

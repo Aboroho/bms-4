@@ -18,6 +18,7 @@ import {
   createOrder,
   recordCollectedAmount,
   setLineStatus,
+  stockShortagesFor,
   updateOrder,
 } from '@/features/orders/service';
 import { bulkBookCourier, bulkChangeStatus, previewBulkStatus } from '@/features/orders/bulk';
@@ -85,6 +86,15 @@ export const cancelOrderAction = guardedAction(
     revalidatePath('/inventory');
     return { id: input.orderId };
   },
+);
+
+/**
+ * Pre-flight for confirming an order (spec 7.6): the dialog shows Required /
+ * Available / Short by per line instead of letting the confirm fail obscurely.
+ */
+export const stockShortagesAction = guardedAction(
+  { permissions: ['orders.view'], schema: z.object({ orderId: z.string().min(1) }), module: 'orders', action: 'STOCK_CHECK', entityType: 'Order' },
+  async ({ input }) => ({ shortages: await stockShortagesFor(input.orderId) }),
 );
 
 export const setLineStatusAction = guardedAction(

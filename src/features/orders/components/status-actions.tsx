@@ -9,7 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { changeOrderStatusAction } from '@/features/orders/actions';
+import { changeOrderStatusAction, stockShortagesAction } from '@/features/orders/actions';
 import { allowedInternalTransitions, INTERNAL_STATUS_LABELS } from '@/features/orders/status';
 import type { OrderInternalStatus } from '@prisma/client';
 
@@ -24,18 +24,23 @@ export function OrderStatusActions({
   version,
   canOverride,
   canChangeStatus,
+  canOverrideStock,
 }: {
   orderId: string;
   currentStatus: OrderInternalStatus;
   version: number;
   canOverride: boolean;
   canChangeStatus: boolean;
+  canOverrideStock?: boolean;
 }) {
   const router = useRouter();
   const [target, setTarget] = React.useState<OrderInternalStatus | null>(null);
   const [overrideMode, setOverrideMode] = React.useState(false);
   const [reason, setReason] = React.useState('');
   const [pending, startTransition] = React.useTransition();
+  // Spec 7.6: confirming checks stock first and explains any shortfall.
+  const [shortages, setShortages] = React.useState<Array<{ lineId: string; sku: string; productTitle: string; required: number; available: number; shortBy: number }> | null>(null);
+  const [checking, setChecking] = React.useState(false);
   const allowed = allowedInternalTransitions(currentStatus);
   const allStatuses = Object.keys(INTERNAL_STATUS_LABELS) as OrderInternalStatus[];
   const unavailable = allStatuses.filter((status) => status !== currentStatus && !allowed.includes(status));
@@ -45,6 +50,12 @@ export function OrderStatusActions({
     if (!target) return;
     if (requiresReason && reason.trim().length < 5) {
       toast.error('Please provide a reason of at least 5 characters.');
+      return;
+    }
+    // A shortage is a decision, not an error: without stock-override rights
+    // the confirm must not proceed silently.
+    if (!overrideMode && target === 'CONFIRMED' && shortages && shortages.length > 0 && !canOverrideStock) {
+      toast.error('Resolve the stock shortage or move the order to Pre-order first.');
       return;
     }
     const nextTarget = target;
@@ -90,6 +101,14 @@ export function OrderStatusActions({
                 setTarget(status);
                 setOverrideMode(false);
                 setReason('');
+                setShortages(null);
+                if (status === 'CONFIRMED') {
+                  setChecking(true);
+                  void stockShortagesAction({ orderId }).then((response) => {
+                    setChecking(false);
+                    if (response.ok) setShortages(response.data.shortages);
+                  });
+                }
               }}
             >
               {INTERNAL_STATUS_LABELS[status]}
@@ -107,6 +126,7 @@ export function OrderStatusActions({
                     setTarget(status);
                     setOverrideMode(true);
                     setReason('');
+                    setShortages(null);
                   }}
                 >
                   Force {INTERNAL_STATUS_LABELS[status]}
@@ -131,6 +151,38 @@ export function OrderStatusActions({
               This bypasses the normal transition matrix. The override is recorded in the activity log with your name.
             </p>
           ) : null}
+          {checking ? <p className="text-xs text-muted-foreground">Checking stock…</p> : null}
+          {shortages && shortages.length > 0 ? (
+            <div className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-2">
+              <p className="text-xs font-medium text-destructive">Not enough stock to confirm</p>
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="text-muted-foreground">
+                    <th className="text-left font-medium">Item</th>
+                    <th className="text-right font-medium">Required</th>
+                    <th className="text-right font-medium">Available</th>
+                    <th className="text-right font-medium">Short by</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shortages.map((entry) => (
+                    <tr key={entry.lineId}>
+                      <td className="pr-2">
+                        {entry.productTitle}
+                        <span className="block font-mono text-[10px] text-muted-foreground">{entry.sku}</span>
+                      </td>
+                      <td className="text-right tabular-nums">{entry.required}</td>
+                      <td className="text-right tabular-nums">{entry.available}</td>
+                      <td className="text-right font-medium tabular-nums text-destructive">{entry.shortBy}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="text-[11px] text-muted-foreground">
+                {canOverrideStock ? 'You may confirm anyway by overriding stock, or move this order to Pre-order.' : 'Move this order to Pre-order, or restock before confirming.'}
+              </p>
+            </div>
+          ) : null}
           <div className="space-y-1.5">
             <Label htmlFor="status-reason">
               Reason {requiresReason ? <span className="text-destructive">*</span> : <span className="text-muted-foreground">(optional)</span>}
@@ -141,8 +193,12 @@ export function OrderStatusActions({
             <Button variant="outline" onClick={() => setTarget(null)} disabled={pending}>
               Cancel
             </Button>
-            <Button onClick={submit} loading={pending} variant={target === 'CANCELLED' ? 'destructive' : 'default'}>
-              Confirm
+            <Button
+              onClick={submit}
+              loading={pending}
+              variant={target === 'CANCELLED' ? 'destructive' : shortages && shortages.length > 0 ? 'destructive' : 'default'}
+            >
+              {shortages && shortages.length > 0 ? 'Confirm with override' : 'Confirm'}
             </Button>
           </DialogFooter>
         </DialogContent>
