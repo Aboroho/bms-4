@@ -9,8 +9,11 @@ import { FiltersBar, filterInputClass } from '@/components/shared/filters-bar';
 import { Button } from '@/components/ui/button';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { listCustomers } from '@/features/customers/service';
+import { CustomerBulkBar } from '@/features/customers/components/customer-bulk-bar';
 import { formatPhone } from '@/lib/validation/phone';
-import { formatRelative } from '@/lib/dates';
+import { formatDate } from '@/lib/dates';
+import { formatMoney } from '@/lib/money';
+import { Badge } from '@/components/ui/badge';
 
 export const metadata: Metadata = { title: 'Customers' };
 
@@ -22,34 +25,86 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
   const q = first('q');
   const status = (first('status') || 'ALL') as 'ALL' | 'ACTIVE' | 'INACTIVE' | 'ARCHIVED';
+  const filterName = first('name');
+  const filterPhone = first('phone');
+  const activity = first('activity');
+  const from = first('from');
+  const to = first('to');
   const page = Math.max(1, Number(first('page') || 1));
-  const { rows, total } = await listCustomers({ q, status, page, pageSize: PAGE_SIZE });
+  const { rows, total } = await listCustomers({ q, filterName, filterPhone, activity, from, to, status, page, pageSize: PAGE_SIZE });
 
   const makeHref = (nextPage: number) => {
     const search = new URLSearchParams();
     if (q) search.set('q', q);
+    for (const [key, value] of Object.entries({ name: filterName, phone: filterPhone, activity, from, to })) {
+      if (value) search.set(key, value);
+    }
     if (status !== 'ALL') search.set('status', status);
     search.set('page', String(nextPage));
     return `/customers?${search.toString()}`;
   };
 
+  const canEdit = user.isAdministrator || user.permissions.has('customers.edit');
+
   const columns: Column<(typeof rows)[number]>[] = [
     {
       key: 'customer',
-      header: 'Customer',
+      header: 'Customer name',
       cell: (row) => (
         <div className="min-w-0">
           <p className="truncate font-medium">{row.name}</p>
-          <p className="font-mono text-xs text-muted-foreground">{row.code}</p>
+          <div className="flex flex-wrap items-center gap-1">
+            <p className="font-mono text-xs text-muted-foreground">{row.code}</p>
+            {row.sharedPhoneCount > 0 ? (
+              <Badge variant="warning" className="text-[10px]">
+                Shares phone with {row.sharedPhoneCount} {row.sharedPhoneCount === 1 ? 'other' : 'others'}
+              </Badge>
+            ) : null}
+          </div>
         </div>
       ),
     },
-    { key: 'phone', header: 'Phone', cell: (row) => <span className="tabular-nums">{formatPhone(row.primaryPhone)}</span> },
-    { key: 'district', header: 'District', cell: (row) => <span className="text-sm">{row.addresses[0]?.district ?? '—'}</span>, hideOnMobile: true },
-    { key: 'orders', header: 'Orders', align: 'right', cell: (row) => <span className="tabular-nums">{row._count.orders}</span>, hideOnMobile: true },
+    { key: 'phone', header: 'Primary phone', cell: (row) => <span className="tabular-nums">{formatPhone(row.primaryPhone)}</span> },
+    {
+      key: 'altPhone',
+      header: 'Alternative phone',
+      hideOnMobile: true,
+      cell: (row) => <span className="tabular-nums text-muted-foreground">{row.altPhone ? formatPhone(row.altPhone) : '—'}</span>,
+    },
+    { key: 'orders', header: 'Orders', align: 'right', cell: (row) => <span className="tabular-nums">{row._count.orders}</span> },
+    {
+      key: 'value',
+      header: 'Total purchase value',
+      align: 'right',
+      hideOnMobile: true,
+      cell: (row) => <span className="tabular-nums">{formatMoney(row.totalPurchaseValue)}</span>,
+    },
+    {
+      key: 'lastOrder',
+      header: 'Last order date',
+      align: 'right',
+      hideOnMobile: true,
+      cell: (row) => <span className="text-xs text-muted-foreground">{row.lastOrderDate ? formatDate(row.lastOrderDate) : 'Never'}</span>,
+    },
     { key: 'status', header: 'Status', cell: (row) => <StatusBadge status={row.status} /> },
-    { key: 'updated', header: 'Updated', align: 'right', cell: (row) => <span className="text-xs text-muted-foreground">{formatRelative(row.updatedAt)}</span>, hideOnMobile: true },
   ];
+
+  if (canEdit) {
+    columns.unshift({
+      key: 'select',
+      header: <span className="sr-only">Select</span>,
+      className: 'w-10',
+      cell: (row) => (
+        <input
+          type="checkbox"
+          data-bulk-form="customers-bulk"
+          value={row.id}
+          aria-label={`Select ${row.name}`}
+          className="size-4 rounded border-input accent-primary"
+        />
+      ),
+    });
+  }
 
   return (
     <div className="space-y-4">
@@ -76,6 +131,42 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
             <input id="q" name="q" defaultValue={q} placeholder="Name, phone or code" className={`${filterInputClass()} w-[240px]`} />
           </div>
           <div className="space-y-1">
+            <label htmlFor="name" className="text-xs font-medium text-muted-foreground">
+              Name
+            </label>
+            <input id="name" name="name" defaultValue={filterName} placeholder="Customer name" className={`${filterInputClass()} w-[160px]`} />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="phone" className="text-xs font-medium text-muted-foreground">
+              Phone
+            </label>
+            <input id="phone" name="phone" defaultValue={filterPhone} placeholder="Primary or alternative" className={`${filterInputClass()} w-[170px]`} />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="activity" className="text-xs font-medium text-muted-foreground">
+              Activity
+            </label>
+            <select id="activity" name="activity" defaultValue={activity} className={filterInputClass()}>
+              <option value="">Any activity</option>
+              <option value="ACTIVE_30">Active in last 30 days</option>
+              <option value="ACTIVE_90">Active in last 90 days</option>
+              <option value="STALE_90">No orders in 90 days</option>
+              <option value="NEVER">Never ordered</option>
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="from" className="text-xs font-medium text-muted-foreground">
+              Order date from
+            </label>
+            <input id="from" name="from" type="date" defaultValue={from} className={filterInputClass()} />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="to" className="text-xs font-medium text-muted-foreground">
+              to
+            </label>
+            <input id="to" name="to" type="date" defaultValue={to} className={filterInputClass()} />
+          </div>
+          <div className="space-y-1">
             <label htmlFor="status" className="text-xs font-medium text-muted-foreground">
               Status
             </label>
@@ -95,6 +186,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
         columns={columns}
         rows={rows}
         getRowKey={(row) => row.id}
+        bulkBar={<CustomerBulkBar selectableIds={rows.map((row) => row.id)} canEdit={canEdit} />}
         getRowHref={(row) => `/customers/${row.id}`}
         emptyTitle="No customers yet"
         emptyDescription="Customers are created automatically during order entry, or add one now."

@@ -3,7 +3,7 @@ import 'server-only';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
-import { DomainError, NotFoundError } from '@/lib/errors';
+import { DomainError, NotFoundError, ValidationError } from '@/lib/errors';
 import { nextDocumentNumber } from '@/lib/documents';
 import { recordActivity } from '@/lib/activity';
 import { normalizePhone } from '@/lib/validation/phone';
@@ -205,6 +205,44 @@ export async function archiveCustomer(user: SessionUser, id: string, reason: str
   });
 }
 
+/**
+ * Bulk status change from the customer list (spec 6.1).
+ *
+ * Every profile is written in one transaction so a bad id cannot leave the
+ * batch half-done. Archiving stamps `archivedAt`; un-archiving clears it.
+ * Inactive is a softer flag and leaves `archivedAt` alone.
+ */
+export async function bulkSetCustomerStatus(
+  user: SessionUser,
+  input: { ids: string[]; status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED'; reason?: string | null },
+): Promise<{ updated: number }> {
+  const ids = [...new Set(input.ids)].filter(Boolean);
+  if (ids.length === 0) throw new ValidationError('Select at least one customer.');
+  if (ids.length > 200) throw new ValidationError('Select at most 200 customers at a time.');
+
+  return withTransaction(async (tx) => {
+    const found = await tx.customer.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, status: true } });
+    const changed = found.filter((customer) => customer.status !== input.status);
+    if (changed.length === 0) return { updated: 0 };
+
+    await tx.customer.updateMany({
+      where: { id: { in: changed.map((customer) => customer.id) } },
+      data: {
+        status: input.status,
+        archivedAt: input.status === 'ARCHIVED' ? new Date() : input.status === 'ACTIVE' ? null : undefined,
+      },
+    });
+    await recordActivity(tx, user, {
+      module: 'customers',
+      action: 'CUSTOMER_STATUS_BULK',
+      entityType: 'Customer',
+      afterData: { status: input.status, ids: changed.map((customer) => customer.id) },
+      reason: input.reason ?? null,
+    });
+    return { updated: changed.length };
+  });
+}
+
 export async function restoreCustomer(user: SessionUser, id: string): Promise<void> {
   await withTransaction(async (tx) => {
     await tx.customer.update({ where: { id }, data: { status: 'ACTIVE', archivedAt: null } });
@@ -212,20 +250,72 @@ export async function restoreCustomer(user: SessionUser, id: string): Promise<vo
   });
 }
 
-export async function listCustomers(params: { q?: string; status?: 'ALL' | 'ACTIVE' | 'INACTIVE' | 'ARCHIVED'; page: number; pageSize: number }) {
+export async function listCustomers(params: {
+  q?: string;
+  filterName?: string;
+  filterPhone?: string;
+  status?: 'ALL' | 'ACTIVE' | 'INACTIVE' | 'ARCHIVED';
+  /** Active in last 30 / 90 days, none in 90 days, or never ordered. */
+  activity?: string;
+  from?: string;
+  to?: string;
+  page: number;
+  pageSize: number;
+}) {
+  // "Total purchase value" and "Last order date" are about real sales, so
+  // cancelled, returned and damaged orders are excluded from the money column
+  // (spec 6.1).
+  const revenueStatuses = { notIn: ['CANCELLED', 'RETURNED', 'DAMAGED'] as never[] };
+  const activityWhere = (() => {
+    const days = (count: number) => new Date(Date.now() - count * 24 * 60 * 60 * 1000);
+    switch (params.activity) {
+      case 'ACTIVE_30':
+        return { orders: { some: { orderDate: { gte: days(30) } } } };
+      case 'ACTIVE_90':
+        return { orders: { some: { orderDate: { gte: days(90) } } } };
+      case 'STALE_90':
+        return { OR: [{ orders: { none: {} } }, { orders: { some: { orderDate: { lt: days(90) } } } }] };
+      case 'NEVER':
+        return { orders: { none: {} } };
+      default:
+        return {};
+    }
+  })();
+
   const where: Prisma.CustomerWhereInput = {
-    ...(params.q
-      ? {
-          OR: [
-            { name: { contains: params.q } },
-            { code: { contains: params.q } },
-            { primaryPhone: { contains: params.q } },
-            { altPhone: { contains: params.q } },
-          ],
-        }
-      : {}),
-    ...(params.status && params.status !== 'ALL' ? { status: params.status } : {}),
+    AND: [
+      params.q
+        ? {
+            OR: [
+              { name: { contains: params.q } },
+              { code: { contains: params.q } },
+              { primaryPhone: { contains: params.q } },
+              { altPhone: { contains: params.q } },
+            ],
+          }
+        : {},
+      params.filterName ? { name: { contains: params.filterName } } : {},
+      // Phone matches either the primary or the alternative number.
+      params.filterPhone
+        ? { OR: [{ primaryPhone: { contains: params.filterPhone } }, { altPhone: { contains: params.filterPhone } }] }
+        : {},
+      params.status && params.status !== 'ALL' ? { status: params.status } : {},
+      activityWhere,
+      params.from || params.to
+        ? {
+            orders: {
+              some: {
+                orderDate: {
+                  ...(params.from ? { gte: new Date(`${params.from}T00:00:00.000Z`) } : {}),
+                  ...(params.to ? { lte: new Date(`${params.to}T23:59:59.999Z`) } : {}),
+                },
+              },
+            },
+          }
+        : {},
+    ],
   };
+
   const [rows, total] = await Promise.all([
     prisma.customer.findMany({
       where,
@@ -237,6 +327,7 @@ export async function listCustomers(params: { q?: string; status?: 'ALL' | 'ACTI
         code: true,
         name: true,
         primaryPhone: true,
+        altPhone: true,
         status: true,
         addresses: { take: 1, where: { isDefault: true }, select: { district: true } },
         _count: { select: { orders: true } },
@@ -245,7 +336,49 @@ export async function listCustomers(params: { q?: string; status?: 'ALL' | 'ACTI
     }),
     prisma.customer.count({ where }),
   ]);
-  return { rows, total };
+
+  // Money and recency are aggregated in the database: a page of 25 customers
+  // can easily own thousands of orders, so they must not all be pulled in.
+  const ids = rows.map((row) => row.id);
+  const [revenue, recency] = await Promise.all([
+    prisma.order.groupBy({
+      by: ['customerId'],
+      where: { customerId: { in: ids }, internalStatus: revenueStatuses },
+      _sum: { customerCollectable: true },
+    }),
+    prisma.order.groupBy({ by: ['customerId'], where: { customerId: { in: ids } }, _max: { orderDate: true } }),
+  ]);
+  const revenueByCustomer = new Map(revenue.map((entry) => [entry.customerId, Number(entry._sum.customerCollectable ?? 0)]));
+  const lastOrderByCustomer = new Map(recency.map((entry) => [entry.customerId, entry._max.orderDate ?? null]));
+
+  // Phones are deliberately not unique, so surface shared numbers instead of
+  // silently merging people (spec 6.1 / BP-28).
+  const phones = rows.map((row) => row.primaryPhone).filter((phone): phone is string => Boolean(phone));
+  const shared = new Map<string, number>();
+  if (phones.length > 0) {
+    const counts = await prisma.customer.groupBy({
+      by: ['primaryPhone'],
+      where: { primaryPhone: { in: phones }, status: 'ACTIVE' },
+      _count: { _all: true },
+    });
+    for (const count of counts) {
+      if (count.primaryPhone) shared.set(count.primaryPhone, count._count._all);
+    }
+  }
+
+  return {
+    rows: rows.map((row) => {
+      return {
+        ...row,
+        totalPurchaseValue: revenueByCustomer.get(row.id) ?? 0,
+        // "Last order date" is any order, cancelled included — it still
+        // happened, and hiding it makes an active customer look dormant.
+        lastOrderDate: lastOrderByCustomer.get(row.id) ?? null,
+        sharedPhoneCount: row.primaryPhone ? Math.max(0, (shared.get(row.primaryPhone) ?? 1) - 1) : 0,
+      };
+    }),
+    total,
+  };
 }
 
 /** Deletion is blocked when the customer has orders (financial history). */

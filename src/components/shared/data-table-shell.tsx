@@ -30,6 +30,7 @@ export function DataTable<T>({
   mobileCard,
   className,
   footer,
+  bulkBar,
 }: {
   columns: Column<T>[];
   rows: T[];
@@ -42,12 +43,15 @@ export function DataTable<T>({
   mobileCard?: (row: T) => React.ReactNode;
   className?: string;
   footer?: React.ReactNode;
+  /** Selection toolbar; rendered above the table when the page supports bulk actions. */
+  bulkBar?: React.ReactNode;
 }) {
   if (rows.length === 0) {
     return <EmptyState icon={emptyIcon} title={emptyTitle} description={emptyDescription} action={emptyAction} />;
   }
   return (
     <div className={cn('overflow-hidden rounded-xl border bg-card', className)}>
+      {bulkBar ? <div className="border-b bg-muted/20 px-4 py-2">{bulkBar}</div> : null}
       {/* Desktop table */}
       <div className="hidden md:block">
         <Table>

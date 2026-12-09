@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { FormField } from '@/components/shared/form-field';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { lookupCustomersAction } from '@/features/customers/actions';
 import type { CustomerMatch } from '@/features/customers/service';
 import { formatPhone } from '@/lib/validation/phone';
@@ -14,10 +15,11 @@ import { formatRelative } from '@/lib/dates';
 /**
  * Customer resolution during order entry.
  *
- * Staff type the phone; matches are listed with order counts so the *right*
- * profile is chosen manually. Picking a match fills the snapshot fields. When
- * there is no match the fields stay editable and a new customer is created on
- * save (if the user keeps "save customer" enabled).
+ * Staff type the phone; then a modal shows every existing profile on that
+ * number with its order history so the right person is chosen by hand. The
+ * dialog is a decision gate, not an auto-link: phones are not unique, so
+ * silently attaching the newest match would put one customer's orders under
+ * another's name (spec 6.2). "Create new customer" is always one click away.
  */
 export function CustomerPanel({
   name,
@@ -51,6 +53,7 @@ export function CustomerPanel({
   onSaveCustomerChange: (value: boolean) => void;
 }) {
   const [matches, setMatches] = React.useState<CustomerMatch[] | null>(null);
+  const [matchOpen, setMatchOpen] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
 
   const search = async () => {
@@ -58,7 +61,11 @@ export function CustomerPanel({
     setLoading(true);
     const result = await lookupCustomersAction({ phone: phone.trim() });
     setLoading(false);
-    if (result.ok) setMatches(result.data);
+    if (!result.ok) return;
+    setMatches(result.data);
+    // Only interrupt with the modal when there is a real choice to make and
+    // nobody has been linked yet.
+    setMatchOpen(result.data.length > 0 && !customerId);
   };
 
   return (
@@ -74,35 +81,75 @@ export function CustomerPanel({
         </div>
       </div>
 
-      {matches && matches.length > 0 ? (
-        <div className="space-y-1.5 rounded-lg border bg-muted/30 p-2">
-          <p className="px-1 text-xs font-medium text-muted-foreground">Possible matches — choose the right profile (records are never merged)</p>
-          {matches.map((match) => (
-            <button
-              key={match.id}
+      <Dialog open={matchOpen} onOpenChange={setMatchOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Is this an existing customer?</DialogTitle>
+            <DialogDescription>
+              {matches?.length ?? 0} {(matches?.length ?? 0) === 1 ? 'profile uses' : 'profiles use'} {formatPhone(phone)}. Choose the right one, or
+              continue as a new customer — profiles are never merged automatically.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            {matches?.map((match) => (
+              <button
+                key={match.id}
+                type="button"
+                onClick={() => {
+                  onPick(match);
+                  setMatchOpen(false);
+                }}
+                className="flex w-full flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-left text-sm hover:bg-accent"
+              >
+                <span className="min-w-0">
+                  <span className="block truncate font-medium">
+                    {match.name} <span className="font-mono text-xs text-muted-foreground">{match.code}</span>
+                  </span>
+                  <span className="block text-xs text-muted-foreground">
+                    {formatPhone(match.primaryPhone)}
+                    {match.altPhone ? ` / ${formatPhone(match.altPhone)}` : ''} · {match.orderCount} orders ·{' '}
+                    {match.lastOrderAt ? formatRelative(match.lastOrderAt) : 'no orders'}
+                    {match.status !== 'ACTIVE' ? ` · ${match.status.toLowerCase()}` : ''}
+                  </span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  {match.defaultAddress ? <Badge variant="secondary">{match.defaultAddress.district}</Badge> : null}
+                  <UserCheck className="size-4 text-primary" />
+                </span>
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center justify-between gap-2 border-t pt-2">
+            <p className="text-xs text-muted-foreground">Nothing matches? The details stay as typed.</p>
+            <Button
               type="button"
-              onClick={() => onPick(match)}
-              className="flex w-full flex-wrap items-center justify-between gap-2 rounded-md bg-background px-2 py-1.5 text-left text-sm hover:bg-accent"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setMatchOpen(false);
+                setMatches(null);
+                onClearCustomer();
+              }}
             >
-              <span className="min-w-0">
-                <span className="block truncate font-medium">
-                  {match.name} <span className="font-mono text-xs text-muted-foreground">{match.code}</span>
-                </span>
-                <span className="block text-xs text-muted-foreground">
-                  {formatPhone(match.primaryPhone)} · {match.orderCount} orders · {match.lastOrderAt ? formatRelative(match.lastOrderAt) : 'no orders'}
-                </span>
-              </span>
-              <span className="flex items-center gap-1.5">
-                {match.defaultAddress ? <Badge variant="secondary">{match.defaultAddress.district}</Badge> : null}
-                <UserCheck className="size-4 text-primary" />
-              </span>
-            </button>
-          ))}
-          <Button type="button" variant="ghost" size="sm" onClick={() => setMatches(null)}>
-            Not listed — use these details
+              <UserPlus className="size-4" /> Create new customer
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {matches && matches.length > 0 && !matchOpen ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/5 px-2 py-1.5 text-xs">
+          <span className="flex items-center gap-1.5">
+            <UserCheck className="size-3.5 text-warning" />
+            {customerId ? 'Linked to an existing profile.' : `${matches.length} existing ${matches.length === 1 ? 'profile' : 'profiles'} on this number.`}
+          </span>
+          <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => setMatchOpen(true)}>
+            Review matches
           </Button>
         </div>
-      ) : matches && matches.length === 0 ? (
+      ) : null}
+
+      {matches && matches.length === 0 ? (
         <p className="rounded-md bg-muted/40 p-2 text-xs text-muted-foreground">
           <UserPlus className="mr-1 inline size-3.5" /> No existing customer for this phone. A new profile will be created when you save (unless you
           untick the box below).

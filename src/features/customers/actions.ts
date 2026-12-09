@@ -8,6 +8,7 @@ import { requirePermission } from '@/lib/auth/session';
 import { customerLookupSchema, customerSchema } from '@/features/customers/schemas';
 import {
   archiveCustomer,
+  bulkSetCustomerStatus,
   createCustomer,
   deleteCustomer,
   findCustomersByPhone,
@@ -90,3 +91,22 @@ export async function getCustomerAction(id: string): Promise<ActionResult<Awaite
     return toActionResult(error);
   }
 }
+
+export const bulkCustomerStatusAction = guardedAction(
+  {
+    permissions: ['customers.edit'],
+    schema: z.object({
+      ids: z.array(z.string().min(1)).min(1).max(200),
+      status: z.enum(['ACTIVE', 'INACTIVE', 'ARCHIVED']),
+      reason: z.string().trim().max(500).optional(),
+    }),
+    module: 'customers',
+    action: 'BULK_STATUS',
+    entityType: 'Customer',
+  },
+  async ({ input, user }) => {
+    const result = await bulkSetCustomerStatus(user, input);
+    revalidatePath('/customers');
+    return result;
+  },
+);

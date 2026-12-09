@@ -11,6 +11,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { getCustomer } from '@/features/customers/service';
+import { CustomerStatusActions } from '@/features/customers/components/customer-status-actions';
 import { DomainError } from '@/lib/errors';
 import { formatPhone } from '@/lib/validation/phone';
 import { formatDateTime } from '@/lib/dates';
@@ -39,6 +40,9 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
     select: { id: true, code: true, internalStatus: true, customerCollectable: true, createdAt: true, store: { select: { name: true } } },
   });
   const canEdit = user.isAdministrator || user.permissions.has('customers.edit');
+  const canArchive = user.isAdministrator || user.permissions.has('customers.archive');
+  const canRestore = user.isAdministrator || user.permissions.has('customers.restore');
+  const canDelete = user.isAdministrator || user.permissions.has('customers.delete');
 
   return (
     <div className="space-y-5">
@@ -56,13 +60,22 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
         }
         breadcrumbs={[{ label: 'Customers', href: '/customers' }, { label: customer.name }]}
         actions={
-          canEdit ? (
-            <Button asChild size="sm">
-              <Link href={`/customers/${customer.id}/edit`}>
-                <Pencil className="size-4" /> Edit
-              </Link>
-            </Button>
-          ) : undefined
+          <div className="flex flex-wrap items-center gap-2">
+            {canEdit ? (
+              <Button asChild size="sm">
+                <Link href={`/customers/${customer.id}/edit`}>
+                  <Pencil className="size-4" /> Edit
+                </Link>
+              </Button>
+            ) : null}
+            <CustomerStatusActions
+              customer={{ id: customer.id, name: customer.name, status: customer.status }}
+              hasOrders={customer.orderCount > 0}
+              canArchive={canArchive}
+              canRestore={canRestore}
+              canDelete={canDelete}
+            />
+          </div>
         }
       />
       <div className="grid gap-4 lg:grid-cols-[320px_1fr]">
