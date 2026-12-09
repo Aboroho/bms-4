@@ -1,0 +1,179 @@
+/**
+ * Permission catalogue. Permission keys are stored as strings in the database
+ * (Role -> RolePermission -> Permission) and checked through `requirePermission`.
+ * Group + adminOnly flags drive the role editor matrix.
+ */
+export type PermissionKey =
+  | 'products.view'
+  | 'products.create'
+  | 'products.edit'
+  | 'products.archive'
+  | 'products.restore'
+  | 'products.delete'
+  | 'costs.view'
+  | 'catalog_settings.manage'
+  | 'inventory.view'
+  | 'inventory.adjust'
+  | 'inventory.override'
+  | 'transfers.view'
+  | 'transfers.create'
+  | 'transfers.receive'
+  | 'purchases.view'
+  | 'purchases.create'
+  | 'purchases.edit'
+  | 'purchases.cancel'
+  | 'purchases.receive'
+  | 'purchases.receive_over'
+  | 'customers.view'
+  | 'customers.create'
+  | 'customers.edit'
+  | 'customers.archive'
+  | 'customers.restore'
+  | 'customers.delete'
+  | 'orders.view'
+  | 'orders.create'
+  | 'orders.edit'
+  | 'orders.edit_price'
+  | 'orders.confirm'
+  | 'orders.hold'
+  | 'orders.cancel'
+  | 'orders.courier'
+  | 'orders.dispatch'
+  | 'orders.line_status'
+  | 'orders.status_override'
+  | 'orders.edit_after_dispatch'
+  | 'orders.stock_override'
+  | 'returns.manage'
+  | 'returns.inspect'
+  | 'exchanges.manage'
+  | 'exchanges.goods_receipt_override'
+  | 'refunds.record'
+  | 'refunds.manage'
+  | 'refunds.override'
+  | 'payments.view'
+  | 'payments.sync'
+  | 'payments.create'
+  | 'payments.match'
+  | 'reports.view'
+  | 'reports.export'
+  | 'reports.profit'
+  | 'users.manage'
+  | 'roles.manage'
+  | 'employees.manage'
+  | 'settings.manage'
+  | 'activity.view';
+
+export type PermissionDefinition = {
+  key: PermissionKey;
+  label: string;
+  group: string;
+  adminOnly: boolean;
+};
+
+export const PERMISSIONS: PermissionDefinition[] = [
+  // Catalogue
+  { key: 'products.view', label: 'View products', group: 'Catalogue', adminOnly: false },
+  { key: 'products.create', label: 'Create products', group: 'Catalogue', adminOnly: false },
+  { key: 'products.edit', label: 'Edit products & variants', group: 'Catalogue', adminOnly: false },
+  { key: 'products.archive', label: 'Archive products', group: 'Catalogue', adminOnly: false },
+  { key: 'products.restore', label: 'Restore archived products', group: 'Catalogue', adminOnly: false },
+  { key: 'products.delete', label: 'Permanently delete products', group: 'Catalogue', adminOnly: false },
+  { key: 'costs.view', label: 'View purchase costs & valuation', group: 'Catalogue', adminOnly: false },
+  { key: 'catalog_settings.manage', label: 'Manage categories, brands & attributes', group: 'Catalogue', adminOnly: false },
+
+  // Inventory
+  { key: 'inventory.view', label: 'View inventory & movements', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.adjust', label: 'Adjust inventory', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.override', label: 'Override negative stock', group: 'Inventory', adminOnly: true },
+  { key: 'transfers.view', label: 'View transfers', group: 'Inventory', adminOnly: false },
+  { key: 'transfers.create', label: 'Create & send transfers', group: 'Inventory', adminOnly: false },
+  { key: 'transfers.receive', label: 'Receive transfers', group: 'Inventory', adminOnly: false },
+
+  // Purchasing
+  { key: 'purchases.view', label: 'View purchases', group: 'Purchasing', adminOnly: false },
+  { key: 'purchases.create', label: 'Create purchases', group: 'Purchasing', adminOnly: false },
+  { key: 'purchases.edit', label: 'Edit purchases', group: 'Purchasing', adminOnly: false },
+  { key: 'purchases.cancel', label: 'Cancel purchases', group: 'Purchasing', adminOnly: false },
+  { key: 'purchases.receive', label: 'Receive purchase stock', group: 'Purchasing', adminOnly: false },
+  { key: 'purchases.receive_over', label: 'Receive above ordered quantity', group: 'Purchasing', adminOnly: true },
+
+  // Customers
+  { key: 'customers.view', label: 'View customers', group: 'Customers', adminOnly: false },
+  { key: 'customers.create', label: 'Create customers', group: 'Customers', adminOnly: false },
+  { key: 'customers.edit', label: 'Edit customers', group: 'Customers', adminOnly: false },
+  { key: 'customers.archive', label: 'Archive customers', group: 'Customers', adminOnly: false },
+  { key: 'customers.restore', label: 'Restore archived customers', group: 'Customers', adminOnly: false },
+  { key: 'customers.delete', label: 'Delete customers', group: 'Customers', adminOnly: false },
+
+  // Orders
+  { key: 'orders.view', label: 'View orders', group: 'Orders', adminOnly: false },
+  { key: 'orders.create', label: 'Create orders', group: 'Orders', adminOnly: false },
+  { key: 'orders.edit', label: 'Edit orders', group: 'Orders', adminOnly: false },
+  { key: 'orders.edit_price', label: 'Override line/order prices', group: 'Orders', adminOnly: false },
+  { key: 'orders.confirm', label: 'Confirm orders', group: 'Orders', adminOnly: false },
+  { key: 'orders.hold', label: 'Put orders on hold', group: 'Orders', adminOnly: false },
+  { key: 'orders.cancel', label: 'Cancel orders', group: 'Orders', adminOnly: false },
+  { key: 'orders.courier', label: 'Send orders to courier', group: 'Orders', adminOnly: false },
+  { key: 'orders.dispatch', label: 'Mark orders dispatched', group: 'Orders', adminOnly: false },
+  { key: 'orders.line_status', label: 'Resolve line statuses', group: 'Orders', adminOnly: false },
+  { key: 'orders.status_override', label: 'Admin internal status override', group: 'Orders', adminOnly: true },
+  { key: 'orders.edit_after_dispatch', label: 'Edit orders after dispatch', group: 'Orders', adminOnly: true },
+  { key: 'orders.stock_override', label: 'Confirm orders despite stock shortage', group: 'Orders', adminOnly: true },
+
+  // Returns & exchanges
+  { key: 'returns.manage', label: 'Start & receive returns', group: 'Returns', adminOnly: false },
+  { key: 'returns.inspect', label: 'Inspect returned goods', group: 'Returns', adminOnly: false },
+  { key: 'exchanges.manage', label: 'Create exchanges', group: 'Returns', adminOnly: false },
+  { key: 'exchanges.goods_receipt_override', label: 'Reverse exchanged-goods receipt', group: 'Returns', adminOnly: true },
+  { key: 'refunds.record', label: 'Record refunds', group: 'Returns', adminOnly: false },
+  { key: 'refunds.manage', label: 'Edit or delete refunds', group: 'Returns', adminOnly: false },
+  { key: 'refunds.override', label: 'Refund above collected amount', group: 'Returns', adminOnly: true },
+
+  // Payments
+  { key: 'payments.view', label: 'View courier payments', group: 'Payments', adminOnly: false },
+  { key: 'payments.sync', label: 'Sync courier payments', group: 'Payments', adminOnly: false },
+  { key: 'payments.create', label: 'Enter payments manually', group: 'Payments', adminOnly: false },
+  { key: 'payments.match', label: 'Match payments to orders', group: 'Payments', adminOnly: false },
+
+  // Insight
+  { key: 'reports.view', label: 'View reports', group: 'Insight', adminOnly: false },
+  { key: 'reports.export', label: 'Export reports & CSV', group: 'Insight', adminOnly: false },
+  { key: 'reports.profit', label: 'View profit & loss figures', group: 'Insight', adminOnly: false },
+
+  // Administration
+  { key: 'users.manage', label: 'Manage users', group: 'Administration', adminOnly: false },
+  { key: 'roles.manage', label: 'Manage roles & permissions', group: 'Administration', adminOnly: false },
+  { key: 'employees.manage', label: 'Manage employees', group: 'Administration', adminOnly: false },
+  { key: 'settings.manage', label: 'Manage settings', group: 'Administration', adminOnly: false },
+  { key: 'activity.view', label: 'View activity history', group: 'Administration', adminOnly: false },
+];
+
+export const ALL_PERMISSION_KEYS = PERMISSIONS.map((p) => p.key);
+
+export const ADMIN_ONLY_PERMISSIONS = new Set<PermissionKey>(
+  PERMISSIONS.filter((p) => p.adminOnly).map((p) => p.key),
+);
+
+export const PERMISSION_GROUPS = Array.from(new Set(PERMISSIONS.map((p) => p.group)));
+
+export type PermissionSet = ReadonlySet<PermissionKey>;
+
+export function hasPermission(permissions: PermissionSet | string[], key: PermissionKey): boolean {
+  if (Array.isArray(permissions)) return permissions.includes(key);
+  return permissions.has(key);
+}
+
+export function hasAnyPermission(permissions: PermissionSet | string[], keys: PermissionKey[]): boolean {
+  return keys.some((k) => hasPermission(permissions, k));
+}
+
+/** Default permissions for a new non-admin role (view-only starter set). */
+export const DEFAULT_ROLE_PERMISSIONS: PermissionKey[] = [
+  'products.view',
+  'inventory.view',
+  'orders.view',
+  'customers.view',
+  'purchases.view',
+  'transfers.view',
+  'reports.view',
+];

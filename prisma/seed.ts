@@ -1,0 +1,340 @@
+/**
+ * Development seed: roles + permissions, an administrator, stores, a realistic
+ * catalogue (Regular and Variant products) and stock. Safe to re-run — all
+ * writes are upserts keyed by natural identifiers.
+ */
+import { PrismaMariaDb } from '@prisma/adapter-mariadb';
+import { PrismaClient } from '@prisma/client';
+import { hashPassword } from 'better-auth/crypto';
+import { PERMISSIONS } from '../src/lib/permissions';
+
+const url = process.env.DATABASE_URL!;
+const parsed = new URL(url);
+const prisma = new PrismaClient({
+  adapter: new PrismaMariaDb({
+    host: parsed.hostname,
+    port: parsed.port ? Number(parsed.port) : 3306,
+    user: decodeURIComponent(parsed.username),
+    password: decodeURIComponent(parsed.password),
+    database: parsed.pathname.replace(/^\//, ''),
+    connectionLimit: 5,
+  }),
+});
+
+const DEC = (v: string | number) => v.toString();
+
+async function main() {
+  console.log('• permissions');
+  for (const permission of PERMISSIONS) {
+    await prisma.permission.upsert({
+      where: { key: permission.key },
+      create: { key: permission.key, label: permission.label, group: permission.group, adminOnly: permission.adminOnly },
+      update: { label: permission.label, group: permission.group, adminOnly: permission.adminOnly },
+    });
+  }
+
+  console.log('• roles');
+  const adminRole = await prisma.role.upsert({
+    where: { name: 'Administrator' },
+    create: { name: 'Administrator', description: 'Full access to every module and store.', isSystem: true, isAdministrator: true },
+    update: { isSystem: true, isAdministrator: true },
+  });
+  const allPermissions = await prisma.permission.findMany({ select: { id: true } });
+  for (const permission of allPermissions) {
+    await prisma.rolePermission.upsert({
+      where: { roleId_permissionId: { roleId: adminRole.id, permissionId: permission.id } },
+      create: { roleId: adminRole.id, permissionId: permission.id },
+      update: {},
+    });
+  }
+
+  const managerKeys = PERMISSIONS.filter((p) => !p.adminOnly).map((p) => p.key);
+  const managerRole = await prisma.role.upsert({
+    where: { name: 'Store Manager' },
+    create: { name: 'Store Manager', description: 'Runs day-to-day store operations without administrator overrides.' },
+    update: {},
+  });
+  const managerPermissions = await prisma.permission.findMany({ where: { key: { in: managerKeys } } });
+  for (const permission of managerPermissions) {
+    await prisma.rolePermission.upsert({
+      where: { roleId_permissionId: { roleId: managerRole.id, permissionId: permission.id } },
+      create: { roleId: managerRole.id, permissionId: permission.id },
+      update: {},
+    });
+  }
+
+  const staffKeys = ['products.view', 'inventory.view', 'orders.view', 'orders.confirm', 'orders.courier', 'orders.dispatch', 'customers.view', 'transfers.view'];
+  const staffRole = await prisma.role.upsert({
+    where: { name: 'Order Staff' },
+    create: { name: 'Order Staff', description: 'Processes and dispatches online orders.' },
+    update: {},
+  });
+  const staffPermissions = await prisma.permission.findMany({ where: { key: { in: staffKeys } } });
+  for (const permission of staffPermissions) {
+    await prisma.rolePermission.upsert({
+      where: { roleId_permissionId: { roleId: staffRole.id, permissionId: permission.id } },
+      create: { roleId: staffRole.id, permissionId: permission.id },
+      update: {},
+    });
+  }
+
+  console.log('• stores');
+  const mainStore = await prisma.store.upsert({
+    where: { code: 'MAIN' },
+    create: { name: 'Main Showroom', code: 'MAIN', type: 'STORE', address: 'Shop 12, Zaman Plaza, Satmatha, Bogura', phone: '01711000001' },
+    update: {},
+  });
+  const outletStore = await prisma.store.upsert({
+    where: { code: 'BOGURA2' },
+    create: { name: 'Banani Outlet', code: 'BOGURA2', type: 'STORE', address: 'House 5, Road 3, Banani, Dhaka', phone: '01711000002' },
+    update: {},
+  });
+  const warehouse = await prisma.store.upsert({
+    where: { code: 'WH1' },
+    create: { name: 'Central Warehouse', code: 'WH1', type: 'WAREHOUSE', address: 'Konabari, Gazipur', phone: '01711000003' },
+    update: {},
+  });
+  const stores = [mainStore, outletStore, warehouse];
+
+  console.log('• administrator');
+  const email = 'admin@bms.local';
+  const password = 'Admin@12345';
+  const existing = await prisma.user.findUnique({ where: { email } });
+  if (!existing) {
+    const userId = crypto.randomUUID().replace(/-/g, '');
+    await prisma.user.create({
+      data: {
+        id: userId,
+        name: 'Ayesha Rahman',
+        email,
+        username: 'admin',
+        roleId: adminRole.id,
+        primaryStoreId: mainStore.id,
+        mustChangePassword: true,
+        accounts: {
+          create: {
+            accountId: userId,
+            providerId: 'credential',
+            password: await hashPassword(password),
+          },
+        },
+        stores: { create: stores.map((s, i) => ({ storeId: s.id, isPrimary: i === 0 })) },
+      },
+    });
+    console.log(`  created administrator ${email} / ${password}`);
+  } else {
+    await prisma.userStore.createMany({
+      data: stores.map((s) => ({ userId: existing.id, storeId: s.id, isPrimary: s.id === existing.primaryStoreId })),
+      skipDuplicates: true,
+    });
+  }
+
+  console.log('• employees');
+  const staffUser = await prisma.user.findUnique({ where: { email: 'staff@bms.local' } });
+  if (!staffUser) {
+    const uid = crypto.randomUUID().replace(/-/g, '');
+    await prisma.user.create({
+      data: {
+        id: uid,
+        name: 'Rafiq Hassan',
+        email: 'staff@bms.local',
+        username: 'rafiq',
+        roleId: staffRole.id,
+        primaryStoreId: outletStore.id,
+        accounts: { create: { accountId: uid, providerId: 'credential', password: await hashPassword('Staff@12345') } },
+        stores: { create: [{ storeId: outletStore.id, isPrimary: true }, { storeId: mainStore.id, isPrimary: false }] },
+      },
+    });
+  }
+  const staffRecord = await prisma.user.findUnique({ where: { email: 'staff@bms.local' } });
+  if (staffRecord) {
+    const employee = await prisma.employee.findFirst({ where: { userId: staffRecord.id } });
+    if (!employee) {
+      await prisma.employee.create({
+        data: { name: 'Rafiq Hassan', email: 'rafiq@bms.local', phone: '01711000009', designation: 'Store Supervisor', joinDate: new Date('2024-02-01'), userId: staffRecord.id },
+      });
+    }
+  }
+
+  console.log('• catalogue settings');
+  const footwear = await prisma.category.upsert({ where: { slug: 'footwear' }, create: { name: 'Footwear', slug: 'footwear' }, update: {} });
+  const menShoes = await prisma.category.upsert({ where: { slug: 'footwear-men' }, create: { name: 'Men’s Shoes', slug: 'footwear-men', parentId: footwear.id }, update: {} });
+  await prisma.category.upsert({ where: { slug: 'sneakers' }, create: { name: 'Sneakers', slug: 'sneakers', parentId: menShoes.id }, update: {} });
+  const bags = await prisma.category.upsert({ where: { slug: 'bags' }, create: { name: 'Bags', slug: 'bags' }, update: {} });
+  await prisma.category.upsert({ where: { slug: 'backpacks' }, create: { name: 'Backpacks', slug: 'backpacks', parentId: bags.id }, update: {} });
+  const brands = ['Bata', 'Apex', 'Lotto', 'Sundora', 'Wildcraft'];
+  for (const name of brands) {
+    await prisma.brand.upsert({ where: { slug: name.toLowerCase() }, create: { name, slug: name.toLowerCase() }, update: {} });
+  }
+  const color = await prisma.attribute.upsert({ where: { slug: 'color' }, create: { name: 'Color', slug: 'color', position: 1 }, update: {} });
+  const size = await prisma.attribute.upsert({ where: { slug: 'size' }, create: { name: 'Size', slug: 'size', position: 2 }, update: {} });
+  for (const [i, value] of ['Black', 'White', 'Navy', 'Tan'].entries()) {
+    await prisma.attributeValue.upsert({ where: { attributeId_value: { attributeId: color.id, value } }, create: { attributeId: color.id, value, slug: value.toLowerCase(), position: i }, update: {} });
+  }
+  for (const [i, value] of ['39', '40', '41', '42', '43'].entries()) {
+    await prisma.attributeValue.upsert({ where: { attributeId_value: { attributeId: size.id, value } }, create: { attributeId: size.id, value, slug: `size-${value}`, position: i }, update: {} });
+  }
+
+  console.log('• products');
+  const bata = await prisma.brand.findUnique({ where: { slug: 'bata' } });
+  const lotto = await prisma.brand.findUnique({ where: { slug: 'lotto' } });
+  const wildcraft = await prisma.brand.findUnique({ where: { slug: 'wildcraft' } });
+  const sneakers = await prisma.category.findUnique({ where: { slug: 'sneakers' } });
+  const backpacks = await prisma.category.findUnique({ where: { slug: 'backpacks' } });
+
+  // Regular product
+  const canvas = await prisma.product.upsert({
+    where: { slug: 'classic-canvas-casual-shoe' },
+    create: {
+      title: 'Classic Canvas Casual Shoe', slug: 'classic-canvas-casual-shoe', baseSku: 'REG-CANVAS-01', productType: 'REGULAR',
+      categoryId: sneakers!.id, brandId: bata!.id, sellingPrice: DEC('1250.00'), discountPrice: DEC('1100.00'), purchaseCost: DEC('750.00'),
+      status: 'ACTIVE', primaryImage: null, description: 'Everyday canvas sneaker with a cushioned insole.',
+    },
+    update: {},
+  });
+  const canvasItem = await prisma.stockItem.upsert({
+    where: { sku: 'REG-CANVAS-01' },
+    create: { sku: 'REG-CANVAS-01', productId: canvas.id, title: canvas.title, listPrice: canvas.sellingPrice, sellingPrice: canvas.discountPrice ?? canvas.sellingPrice, discountPrice: canvas.discountPrice, isActive: true },
+    update: {},
+  });
+
+  // Variant product: Color × Size
+  const runner = await prisma.product.upsert({
+    where: { slug: 'speedline-running-shoe' },
+    create: {
+      title: 'Speedline Running Shoe', slug: 'speedline-running-shoe', baseSku: 'VAR-RUN-01', productType: 'VARIANT',
+      categoryId: sneakers!.id, brandId: lotto!.id, sellingPrice: DEC('2500.00'), discountPrice: DEC('2299.00'), purchaseCost: null,
+      status: 'ACTIVE', description: 'Lightweight running shoe with breathable mesh.',
+      attributes: { create: [{ attributeId: color.id }, { attributeId: size.id }] },
+    },
+    update: {},
+  });
+  for (const attributeId of [color.id, size.id]) {
+    const pa = await prisma.productAttribute.upsert({
+      where: { productId_attributeId: { productId: runner.id, attributeId } },
+      create: { productId: runner.id, attributeId },
+      update: {},
+    });
+    const values = await prisma.attributeValue.findMany({ where: { attributeId } });
+    for (const value of values) {
+      await prisma.productAttributeValue.upsert({
+        where: { productAttributeId_attributeValueId: { productAttributeId: pa.id, attributeValueId: value.id } },
+        create: { productAttributeId: pa.id, attributeValueId: value.id },
+        update: {},
+      });
+    }
+  }
+  const colors = await prisma.attributeValue.findMany({ where: { attributeId: color.id } });
+  const sizes = await prisma.attributeValue.findMany({ where: { attributeId: size.id }, orderBy: { position: 'asc' } });
+  let variantIndex = 0;
+  for (const c of colors.slice(0, 3)) {
+    for (const s of sizes.slice(0, 4)) {
+      variantIndex += 1;
+      const sku = `VAR-RUN-01-${c.slug.toUpperCase()}-${s.value}`;
+      const variant = await prisma.productVariant.upsert({
+        where: { sku },
+        create: {
+          productId: runner.id, sku, label: `${c.value} / ${s.value}`, purchaseCost: DEC(1500 + variantIndex * 10), isActive: true, position: variantIndex,
+          attributes: { create: [{ attributeId: color.id, attributeValueId: c.id }, { attributeId: size.id, attributeValueId: s.id }] },
+        },
+        update: {},
+      });
+      await prisma.stockItem.upsert({
+        where: { sku },
+        create: { sku, productId: runner.id, variantId: variant.id, title: runner.title, variantLabel: variant.label, listPrice: runner.sellingPrice, sellingPrice: runner.discountPrice ?? runner.sellingPrice, discountPrice: runner.discountPrice, isActive: true },
+        update: {},
+      });
+    }
+  }
+
+  // A bag (Regular)
+  const backpack = await prisma.product.upsert({
+    where: { slug: 'trek-30l-backpack' },
+    create: {
+      title: 'Trek 30L Backpack', slug: 'trek-30l-backpack', baseSku: 'REG-TREK-30', productType: 'REGULAR', categoryId: backpacks!.id, brandId: wildcraft!.id,
+      sellingPrice: DEC('3200.00'), purchaseCost: DEC('2100.00'), status: 'ACTIVE', description: 'Water-resistant 30L trekking backpack.',
+    },
+    update: {},
+  });
+  const trekItem = await prisma.stockItem.upsert({
+    where: { sku: 'REG-TREK-30' },
+    create: { sku: 'REG-TREK-30', productId: backpack.id, title: backpack.title, listPrice: backpack.sellingPrice, sellingPrice: backpack.sellingPrice, isActive: true },
+    update: {},
+  });
+
+  console.log('• stock');
+  const allItems = await prisma.stockItem.findMany({ select: { id: true, sku: true } });
+  for (const store of stores) {
+    for (const item of allItems) {
+      const qty = store.id === mainStore.id ? 25 : store.id === outletStore.id ? 10 : 40;
+      await prisma.inventoryStockBalance.upsert({
+        where: { stockItemId_storeId: { stockItemId: item.id, storeId: store.id } },
+        create: { stockItemId: item.id, storeId: store.id, onHand: qty },
+        update: {},
+      });
+    }
+  }
+
+  console.log('• initial cost history');
+  for (const item of [canvasItem, trekItem]) {
+    const exists = await prisma.purchaseCostHistory.findFirst({ where: { stockItemId: item.id } });
+    if (!exists) {
+      const product = await prisma.product.findUnique({ where: { id: item.productId } });
+      await prisma.purchaseCostHistory.create({
+        data: { stockItemId: item.id, productId: item.productId, source: 'INITIAL', previousCost: null, newCost: product?.purchaseCost ?? null, reason: 'Initial catalogue cost' },
+      });
+    }
+  }
+
+  console.log('• customers');
+  const customer = await prisma.customer.upsert({
+    where: { code: 'CUS-000001' },
+    create: {
+      code: 'CUS-000001', name: 'Tanvir Ahmed', primaryPhone: '01711223344', altPhone: '01811223344',
+      addresses: { create: [{ label: 'Home', addressLine: 'House 22, Road 8, Sector 4', district: 'Dhaka', upazila: 'Uttara', isDefault: true }] },
+    },
+    update: {},
+  });
+  await prisma.customer.upsert({
+    where: { code: 'CUS-000002' },
+    create: { code: 'CUS-000002', name: 'Nusrat Jahan', primaryPhone: '01999887766', addresses: { create: [{ label: 'Office', addressLine: 'Level 5, Anwar Tower, Shaheb Bazar', district: 'Rajshahi', isDefault: true }] } },
+    update: {},
+  });
+  void customer;
+
+  console.log('• settings');
+  await prisma.documentSequence.upsert({ where: { id: 'CUS' }, create: { id: 'CUS', current: 2 }, update: {} });
+  await prisma.appSetting.upsert({
+    where: { key: 'general' },
+    create: { key: 'general', value: { businessName: 'Shoes & Bags BD', phone: '01700000000', address: 'Satmatha, Bogura, Bangladesh', email: 'hello@shoesbags.local' } },
+    update: {},
+  });
+  await prisma.appSetting.upsert({
+    where: { key: 'inventory' },
+    create: { key: 'inventory', value: { lowStockThreshold: 5, adjustmentReasons: ['Stock count correction', 'Lost', 'Found', 'Sample or gift', 'Write-off damaged', 'Other'] } },
+    update: {},
+  });
+  await prisma.appSetting.upsert({
+    where: { key: 'finance' },
+    create: { key: 'finance', value: { orderAttentionHours: 24, refundMethods: ['Cash', 'bKash', 'Nagad', 'Bank transfer', 'Other'], refundReasons: ['Returned item', 'Price adjustment', 'Exchange settlement', 'Other'], defaultDeliveryCharge: '80.00' } },
+    update: {},
+  });
+
+  console.log('• courier accounts');
+  await prisma.courierAccount.upsert({
+    where: { provider: 'steadfast' },
+    create: { provider: 'steadfast', isActive: false, isDefault: true, baseUrl: 'https://portal.packzy.com/api/v1' },
+    update: {},
+  });
+
+  console.log('Seed complete. Sign in with admin@bms.local / Admin@12345');
+}
+
+main()
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    await prisma.$disconnect();
+  });
