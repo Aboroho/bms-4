@@ -71,6 +71,39 @@ const basePurchase = () => ({
   lines: [{ stockItemId, quantity: 10, plannedUnitCost: '500.00' }],
 });
 
+describe('average cost', () => {
+  it('weights the average cost across two receipts (policy BP-19)', async () => {
+    const first = await createPurchase(admin, basePurchase());
+    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: first.id } });
+
+    // Batch one: 4 units at 100 each.
+    await receivePurchase(false, admin, {
+      purchaseId: first.id,
+      receivedAt: '',
+      note: null,
+      overReceiptReason: null,
+      lines: [{ purchaseLineId: line.id, quantity: 4, actualUnitCost: '100.00' }],
+      idempotencyKey: unique('rcv'),
+    });
+    let stock = await prisma.stockItem.findUniqueOrThrow({ where: { id: line.stockItemId } });
+    expect(stock.averageCost?.toFixed(2)).toBe('100.00');
+
+    // Batch two: 6 units at 200 each -> (400 + 1200) / 10 = 160.
+    const second = await createPurchase(admin, basePurchase());
+    const secondLine = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: second.id } });
+    await receivePurchase(false, admin, {
+      purchaseId: second.id,
+      receivedAt: '',
+      note: null,
+      overReceiptReason: null,
+      lines: [{ purchaseLineId: secondLine.id, quantity: 6, actualUnitCost: '200.00' }],
+      idempotencyKey: unique('rcv'),
+    });
+    stock = await prisma.stockItem.findUniqueOrThrow({ where: { id: line.stockItemId } });
+    expect(stock.averageCost?.toFixed(2)).toBe('160.00');
+  });
+});
+
 describe('updatePurchase', () => {
   it('edits the header of a pending purchase and bumps the version', async () => {
     const { id } = await createPurchase(admin, basePurchase());

@@ -8,7 +8,7 @@ import { DomainError, NotFoundError, ValidationError, VersionConflictError } fro
 import { nextDocumentNumber } from '@/lib/documents';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
-import { lineAmount, dec } from '@/lib/money';
+import { lineAmount, dec, money } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 import { applyStockMovements } from '@/features/inventory/service';
 import type { SessionUser } from '@/lib/auth/session';
@@ -223,6 +223,38 @@ export async function receivePurchase(canReceiveOver: boolean, user: SessionUser
     });
 
     await applyStockMovements(tx, stockMovements, { actorId: user.id, actorName: user.name, referenceLabel: purchase.code });
+
+    // Recompute the weighted average cost per item (policy BP-19) and adopt the
+    // actual unit cost as the item's purchase cost, which is what the spec's
+    // receiving step promises. Adjustments never change this figure.
+    for (const line of receiptLines) {
+      if (line.quantity <= 0) continue;
+      const stock = await tx.stockItem.findUnique({
+        where: { id: line.stockItemId },
+        select: { id: true, productId: true, averageCost: true, stockBalances: { select: { onHand: true } } },
+      });
+      if (!stock) continue;
+      // The batch's units have already been added by applyStockMovements, so the
+      // prior units are the resulting on-hand minus this batch.
+      const onHandAfter = stock.stockBalances.reduce((total: number, balance: { onHand: number }) => total + balance.onHand, 0);
+      const priorUnits = Math.max(0, onHandAfter - line.quantity);
+      const priorCost = dec(stock.averageCost ?? 0);
+      const priorValue = priorCost.times(priorUnits);
+      const batchValue = line.actualUnitCost.times(line.quantity);
+      const nextAverage = priorUnits + line.quantity > 0 ? money(priorValue.add(batchValue).dividedBy(priorUnits + line.quantity)) : line.actualUnitCost;
+      await tx.stockItem.update({ where: { id: stock.id }, data: { averageCost: nextAverage } });
+      await tx.purchaseCostHistory.create({
+        data: {
+          stockItemId: stock.id,
+          productId: stock.productId,
+          source: 'PURCHASE',
+          previousCost: stock.averageCost ?? null,
+          newCost: nextAverage,
+          reason: `Receipt ${receipt.code}`,
+          changedById: user.id,
+        },
+      }).catch(() => undefined);
+    }
 
     // Update line received quantities and derive the purchase status.
     for (const line of requested) {

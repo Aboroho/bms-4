@@ -206,6 +206,7 @@ enum ExchangeLinkStatus {
 enum CostChangeSource {
   MANUAL
   INITIAL
+  PURCHASE
 }
 
 // ---------------------------------------------------------------------------
@@ -563,6 +564,12 @@ model StockItem {
   imageUrl      String?        @db.VarChar(1000)
   isActive      Boolean        @default(true)
   lowStockThreshold Int?
+  /**
+   * Weighted average purchase cost, recalculated on every receipt (policy BP-19):
+   * (previous value + new batch value) / (previous units + new units). Null until
+   * the item has ever been received with a cost. Adjustments never change it.
+   */
+  averageCost   Decimal?       @db.Decimal(14, 2)
   metadata      Json?
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
