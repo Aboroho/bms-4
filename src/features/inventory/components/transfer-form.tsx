@@ -1,0 +1,218 @@
+'use client';
+
+import * as React from 'react';
+import { useRouter } from 'next/navigation';
+import { toast } from 'sonner';
+import { ArrowRight, Plus, Trash2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Textarea } from '@/components/ui/textarea';
+import { EmptyState } from '@/components/ui/empty-state';
+import { ItemPicker, type PickedStockItem } from '@/features/purchases/components/item-picker';
+import { createTransferAction } from '@/features/inventory/transfer-actions';
+import { useLocalDraft } from '@/lib/use-local-draft';
+import { Package } from 'lucide-react';
+
+type DraftLine = { stockItemId: string; sku: string; title: string; variantLabel: string | null; quantity: number };
+type TransferDraft = { fromStoreId: string; toStoreId: string; note: string; lines: DraftLine[] };
+
+/**
+ * Transfer builder. Drafts never move stock, so the page can be filled in
+ * gradually; sending is a separate, explicit step on the transfer detail page.
+ */
+export function TransferForm({ stores, defaultFromStoreId }: { stores: Array<{ id: string; name: string }>; defaultFromStoreId: string }) {
+  const router = useRouter();
+  const [draft, setDraft] = React.useState<TransferDraft>({ fromStoreId: defaultFromStoreId, toStoreId: '', note: '', lines: [] });
+  const { clear: clearDraft } = useLocalDraft<TransferDraft>('bms-transfer-draft', draft, (saved) => {
+    if (saved) setDraft({ ...saved, fromStoreId: saved.fromStoreId || defaultFromStoreId });
+  });
+  const [pending, startTransition] = React.useTransition();
+  const idempotencyRef = React.useRef<string>(crypto.randomUUID());
+
+  const addItem = (item: PickedStockItem) => {
+    if (draft.lines.some((line) => line.stockItemId === item.id)) {
+      toast.error('That item is already on the transfer.');
+      return;
+    }
+    setDraft((current) => ({
+      ...current,
+      lines: [...current.lines, { stockItemId: item.id, sku: item.sku, title: item.title, variantLabel: item.variantLabel, quantity: 1 }],
+    }));
+  };
+
+  const updateLine = (stockItemId: string, quantity: number) => {
+    setDraft((current) => ({
+      ...current,
+      lines: current.lines.map((line) => (line.stockItemId === stockItemId ? { ...line, quantity } : line)),
+    }));
+  };
+
+  const removeLine = (stockItemId: string) => {
+    setDraft((current) => ({ ...current, lines: current.lines.filter((line) => line.stockItemId !== stockItemId) }));
+  };
+
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!draft.toStoreId) {
+      toast.error('Choose the receiving store.');
+      return;
+    }
+    if (draft.lines.length === 0) {
+      toast.error('Add at least one item.');
+      return;
+    }
+    startTransition(async () => {
+      const result = await createTransferAction({
+        fromStoreId: draft.fromStoreId,
+        toStoreId: draft.toStoreId,
+        note: draft.note,
+        lines: draft.lines.map((line) => ({ stockItemId: line.stockItemId, quantity: line.quantity })),
+        idempotencyKey: idempotencyRef.current,
+      });
+      if (result.ok) {
+        idempotencyRef.current = crypto.randomUUID();
+        clearDraft();
+        setDraft({ fromStoreId: draft.fromStoreId, toStoreId: '', note: '', lines: [] });
+        toast.success(`Transfer ${result.data.code} saved as a draft.`);
+        router.push(`/transfers/${result.data.id}`);
+      } else {
+        const fieldMessage = result.fieldErrors ? Object.values(result.fieldErrors).flat()[0] : null;
+        toast.error(fieldMessage ?? result.error);
+      }
+    });
+  };
+
+  const totalUnits = draft.lines.reduce((sum, line) => sum + (Number.isFinite(line.quantity) ? line.quantity : 0), 0);
+  const destinationStores = stores.filter((store) => store.id !== draft.fromStoreId);
+
+  return (
+    <form onSubmit={submit} className="grid gap-4 lg:grid-cols-[1fr_300px]">
+      <div className="space-y-4">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Route</CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-3 sm:grid-cols-[1fr_auto_1fr] sm:items-end">
+            <div className="space-y-2">
+              <Label>From store</Label>
+              <Select value={draft.fromStoreId} onValueChange={(value) => setDraft((current) => ({ ...current, fromStoreId: value, toStoreId: current.toStoreId === value ? '' : current.toStoreId }))}>
+                <SelectTrigger>
+                  <SelectValue placeholder="Choose store" />
+                </SelectTrigger>
+                <SelectContent>
+                  {stores.map((store) => (
+                    <SelectItem key={store.id} value={store.id}>
+                      {store.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <ArrowRight className="mb-2 hidden size-5 text-muted-foreground sm:block" aria-hidden />
+            <div className="space-y-2">
+              <Label>To store</Label>
+              <Select value={draft.toStoreId} onValueChange={(value) => setDraft((current) => ({ ...current, toStoreId: value }))}>
+                <SelectTrigger>
+                  <SelectValue placeholder="Choose store" />
+                </SelectTrigger>
+                <SelectContent>
+                  {destinationStores.map((store) => (
+                    <SelectItem key={store.id} value={store.id}>
+                      {store.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Items</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <ItemPicker storeId={draft.fromStoreId || null} onPick={addItem} excludeIds={draft.lines.map((line) => line.stockItemId)} placeholder="Search items to move…" />
+            {draft.lines.length === 0 ? (
+              <EmptyState icon={Package} title="No items yet" description="Availability shown in the picker is for the sending store." />
+            ) : (
+              <div className="divide-y rounded-lg border">
+                {draft.lines.map((line) => (
+                  <div key={line.stockItemId} className="flex flex-wrap items-center gap-3 p-3">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium">{line.title}</p>
+                      <p className="font-mono text-xs text-muted-foreground">
+                        {line.sku}
+                        {line.variantLabel ? ` · ${line.variantLabel}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Label htmlFor={`qty-${line.stockItemId}`} className="sr-only">
+                        Quantity
+                      </Label>
+                      <Input
+                        id={`qty-${line.stockItemId}`}
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={line.quantity}
+                        onChange={(event) => updateLine(line.stockItemId, Number(event.target.value))}
+                        className="w-20 tabular-nums"
+                        inputMode="numeric"
+                      />
+                      <Button type="button" size="icon-sm" variant="ghost" onClick={() => removeLine(line.stockItemId)} aria-label={`Remove ${line.sku}`}>
+                        <Trash2 className="size-4" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="pt-1">
+              <Label htmlFor="transfer-note">Note (optional)</Label>
+              <Textarea
+                id="transfer-note"
+                value={draft.note}
+                onChange={(event) => setDraft((current) => ({ ...current, note: event.target.value }))}
+                rows={2}
+                maxLength={500}
+                placeholder="Why are these items moving? e.g. Restocking the Bogura shop"
+              />
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      <Card className="h-fit">
+        <CardHeader>
+          <CardTitle className="text-base">Summary</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3 text-sm">
+          <dl className="space-y-1.5 text-xs">
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">Lines</dt>
+              <dd className="font-medium tabular-nums">{draft.lines.length}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">Units</dt>
+              <dd className="font-medium tabular-nums">{totalUnits}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">Saved as</dt>
+              <dd className="font-medium">Draft</dd>
+            </div>
+          </dl>
+          <p className="rounded-md bg-muted/40 p-2 text-xs text-muted-foreground">
+            Saving a draft does not move stock. Stock leaves the sending store only when you send it, and reaches the destination when it is received.
+          </p>
+          <Button type="submit" className="w-full" loading={pending} disabled={pending || draft.lines.length === 0 || !draft.toStoreId}>
+            <Plus className="size-4" /> Save draft transfer
+          </Button>
+        </CardContent>
+      </Card>
+    </form>
+  );
+}
