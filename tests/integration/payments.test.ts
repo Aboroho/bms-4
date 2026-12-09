@@ -3,7 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { changeInternalStatus, createOrder, setCourierStatusFromProvider } from '@/features/orders/service';
+import { createOrder, setCourierStatusFromProvider } from '@/features/orders/service';
 import { allocatePayment, getCourierPayment, listCourierPayments, matchableOrders, recordCourierPayment, unallocatePayment } from '@/features/payments/service';
 import { withTransaction } from '@/lib/db-utils';
 
