@@ -131,3 +131,14 @@ export function hoursSince(value: Date | string): number {
 export function isFutureDate(value: Date | string): boolean {
   return new Date(value).getTime() > Date.now() + 60_000;
 }
+
+/** Inclusive business-day range for report and filter queries. */
+export function businessDayRange(from: string, to: string): { start: Date; end: Date } {
+  return { start: parseBusinessDate(from), end: endOfBusinessDay(parseBusinessDate(to)) };
+}
+
+/** Default reporting window: the last 30 business days including today. */
+export function defaultReportRange(): { from: string; to: string } {
+  const today = startOfBusinessDay();
+  return { from: format(toBusinessDate(addDays(today, -29))!, 'yyyy-MM-dd'), to: format(toBusinessDate(today)!, 'yyyy-MM-dd') };
+}
