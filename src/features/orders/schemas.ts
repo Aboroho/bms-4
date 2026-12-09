@@ -45,7 +45,7 @@ export const updateOrderSchema = orderAddressSchema.extend({
   deliveryCharge: optionalMoney,
   orderDiscountType: z.enum(['FIXED', 'PERCENT']).nullable().optional(),
   orderDiscountValue: optionalMoney,
-  reason: z.string().trim().max(500).optional().transform((value) => (value ? value : null)),
+  reason: z.string().trim().max(500).nullish().transform((value) => (value ? value : null)),
   idempotencyKey,
 });
 
@@ -68,7 +68,7 @@ export const changeOrderStatusSchema = z.object({
     'EXCHANGED',
     'CANCELLED',
   ]),
-  reason: z.string().trim().max(500).optional().transform((value) => (value ? value : null)),
+  reason: z.string().trim().max(500).nullish().transform((value) => (value ? value : null)),
   override: z.boolean().default(false),
 });
 

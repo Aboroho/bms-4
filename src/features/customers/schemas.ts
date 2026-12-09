@@ -16,7 +16,7 @@ export const customerSchema = z.object({
   name: z.string().trim().min(2, 'Enter the customer name').max(150),
   primaryPhone: phoneField,
   altPhone: optionalPhoneField,
-  email: z.union([z.string().trim().email('Enter a valid email'), z.literal('')]).optional().transform((value) => (value ? value : null)),
+  email: z.union([z.string().trim().email('Enter a valid email'), z.literal('')]).nullish().transform((value) => (value ? value : null)),
   notes: optionalText(1000),
   addresses: z.array(customerAddressSchema).max(10, 'Up to 10 addresses').default([]),
 });

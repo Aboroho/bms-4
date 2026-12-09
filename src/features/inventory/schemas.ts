@@ -9,7 +9,7 @@ export const createAdjustmentSchema = z.object({
   quantity: z.coerce.number().int().positive('Enter a quantity greater than zero').max(100000),
   reasonKind: z.enum(['STOCK_COUNT', 'LOST', 'FOUND', 'SAMPLE_GIFT', 'WRITE_OFF', 'OTHER']),
   reason: z.string().trim().min(5, 'Describe the reason (at least 5 characters)').max(500),
-  note: z.string().trim().max(500).optional().transform((value) => (value ? value : null)),
+  note: z.string().trim().max(500).nullish().transform((value) => (value ? value : null)),
   allowNegative: z.boolean().default(false),
   idempotencyKey,
 });

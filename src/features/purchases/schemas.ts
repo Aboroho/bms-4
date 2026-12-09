@@ -13,7 +13,7 @@ export const purchaseSchema = z.object({
   supplierName: optionalText(200),
   supplierContactPerson: optionalText(200),
   supplierPhone: optionalPhoneField,
-  supplierEmail: z.union([z.string().trim().email('Enter a valid email'), z.literal('')]).optional().transform((value) => (value ? value : null)),
+  supplierEmail: z.union([z.string().trim().email('Enter a valid email'), z.literal('')]).nullish().transform((value) => (value ? value : null)),
   supplierAddress: optionalText(500),
   supplierInvoiceNo: optionalText(100),
   declaredTotal: optionalMoney,
@@ -30,7 +30,7 @@ export const purchaseHeaderSchema = z.object({
   supplierName: optionalText(200),
   supplierContactPerson: optionalText(200),
   supplierPhone: optionalPhoneField,
-  supplierEmail: z.union([z.string().trim().email(), z.literal('')]).optional().transform((value) => (value ? value : null)),
+  supplierEmail: z.union([z.string().trim().email(), z.literal('')]).nullish().transform((value) => (value ? value : null)),
   supplierAddress: optionalText(500),
   supplierInvoiceNo: optionalText(100),
   declaredTotal: optionalMoney,
@@ -51,7 +51,7 @@ export const receivePurchaseSchema = z.object({
   receivedAt: dateInput,
   note: optionalText(500),
   lines: z.array(receiveLineSchema).min(1, 'Enter received quantities'),
-  overReceiptReason: z.string().trim().max(500).optional().transform((value) => (value ? value : null)),
+  overReceiptReason: z.string().trim().max(500).nullish().transform((value) => (value ? value : null)),
   idempotencyKey,
 });
 

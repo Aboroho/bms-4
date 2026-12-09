@@ -1,14 +1,23 @@
 import { z } from 'zod';
 
+/** Optional credential/text field: blank or null means "not set". */
+const optionalSecret = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .nullish()
+    .transform((value) => (value ? value : null));
+
 export const courierAccountSchema = z.object({
   provider: z.enum(['steadfast', 'demo', 'manual']),
   isActive: z.boolean().default(false),
   isDefault: z.boolean().default(false),
-  apiKey: z.string().trim().max(500).optional().transform((value) => (value ? value : null)),
-  secretKey: z.string().trim().max(500).optional().transform((value) => (value ? value : null)),
-  baseUrl: z.string().trim().max(300).optional().transform((value) => (value ? value : null)),
-  webhookUrl: z.string().trim().max(300).optional().transform((value) => (value ? value : null)),
-  webhookSecret: z.string().trim().max(300).optional().transform((value) => (value ? value : null)),
+  apiKey: optionalSecret(500),
+  secretKey: optionalSecret(500),
+  baseUrl: optionalSecret(300),
+  webhookUrl: optionalSecret(300),
+  webhookSecret: optionalSecret(300),
 });
 
 export const bookConsignmentSchema = z.object({
@@ -21,14 +30,14 @@ export const bookConsignmentSchema = z.object({
     .union([z.string(), z.number()])
     .transform((value) => (typeof value === 'number' ? value.toFixed(2) : value.trim()))
     .refine((value) => /^\d+(\.\d{1,2})?$/.test(value), { message: 'Enter a valid COD amount' }),
-  note: z.string().trim().max(500).optional().transform((value) => (value ? value : null)),
+  note: optionalSecret(500),
 });
 
 export const manualTrackingSchema = z.object({
   orderId: z.string().min(1),
   trackingCode: z.string().trim().min(3, 'Enter the courier tracking code').max(80),
-  consignmentId: z.string().trim().max(80).optional().transform((value) => (value ? value : null)),
-  note: z.string().trim().max(500).optional().transform((value) => (value ? value : null)),
+  consignmentId: optionalSecret(80),
+  note: optionalSecret(500),
 });
 
 export const cancelConsignmentSchema = z.object({

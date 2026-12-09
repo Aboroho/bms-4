@@ -33,7 +33,7 @@ export const categorySchema = z.object({
     .string()
     .trim()
     .max(40)
-    .optional()
+    .nullish()
     .transform((value) => (value ? value : null)),
   isActive: z.boolean().default(true),
 });

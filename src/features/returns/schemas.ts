@@ -43,9 +43,14 @@ export const recordRefundSchema = z.object({
   amount: requiredMoney,
   method: refundMethod,
   reasonKind: refundReasonKind,
-  refundDate: z.string().trim().max(40).optional().transform((value) => (value ? value : null)),
+  refundDate: z
+    .string()
+    .trim()
+    .max(40)
+    .nullish()
+    .transform((value) => (value ? value : null)),
   note: optionalText(500),
-  orderLineId: z.string().optional().transform((value) => (value ? value : null)),
+  orderLineId: z.string().nullish().transform((value) => (value ? value : null)),
   overrideReason: optionalText(500),
   idempotencyKey,
 });

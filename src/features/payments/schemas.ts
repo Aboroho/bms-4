@@ -4,7 +4,7 @@ import { idempotencyKey, optionalMoney, optionalText, requiredMoney } from '@/li
 const paymentBase = z.object({
   provider: z.string().trim().min(2, 'Enter the courier name').max(40),
   paymentId: z.string().trim().min(1, 'Enter the courier payment id').max(80),
-  paidAt: z.string().trim().max(40).optional().transform((value) => (value ? value : null)),
+  paidAt: z.string().trim().max(40).nullish().transform((value) => (value ? value : null)),
   amount: requiredMoney,
   deliveryCharge: optionalMoney,
   codCharge: optionalMoney,
