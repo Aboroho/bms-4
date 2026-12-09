@@ -8,6 +8,7 @@ import { Pagination } from '@/components/shared/pagination';
 import { FiltersBar, filterInputClass } from '@/components/shared/filters-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 import { listTransfers, transferStatusCounts, type TransferRow } from '@/features/inventory/transfers';
 import { formatDateTime } from '@/lib/dates';
 import { cn } from '@/lib/utils';
@@ -53,6 +54,7 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
     return `/transfers?${search.toString()}`;
   };
   const canCreate = user.isAdministrator || user.permissions.has('transfers.create');
+  const canReceive = user.isAdministrator || user.permissions.has('transfers.receive');
 
   const columns: Column<TransferRow>[] = [
     {
@@ -88,7 +90,22 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
         </span>
       ),
     },
-    { key: 'status', header: 'Status', cell: (row) => <StatusBadge status={row.status === 'RECEIVED' ? 'RECEIVED_TRANSFER' : row.status} /> },
+    {
+      key: 'status',
+      header: 'Status',
+      cell: (row) => (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <StatusBadge status={row.status === 'RECEIVED' ? 'RECEIVED_TRANSFER' : row.status} />
+          {/* Actionable nudge: this branch is the destination and stock is
+              sitting in transit waiting to be booked in (spec 4.5). */}
+          {row.status === 'IN_TRANSIT' && row.toStoreId === context.activeStoreId && canReceive ? (
+            <Badge variant="warning" className="text-[10px]">
+              Awaiting your receipt
+            </Badge>
+          ) : null}
+        </div>
+      ),
+    },
     {
       key: 'progress',
       header: 'Received',
