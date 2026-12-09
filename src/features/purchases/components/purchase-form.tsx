@@ -6,20 +6,24 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { toast } from 'sonner';
-import { Plus, Save, Trash2 } from 'lucide-react';
+import { PackagePlus, Save, SaveAll } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
-import { EmptyState } from '@/components/ui/empty-state';
-import { ItemPicker, type PickedStockItem } from '@/features/purchases/components/item-picker';
+import { PurchaseProductPicker } from '@/features/purchases/components/purchase-product-picker';
+import {
+  PurchaseProductList,
+  hasAnyQuantity,
+  productQuantity,
+  productValue,
+  type DraftProduct,
+} from '@/features/purchases/components/purchase-product-list';
 import { createPurchaseAction, updatePurchaseAction } from '@/features/purchases/actions';
-import { formatMoney, lineAmount, sum } from '@/lib/money';
-import { PackageSearch } from 'lucide-react';
+import { formatMoney, sum } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
 import { useLocalDraft } from '@/lib/use-local-draft';
 
@@ -39,14 +43,7 @@ const formSchema = z.object({
 });
 type FormValues = z.infer<typeof formSchema>;
 
-type DraftLine = {
-  stockItemId: string;
-  sku: string;
-  title: string;
-  variantLabel: string | null;
-  quantity: string;
-  plannedUnitCost: string;
-};
+type PurchaseLineInput = { stockItemId: string; quantity: number; plannedUnitCost: string | null };
 
 export type PurchaseFormInitial = {
   purchaseId: string;
@@ -66,7 +63,8 @@ export type PurchaseFormInitial = {
   declaredTotal: string;
   extraCharge: string;
   note: string;
-  lines: DraftLine[];
+  /** Line snapshots grouped by base product (the edit page rebuilds them). */
+  products: DraftProduct[];
 };
 
 export function PurchaseForm({
@@ -74,6 +72,8 @@ export function PurchaseForm({
   activeStoreId,
   showCosts,
   suppliers = [],
+  categories = [],
+  brands = [],
   initial,
 }: {
   stores: Array<{ id: string; name: string }>;
@@ -81,15 +81,26 @@ export function PurchaseForm({
   showCosts: boolean;
   /** Active suppliers offered by the supplier directory, if the user may read it. */
   suppliers?: Array<{ id: string; name: string; contactPerson: string | null; phone: string | null }>;
+  /** Filter options for the purchase product picker. */
+  categories?: Array<{ id: string; name: string }>;
+  brands?: Array<{ id: string; name: string }>;
   /** Present when editing an existing purchase. */
   initial?: PurchaseFormInitial;
 }) {
   const router = useRouter();
   const [serverError, setServerError] = React.useState<string | null>(null);
   const [pending, setPending] = React.useState(false);
-  const [lines, setLines] = React.useState<DraftLine[]>(initial?.lines ?? []);
+  const [products, setProducts] = React.useState<DraftProduct[]>(initial?.products ?? []);
+  const [pickerOpen, setPickerOpen] = React.useState(false);
   const [lineError, setLineError] = React.useState<string | null>(null);
-  const [idempotencyKey] = React.useState(() => (typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date.now())));
+  // A retried submit must reuse its key, but "Save & create another" needs a
+  // fresh one so the next purchase is a new record rather than a 409.
+  const idempotencyKeyRef = React.useRef(typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date.now()));
+  const nextIdempotencyKey = () => {
+    idempotencyKeyRef.current = typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date.now());
+    return idempotencyKeyRef.current;
+  };
+  const stayOnFormRef = React.useRef(false);
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: {
@@ -111,69 +122,93 @@ export function PurchaseForm({
 
   // Local draft recovery only (no server drafts): the draft is cleared on success.
   const draftValues = form.watch();
-  const { clear: clearDraft, hasDraft } = useLocalDraft<{ values: FormValues; lines: DraftLine[] }>(
+  const { clear: clearDraft, hasDraft } = useLocalDraft<{ values: FormValues; products: DraftProduct[] }>(
     'bms-purchase-draft',
-    React.useMemo(() => ({ values: draftValues, lines }), [draftValues, lines]),
+    React.useMemo(() => ({ values: draftValues, products }), [draftValues, products]),
     (draft) => {
-      if (draft && Array.isArray(draft.lines)) {
-        setLines(draft.lines);
+      if (draft && Array.isArray(draft.products)) {
+        setProducts(draft.products);
         if (draft.values) form.reset(draft.values);
       }
     },
   );
 
-  const addItem = (item: PickedStockItem) => {
-    setLines((previous) => [
-      ...previous,
-      {
-        stockItemId: item.id,
-        sku: item.sku,
-        title: item.title,
-        variantLabel: item.variantLabel,
-        quantity: '1',
-        plannedUnitCost: showCosts ? item.listPrice : '',
-      },
-    ]);
+  // Picking base products only ever adds whole products; duplicates are
+  // filtered out here as well as in the picker itself.
+  const addProducts = (picked: Array<{ id: string; title: string; baseSku: string; categoryName: string; brandName: string | null; variants: Array<{ stockItemId: string; sku: string; label: string; chips: string[]; defaultUnitCost: string | null }> }>) => {
+    setProducts((previous) => {
+      const additions: DraftProduct[] = picked
+        .filter((product) => !previous.some((existing) => existing.productId === product.id))
+        .map((product) => ({
+          productId: product.id,
+          title: product.title,
+          baseSku: product.baseSku,
+          categoryName: product.categoryName,
+          brandName: product.brandName,
+          baseCost: '',
+          variants: product.variants.map((variant) => ({
+            stockItemId: variant.stockItemId,
+            sku: variant.sku,
+            label: variant.label,
+            chips: variant.chips,
+            defaultUnitCost: variant.defaultUnitCost,
+            quantity: '',
+            unitCost: '',
+          })),
+        }));
+      return [...previous, ...additions];
+    });
     setLineError(null);
   };
 
-  const updateLine = (index: number, patch: Partial<DraftLine>) => {
-    setLines((previous) => previous.map((line, i) => (i === index ? { ...line, ...patch } : line)));
-  };
+  const flatLines = React.useMemo<PurchaseLineInput[]>(
+    () =>
+      products.flatMap((product) =>
+        product.variants
+          .filter((variant) => Number(variant.quantity) > 0)
+          .map((variant) => ({
+            stockItemId: variant.stockItemId,
+            quantity: Number(variant.quantity),
+            plannedUnitCost: variant.unitCost || null,
+          })),
+      ),
+    [products],
+  );
 
   const errorText = (value: string) => {
     if (!value) return null;
     return /^\d+(\.\d{1,2})?$/.test(value) ? null : 'Enter a valid number';
   };
 
+
+  // Footer totals: quantity counts every unit; value only lines that carry a
+  // cost, which the footer labels explicitly (spec 5, "Footer totals").
+  const summary = React.useMemo(() => {
+    const quantity = products.reduce((total, product) => total + productQuantity(product), 0);
+    const value = products.reduce((total, product) => total + productValue(product), 0);
+    const missingCost = products.some((product) =>
+      product.variants.some((variant) => Number(variant.quantity) > 0 && variant.unitCost === ''),
+    );
+    return { quantity, value, missingCost };
+  }, [products]);
+
   const totals = React.useMemo(() => {
-    const lineCosts = lines.map((line) => {
-      const quantity = Number(line.quantity) || 0;
-      const cost = line.plannedUnitCost || '0';
-      return lineAmount(quantity, cost);
-    });
-    const goods = sum(lineCosts);
+    const goods = sum([String(summary.value)]);
     const extra = form.watch('extraCharge') || '0';
     const declared = form.watch('declaredTotal') || '';
-    return { goods, extra, declared, total: goods.add(extra || '0'), lineCosts };
-  }, [lines, form]);
+    return { goods, extra, declared, total: goods.add(extra || '0') };
+  }, [summary.value, form]);
 
-  const onSubmit = form.handleSubmit(async (values) => {
+  const submit = form.handleSubmit(async (values) => {
     setServerError(null);
     setLineError(null);
-    if (lines.length === 0) {
-      setLineError('Add at least one item.');
+    if (!hasAnyQuantity(products)) {
+      setLineError('Add at least one quantity');
       return;
     }
-    for (const line of lines) {
-      if (!Number.isInteger(Number(line.quantity)) || Number(line.quantity) <= 0) {
-        setLineError('Every line needs a whole quantity above zero.');
-        return;
-      }
-      if (errorText(line.plannedUnitCost)) {
-        setLineError('Check the planned unit costs.');
-        return;
-      }
+    if (products.some((product) => product.variants.some((variant) => errorText(variant.unitCost)))) {
+      setLineError('Check the unit costs.');
+      return;
     }
     setPending(true);
     if (initial) {
@@ -216,18 +251,37 @@ export function PurchaseForm({
       declaredTotal: values.declaredTotal || null,
       extraCharge: values.extraCharge || null,
       note: values.note || null,
-      lines: lines.map((line) => ({
-        stockItemId: line.stockItemId,
-        quantity: Number(line.quantity),
-        plannedUnitCost: line.plannedUnitCost || null,
-      })),
-      idempotencyKey,
+      lines: flatLines,
+      idempotencyKey: idempotencyKeyRef.current,
     });
     setPending(false);
     if (result.ok) {
       clearDraft();
       toast.success(`Purchase ${result.data.code} created.`);
-      router.push(`/purchases/${result.data.id}`);
+      if (stayOnFormRef.current) {
+        // Fresh form: nothing carried over, and the next submit is a new record.
+        stayOnFormRef.current = false;
+        form.reset({
+          storeId: values.storeId,
+          purchaseDate: toDateInputValue(new Date()),
+          supplierId: '',
+          supplierName: '',
+          supplierContactPerson: '',
+          supplierPhone: '',
+          supplierEmail: '',
+          supplierAddress: '',
+          supplierInvoiceNo: '',
+          declaredTotal: '',
+          extraCharge: '',
+          note: '',
+        });
+        setProducts([]);
+        setLineError(null);
+        nextIdempotencyKey();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      router.push('/purchases');
       router.refresh();
       return;
     }
@@ -239,6 +293,13 @@ export function PurchaseForm({
       }
     }
   });
+
+  const onSubmit = submit;
+  const onSaveAndCreateAnother = (event: React.MouseEvent) => {
+    event.preventDefault();
+    stayOnFormRef.current = true;
+    void submit();
+  };
 
   return (
     <form onSubmit={onSubmit} className="grid gap-5 lg:grid-cols-[1fr_340px]" noValidate>
@@ -257,7 +318,7 @@ export function PurchaseForm({
             title="Draft restored"
             description={
               <span>
-                Unsaved entries from this browser were recovered. <button type="button" className="underline" onClick={() => { clearDraft(); form.reset(); setLines([]); }}>Discard draft</button>
+                Unsaved entries from this browser were recovered. <button type="button" className="underline" onClick={() => { clearDraft(); form.reset(); setProducts([]); }}>Discard draft</button>
               </span>
             }
           />
@@ -339,91 +400,55 @@ export function PurchaseForm({
         </Card>
 
         <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Items</CardTitle>
+          <CardHeader className="flex-row items-center justify-between gap-2">
+            <CardTitle className="text-base">Products</CardTitle>
+            {!initial?.hasReceipts ? (
+              <Button type="button" size="sm" variant="outline" onClick={() => setPickerOpen(true)}>
+                <PackagePlus className="size-4" /> Add products
+              </Button>
+            ) : null}
           </CardHeader>
           <CardContent className="space-y-3">
-            {initial?.hasReceipts ? (
-              <p className="text-xs text-muted-foreground">
-                Items are locked because stock has already been received against this purchase.
-              </p>
-            ) : (
-              <ItemPicker storeId={storeId} onPick={addItem} excludeIds={lines.map((line) => line.stockItemId)} showAvailability={false} placeholder="Search products to purchase…" />
-            )}
             {lineError ? (
               <p className="text-xs font-medium text-destructive" role="alert">
                 {lineError}
               </p>
             ) : null}
-            {lines.length === 0 ? (
-              <EmptyState icon={PackageSearch} title="No items yet" description="Search above to add the items you are purchasing." />
+            {initial?.hasReceipts ? (
+              <>
+                <p className="text-xs text-muted-foreground">
+                  Items are locked because stock has already been received against this purchase.
+                </p>
+                <PurchaseProductList products={products} onChange={setProducts} readOnly showCosts={showCosts} />
+              </>
             ) : (
-              <div className="overflow-x-auto rounded-lg border">
-                <Table>
-                  <TableHeader>
-                    <TableRow className="bg-muted/40 hover:bg-muted/40">
-                      <TableHead>Item</TableHead>
-                      <TableHead className="w-24 text-right">Qty</TableHead>
-                      {showCosts ? <TableHead className="w-28 text-right">Unit cost</TableHead> : null}
-                      {showCosts ? <TableHead className="w-28 text-right">Line cost</TableHead> : null}
-                      <TableHead className="w-10" />
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {lines.map((line, index) => (
-                      <TableRow key={line.stockItemId}>
-                        <TableCell>
-                          <p className="text-sm font-medium">{line.title}</p>
-                          <p className="font-mono text-xs text-muted-foreground">
-                            {line.sku}
-                            {line.variantLabel ? ` · ${line.variantLabel}` : ''}
-                          </p>
-                        </TableCell>
-                        <TableCell>
-                          <Input
-                            value={line.quantity}
-                            onChange={(event) => updateLine(index, { quantity: event.target.value })}
-                            inputMode="numeric"
-                            className="h-8 w-20 text-right tabular-nums"
-                            aria-label={`Quantity for ${line.sku}`}
-                          />
-                        </TableCell>
-                        {showCosts ? (
-                          <TableCell>
-                            <Input
-                              value={line.plannedUnitCost}
-                              onChange={(event) => updateLine(index, { plannedUnitCost: event.target.value })}
-                              inputMode="decimal"
-                              className="h-8 w-24 text-right tabular-nums"
-                              aria-label={`Planned unit cost for ${line.sku}`}
-                            />
-                          </TableCell>
-                        ) : null}
-                        {showCosts ? <TableCell className="text-right tabular-nums">{formatMoney(totals.lineCosts[index])}</TableCell> : null}
-                        <TableCell>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-sm"
-                            disabled={Boolean(initial?.hasReceipts)}
-                            onClick={() => setLines((previous) => previous.filter((_, i) => i !== index))}
-                            aria-label="Remove line"
-                          >
-                            <Trash2 className="size-3.5" />
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
+              <PurchaseProductList products={products} onChange={setProducts} showCosts={showCosts} />
             )}
-            <p className="text-xs text-muted-foreground">
-              <Plus className="mr-1 inline size-3" aria-hidden /> Search above to add another item. Each SKU can appear once per purchase.
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-sm">
+              <span>
+                <span className="font-medium tabular-nums">{summary.quantity}</span> units
+              </span>
+              {showCosts ? (
+                <span className="text-right">
+                  <span className="font-medium tabular-nums">{formatMoney(summary.value)}</span>
+                  <span className="block text-[11px] text-muted-foreground">Excludes lines without cost</span>
+                </span>
+              ) : null}
+            </div>
           </CardContent>
         </Card>
       </div>
+
+      {!initial ? (
+        <PurchaseProductPicker
+          open={pickerOpen}
+          onOpenChange={setPickerOpen}
+          existingProductIds={products.map((product) => product.productId)}
+          categories={categories}
+          brands={brands}
+          onConfirm={addProducts}
+        />
+      ) : null}
 
       <div className="space-y-5">
         <Card>
@@ -434,9 +459,12 @@ export function PurchaseForm({
             {showCosts ? (
               <>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Line cost total</span>
+                  <span className="text-muted-foreground">Estimated value</span>
                   <span className="tabular-nums">{formatMoney(totals.goods)}</span>
                 </div>
+                {summary.missingCost ? (
+                  <p className="text-[11px] text-muted-foreground">Excludes lines without cost.</p>
+                ) : null}
                 <FormField id="extraCharge" label="Extra charges (৳)" hint="Header-level only — never distributed into item costs." error={errorText(form.watch('extraCharge')) ?? undefined}>
                   <Input id="extraCharge" inputMode="decimal" className="text-right tabular-nums" {...form.register('extraCharge')} />
                 </FormField>
@@ -457,10 +485,21 @@ export function PurchaseForm({
           </CardContent>
         </Card>
         <div className="flex flex-col gap-2">
-          <Button type="submit" loading={pending}>
-            <Save className="size-4" /> {initial ? 'Save changes' : 'Create purchase'}
-          </Button>
-          <Button type="button" variant="outline" onClick={() => router.back()}>
+          {initial ? (
+            <Button type="submit" loading={pending}>
+              <Save className="size-4" /> Save changes
+            </Button>
+          ) : (
+            <>
+              <Button type="submit" loading={pending}>
+                <Save className="size-4" /> Save purchase
+              </Button>
+              <Button type="button" variant="outline" disabled={pending} onClick={onSaveAndCreateAnother}>
+                <SaveAll className="size-4" /> Save &amp; create another
+              </Button>
+            </>
+          )}
+          <Button type="button" variant="ghost" onClick={() => router.back()}>
             Cancel
           </Button>
         </div>

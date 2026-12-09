@@ -4,6 +4,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { PurchaseForm } from '@/features/purchases/components/purchase-form';
 import { getSettings } from '@/lib/settings';
 import { activeSupplierOptions } from '@/features/suppliers/service';
+import { purchasePickerFilters } from '@/features/purchases/picker';
 
 export const metadata: Metadata = { title: 'New purchase' };
 
@@ -18,6 +19,7 @@ export default async function NewPurchasePage() {
   // name typed by hand, but the directory is offered when the user may read it.
   const canSeeSuppliers = user.isAdministrator || user.permissions.has('suppliers.view');
   const suppliers = canSeeSuppliers ? await activeSupplierOptions() : [];
+  const filters = await purchasePickerFilters();
   return (
     <div className="space-y-5">
       <PageHeader
@@ -30,6 +32,8 @@ export default async function NewPurchasePage() {
         activeStoreId={context.isAllStores ? '' : context.activeStoreId}
         showCosts={user.isAdministrator || user.permissions.has('costs.view')}
         suppliers={suppliers}
+        categories={filters.categories}
+        brands={filters.brands}
       />
     </div>
   );

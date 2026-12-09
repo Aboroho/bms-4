@@ -1,9 +1,14 @@
 import { z } from 'zod';
-import { dateInput, idempotencyKey, nonNegativeInt, optionalMoney, optionalPhoneField, optionalText, positiveInt, reasonField, requiredMoney } from '@/lib/validation/primitives';
+import { dateInput, idempotencyKey, nonNegativeInt, optionalMoney, optionalPhoneField, optionalText, reasonField, requiredMoney } from '@/lib/validation/primitives';
 
+/**
+ * Purchase lines are entered per variant. A zero quantity is accepted so the
+ * form can send the grid as-is; the service drops those rows before saving
+ * (spec 5, "Variants with quantity 0 are not saved").
+ */
 export const purchaseLineSchema = z.object({
   stockItemId: z.string().min(1, 'Choose an item'),
-  quantity: positiveInt,
+  quantity: nonNegativeInt,
   plannedUnitCost: optionalMoney,
 });
 
@@ -21,7 +26,10 @@ export const purchaseSchema = z.object({
   declaredTotal: optionalMoney,
   extraCharge: optionalMoney,
   note: optionalText(1000),
-  lines: z.array(purchaseLineSchema).min(1, 'Add at least one line').max(200, 'Too many lines'),
+  lines: z
+    .array(purchaseLineSchema)
+    .max(200, 'Too many lines')
+    .refine((lines) => lines.some((line) => line.quantity > 0), { message: 'Add at least one quantity' }),
   idempotencyKey,
 });
 

@@ -398,3 +398,48 @@ describe('variant purchases', () => {
     expect(balances[0]?.onHand).toBe(5);
   });
 });
+
+describe('purchase product list (spec 5)', () => {
+  it('drops variants left at zero instead of saving empty lines', async () => {
+    const second = await makeProduct(unique('Zero variant'));
+    const purchase = await createPurchase(admin, {
+      ...basePurchase(),
+      lines: [
+        { stockItemId, quantity: 3, plannedUnitCost: '500.00' },
+        { stockItemId: second, quantity: 0, plannedUnitCost: '400.00' },
+      ],
+    });
+    const lines = await prisma.purchaseLine.findMany({ where: { purchaseId: purchase.id } });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.quantity).toBe(3);
+  });
+
+  it('rejects a purchase where every variant sits at zero', async () => {
+    await expect(
+      createPurchase(admin, {
+        ...basePurchase(),
+        lines: [{ stockItemId, quantity: 0, plannedUnitCost: null }],
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+  });
+
+  it('falls back to the variant then product purchase cost when none is typed', async () => {
+    // The factory product carries a purchase cost, so a blank line inherits it.
+    const purchase = await createPurchase(admin, {
+      ...basePurchase(),
+      lines: [{ stockItemId, quantity: 2, plannedUnitCost: null }],
+    });
+    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
+    expect(line.plannedUnitCost?.toFixed(2)).toBe('500.00');
+  });
+
+  it('never rewrites the product master when a base cost is typed', async () => {
+    const before = await prisma.product.findFirstOrThrow({ where: { stockItems: { some: { id: stockItemId } } } });
+    await createPurchase(admin, {
+      ...basePurchase(),
+      lines: [{ stockItemId, quantity: 1, plannedUnitCost: '999.00' }],
+    });
+    const after = await prisma.product.findUniqueOrThrow({ where: { id: before.id } });
+    expect(after.purchaseCost?.toFixed(2)).toBe(before.purchaseCost?.toFixed(2));
+  });
+});

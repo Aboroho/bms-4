@@ -39,16 +39,31 @@ export async function createPurchase(user: SessionUser, input: PurchaseInput): P
     const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, name: true } });
     if (!store || !store.isActive) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
 
-    const stockItems = await tx.stockItem.findMany({
-      where: { id: { in: input.lines.map((line) => line.stockItemId) } },
-      select: { id: true, sku: true, title: true, variantLabel: true, product: { select: { title: true } } },
-    });
-    if (stockItems.length !== new Set(input.lines.map((line) => line.stockItemId)).size) {
-      throw new ValidationError('One or more items no longer exist.');
-    }
-    if (new Set(input.lines.map((line) => line.stockItemId)).size !== input.lines.length) {
+    // Variants left at zero are simply not part of this purchase (spec 5).
+    const requestedLines = input.lines.filter((line) => line.quantity > 0);
+    if (requestedLines.length === 0) throw new ValidationError('Add at least one quantity', { lines: ['Add at least one quantity'] });
+    if (new Set(requestedLines.map((line) => line.stockItemId)).size !== requestedLines.length) {
       throw new ValidationError('The same item appears twice. Combine quantities into one line.', { lines: ['Duplicate item'] });
     }
+
+    const stockItems = await tx.stockItem.findMany({
+      where: { id: { in: requestedLines.map((line) => line.stockItemId) } },
+      select: {
+        id: true,
+        sku: true,
+        title: true,
+        variantLabel: true,
+        product: { select: { title: true, purchaseCost: true } },
+        variant: { select: { purchaseCost: true } },
+      },
+    });
+    if (stockItems.length !== requestedLines.length) {
+      throw new ValidationError('One or more items no longer exist.');
+    }
+    // Cost is optional at purchase time but its default is meaningful: the
+    // variant's own purchase cost, else the product's. It never writes back.
+    const fallbackCost = (item: (typeof stockItems)[number]) =>
+      item.variant?.purchaseCost ?? item.product.purchaseCost ?? null;
 
     const code = await nextDocumentNumber(tx, 'PURCHASE');
     const purchase = await tx.purchase.create({
@@ -71,12 +86,12 @@ export async function createPurchase(user: SessionUser, input: PurchaseInput): P
         createdByName: user.name,
         idempotencyKey: input.idempotencyKey ?? null,
         lines: {
-          create: input.lines.map((line, index) => {
+          create: requestedLines.map((line, index) => {
             const item = stockItems.find((candidate) => candidate.id === line.stockItemId)!;
             return {
               stockItemId: line.stockItemId,
               quantity: line.quantity,
-              plannedUnitCost: line.plannedUnitCost ? dec(line.plannedUnitCost) : null,
+              plannedUnitCost: line.plannedUnitCost ? dec(line.plannedUnitCost) : fallbackCost(item),
               snapshotTitle: item.product.title,
               snapshotSku: item.sku,
               snapshotVariantLabel: item.variantLabel,
@@ -95,7 +110,7 @@ export async function createPurchase(user: SessionUser, input: PurchaseInput): P
       entityId: purchase.id,
       entityRef: purchase.code,
       storeId: input.storeId,
-      afterData: { lines: input.lines.length, declaredTotal: input.declaredTotal },
+      afterData: { lines: requestedLines.length, declaredTotal: input.declaredTotal },
     });
     return purchase;
   });
@@ -335,7 +350,13 @@ export async function getPurchaseDetail(id: string) {
           snapshotTitle: true,
           snapshotSku: true,
           snapshotVariantLabel: true,
-          stockItem: { select: { productId: true } },
+          stockItem: {
+            select: {
+              productId: true,
+              variant: { select: { attributes: { select: { attributeValue: { select: { value: true } } } }, purchaseCost: true } },
+              product: { select: { title: true, baseSku: true, purchaseCost: true, category: { select: { name: true } }, brand: { select: { name: true } } } },
+            },
+          },
         },
       },
       receipts: {

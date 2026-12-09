@@ -13,6 +13,38 @@ export const metadata: Metadata = { title: 'Edit purchase' };
 /** Form inputs take a plain decimal: no currency symbol and no digit grouping. */
 const inputAmount = (value: unknown) => (value === null || value === undefined ? '' : dec(value as never).toFixed(2));
 
+type PurchaseLine = Awaited<ReturnType<typeof getPurchaseDetail>>['lines'][number];
+
+/** Rebuilds the picker's product grouping from saved purchase lines. */
+function groupLinesByProduct(lines: PurchaseLine[]): PurchaseFormInitial['products'] {
+  const byProduct = new Map<string, PurchaseFormInitial['products'][number]>();
+  for (const line of lines) {
+    const product = line.stockItem.product;
+    const productId = line.stockItem.productId;
+    if (!byProduct.has(productId)) {
+      byProduct.set(productId, {
+        productId,
+        title: product.title,
+        baseSku: product.baseSku,
+        categoryName: product.category.name,
+        brandName: product.brand?.name ?? null,
+        baseCost: '',
+        variants: [],
+      });
+    }
+    byProduct.get(productId)!.variants.push({
+      stockItemId: line.stockItemId,
+      sku: line.snapshotSku,
+      label: line.snapshotVariantLabel ?? 'Default',
+      chips: line.stockItem.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
+      defaultUnitCost: line.stockItem.variant?.purchaseCost?.toString() ?? product.purchaseCost?.toString() ?? null,
+      quantity: String(line.quantity),
+      unitCost: inputAmount(line.plannedUnitCost),
+    });
+  }
+  return [...byProduct.values()];
+}
+
 export default async function EditPurchasePage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const user = await requirePermission('purchases.edit');
@@ -49,14 +81,9 @@ export default async function EditPurchasePage({ params }: { params: Promise<{ i
     declaredTotal: inputAmount(purchase.declaredTotal),
     extraCharge: inputAmount(purchase.extraCharge),
     note: purchase.note ?? '',
-    lines: purchase.lines.map((line) => ({
-      stockItemId: line.stockItemId,
-      sku: line.snapshotSku,
-      title: line.snapshotTitle,
-      variantLabel: line.snapshotVariantLabel,
-      quantity: String(line.quantity),
-      plannedUnitCost: inputAmount(line.plannedUnitCost),
-    })),
+    // Lines are stored flat but edited per product: regroup them so the form
+    // shows the same expandable rows it used when the purchase was created.
+    products: groupLinesByProduct(purchase.lines),
   };
 
   return (
