@@ -4,6 +4,7 @@ export type MovementTypeName =
   | 'PURCHASE_RECEIPT'
   | 'SALE'
   | 'SALE_RETURN'
+  | 'RETURN_RECEIPT'
   | 'INSPECTION_RESTOCK'
   | 'INSPECTION_DAMAGE'
   | 'ADJUSTMENT_IN'

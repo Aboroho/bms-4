@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { Prisma } from '@prisma/client';
+import { runExchangeCompletion } from '@/features/orders/exchange-hooks';
 import type { OrderInternalStatus, OrderLineStatus, PrismaClient } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
@@ -713,6 +714,8 @@ export async function changeInternalStatus(
       });
     }
     await writeStatusHistory(tx, { orderId: order.id, from, to: input.status, scope: 'ORDER', reason: input.reason ?? null, user });
+    // Spec 10.4: a delivered exchange order completes the original's units.
+    if (input.status === 'DELIVERED') await runExchangeCompletion(tx, user, order.id);
     await recordActivity(tx, user, {
       module: 'orders',
       action: allowed ? 'ORDER_STATUS_CHANGED' : 'ORDER_STATUS_OVERRIDE',
@@ -803,6 +806,166 @@ export async function setLineStatus(
       afterData: { status: input.status },
     });
   });
+}
+
+/**
+ * Line splitting shared by the return and exchange flows (spec 9.2 / 10.1).
+ *
+ * A line holds exactly one status, so a partial quantity cannot stay on the same
+ * row as what remains Delivered. The kept units stay where they are and the moved
+ * units get their own line, with price, discount share and cost snapshot divided
+ * proportionally so the order total does not change.
+ *
+ * Returns null when the move covers the whole line — nothing needs splitting then.
+ */
+export async function splitOrderLine(
+  tx: Tx,
+  input: {
+    lineId: string;
+    quantity: number;
+    status: OrderLineStatus;
+    /** Defaults to "Split from line N". */
+    label?: string;
+  },
+): Promise<{ newLineId: string; keptLineId: string } | null> {
+  const line = await tx.orderLine.findUniqueOrThrow({
+    where: { id: input.lineId },
+    select: {
+      id: true,
+      orderId: true,
+      position: true,
+      quantity: true,
+      unitPrice: true,
+      listPrice: true,
+      lineTotal: true,
+      lineDiscount: true,
+      discountType: true,
+      discountValue: true,
+      productCostSnapshot: true,
+      costSnapshotAt: true,
+      stockItemId: true,
+      productTitle: true,
+      variantLabel: true,
+      sku: true,
+      imageUrl: true,
+      productType: true,
+      attributesSnapshot: true,
+      isPriceOverridden: true,
+      order: { select: { code: true } },
+    },
+  });
+  const moved = input.quantity;
+  if (moved <= 0 || moved >= line.quantity) return null;
+  const kept = line.quantity - moved;
+
+  // Proportional division: keep the original line's money for the kept units and
+  // give the moved units their exact share. The last unit absorbs any rounding so
+  // the two halves always add back up to the original.
+  const unitLineTotal = dec(line.lineTotal).div(line.quantity);
+  const movedLineTotal = money(unitLineTotal.times(moved));
+  const keptLineTotal = money(dec(line.lineTotal).minus(movedLineTotal));
+  const unitDiscount = dec(line.lineDiscount).div(line.quantity);
+  const movedDiscount = money(unitDiscount.times(moved));
+  const keptDiscount = money(dec(line.lineDiscount).minus(movedDiscount));
+  const movedCost = line.productCostSnapshot ? money(dec(line.productCostSnapshot).times(moved)) : null;
+
+  await tx.orderLine.update({
+    where: { id: line.id },
+    data: {
+      quantity: kept,
+      lineTotal: keptLineTotal,
+      lineDiscount: keptDiscount,
+      productCostSnapshot: line.productCostSnapshot ? money(dec(line.productCostSnapshot).times(kept)) : null,
+    },
+  });
+
+  const created = await tx.orderLine.create({
+    data: {
+      orderId: line.orderId,
+      stockItemId: line.stockItemId,
+      position: (await tx.orderLine.count({ where: { orderId: line.orderId } })) + 1,
+      productTitle: line.productTitle,
+      variantLabel: line.variantLabel,
+      sku: line.sku,
+      imageUrl: line.imageUrl,
+      productType: line.productType,
+      listPrice: line.listPrice,
+      attributesSnapshot: line.attributesSnapshot as Prisma.InputJsonValue,
+      quantity: moved,
+      unitPrice: line.unitPrice,
+      isPriceOverridden: line.isPriceOverridden,
+      discountType: line.discountType,
+      discountValue: line.discountValue ? money(dec(line.discountValue).div(line.quantity).times(moved)) : null,
+      lineDiscount: movedDiscount,
+      lineTotal: movedLineTotal,
+      status: input.status,
+      productCostSnapshot: movedCost,
+      costSnapshotAt: line.costSnapshotAt,
+      sourceOrderLineId: line.id,
+      splitFromPosition: line.position + 1,
+      metadata: { splitFrom: input.label ?? `Split from line ${line.position + 1}` },
+    },
+    select: { id: true },
+  });
+
+  await prismaActivity(tx, {
+    orderId: line.orderId,
+    orderCode: line.order.code,
+    lineId: created.id,
+    quantity: moved,
+    kept,
+  });
+
+  return { newLineId: created.id, keptLineId: line.id };
+}
+
+async function prismaActivity(
+  tx: Tx,
+  input: { orderId: string; orderCode: string; lineId: string; quantity: number; kept: number },
+): Promise<void> {
+  await tx.orderDeliveryLog.create({
+    data: {
+      orderId: input.orderId,
+      event: 'LINE_SPLIT',
+      detail: `${input.orderCode}: ${input.quantity} unit(s) split from a line of ${input.quantity + input.kept}, ${input.kept} kept`,
+      isSystem: true,
+    },
+  });
+}
+
+/**
+ * Re-derives the order header from its lines after a physical movement
+ * (spec 7.5). Only a dispatched-or-later order derives: before dispatch the
+ * header leads and the lines follow it.
+ */
+export async function rederiveOrderStatus(
+  tx: Tx,
+  orderId: string,
+  options: { user?: SessionUser | null; reason: string },
+): Promise<OrderInternalStatus | null> {
+  const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { id: true, code: true, internalStatus: true } });
+  const lines = await tx.orderLine.findMany({ where: { orderId }, select: { status: true } });
+  const derived = deriveOrderStatusFromLines(lines.map((line) => line.status));
+  const postDispatch: OrderInternalStatus[] = ['DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED'];
+  if (derived === null || derived === order.internalStatus || !postDispatch.includes(order.internalStatus)) return null;
+
+  const lineStatuses = lines.map((line) => line.status);
+  const delivered = lineStatuses.filter((status) => status === 'DELIVERED').length;
+  const mixed = new Set(lineStatuses).size > 1 && delivered > 0 && delivered < lineStatuses.length;
+  await tx.order.update({ where: { id: orderId }, data: { internalStatus: derived, lineResolutionNeeded: mixed, version: { increment: 1 } } });
+  await tx.orderStatusHistory.create({
+    data: {
+      orderId,
+      fromStatus: order.internalStatus,
+      toStatus: derived,
+      scope: 'ORDER',
+      reason: options.reason,
+      actorId: options.user?.id ?? null,
+      actorName: options.user?.name ?? null,
+      isSystem: true,
+    },
+  });
+  return derived;
 }
 
 export async function getOrderDetail(id: string) {
@@ -898,6 +1061,8 @@ export async function getOrderDetail(id: string) {
       refunds: { orderBy: { createdAt: 'desc' }, select: { id: true, code: true, amount: true, method: true, reasonKind: true, refundDate: true, actorName: true, note: true } },
       returnEntries: { orderBy: { createdAt: 'desc' }, select: { id: true, code: true, quantity: true, reasonKind: true, status: true, note: true, createdAt: true } },
       exchangeLinks: { select: { id: true, quantity: true, status: true, exchangeOrderId: true, originalLineId: true } },
+      // Spec 10.5: an exchange order shows the original lines it covers.
+      exchangeLinksAsNew: { select: { id: true, quantity: true, status: true, goodsReceivedAt: true } },
       paymentAssociations: {
         where: { isActive: true },
         select: { id: true, amount: true, allocatedDeduction: true, matchedBy: true, createdAt: true, courierPayment: { select: { id: true, paymentId: true, paidAt: true, amount: true, status: true } } },

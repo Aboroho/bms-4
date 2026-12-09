@@ -2,9 +2,8 @@
 
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
-import Link from 'next/link';
 import { toast } from 'sonner';
-import { ArrowLeftRight, ClipboardCheck, PackageCheck, Plus, Receipt, RotateCcw } from 'lucide-react';
+import { ClipboardCheck, PackageCheck, Plus, Receipt, RotateCcw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -14,7 +13,17 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { StatusBadge } from '@/components/shared/status-badge';
-import { createReturnAction, inspectReturnAction, recordRefundAction, receiveReturnAction } from '@/features/returns/actions';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { recordRefundAction } from '@/features/returns/actions';
+import { InspectDialog } from '@/features/returns/components/inspect-dialog';
+import { MarkReturnedDialog } from '@/features/returns/components/mark-returned-dialog';
+import { StartReturnDialog, type ReturnableLine } from '@/features/returns/components/start-return-dialog';
 import { formatMoney } from '@/lib/money';
 import { formatDateTime } from '@/lib/dates';
 
@@ -30,7 +39,9 @@ type Line = {
   damagedQuantity: number;
   exchangedQuantity: number;
   returnable: number;
+  pendingInspection: number;
   inspectionStatus: string;
+  splitFromPosition: number | null;
 };
 
 type Entry = {
@@ -46,18 +57,10 @@ type Entry = {
   damagedQuantity: number;
   note: string | null;
   createdAt: string;
+  actorName: string | null;
 };
 
 type Refund = { id: string; code: string; amount: string; method: string; reasonKind: string; refundDate: string; isOverride: boolean; note: string | null; actorName: string | null };
-
-const REASONS = [
-  ['CUSTOMER_REJECTED', 'Customer rejected'],
-  ['WRONG_SIZE', 'Wrong size'],
-  ['DEFECTIVE', 'Defective'],
-  ['WRONG_ITEM', 'Wrong item sent'],
-  ['COURIER_RETURN', 'Courier return'],
-  ['OTHER', 'Other'],
-] as const;
 
 const METHODS = [
   ['CASH', 'Cash'],
@@ -71,6 +74,7 @@ const REFUND_REASONS = [
   ['RETURNED_ITEM', 'Returned item'],
   ['PRICE_ADJUSTMENT', 'Price adjustment'],
   ['EXCHANGE_SETTLEMENT', 'Exchange difference'],
+  ['EXCHANGE_GOODS_NOT_RETURNED', 'Exchange goods not returned'],
   ['OTHER', 'Other'],
 ] as const;
 
@@ -81,16 +85,20 @@ const humanize = (value: string) =>
     .replace(/^./, (character) => character.toUpperCase());
 
 /**
- * Returns / inspections / refunds on the order page.
+ * Returns on the order page (spec 9).
  *
- * Three separate jobs, kept visually separate because they are separate
- * decisions: the goods come back (return), someone looks at them (inspection),
- * and the money goes out (refund). A refund never depends on an inspection, and
- * receiving goods never moves money.
+ * All return work happens here, on the original order:
+ *
+ *   Start Return   — line menu, or Return Entire Order for the whole parcel (9.1)
+ *   Mark Returned  — the parcel is physically back, goods go to quarantine (9.3)
+ *   Inspect        — restocked or damaged, with the cost consequence stated (9.4)
+ *
+ * Refunds stay a separate decision, recorded against collected money.
  */
 export function ReturnsPanel({
   orderId,
   orderCode,
+  storeName,
   lines,
   entries,
   refunds,
@@ -106,6 +114,7 @@ export function ReturnsPanel({
 }: {
   orderId: string;
   orderCode: string;
+  storeName: string;
   lines: Line[];
   entries: Entry[];
   refunds: Refund[];
@@ -121,48 +130,51 @@ export function ReturnsPanel({
 }) {
   const router = useRouter();
   const [pending, startTransition] = React.useTransition();
-  const [dialog, setDialog] = React.useState<'return' | 'refund' | 'inspect' | null>(null);
-  const [returnLines, setReturnLines] = React.useState<Record<string, number>>({});
-  const [reasonKind, setReasonKind] = React.useState<string>('WRONG_SIZE');
-  const [note, setNote] = React.useState('');
-  const [receiveNow, setReceiveNow] = React.useState(true);
-
+  const [refundOpen, setRefundOpen] = React.useState(false);
   const [refundAmount, setRefundAmount] = React.useState(refundable);
   const [refundMethod, setRefundMethod] = React.useState('CASH');
   const [refundReason, setRefundReason] = React.useState('RETURNED_ITEM');
   const [refundNote, setRefundNote] = React.useState('');
   const [overrideReason, setOverrideReason] = React.useState('');
 
-  const [inspectTarget, setInspectTarget] = React.useState<Entry | null>(null);
-  const [restocked, setRestocked] = React.useState('0');
-  const [damaged, setDamaged] = React.useState('0');
+  const returnableLines: ReturnableLine[] = lines
+    .filter((line) => line.returnable > 0)
+    .map((line) => ({
+      id: line.id,
+      productTitle: line.productTitle,
+      variantLabel: line.variantLabel,
+      sku: line.sku,
+      returnable: line.returnable,
+      quantity: line.quantity,
+    }));
+
+  const inTransit = entries
+    .filter((entry) => !entry.receivedAt && entry.status !== 'CANCELLED')
+    .map((entry) => ({
+      id: entry.id,
+      code: entry.code,
+      quantity: entry.quantity,
+      productTitle: lines.find((line) => line.id === entry.orderLineId)?.productTitle ?? 'item',
+    }));
+
+  const pendingLines = lines
+    .filter((line) => line.pendingInspection > 0)
+    .map((line) => ({
+      id: line.id,
+      productTitle: line.productTitle,
+      variantLabel: line.variantLabel,
+      sku: line.sku,
+      pending: line.pendingInspection,
+    }));
+
+  const returnable = lines.filter((line) => line.returnable > 0);
+  const canReturnEntireOrder = canStartReturn && returnable.length > 0;
 
   const run = (task: () => Promise<void>) =>
     startTransition(async () => {
       await task();
       router.refresh();
     });
-
-  const selectedLines = Object.entries(returnLines)
-    .filter(([, quantity]) => quantity > 0)
-    .map(([orderLineId, quantity]) => ({ orderLineId, quantity, damagedQuantity: 0 }));
-  const selectedUnits = selectedLines.reduce((total, line) => total + line.quantity, 0);
-
-  const submitReturn = (event: React.FormEvent) => {
-    event.preventDefault();
-    if (selectedLines.length === 0) return toast.error('Pick at least one item and a quantity.');
-    run(async () => {
-      const result = await createReturnAction({ orderId, lines: selectedLines, reasonKind, note, receiveNow });
-      if (result.ok) {
-        toast.success(receiveNow ? 'Return received into inspection.' : 'Return started — receive it when the parcel arrives.');
-        setDialog(null);
-        setReturnLines({});
-        setNote('');
-      } else {
-        toast.error(result.error);
-      }
-    });
-  };
 
   const submitRefund = (event: React.FormEvent) => {
     event.preventDefault();
@@ -179,7 +191,7 @@ export function ReturnsPanel({
       });
       if (result.ok) {
         toast.success(`Refund ${result.data.code} recorded.`);
-        setDialog(null);
+        setRefundOpen(false);
         setRefundNote('');
         setOverrideReason('');
       } else {
@@ -188,70 +200,111 @@ export function ReturnsPanel({
     });
   };
 
-  const submitInspection = (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!inspectTarget) return;
-    run(async () => {
-      const result = await inspectReturnAction({ returnEntryId: inspectTarget.id, restocked: Number(restocked), damaged: Number(damaged), note: null });
-      if (result.ok) {
-        toast.success(`Inspected: ${result.data.restocked} restocked, ${result.data.damaged} damaged.`);
-        setDialog(null);
-        setInspectTarget(null);
-      } else {
-        toast.error(result.error);
-      }
-    });
-  };
-
-  const receive = (entryId: string) =>
-    run(async () => {
-      const result = await receiveReturnAction({ returnEntryId: entryId });
-      if (result.ok) toast.success('Return received into inspection.');
-      else toast.error(result.error);
-    });
-
-  const openInspection = (entry: Entry) => {
-    const remaining = entry.quantity - entry.restockedQuantity - entry.damagedQuantity;
-    setInspectTarget(entry);
-    setRestocked(String(remaining));
-    setDamaged('0');
-    setDialog('inspect');
-  };
-
   const overCap = Number(refundAmount) > Number(refundable);
 
   return (
     <Card>
       <CardHeader className="pb-3">
-        <CardTitle className="flex items-center gap-2 text-base">
-          <RotateCcw className="size-4" /> Returns &amp; refunds
-          {canStartReturn ? (
-            <Button size="sm" variant="outline" className="ml-auto" onClick={() => setDialog('return')} disabled={pending}>
-              <Plus className="size-3.5" /> Start return
-            </Button>
-          ) : null}
-          {canRefund && canRefundOrder ? (
-            <Button size="sm" onClick={() => { setRefundAmount(refundable); setDialog('refund'); }} disabled={pending}>
-              <Receipt className="size-3.5" /> Record refund
-            </Button>
-          ) : null}
+        <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+          <RotateCcw className="size-4" /> Returns
+          <span className="ml-auto flex flex-wrap gap-1.5">
+            {canManageReturns && inTransit.length > 0 ? (
+              <MarkReturnedDialog
+                storeName={storeName}
+                entries={inTransit}
+                trigger={
+                  <Button size="sm" variant="outline" disabled={pending}>
+                    <PackageCheck className="size-3.5" /> Mark returned
+                  </Button>
+                }
+              />
+            ) : null}
+            {canInspect && pendingLines.length > 0 ? (
+              <InspectDialog
+                orderId={orderId}
+                storeName={storeName}
+                lines={pendingLines}
+                trigger={
+                  <Button size="sm" variant="outline" disabled={pending}>
+                    <ClipboardCheck className="size-3.5" /> Inspect ({pendingLines.reduce((total, line) => total + line.pending, 0)})
+                  </Button>
+                }
+              />
+            ) : null}
+            {canReturnEntireOrder ? (
+              <StartReturnDialog
+                orderId={orderId}
+                orderCode={orderCode}
+                lines={returnableLines}
+                wholeOrder
+                trigger={
+                  <Button size="sm" disabled={pending}>
+                    <RotateCcw className="size-3.5" /> Return entire order
+                  </Button>
+                }
+              />
+            ) : null}
+            {canRefund && canRefundOrder ? (
+              <Button size="sm" variant="secondary" onClick={() => { setRefundAmount(refundable); setRefundOpen(true); }} disabled={pending}>
+                <Receipt className="size-3.5" /> Record refund
+              </Button>
+            ) : null}
+          </span>
         </CardTitle>
         <CardDescription>
-          Collected {formatMoney(paid)} · refunded {formatMoney(refunded)} · still refundable <span className="font-medium text-foreground">{formatMoney(refundable)}</span>
+          Collected {formatMoney(paid)} · refunded {formatMoney(refunded)} · still refundable{' '}
+          <span className="font-medium text-foreground">{formatMoney(refundable)}</span>
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="grid gap-2 sm:grid-cols-2">
           {lines.map((line) => (
             <div key={line.id} className="rounded-lg border bg-muted/20 p-2.5 text-xs">
-              <p className="truncate font-medium text-foreground">{line.productTitle}</p>
-              <p className="text-muted-foreground">
-                {line.variantLabel ? `${line.variantLabel} · ` : ''}
-                <span className="font-mono">{line.sku}</span>
-              </p>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="truncate font-medium text-foreground">{line.productTitle}</p>
+                  <p className="text-muted-foreground">
+                    {line.variantLabel ? `${line.variantLabel} · ` : ''}
+                    <span className="font-mono">{line.sku}</span>
+                  </p>
+                </div>
+                {canManageReturns && line.returnable > 0 ? (
+                  <StartReturnDialog
+                    orderId={orderId}
+                    orderCode={orderCode}
+                    lines={[
+                      {
+                        id: line.id,
+                        productTitle: line.productTitle,
+                        variantLabel: line.variantLabel,
+                        sku: line.sku,
+                        returnable: line.returnable,
+                        quantity: line.quantity,
+                      },
+                    ]}
+                    trigger={
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button size="sm" variant="ghost" className="h-7 px-2" aria-label={`Actions for ${line.productTitle}`}>
+                            <Plus className="size-3.5" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuLabel>Start Return</DropdownMenuLabel>
+                          <DropdownMenuItem onSelect={(event) => event.preventDefault()}>
+                            <span className="text-xs">Open the return dialog for this line</span>
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    }
+                  />
+                ) : null}
+              </div>
               <div className="mt-1.5 flex flex-wrap gap-1">
                 <Badge variant="outline">ordered {line.quantity}</Badge>
+                {line.splitFromPosition ? <Badge variant="muted">split from line {line.splitFromPosition}</Badge> : null}
                 {line.returnedQuantity > 0 ? <Badge variant="muted">returned {line.returnedQuantity}</Badge> : null}
+                {line.pendingInspection > 0 ? <Badge variant="warning">pending inspection {line.pendingInspection}</Badge> : null}
                 {line.restockedQuantity > 0 ? <Badge variant="success">restocked {line.restockedQuantity}</Badge> : null}
                 {line.damagedQuantity > 0 ? <Badge variant="destructive">damaged {line.damagedQuantity}</Badge> : null}
                 {line.exchangedQuantity > 0 ? <Badge variant="info">exchanged {line.exchangedQuantity}</Badge> : null}
@@ -278,24 +331,27 @@ export function ReturnsPanel({
                       <span className="font-mono font-medium">{entry.code}</span>
                       <StatusBadge status={entry.status} />
                       {!entry.receivedAt ? <Badge variant="warning">in transit back</Badge> : null}
+                      {line?.splitFromPosition ? <Badge variant="muted">split line</Badge> : null}
                     </p>
                     <p className="truncate text-muted-foreground">
                       {humanize(entry.reasonKind)} · {line?.productTitle ?? 'item'} · qty {entry.quantity}
+                      {entry.actorName ? ` · started by ${entry.actorName}` : ''}
                       {entry.receivedAt ? ` · received ${formatDateTime(entry.receivedAt)}` : ''}
+                      {entry.receivedAt && remaining > 0 ? ` · ${remaining} to inspect` : ''}
                     </p>
+                    {entry.note ? <p className="truncate text-[11px] text-muted-foreground">Note: {entry.note}</p> : null}
                   </div>
-                  <div className="flex gap-1.5">
-                    {!entry.receivedAt && canManageReturns ? (
-                      <Button size="sm" variant="outline" onClick={() => receive(entry.id)} disabled={pending}>
-                        <PackageCheck className="size-3.5" /> Receive
-                      </Button>
-                    ) : null}
-                    {entry.receivedAt && remaining > 0 && canInspect ? (
-                      <Button size="sm" variant="outline" onClick={() => openInspection(entry)} disabled={pending}>
-                        <ClipboardCheck className="size-3.5" /> Inspect ({remaining})
-                      </Button>
-                    ) : null}
-                  </div>
+                  {!entry.receivedAt && canManageReturns ? (
+                    <MarkReturnedDialog
+                      storeName={storeName}
+                      entries={[{ id: entry.id, code: entry.code, quantity: entry.quantity, productTitle: line?.productTitle ?? 'item' }]}
+                      trigger={
+                        <Button size="sm" variant="outline" disabled={pending}>
+                          <PackageCheck className="size-3.5" /> Mark returned
+                        </Button>
+                      }
+                    />
+                  ) : null}
                 </div>
               );
             })
@@ -329,88 +385,7 @@ export function ReturnsPanel({
         </div>
       </CardContent>
 
-      {/* Start a return */}
-      <Dialog open={dialog === 'return'} onOpenChange={(open) => { if (!open) setDialog(null); }}>
-        <DialogContent className="sm:max-w-lg">
-          <form onSubmit={submitReturn}>
-            <DialogHeader>
-              <DialogTitle>Return items from {orderCode}</DialogTitle>
-              <DialogDescription>
-                Returned goods go to pending inspection, never straight back on the shelf. A refund is recorded separately.
-              </DialogDescription>
-            </DialogHeader>
-            <div className="space-y-3 py-4">
-              <div className="space-y-1.5">
-                <Label>Items</Label>
-                <div className="space-y-1.5">
-                  {lines.filter((line) => line.returnable > 0).map((line) => (
-                    <div key={line.id} className="flex items-center gap-2 rounded-md border p-2">
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm">{line.productTitle}</p>
-                        <p className="text-[11px] text-muted-foreground">
-                          <span className="font-mono">{line.sku}</span> · up to {line.returnable}
-                        </p>
-                      </div>
-                      <Input
-                        aria-label={`Quantity of ${line.productTitle}`}
-                        type="number"
-                        min={0}
-                        max={line.returnable}
-                        value={returnLines[line.id] ?? 0}
-                        onChange={(event) => {
-                          const next = Math.max(0, Math.min(line.returnable, Number(event.target.value) || 0));
-                          setReturnLines((current) => ({ ...current, [line.id]: next }));
-                        }}
-                        className="w-20"
-                      />
-                    </div>
-                  ))}
-                  {lines.every((line) => line.returnable === 0) ? (
-                    <p className="rounded-md border p-3 text-center text-xs text-muted-foreground">Every unit on this order has already been returned or exchanged.</p>
-                  ) : null}
-                </div>
-              </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label>Reason</Label>
-                  <Select value={reasonKind} onValueChange={setReasonKind}>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {REASONS.map(([value, label]) => (
-                        <SelectItem key={value} value={value}>
-                          {label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Note (optional)</Label>
-                  <Input value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} />
-                </div>
-              </div>
-              <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" className="size-4 accent-primary" checked={receiveNow} onChange={(event) => setReceiveNow(event.target.checked)} />
-                The goods are in hand now — receive them immediately
-              </label>
-              <p className="text-[11px] text-muted-foreground">{selectedUnits} unit(s) selected.</p>
-            </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setDialog(null)} disabled={pending}>
-                Cancel
-              </Button>
-              <Button type="submit" loading={pending} disabled={selectedUnits === 0}>
-                <RotateCcw className="size-4" /> {receiveNow ? 'Receive return' : 'Start return'}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Record a refund */}
-      <Dialog open={dialog === 'refund'} onOpenChange={(open) => { if (!open) setDialog(null); }}>
+      <Dialog open={refundOpen} onOpenChange={(open) => { if (!open) setRefundOpen(false); }}>
         <DialogContent className="sm:max-w-md">
           <form onSubmit={submitRefund}>
             <DialogHeader>
@@ -480,7 +455,7 @@ export function ReturnsPanel({
               ) : null}
             </div>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setDialog(null)} disabled={pending}>
+              <Button type="button" variant="outline" onClick={() => setRefundOpen(false)} disabled={pending}>
                 Cancel
               </Button>
               <Button type="submit" loading={pending} disabled={overCap && (!canOverrideRefund || overrideReason.trim().length < 5)}>
@@ -490,45 +465,6 @@ export function ReturnsPanel({
           </form>
         </DialogContent>
       </Dialog>
-
-      {/* Inspect */}
-      <Dialog open={dialog === 'inspect'} onOpenChange={(open) => { if (!open) setDialog(null); }}>
-        <DialogContent className="sm:max-w-md">
-          <form onSubmit={submitInspection}>
-            <DialogHeader>
-              <DialogTitle>Inspect {inspectTarget?.code}</DialogTitle>
-              <DialogDescription>
-                {inspectTarget ? `${inspectTarget.quantity - inspectTarget.restockedQuantity - inspectTarget.damagedQuantity} unit(s) awaiting inspection. Sellable units go back on the shelf; the rest is marked damaged.` : ''}
-              </DialogDescription>
-            </DialogHeader>
-            <div className="grid gap-3 py-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="restocked">Restock (sellable)</Label>
-                <Input id="restocked" type="number" min={0} value={restocked} onChange={(event) => setRestocked(event.target.value)} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="damaged">Damaged</Label>
-                <Input id="damaged" type="number" min={0} value={damaged} onChange={(event) => setDamaged(event.target.value)} />
-              </div>
-            </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setDialog(null)} disabled={pending}>
-                Cancel
-              </Button>
-              <Button type="submit" loading={pending}>
-                <ClipboardCheck className="size-4" /> Save inspection
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-        <ArrowLeftRight className="size-3" /> Looking for an exchange? Open the exchange panel from the returns page.
-        <Link href="/returns" className="underline underline-offset-2">
-          Returns &amp; exchanges
-        </Link>
-      </p>
     </Card>
   );
 }

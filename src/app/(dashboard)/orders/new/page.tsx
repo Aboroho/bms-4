@@ -1,29 +1,105 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { ArrowLeftRight } from 'lucide-react';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
 import { OrderForm } from '@/features/orders/components/order-form';
 import { purchasePickerFilters } from '@/features/purchases/picker';
+import { getExchangeDraft } from '@/features/returns/service';
 
 export const metadata: Metadata = { title: 'Create order' };
 
-export default async function NewOrderPage() {
+export default async function NewOrderPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requirePermission('orders.create');
   const context = await getStoreContext();
   const stores = context.stores.filter((store) => user.isAdministrator || user.storeIds.includes(store.id));
   const filters = await purchasePickerFilters();
+  const params = await searchParams;
+  const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
+
+  // Spec 10.2: arriving from an exchange selection opens the normal create form
+  // prefilled from the original order, with the selected quantities read-only.
+  const exchangeOrderId = first('exchange');
+  const linkIds = first('links')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const draft = exchangeOrderId && linkIds.length > 0 ? await getExchangeDraft(exchangeOrderId, linkIds) : null;
+  if (exchangeOrderId && draft && draft.links.length !== linkIds.length) notFound();
+
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Create order"
-        description="Stock is reserved for the chosen store immediately. Courier booking and settlement stay separate."
-        breadcrumbs={[{ label: 'Orders', href: '/orders' }, { label: 'Create' }]}
+        title={draft ? `Exchange for ${draft.originalOrder.code}` : 'Create order'}
+        description={
+          draft
+            ? 'The new items are priced normally and charged in full. The returned item is not credited against this order.'
+            : 'Stock is reserved for the chosen store immediately. Courier booking and settlement stay separate.'
+        }
+        breadcrumbs={[
+          { label: 'Orders', href: '/orders' },
+          ...(draft ? [{ label: draft.originalOrder.code, href: `/orders/${draft.originalOrder.id}` }] : []),
+          { label: draft ? 'Exchange' : 'Create' },
+        ]}
       />
+
+      {draft ? (
+        <Card className="border-info/40 bg-info/5">
+          <CardHeader className="pb-2">
+            <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
+              <ArrowLeftRight className="size-4" />
+              Exchange for{' '}
+              <Link href={`/orders/${draft.originalOrder.id}`} className="font-mono underline underline-offset-2">
+                {draft.originalOrder.code}
+              </Link>
+              <Badge variant="outline">{draft.customer.name}</Badge>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <p className="text-xs text-muted-foreground">Items being exchanged — read-only. Go back to the order to change the selection.</p>
+            <div className="space-y-1">
+              {draft.links.map((link) => (
+                <div key={link.id} className="flex items-center justify-between gap-3 rounded-md border bg-card px-2.5 py-1.5 text-xs">
+                  <span className="min-w-0 truncate">
+                    {link.productTitle}
+                    {link.variantLabel ? <span className="text-muted-foreground"> · {link.variantLabel}</span> : null}
+                    <span className="ml-1.5 font-mono text-[11px] text-muted-foreground">{link.sku}</span>
+                  </span>
+                  <span className="tabular-nums">×{link.quantity}</span>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
+
       <OrderForm
         stores={stores.map((store) => ({ id: store.id, name: store.name }))}
         activeStoreId={context.isAllStores ? '' : context.activeStoreId}
         canEditPrice={user.isAdministrator || user.permissions.has('orders.edit_price')}
         categories={filters.categories}
         brands={filters.brands}
+        exchange={
+          draft
+            ? {
+                originalOrderId: draft.originalOrder.id,
+                originalOrderCode: draft.originalOrder.code,
+                linkIds: draft.links.map((link) => link.id),
+                items: draft.links.map((link) => ({
+                  productTitle: link.productTitle,
+                  variantLabel: link.variantLabel,
+                  sku: link.sku,
+                  quantity: link.quantity,
+                })),
+                customer: draft.customer,
+                channel: draft.channel,
+                storeId: draft.storeId,
+              }
+            : undefined
+        }
       />
     </div>
   );

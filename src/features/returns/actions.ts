@@ -3,22 +3,33 @@
 import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
 import {
+  cancelExchangeOrderSchema,
+  cancelExchangeSchema,
   createExchangeOrderSchema,
   createReturnSchema,
+  inspectLinesSchema,
   inspectReturnSchema,
   linkExchangeSchema,
+  markReturnedSchema,
+  receiveExchangeGoodsSchema,
+  receiveReturnSchema,
   recordRefundSchema,
+  splitLineSchema,
 } from '@/features/returns/schemas';
 import {
   cancelExchange,
+  cancelExchangeOrder,
   createExchangeOrder,
   createReturn,
   inspectReturn,
+  inspectReturnLines,
+  splitLineForReturn,
   linkExchange,
+  markReturned,
+  receiveExchangeGoods,
   receiveReturn,
   recordRefund,
 } from '@/features/returns/service';
-import { z } from 'zod';
 
 const orderRefresh = (orderId: string) => {
   revalidatePath(`/orders/${orderId}`);
@@ -37,7 +48,7 @@ export const createReturnAction = guardedAction(
 );
 
 export const receiveReturnAction = guardedAction(
-  { permissions: ['returns.manage'], schema: z.object({ returnEntryId: z.string().min(1) }), module: 'returns', action: 'RECEIVE', entityType: 'ReturnEntry' },
+  { permissions: ['returns.manage'], schema: receiveReturnSchema, module: 'returns', action: 'RECEIVE', entityType: 'ReturnEntry' },
   async ({ input, user }) => {
     await receiveReturn(user, input.returnEntryId);
     revalidatePath('/returns');
@@ -84,7 +95,7 @@ export const createExchangeOrderAction = guardedAction(
 export const cancelExchangeAction = guardedAction(
   {
     permissions: ['exchanges.manage'],
-    schema: z.object({ exchangeLinkId: z.string().min(1), reason: z.string().trim().min(5).max(500) }),
+    schema: cancelExchangeSchema,
     module: 'exchanges',
     action: 'CANCEL',
     entityType: 'ExchangeLink',
@@ -93,5 +104,75 @@ export const cancelExchangeAction = guardedAction(
     await cancelExchange(user, input.exchangeLinkId, input.reason);
     revalidatePath('/returns');
     return { id: input.exchangeLinkId };
+  },
+);
+
+/** Spec 9.3: the parcel is physically back; move it to Pending Inspection. */
+export const markReturnedAction = guardedAction(
+  { permissions: ['returns.manage'], schema: markReturnedSchema, module: 'returns', action: 'MARK_RETURNED', entityType: 'ReturnEntry' },
+  async ({ input, user }) => {
+    const result = await markReturned(user, input);
+    revalidatePath('/returns');
+    revalidatePath('/orders');
+    return result;
+  },
+);
+
+/** Spec 9.4: close one returned line with its restocked/damaged split. */
+export const inspectReturnLinesAction = guardedAction(
+  { permissions: ['returns.inspect'], schema: inspectLinesSchema, module: 'returns', action: 'INSPECT', entityType: 'OrderLine' },
+  async ({ input, user }) => {
+    const result = await inspectReturnLines(user, input);
+    orderRefresh(input.orderId);
+    return result;
+  },
+);
+
+/** Spec 9.2: split a line before a partial return or exchange so one line = one status. */
+export const splitLineForReturnAction = guardedAction(
+  {
+    permissions: ['returns.manage'],
+    schema: splitLineSchema,
+    module: 'returns',
+    action: 'SPLIT_LINE',
+    entityType: 'OrderLine',
+  },
+  async ({ input, user }) => {
+    const result = await splitLineForReturn(user, input);
+    orderRefresh(input.orderId);
+    return result;
+  },
+);
+
+/** Spec 10.4: cancelling the replacement hands the units back to Delivered. */
+export const cancelExchangeOrderAction = guardedAction(
+  {
+    permissions: ['exchanges.manage'],
+    schema: cancelExchangeOrderSchema,
+    module: 'exchanges',
+    action: 'CANCEL_ORDER',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => {
+    const result = await cancelExchangeOrder(user, input.exchangeOrderId, input.reason);
+    orderRefresh(input.exchangeOrderId);
+    return result;
+  },
+);
+
+/** Spec 10.3: the original goods came back for an exchange. */
+export const receiveExchangeGoodsAction = guardedAction(
+  {
+    permissions: ['exchanges.manage'],
+    schema: receiveExchangeGoodsSchema,
+    module: 'exchanges',
+    action: 'RECEIVE_GOODS',
+    entityType: 'ExchangeLink',
+  },
+  async ({ input, user }) => {
+    const result = await receiveExchangeGoods(user, input);
+    revalidatePath('/returns');
+    revalidatePath('/orders');
+    return result;
   },
 );

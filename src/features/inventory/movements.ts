@@ -17,7 +17,8 @@ const RESERVATION_TYPES: MovementType[] = ['RESERVATION', 'RESERVATION_RELEASE']
 export const MOVEMENT_LABELS: Record<MovementType, string> = {
   PURCHASE_RECEIPT: 'Purchase Receipt',
   SALE: 'Order Dispatch',
-  SALE_RETURN: 'Return Receipt',
+  SALE_RETURN: 'Sale Return',
+  RETURN_RECEIPT: 'Return Receipt',
   INSPECTION_RESTOCK: 'Inspection Restock',
   INSPECTION_DAMAGE: 'Inspection Damaged',
   ADJUSTMENT_IN: 'Adjustment',

@@ -19,6 +19,7 @@ import { CustomerPanel } from '@/features/orders/components/customer-panel';
 import { OrderLineTable, type OrderDraftLine } from '@/features/orders/components/order-line-table';
 import { OrderProductPicker, type PickedOrderLine } from '@/features/orders/components/order-product-picker';
 import { createOrderAction, updateOrderAction } from '@/features/orders/actions';
+import { createExchangeOrderAction } from '@/features/returns/actions';
 import type { CustomerMatch } from '@/features/customers/service';
 import { formatMoney, dec } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
@@ -44,6 +45,17 @@ const CHANNELS = [
   { value: 'OTHER', label: 'Other' },
 ] as const;
 
+export type ExchangeContext = {
+  originalOrderId: string;
+  originalOrderCode: string;
+  linkIds: string[];
+  /** The selected original quantities, shown read-only for reference. */
+  items: Array<{ productTitle: string; variantLabel: string | null; sku: string; quantity: number }>;
+  customer: { id: string | null; name: string; phone: string; altPhone: string; address: string; district: string; upazila: string };
+  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER';
+  storeId: string;
+};
+
 export type OrderFormInitial = {
   orderId: string;
   code: string;
@@ -63,6 +75,7 @@ export function OrderForm({
   stores,
   activeStoreId,
   initial,
+  exchange,
   canEditPrice = false,
   categories = [],
   brands = [],
@@ -71,6 +84,8 @@ export function OrderForm({
   activeStoreId: string;
   /** Present when editing an existing order instead of creating one. */
   initial?: OrderFormInitial;
+  /** Spec 10.2: creating the replacement order for an exchange. */
+  exchange?: ExchangeContext;
   /** orders.edit_price — without it the picker's price is fixed. */
   canEditPrice?: boolean;
   categories?: Array<{ id: string; name: string }>;
@@ -79,6 +94,13 @@ export function OrderForm({
   const router = useRouter();
   const isEdit = Boolean(initial);
   const [lines, setLines] = React.useState<OrderDraftLine[]>(initial?.lines ?? []);
+  // Spec 10.2: the exchange form starts empty — the new items are chosen here.
+  const exchangeDefaults = exchange
+    ? {
+        storeId: exchange.storeId,
+        channel: exchange.channel,
+      }
+    : null;
   // The picker owns variant identity; the table owns the money. Keeping both in
   // sync means reopening the picker always shows the real quantities.
   const [picked, setPicked] = React.useState<PickedOrderLine[]>(
@@ -123,7 +145,7 @@ export function OrderForm({
     resolver: zodResolver(formSchema),
     defaultValues: {
       storeId: activeStoreId || stores[0]?.id || '',
-      channel: initial?.channel ?? 'FACEBOOK',
+      channel: initial?.channel ?? exchangeDefaults?.channel ?? 'FACEBOOK',
       orderDate: initial?.orderDate ?? toDateInputValue(new Date()),
       deliveryCharge: initial?.deliveryCharge ?? '',
       orderDiscountType: initial?.orderDiscountType ?? 'FIXED',
@@ -305,6 +327,18 @@ export function OrderForm({
           expectedVersion: initial.expectedVersion,
           idempotencyKey: `${idempotencyKey}-edit-${initial.expectedVersion}`,
         })
+      : exchange
+      ? await createExchangeOrderAction({
+          ...shared,
+          linkIds: exchange.linkIds,
+          storeId: values.storeId,
+          channel: values.channel,
+          orderDate: values.orderDate,
+          customerId: customer.id,
+          saveCustomer: customer.id ? false : customer.saveCustomer,
+          amountPaid: values.amountPaid || null,
+          idempotencyKey,
+        })
       : await createOrderAction({
           ...shared,
           storeId: values.storeId,
@@ -323,6 +357,15 @@ export function OrderForm({
         router.push(`/orders/${initial.orderId}`);
       } else {
         const created = result.data as { id: string; code: string };
+        if (exchange) {
+          // Spec 10.2: show the new order and the way back to the original.
+          toast.success(`Exchange order ${created.code} created for ${exchange.originalOrderCode}.`, {
+            action: { label: 'Open original', onClick: () => router.push(`/orders/${exchange.originalOrderId}`) },
+          });
+          router.push(`/orders/${created.id}`);
+          router.refresh();
+          return;
+        }
         toast.success(`Order ${created.code} created`);
         if (submitIntent === 'another') {
           // Spec 7.4 F: keep trading — channel and store survive, the customer

@@ -134,6 +134,7 @@ enum MovementType {
   PURCHASE_RECEIPT
   SALE
   SALE_RETURN
+  RETURN_RECEIPT
   INSPECTION_RESTOCK
   INSPECTION_DAMAGE
   ADJUSTMENT_IN
@@ -168,6 +169,7 @@ enum RefundReasonKind {
   RETURNED_ITEM
   PRICE_ADJUSTMENT
   EXCHANGE_SETTLEMENT
+  EXCHANGE_GOODS_NOT_RETURNED
   OTHER
 }
 
@@ -1024,8 +1026,15 @@ model OrderLine {
   damagedQuantity Int              @default(0)
   exchangedQuantity Int            @default(0)
   pendingInspectionQuantity Int    @default(0)
-
+  /// Set once inspection has decided what survives. Restocking after this point
+  /// would silently reverse a recorded loss, so the service refuses it (§9.4).
+  inspectedOutcomeAt DateTime?
+  /// The line this one was split from (§9.2). A partial quantity becomes its own
+  /// line so every line holds exactly one status.
   sourceOrderLineId String?
+  splitFromPosition Int?
+  sourceOrderLine OrderLine?       @relation("LineSplit", fields: [sourceOrderLineId], references: [id], onDelete: SetNull)
+  splitLines      OrderLine[]      @relation("LineSplit")
   exchangeLinks   ExchangeLink[]
   returnEntries   ReturnEntry[]
   refunds         Refund[]
@@ -1089,6 +1098,8 @@ model ReturnEntry {
   damagedQuantity Int   @default(0)
   actorId      String?
   actorName    String?  @db.VarChar(150)
+  inspectedById   String?
+  inspectedByName String? @db.VarChar(150)
   metadata     Json?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
@@ -1126,6 +1137,9 @@ model ExchangeLink {
   status          ExchangeLinkStatus @default(PROCESSING)
   goodsReceivedAt DateTime?
   goodsReceivedById String?
+  goodsReceivedByName String?        @db.VarChar(150)
+  actorId         String?
+  actorName       String?            @db.VarChar(150)
   reversalReason  String?            @db.VarChar(500)
   metadata        Json?
   createdAt       DateTime           @default(now())

@@ -18,7 +18,9 @@ import { CourierPanel } from '@/features/courier/components/courier-panel';
 import { courierConfigurationSummary, isCourierDemoAllowed } from '@/integrations/courier';
 import { ReturnsPanel } from '@/features/returns/components/returns-panel';
 import { ExchangePanel } from '@/features/returns/components/exchange-panel';
-import { getReturnContext } from '@/features/returns/service';
+import { ReturnsExchangesTab } from '@/features/returns/components/returns-exchanges-tab';
+import { getReturnContext, exchangeCoverage, returnsAndExchanges } from '@/features/returns/service';
+import { CancelExchangeOrderButton } from '@/features/returns/components/cancel-exchange-order-button';
 import { getOrderDetail } from '@/features/orders/service';
 import { DomainError } from '@/lib/errors';
 import { formatMoney } from '@/lib/money';
@@ -57,6 +59,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     (can('orders.edit') &&
       (EDITABLE_STATUSES.includes(order.internalStatus) || can('orders.edit_after_dispatch')));
   const returns = await getReturnContext(order.id);
+  // Spec 9.5 / 10.5: the tab tables and the exchange coverage on an exchange order.
+  const returnsView = returnsAndExchanges(returns);
+  const coverage = exchangeCoverage(returns);
   const courierOptions = canManageCourier
     ? (await courierConfigurationSummary())
         .filter((entry) => entry.provider.id !== 'manual' && entry.effective)
@@ -73,7 +78,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   if (order.courierSyncStatus === 'REQUIRED') warnings.push('Courier Sync Required');
   if (order.courierStatus === 'UNKNOWN') warnings.push('Courier conflict');
   if (order.lineResolutionNeeded) warnings.push('Line Resolution Needed');
-  if (order.isExchange && ['DELIVERED', 'PARTIALLY_DELIVERED'].includes(order.internalStatus)) warnings.push('Exchanged goods not received');
+  // Spec 10.3: the alarm is that the exchanged goods have not arrived yet — it
+  // never blocks the exchange from completing.
+  if (order.isExchange && order.exchangeLinksAsNew.some((link) => !link.goodsReceivedAt && link.status !== 'CANCELLED')) warnings.push('Exchanged goods not received');
   if (order.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED')) warnings.push('Pending inspection');
 
   return (
@@ -89,6 +96,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             <StatusBadge status={order.settlementStatus} />
             <Badge variant="outline">{order.store.name}</Badge>
             {order.isExchange ? <Badge variant="info">Exchange order</Badge> : null}
+            {order.internalStatus === 'PARTIALLY_EXCHANGED' ? <Badge variant="warning">Partially exchanged</Badge> : null}
+            {order.internalStatus === 'EXCHANGED' ? <Badge variant="info">Exchanged</Badge> : null}
             {order.originalOrder ? (
               <Link href={`/orders/${order.originalOrder.id}`} className="text-xs underline">
                 from {order.originalOrder.code}
@@ -105,6 +114,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   <Pencil className="size-4" /> Edit order
                 </Link>
               </Button>
+            ) : null}
+            {order.isExchange &&
+            can('exchanges.manage') &&
+            !['DELIVERED', 'PARTIALLY_DELIVERED', 'CANCELLED'].includes(order.internalStatus) ? (
+              <CancelExchangeOrderButton exchangeOrderId={order.id} orderCode={order.code} />
             ) : null}
             <OrderStatusActions orderId={order.id} currentStatus={order.internalStatus} version={order.version} canOverride={canOverride} canChangeStatus={canChangeStatus} canOverrideStock={can('orders.stock_override')} />
           </>
@@ -281,23 +295,37 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             </TabsContent>
 
             <TabsContent value="returns" className="mt-3">
-              {order.returnEntries.length === 0 ? (
-                <p className="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground">No returns recorded for this order.</p>
-              ) : (
-                <div className="space-y-2">
-                  {order.returnEntries.map((entry) => (
-                    <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card p-3 text-sm">
-                      <div>
-                        <p className="font-mono text-xs font-medium">{entry.code}</p>
-                        <p className="text-xs text-muted-foreground">
-                          {entry.reasonKind.replaceAll('_', ' ').toLowerCase()} · qty {entry.quantity}
-                        </p>
-                      </div>
-                      <Badge variant="warning">{humanize(entry.status)}</Badge>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <ReturnsExchangesTab
+                returns={returnsView.returns.map((entry) => ({
+                  id: entry.id,
+                  code: entry.code,
+                  productTitle: entry.productTitle,
+                  variantLabel: entry.variantLabel,
+                  sku: entry.sku,
+                  quantity: entry.quantity,
+                  reasonKind: entry.reasonKind,
+                  note: entry.note,
+                  startedByName: entry.actorName,
+                  startedAt: entry.createdAt.toISOString(),
+                  receivedAt: entry.receivedAt?.toISOString() ?? null,
+                  outcome: entry.outcome,
+                  inspectedByName: entry.inspectedByName,
+                  inspectedAt: entry.inspectedAt?.toISOString() ?? null,
+                }))}
+                exchanges={returnsView.exchanges.map((link) => ({
+                  id: link.id,
+                  quantity: link.quantity,
+                  status: link.status,
+                  productTitle: link.originalLine.productTitle,
+                  variantLabel: link.originalLine.variantLabel,
+                  sku: link.originalLine.sku,
+                  startedByName: link.actorName,
+                  goodsReceivedAt: link.goodsReceivedAt?.toISOString() ?? null,
+                  exchangeOrder: link.exchangeOrder
+                    ? { id: link.exchangeOrder.id, code: link.exchangeOrder.code, internalStatus: link.exchangeOrder.internalStatus }
+                    : null,
+                }))}
+              />
             </TabsContent>
 
             <TabsContent value="related" className="mt-3">
@@ -324,6 +352,28 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                       </span>
                     </Link>
                   ))}
+                  {/* Spec 10.5: an exchange order names the original lines it covers. */}
+                  {coverage ? (
+                    <div className="rounded-md border bg-card p-3 text-xs">
+                      <p className="mb-1.5 font-medium">
+                        Covers {coverage.units} unit(s) from{' '}
+                        <Link href={`/orders/${coverage.originalOrder.id}`} className="underline underline-offset-2">
+                          {coverage.originalOrder.code}
+                        </Link>
+                      </p>
+                      <ul className="space-y-0.5 text-muted-foreground">
+                        {coverage.lines.map((line) => (
+                          <li key={line.id} className="flex justify-between gap-3">
+                            <span>
+                              {line.originalLine.productTitle}
+                              {line.originalLine.variantLabel ? ` · ${line.originalLine.variantLabel}` : ''}
+                            </span>
+                            <span className="tabular-nums">×{line.quantity} · {humanize(line.status)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
                 </div>
               ) : (
                 <p className="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground">No related orders — this order stands alone.</p>
@@ -425,6 +475,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               <ReturnsPanel
                 orderId={order.id}
                 orderCode={order.code}
+                storeName={order.store.name}
                 lines={returns.lines.map((line) => ({
                   id: line.id,
                   productTitle: line.productTitle,
@@ -437,7 +488,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   damagedQuantity: line.damagedQuantity,
                   exchangedQuantity: line.exchangedQuantity,
                   returnable: line.returnable,
+                  pendingInspection: line.pendingInspectionQuantity,
                   inspectionStatus: line.inspectionStatus,
+                  splitFromPosition: line.splitFromPosition,
                 }))}
                 entries={returns.order.returnEntries.map((entry) => ({
                   id: entry.id,
@@ -452,6 +505,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   damagedQuantity: entry.damagedQuantity,
                   note: entry.note,
                   createdAt: entry.createdAt.toISOString(),
+                  actorName: entry.actorName,
                 }))}
                 refunds={returns.order.refunds.map((refund) => ({
                   id: refund.id,
@@ -477,27 +531,30 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               <ExchangePanel
                 orderId={order.id}
                 orderCode={order.code}
-                storeId={order.store.id}
-                lines={returns.lines.map((line) => ({
-                  id: line.id,
-                  productTitle: line.productTitle,
-                  variantLabel: line.variantLabel,
-                  sku: line.sku,
-                  unitPrice: line.unitPrice.toFixed(2),
-                  returnable: line.returnable,
-                }))}
+                storeName={order.store.name}
+                lines={returns.lines
+                  // Spec 10.1: only Delivered units not already in an exchange qualify.
+                  .filter((line) => line.status === 'DELIVERED' && line.returnable > 0)
+                  .map((line) => ({
+                    id: line.id,
+                    productTitle: line.productTitle,
+                    variantLabel: line.variantLabel,
+                    sku: line.sku,
+                    eligible: line.returnable,
+                  }))}
                 links={returns.order.exchangeLinks.map((link) => ({
                   id: link.id,
                   quantity: link.quantity,
                   status: link.status,
                   originalLineId: link.originalLineId,
+                  productTitle: link.originalLine.productTitle,
+                  sku: link.originalLine.sku,
                   goodsReceivedAt: link.goodsReceivedAt?.toISOString() ?? null,
                   exchangeOrder: link.exchangeOrder
                     ? {
                         id: link.exchangeOrder.id,
                         code: link.exchangeOrder.code,
                         internalStatus: link.exchangeOrder.internalStatus,
-                        customerCollectable: link.exchangeOrder.customerCollectable.toFixed(2),
                       }
                     : null,
                 }))}
