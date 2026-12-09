@@ -348,6 +348,9 @@ describe('exchanges', () => {
     const exchangeOrder = await prisma.order.findUniqueOrThrow({ where: { id: replacement.orderId } });
     expect(exchangeOrder.isExchange).toBe(true);
     expect(exchangeOrder.originalOrderId).toBe(order.id);
+    // Same price both ways: the customer only owes the new delivery charge.
+    expect(exchangeOrder.orderDiscountAmount.toString()).toBe('1000');
+    expect(replacement.collectable).toBe('60.00');
     const link = await prisma.exchangeLink.findUniqueOrThrow({ where: { id: linked.linkIds[0] } });
     expect(link.status).toBe('EXCHANGED');
     expect(link.exchangeOrderId).toBe(replacement.orderId);
@@ -381,6 +384,60 @@ describe('exchanges', () => {
     await expect(
       linkExchange(admin, { orderId: order.id, lines: [{ orderLineId: order.lineId, quantity: 1 }], note: null, idempotencyKey: undefined }),
     ).rejects.toMatchObject({ code: 'EXCHANGE_EXCEEDS_QUANTITY' });
+  });
+});
+
+describe('exchange pricing', () => {
+  it('credits the original item and charges only the difference plus delivery', async () => {
+    const order = await makeOrder(1);
+    await deliver(order.id);
+    const linked = await linkExchange(admin, {
+      orderId: order.id,
+      lines: [{ orderLineId: order.lineId, quantity: 1 }],
+      note: null,
+      idempotencyKey: undefined,
+    });
+    const upgrade = await createExchangeOrder(admin, {
+      exchangeLinkId: linked.linkIds[0],
+      stockItemId: replacementItemId,
+      quantity: 1,
+      unitPrice: '1400.00',
+      deliveryCharge: '60.00',
+      amountPaid: null,
+      idempotencyKey: undefined,
+    });
+    expect(upgrade.collectable).toBe('460.00');
+    const exchangeOrder = await prisma.order.findUniqueOrThrow({ where: { id: upgrade.orderId } });
+    expect(exchangeOrder.orderDiscountAmount.toString()).toBe('1000');
+    expect(exchangeOrder.customerCollectable.toString()).toBe('460');
+    // The replacement line keeps its own price so the catalogue value is auditable.
+    const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: upgrade.orderId } });
+    expect(line.unitPrice.toString()).toBe('1400');
+  });
+
+  it('refuses a cheaper replacement and points at a refund instead', async () => {
+    const order = await makeOrder(1);
+    await deliver(order.id);
+    const linked = await linkExchange(admin, {
+      orderId: order.id,
+      lines: [{ orderLineId: order.lineId, quantity: 1 }],
+      note: null,
+      idempotencyKey: undefined,
+    });
+    await expect(
+      createExchangeOrder(admin, {
+        exchangeLinkId: linked.linkIds[0],
+        stockItemId: replacementItemId,
+        quantity: 1,
+        unitPrice: '700.00',
+        deliveryCharge: '60.00',
+        amountPaid: null,
+        idempotencyKey: undefined,
+      }),
+    ).rejects.toMatchObject({ code: 'EXCHANGE_REFUND_NEEDED' });
+    // Nothing was created or reserved.
+    expect(await prisma.exchangeLink.findUniqueOrThrow({ where: { id: linked.linkIds[0] } })).toMatchObject({ status: 'PROCESSING', exchangeOrderId: null });
+    expect(await balanceOf(replacementItemId)).toMatchObject({ reserved: 0 });
   });
 });
 

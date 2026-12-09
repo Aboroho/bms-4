@@ -152,7 +152,11 @@ export function ExchangePanel({
     });
   };
 
-  const difference = picked ? (Number(unitPrice || picked.price) - Number(lines.find((line) => line.id === target?.originalLineId)?.unitPrice ?? 0)) * Number(quantity || 0) : 0;
+  const sourceUnitPrice = Number(lines.find((line) => line.id === target?.originalLineId)?.unitPrice ?? 0);
+  const difference = picked ? (Number(unitPrice || picked.price) - sourceUnitPrice) * Number(quantity || 0) : 0;
+  // The replacement order credits the original units, then adds delivery, so the
+  // amount the customer pays is the difference plus the delivery charge.
+  const payable = difference + Number(deliveryCharge || 0);
 
   return (
     <Card>
@@ -332,17 +336,36 @@ export function ExchangePanel({
                 </div>
               </div>
               {picked ? (
-                <p className="text-xs text-muted-foreground">
-                  Price difference versus the original item: <span className="font-medium text-foreground">{formatMoney(difference.toFixed(2))}</span>
-                  {difference > 0 ? ' — the customer pays this on the new order.' : difference < 0 ? ' — refund the difference separately.' : ' — an even swap.'}
-                </p>
+                <div className="space-y-1 rounded-md border bg-muted/20 px-2.5 py-2 text-xs">
+                  <p className="flex justify-between text-muted-foreground">
+                    <span>Replacement value</span>
+                    <span className="tabular-nums">{formatMoney((Number(unitPrice || picked.price) * Number(quantity || 0)).toFixed(2))}</span>
+                  </p>
+                  <p className="flex justify-between text-muted-foreground">
+                    <span>Credit for the returned item</span>
+                    <span className="tabular-nums">−{formatMoney((sourceUnitPrice * Number(quantity || 0)).toFixed(2))}</span>
+                  </p>
+                  <p className="flex justify-between text-muted-foreground">
+                    <span>Delivery charge</span>
+                    <span className="tabular-nums">{formatMoney(Number(deliveryCharge || 0).toFixed(2))}</span>
+                  </p>
+                  <p className="flex justify-between border-t pt-1 font-medium text-foreground">
+                    <span>Customer pays on the new order</span>
+                    <span className="tabular-nums">{formatMoney(payable.toFixed(2))}</span>
+                  </p>
+                  {difference < 0 ? (
+                    <p className="text-warning-foreground dark:text-warning">
+                      The replacement is cheaper by {formatMoney(Math.abs(difference).toFixed(2))}. Record that as a refund first — an exchange cannot return money.
+                    </p>
+                  ) : null}
+                </div>
               ) : null}
             </div>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setDialog(null)} disabled={pending}>
                 Cancel
               </Button>
-              <Button type="submit" loading={pending} disabled={!picked}>
+              <Button type="submit" loading={pending} disabled={!picked || difference < 0 || payable < 0}>
                 Create replacement order
               </Button>
             </DialogFooter>

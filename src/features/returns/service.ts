@@ -545,6 +545,7 @@ export async function createExchangeOrder(
       quantity: true,
       status: true,
       exchangeOrderId: true,
+      originalLine: { select: { unitPrice: true, productTitle: true } },
       originalOrder: { select: { id: true, code: true, storeId: true, channel: true, customerId: true, customerName: true, customerPhone: true, customerAltPhone: true, deliveryAddress: true, deliveryDistrict: true, deliveryUpazila: true } },
     },
   });
@@ -554,6 +555,20 @@ export async function createExchangeOrder(
   if (input.quantity > link.quantity) throw new ValidationError(`This exchange covers ${link.quantity} unit(s).`);
 
   const original = link.originalOrder;
+  // An exchange carries the difference, not the whole price again: the original
+  // item is being handed back, so its resale price is credited against the
+  // replacement. A cheaper replacement leaves a negative collectable, which the
+  // order flow refuses, so that difference has to be refunded separately.
+  const credit = money(dec(link.originalLine.unitPrice).times(input.quantity));
+  const replacement = money(dec(input.unitPrice).times(input.quantity));
+  const difference = money(replacement.minus(credit));
+  if (difference.isNegative()) {
+    throw new DomainError(
+      `The replacement is ${money(credit.minus(replacement)).toFixed(2)} cheaper than ${link.originalLine.productTitle}. Record that as a refund instead of an exchange.`,
+      'EXCHANGE_REFUND_NEEDED',
+    );
+  }
+
   const created = await createOrder(
     user,
     {
@@ -572,8 +587,10 @@ export async function createExchangeOrder(
       deliveryNote: null,
       lines: [{ stockItemId: input.stockItemId, quantity: input.quantity, unitPrice: input.unitPrice, discountType: null, discountValue: null }],
       deliveryCharge: input.deliveryCharge,
-      orderDiscountType: null,
-      orderDiscountValue: null,
+      // A credit always nets the exchanged units to their difference, including
+      // an exact swap where the whole item value is credited away.
+      orderDiscountType: 'FIXED',
+      orderDiscountValue: credit.toFixed(2),
       amountPaid: input.amountPaid,
       idempotencyKey: input.idempotencyKey,
     } as never,
