@@ -72,6 +72,14 @@ export async function requirePermission(permission: PermissionKey): Promise<Acto
   return actor;
 }
 
+export async function requireAnyPermission(permissions: readonly PermissionKey[]): Promise<Actor> {
+  const actor = await requireActor();
+  if (!permissions.some((permission) => hasPermission(actor, permission))) {
+    throw new Error("You do not have permission to perform this action.");
+  }
+  return actor;
+}
+
 export function canAccessStore(actor: Actor, storeId: string): boolean {
   return actor.isAdministrator || actor.assignedStoreIds.includes(storeId);
 }

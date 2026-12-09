@@ -358,6 +358,14 @@ async function seedDemoData(prisma: PrismaClient, adminId: string, adminName: st
           });
         }
       }
+      const catalogVariants = await tx.variant.findMany({ where: { productId: product.id }, select: { id: true, sku: true } });
+      await tx.catalogSku.deleteMany({ where: { productId: product.id } });
+      const baseVariant = catalogVariants.find((variant) => variant.sku.toUpperCase() === productSeed.baseSku.toUpperCase());
+      await tx.catalogSku.create({ data: { sku: productSeed.baseSku.toUpperCase(), productId: product.id, ...(baseVariant ? { variantId: baseVariant.id } : {}) } });
+      for (const variant of catalogVariants) {
+        if (variant.sku.toUpperCase() === productSeed.baseSku.toUpperCase()) continue;
+        await tx.catalogSku.create({ data: { sku: variant.sku.toUpperCase(), productId: product.id, variantId: variant.id } });
+      }
     }
 
     const supplier = await tx.supplier.upsert({

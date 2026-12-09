@@ -26,9 +26,10 @@ export async function createInventoryAdjustment(actor: Actor, input: AdjustmentI
       }
       const variant = await tx.variant.findUnique({
         where: { id: input.variantId },
-        select: { id: true, sku: true, label: true, product: { select: { title: true } } },
+        select: { id: true, sku: true, label: true, status: true, product: { select: { title: true, status: true } } },
       });
       if (!variant) throw new Error("Product variant not found.");
+      if (variant.status !== "ACTIVE" || variant.product.status === "ARCHIVED") throw new Error("Only active variants from non-archived products can be adjusted from the operational inventory picker.");
       const [balance] = await lockStoreInventory(tx, input.storeId, [input.variantId]);
       if (!balance) throw new Error("Could not lock the stock balance. Please retry.");
 

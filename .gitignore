@@ -31,3 +31,4 @@ pnpm-debug.log*
 
 # local uploads
 /uploads
+/public/uploads
