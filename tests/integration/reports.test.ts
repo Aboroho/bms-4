@@ -1,0 +1,310 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { PrismaClient } from '@prisma/client';
+import { createTestClient } from './setup';
+import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createProduct } from '@/features/catalogue/service';
+import { withTransaction } from '@/lib/db-utils';
+import { applyStockMovements } from '@/features/inventory/service';
+import { changeInternalStatus, createOrder, recordCollectedAmount } from '@/features/orders/service';
+import { createReturn, inspectReturnLines } from '@/features/returns/service';
+import { runReport, type ReportFilters } from '@/features/reports/engine';
+import { toCsv, toPdf, toXlsx } from '@/features/reports/export';
+import { orderProfitDetail } from '@/features/reports/order-profit';
+import { enqueueExport, processQueue, getExportForDownload } from '@/features/reports/export-jobs';
+import { businessDateKey } from '@/lib/dates';
+
+let prisma: PrismaClient;
+let admin: Awaited<ReturnType<typeof createUserContext>>;
+let storeId: string;
+let stockItemId: string;
+
+type OrderOptions = {
+  quantity?: number;
+  unitPrice?: string;
+  delivery?: string;
+  channel?: 'FACEBOOK' | 'IN_STORE' | 'OTHER';
+  orderDate?: string;
+  amountPaid?: string | null;
+};
+
+/** Creates an order; delivery/collection is left to each test so the numbers stay explicit. */
+async function makeOrder(options: OrderOptions = {}) {
+  const { quantity = 1, unitPrice = '1000.00', delivery = '60.00', channel = 'FACEBOOK', orderDate = '', amountPaid = null } = options;
+  const created = await createOrder(admin, {
+    storeId,
+    channel,
+    orderDate,
+    customerId: null,
+    customerName: unique('Report Buyer'),
+    customerPhone: '01712345678',
+    customerAltPhone: null,
+    saveCustomer: false,
+    deliveryAddress: '9 Report Road',
+    deliveryDistrict: 'Bogura',
+    deliveryUpazila: 'Sadar',
+    deliveryNote: null,
+    internalNote: null,
+    courierNote: null,
+    lines: [{ stockItemId, quantity, unitPrice, discountType: null, discountValue: null }],
+    deliveryCharge: delivery,
+    orderDiscountType: null,
+    orderDiscountValue: null,
+    amountPaid,
+    idempotencyKey: unique('report-order'),
+  });
+  return created;
+}
+
+async function advance(orderId: string, statuses: Array<'CONFIRMED' | 'DISPATCHED' | 'DELIVERED'>) {
+  for (const status of statuses) {
+    await changeInternalStatus(admin, { orderId, status, reason: `Test ${status}` });
+  }
+}
+
+const RANGE = () => {
+  const today = businessDateKey(new Date());
+  return { from: today, to: today };
+};
+
+const filters = (overrides: ReportFilters = {}): ReportFilters => ({ storeIds: [storeId], ...overrides });
+
+beforeAll(() => {
+  prisma = createTestClient();
+});
+
+afterAll(async () => {
+  await prisma.$disconnect();
+});
+
+beforeEach(async () => {
+  await resetDatabase(prisma);
+  admin = await createUserContext(prisma, { isAdministrator: true });
+  storeId = (await createStore(prisma)).id;
+  const category = await createCategory(prisma);
+  const { id } = await createProduct(admin, {
+    title: unique('Report shoe'),
+    baseSku: unique('RPT').toUpperCase(),
+    productType: 'REGULAR',
+    categoryId: category.id,
+    brandId: null,
+    description: null,
+    sellingPrice: '1000.00',
+    discountPrice: null,
+    purchaseCost: '600.00',
+    lowStockThreshold: null,
+    isFeatured: false,
+    primaryImage: null,
+    images: [],
+    seoTitle: null,
+    seoDescription: null,
+    attributeIds: [],
+    variants: [],
+  });
+  stockItemId = (await prisma.stockItem.findFirstOrThrow({ where: { productId: id } })).id;
+  await withTransaction(async (tx) => {
+    await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 50, type: 'PURCHASE_RECEIPT' }], {
+      actorId: admin.id,
+      actorName: admin.name,
+    });
+  });
+});
+
+describe('profit and loss rules', () => {
+  it('online: collected − delivered cost − courier charge', async () => {
+    const order = await makeOrder({ quantity: 1, unitPrice: '1000.00', delivery: '60.00' });
+    await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
+    // The courier collects the full customer collectable (1060).
+    await recordCollectedAmount(admin, order.id, '1060.00');
+
+    const detail = await orderProfitDetail(order.id);
+    expect(detail.totals.collected.toFixed(2)).toBe('1060.00');
+    expect(detail.totals.productCost.toFixed(2)).toBe('600.00');
+    // Delivery is shown separately from the courier's own charge.
+    expect(detail.totals.deliveryCharge.toFixed(2)).toBe('60.00');
+    expect(detail.totals.courierCharge.toFixed(2)).toBe('0.00');
+    // 1060 − 600 − 60 = 400
+    expect(detail.totals.profit.toFixed(2)).toBe('400.00');
+  });
+
+  it('in store: collected − cost, with no delivery or courier charge', async () => {
+    // An in-store sale is handed over and settled at the counter on creation (spec 7.4).
+    const order = await makeOrder({ quantity: 2, unitPrice: '500.00', delivery: '0.00', channel: 'IN_STORE' });
+
+    const detail = await orderProfitDetail(order.id);
+    expect(detail.order.mode).toBe('In store');
+    // The till took the full collectable: 2 × 500 = 1000.
+    expect(detail.totals.collected.toFixed(2)).toBe('1000.00');
+    expect(detail.totals.productCost.toFixed(2)).toBe('1200.00');
+    // Charging 1000 for goods that cost 1200 is a 200 loss, and no delivery fee is invented.
+    expect(detail.totals.deliveryCharge.toFixed(2)).toBe('0.00');
+    expect(detail.totals.profit.toFixed(2)).toBe('-200.00');
+  });
+
+  it('an undelivered online order has collected nothing but is not a profit', async () => {
+    const order = await makeOrder({ quantity: 1 });
+    await advance(order.id, ['CONFIRMED', 'DISPATCHED']);
+
+    const detail = await orderProfitDetail(order.id);
+    expect(detail.totals.collected.toFixed(2)).toBe('0.00');
+    // Nothing delivered means no cost carried either, so it nets to zero rather than a fake loss.
+    expect(detail.totals.productCost.toFixed(2)).toBe('0.00');
+    expect(detail.totals.profit.toFixed(2)).toBe('0.00');
+  });
+
+  it('counts the up-front payment for an online order before the courier settles', async () => {
+    const order = await makeOrder({ quantity: 1, amountPaid: '300.00' });
+    await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
+
+    const detail = await orderProfitDetail(order.id);
+    // 300 up front, 600 cost, 60 delivery → a 360 loss until the courier remits the rest.
+    expect(detail.totals.collected.toFixed(2)).toBe('300.00');
+    expect(detail.totals.profit.toFixed(2)).toBe('-360.00');
+  });
+
+  it('a restocked return gives the cost back', async () => {
+    const order = await makeOrder({ quantity: 1 });
+    await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
+
+    const created = await createReturn(admin, {
+      orderId: order.id,
+      lines: [{ orderLineId: (await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id } })).id, quantity: 1, damagedQuantity: 0 }],
+      reasonKind: 'WRONG_SIZE',
+      note: null,
+      receiveNow: true,
+    });
+    void created;
+    const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id } });
+    await inspectReturnLines(admin, { orderId: order.id, orderLineId: line.id, restocked: 1, damaged: 0, note: null });
+
+    const detail = await orderProfitDetail(order.id);
+    // The parcel came back and the unit is sellable again: no revenue, no cost, no phantom loss.
+    expect(detail.totals.productCost.toFixed(2)).toBe('0.00');
+    expect(detail.totals.profit.toFixed(2)).toBe('0.00');
+  });
+
+  it('a damaged return keeps its cost as a loss', async () => {
+    const order = await makeOrder({ quantity: 1 });
+    await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
+
+    await createReturn(admin, {
+      orderId: order.id,
+      lines: [{ orderLineId: (await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id } })).id, quantity: 1, damagedQuantity: 0 }],
+      reasonKind: 'DEFECTIVE',
+      note: null,
+      receiveNow: true,
+    });
+    const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id } });
+    await inspectReturnLines(admin, { orderId: order.id, orderLineId: line.id, restocked: 0, damaged: 1, note: null });
+
+    const detail = await orderProfitDetail(order.id);
+    // Written off: the 600 stays spent even though nothing was sold.
+    expect(detail.totals.productCost.toFixed(2)).toBe('600.00');
+    expect(detail.totals.profit.toFixed(2)).toBe('-600.00');
+  });
+
+  it('refuses the report without reports.profit', async () => {
+    const viewer = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.view'] });
+    const result = await runReport(viewer, 'profit-and-loss', filters(), RANGE());
+    expect(result).toBeNull();
+  });
+});
+
+describe('sales reports', () => {
+  it('realises only what the customer kept, and keeps collectable separate', async () => {
+    const delivered = await makeOrder({ quantity: 2, unitPrice: '1000.00' });
+    await advance(delivered.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
+    // A second order still on the road: order book, not revenue.
+    await makeOrder({ quantity: 1, unitPrice: '1000.00' });
+
+    const result = await runReport(admin, 'sales-by-date', filters(), RANGE());
+    expect(result).not.toBeNull();
+    const row = result!.table.rows[0]!;
+    expect(row.units).toBe(3);
+    // Two delivered units at 1000 realise; the in-transit one does not.
+    expect(row.netSales).toBe('2000.00');
+
+    const channel = await runReport(admin, 'sales-by-channel', filters(), RANGE());
+    expect(channel!.table.rows[0]!.netSales).toBe('2000.00');
+
+    const totals = await runReport(admin, 'order-totals', filters(), RANGE());
+    // Collectable is the whole order book, including the order in transit.
+    expect(totals!.table.totals!.collectable).toBe('3120.00');
+  });
+});
+
+describe('stock reports', () => {
+  it('reports on hand, reserved and available per variant', async () => {
+    await makeOrder({ quantity: 3 });
+    const result = await runReport(admin, 'current-stock', filters(), RANGE());
+    const row = result!.table.rows.find((entry) => String(entry.sku).startsWith('RPT'));
+    expect(row).toBeTruthy();
+    expect(row!.onHand).toBe(50);
+    expect(row!.reserved).toBe(3);
+    expect(row!.available).toBe(47);
+  });
+
+  it('shows the ledger movement for the period', async () => {
+    const result = await runReport(admin, 'stock-movement', filters(), RANGE());
+    const row = result!.table.rows[0]!;
+    expect(row.opening).toBe(0);
+    expect(row.in).toBe(50);
+    expect(row.closing).toBe(50);
+  });
+});
+
+describe('exports', () => {
+  it('writes a CSV with the totals row and a real xlsx zip', async () => {
+    const order = await makeOrder({ quantity: 1 });
+    await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
+    const result = (await runReport(admin, 'profit-and-loss', filters(), RANGE()))!;
+    const csv = toCsv(result, RANGE());
+    expect(csv).toContain('Profit and loss');
+    expect(csv.split('\n')[0]).toContain('Profit and loss');
+    expect(csv).toContain('Total');
+
+    const xlsx = toXlsx(result, RANGE());
+    // OOXML is a zip: PK header, and the sheet part is inside.
+    expect(xlsx[0]).toBe(0x50);
+    expect(xlsx[1]).toBe(0x4b);
+    expect(xlsx.byteLength).toBeGreaterThan(800);
+
+    const pdf = toPdf(result, RANGE());
+    const head = new TextDecoder().decode(pdf.slice(0, 8));
+    expect(head.startsWith('%PDF-1.4')).toBe(true);
+  });
+});
+
+describe('background exports', () => {
+  it('queues a large export, builds it, and keeps it private to its owner', async () => {
+    const order = await makeOrder({ quantity: 1 });
+    await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
+
+    const queued = await enqueueExport(admin, {
+      slug: 'profit-and-loss',
+      format: 'xlsx',
+      range: RANGE(),
+      filters: filters(),
+    });
+    expect(queued.token).toBeTruthy();
+    // Enqueuing kicks the worker, so by the time the action returns the file is
+    // normally already built; draining again is a no-op rather than a duplicate.
+    await processQueue();
+    expect(await prisma.reportExport.count({ where: { token: queued.token } })).toBe(1);
+    const job = await prisma.reportExport.findUniqueOrThrow({ where: { token: queued.token } });
+    expect(job.status).toBe('READY');
+    expect(job.rowCount).toBe(1);
+    expect(job.byteSize).toBeGreaterThan(800);
+
+    // The owner gets a notification pointing at the download.
+    const note = await prisma.notification.findFirst({ where: { code: 'REPORT_EXPORT_READY' } });
+    expect(note).toBeTruthy();
+
+    const file = await getExportForDownload(admin, queued.token);
+    expect(file.format).toBe('xlsx');
+    expect(file.content[0]).toBe(0x50);
+
+    // Someone else cannot download it, even with the token.
+    const stranger = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.view', 'reports.export'] });
+    await expect(getExportForDownload(stranger, queued.token)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});

@@ -106,6 +106,18 @@ export async function requirePermission(...keys: PermissionKey[]): Promise<Sessi
   return user;
 }
 
+/**
+ * A page-level check that returns the user instead of throwing when the role
+ * lacks the permission. Use it where a readable "you do not have access" screen
+ * is better than an error: a thrown ForbiddenError from a server component
+ * reaches the user as a 500, which reads like the app is broken.
+ */
+export async function getPermittedUser(...keys: PermissionKey[]): Promise<{ user: SessionUser; allowed: boolean }> {
+  const user = await requireUser();
+  if (user.isAdministrator) return { user, allowed: true };
+  return { user, allowed: keys.every((key) => user.permissions.has(key)) };
+}
+
 export function canAccessStore(user: SessionUser, storeId: string): boolean {
   if (user.isAdministrator) return true;
   return user.storeIds.includes(storeId);

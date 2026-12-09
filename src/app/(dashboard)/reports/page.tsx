@@ -1,292 +1,319 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { BarChart3, Download, Package, ShoppingBag, TrendingUp, Truck, Wallet } from 'lucide-react';
-import { requirePermission, getStoreContext } from '@/lib/auth/session';
+import { History, Lock } from 'lucide-react';
+import { getPermittedUser, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatCard } from '@/components/shared/stat-card';
-import { FiltersBar, filterInputClass } from '@/components/shared/filters-bar';
-import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Progress } from '@/components/ui/progress';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { courierPerformance, inventoryValue, profitSummary, receivables, salesSummary, topProducts } from '@/features/reports/service';
-import { defaultReportRange } from '@/lib/dates';
+import { prisma } from '@/lib/db';
+import { businessDayRange, parseBusinessDate, startOfBusinessDay } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
+import { reportBySlug, type ReportRangePreset } from '@/features/reports/catalogue';
+import { runReport, type ReportFilters } from '@/features/reports/engine';
+import { reportExportQuery } from '@/features/reports/query';
+import { ReportNav } from '@/features/reports/components/report-nav';
+import { ReportFilters as ReportFilterBar, type ActiveFilters, type FilterOptions } from '@/features/reports/components/report-filters';
+import { ReportChart, ReportTable } from '@/features/reports/components/report-table';
+import { ExportMenu } from '@/features/reports/components/export-menu';
 import { INTERNAL_STATUS_LABELS } from '@/features/orders/status';
 
 export const metadata: Metadata = { title: 'Reports' };
 
-export default async function ReportsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const user = await requirePermission('reports.view');
+type Params = Record<string, string | string[] | undefined>;
+
+function first(params: Params, key: string): string {
+  const value = params[key];
+  return (Array.isArray(value) ? value[0] : value) ?? '';
+}
+
+/**
+ * Resolves the date window (spec 3 presets) into concrete business dates.
+ * Presets are resolved in Asia/Dhaka so "Today" means today where the business
+ * operates, not where the server happens to run.
+ */
+function resolveRange(preset: string, from: string, to: string): { from: string; to: string; preset: ReportRangePreset } {
+  const isDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value);
+  const today = startOfBusinessDay();
+  const key = (date: Date) => date.toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+  // toLocaleDateString's en-CA gives yyyy-mm-dd for the business timezone.
+  const todayKey = key(today);
+  const shift = (days: number) => key(new Date(today.getTime() + days * 86_400_000));
+  const monthStart = `${todayKey.slice(0, 7)}-01`;
+  switch (preset) {
+    case 'today':
+      return { from: todayKey, to: todayKey, preset: 'today' };
+    case 'last7':
+      return { from: shift(-6), to: todayKey, preset: 'last7' };
+    case 'this-month':
+      return { from: monthStart, to: todayKey, preset: 'this-month' };
+    case 'last-month': {
+      const previousMonthEnd = new Date(parseBusinessDate(monthStart).getTime() - 86_400_000);
+      const previousMonthStart = `${key(previousMonthEnd).slice(0, 7)}-01`;
+      return { from: previousMonthStart, to: key(previousMonthEnd), preset: 'last-month' };
+    }
+    case 'custom':
+      return { from: isDate(from) ? from : shift(-29), to: isDate(to) ? to : todayKey, preset: 'custom' };
+    case 'last30':
+    default:
+      return { from: shift(-29), to: todayKey, preset: 'last30' };
+  }
+}
+
+export default async function ReportsPage({ searchParams }: { searchParams: Promise<Params> }) {
+  // Reports needs reports.view; without it we explain rather than throw, because
+  // a thrown guard surfaces as a 500 and looks like a broken page.
+  const { user, allowed } = await getPermittedUser('reports.view');
+  if (!allowed) return <NoReportAccess />;
   const context = await getStoreContext();
   const params = await searchParams;
-  const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
-  const defaults = defaultReportRange();
-  const from = /^\d{4}-\d{2}-\d{2}$/.test(first('from')) ? first('from') : defaults.from;
-  const to = /^\d{4}-\d{2}-\d{2}$/.test(first('to')) ? first('to') : defaults.to;
-  const range = { from, to };
-  const storeIds = context.isAllStores ? null : [context.activeStoreId];
-  const showCosts = user.isAdministrator || user.permissions.has('costs.view');
 
-  const [sales, courier, profit, stock, top, owed] = await Promise.all([
-    salesSummary(storeIds, range),
-    courierPerformance(storeIds, range),
-    profitSummary(user, storeIds, range),
-    inventoryValue(storeIds, showCosts),
-    topProducts(storeIds, range),
-    receivables(storeIds),
-  ]);
-  const peakDay = Math.max(1, ...sales.daily.map((day) => Number(day.collectable)));
+  const requested = reportBySlug(first(params, 'report')) ?? reportBySlug('sales-by-date')!;
+  const range = resolveRange(first(params, 'preset'), first(params, 'from'), first(params, 'to'));
+
+  // Store scope: an explicit store wins, but only one the user may see.
+  const requestedStore = first(params, 'store');
+  const visibleStores = context.stores.filter((store) => user.isAdministrator || user.storeIds.includes(store.id));
+  const storeFilterValue = requestedStore !== '' && visibleStores.some((store) => store.id === requestedStore) ? requestedStore : '';
+  const storeIds = storeFilterValue ? [storeFilterValue] : context.isAllStores ? null : [context.activeStoreId];
+
+  const filters: ReportFilters = {
+    storeIds,
+    channel: first(params, 'channel') || null,
+    categoryId: first(params, 'category') || null,
+    brandId: first(params, 'brand') || null,
+    status: first(params, 'status') || null,
+    stockStatus: first(params, 'stockStatus') || null,
+    movementType: first(params, 'movementType') || null,
+    supplierId: first(params, 'supplier') || null,
+    courier: first(params, 'courier') || null,
+    paymentStatus: first(params, 'paymentStatus') || null,
+    reason: first(params, 'reason') || null,
+    groupBy: (first(params, 'groupBy') as ReportFilters['groupBy']) || null,
+  };
+
+  // A report the user cannot run still shows in the list; selecting it explains
+  // why instead of silently falling back to another report.
+  const result = await runReport(user, requested.slug, filters, range);
+
+  const activeFilters: ActiveFilters = {
+    preset: range.preset,
+    from: range.from,
+    to: range.to,
+    store: storeFilterValue,
+    channel: filters.channel ?? '',
+    category: filters.categoryId ?? '',
+    brand: filters.brandId ?? '',
+    status: filters.status ?? '',
+    stockStatus: filters.stockStatus ?? '',
+    movementType: filters.movementType ?? '',
+    supplier: filters.supplierId ?? '',
+    courier: filters.courier ?? '',
+    paymentStatus: filters.paymentStatus ?? '',
+    reason: filters.reason ?? '',
+    groupBy: filters.groupBy ?? '',
+  };
+
+  const [options, recent] = await Promise.all([filterOptions(storeIds), recentExports(user.id)]);
+
   const canExport = user.isAdministrator || user.permissions.has('reports.export');
-  const scopeLabel = context.isAllStores ? 'all stores' : context.stores.find((store) => store.id === context.activeStoreId)?.name ?? 'store';
+  const exportQuery = reportExportQuery({ from: range.from, to: range.to, preset: range.preset, store: storeFilterValue, filters });
 
   return (
     <div className="space-y-5">
       <PageHeader
         title="Reports"
-        description={`Order book, courier performance and settlement exposure for ${scopeLabel}. Revenue counts delivered value, not orders merely placed.`}
+        description="Every number is read from the ledger. Sales revenue, customer collectable and courier settlement stay separate so they are never confused."
         breadcrumbs={[{ label: 'Insight' }, { label: 'Reports' }]}
         actions={
-          canExport ? (
-            <Button asChild variant="outline">
-              <Link href={`/reports/export?from=${from}&to=${to}`}>
-                <Download className="size-4" /> Export CSV
+          <div className="flex items-center gap-2">
+            <Button asChild variant="ghost" size="sm">
+              <Link href="/reports/exports">
+                <History className="size-4" /> Exports
               </Link>
             </Button>
-          ) : undefined
+            <ExportMenu slug={requested.slug} query={exportQuery} canExport={canExport} />
+          </div>
         }
       />
 
-      <FiltersBar>
-        <form method="get" action="/reports" className="flex flex-1 flex-wrap items-end gap-2">
-          <div className="space-y-1">
-            <label htmlFor="from" className="text-xs font-medium text-muted-foreground">
-              From
-            </label>
-            <input id="from" type="date" name="from" defaultValue={from} className={filterInputClass()} />
+      <div className="grid gap-4 lg:grid-cols-[220px_1fr]">
+        <aside className="lg:sticky lg:top-4 lg:self-start">
+          <ReportNav />
+        </aside>
+
+        <div className="min-w-0 space-y-4">
+          <div>
+            <div className="mb-1 flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-semibold tracking-tight">{requested.title}</h2>
+              <Badge variant="outline">{requested.category}</Badge>
+              {requested.needsProfit ? <Badge variant="warning">reports.profit</Badge> : null}
+            </div>
+            <p className="text-sm text-muted-foreground">{requested.description}</p>
           </div>
-          <div className="space-y-1">
-            <label htmlFor="to" className="text-xs font-medium text-muted-foreground">
-              To
-            </label>
-            <input id="to" type="date" name="to" defaultValue={to} className={filterInputClass()} />
-          </div>
-          <Button type="submit" size="sm" variant="secondary">
-            Apply
-          </Button>
-          <span className="pb-2 text-[11px] text-muted-foreground">Business days in Asia/Dhaka</span>
-        </form>
-      </FiltersBar>
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard label="Orders placed" value={sales.orders} icon={ShoppingBag} hint={`${formatMoney(sales.collectable)} customer pays`} />
-        <StatCard label="Collected" value={formatMoney(sales.collected)} icon={Wallet} tone="success" hint={sales.refunded.greaterThan(0) ? `${formatMoney(sales.refunded)} refunded` : 'No refunds in this window'} />
-        <StatCard
-          label="Awaiting courier money"
-          value={formatMoney(owed.collectable.minus(owed.collected))}
-          icon={Truck}
-          tone={owed.orders > 0 ? 'warning' : 'default'}
-          hint={`${owed.orders} delivered order(s) not fully settled`}
-        />
-        <StatCard
-          label={profit ? 'Gross profit' : 'Stock value'}
-          value={profit ? formatMoney(profit.grossProfit) : formatMoney(stock.retail)}
-          icon={TrendingUp}
-          tone={profit && profit.grossProfit.lessThan(0) ? 'destructive' : 'default'}
-          hint={profit ? `${profit.margin ?? 0}% margin on ${formatMoney(profit.revenue)}` : 'Retail value of stock on hand'}
-        />
-      </div>
+          <ReportFilterBar report={requested} filters={activeFilters} options={options} hideStore={false} />
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card>
-          <CardHeader className="flex-row items-center justify-between space-y-0">
-            <CardTitle className="text-base">Daily order value</CardTitle>
-            <span className="text-xs text-muted-foreground">peak {formatMoney(peakDay)}</span>
-          </CardHeader>
-          <CardContent>
-            {sales.daily.length === 0 ? (
-              <p className="py-8 text-center text-sm text-muted-foreground">No orders in this window.</p>
-            ) : (
-              <div className="flex h-40 items-end gap-1">
-                {sales.daily.map((day) => (
-                  <div key={day.day} className="group relative flex flex-1 flex-col items-center justify-end" title={`${day.day}: ${formatMoney(day.collectable)} (${day.orders} orders)`}>
-                    <div
-                      className="w-full rounded-t bg-primary/70 transition-colors group-hover:bg-primary"
-                      style={{ height: `${Math.max(4, (Number(day.collectable) / peakDay) * 100)}%` }}
-                    />
-                    <span className="mt-1 rotate-45 text-[9px] text-muted-foreground">{day.day.slice(5)}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-            <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
-              <span>Delivery charges {formatMoney(sales.delivery)}</span>
-              <span>Discounts {formatMoney(sales.discounts)}</span>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Courier outcomes</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="rounded-lg border p-2">
-                <p className="text-lg font-semibold tabular-nums">{courier.delivered}</p>
-                <p className="text-[11px] text-muted-foreground">Delivered</p>
-              </div>
-              <div className="rounded-lg border p-2">
-                <p className="text-lg font-semibold tabular-nums">{courier.returned}</p>
-                <p className="text-[11px] text-muted-foreground">Returned</p>
-              </div>
-              <div className="rounded-lg border p-2">
-                <p className="text-lg font-semibold tabular-nums">{courier.inTransit}</p>
-                <p className="text-[11px] text-muted-foreground">In transit</p>
-              </div>
-            </div>
-            <div className="space-y-1">
-              <div className="flex justify-between text-xs">
-                <span className="text-muted-foreground">Delivery success rate</span>
-                <span className="font-medium tabular-nums">{courier.successRate === null ? '—' : `${courier.successRate}%`}</span>
-              </div>
-              <Progress value={courier.successRate ?? 0} />
-            </div>
-            {courier.flagged > 0 ? (
-              <p className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive">
-                {courier.flagged} order(s) where the courier status conflicts with the internal workflow.{" "}
-                <Link href="/orders?flag=courier_sync" className="underline">
-                  Review them
-                </Link>
-              </p>
-            ) : (
-              <p className="text-xs text-muted-foreground">No courier/internal conflicts in this window.</p>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-[1fr_360px]">
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Top products</CardTitle>
-          </CardHeader>
-          <CardContent className="p-0">
-            {top.length === 0 ? (
-              <p className="py-8 text-center text-sm text-muted-foreground">No dispatched sales in this window.</p>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow className="bg-muted/40 hover:bg-muted/40">
-                    <TableHead className="pl-6">Product</TableHead>
-                    <TableHead className="text-right">Units</TableHead>
-                    <TableHead className="pr-6 text-right">Value</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {top.map((product) => (
-                    <TableRow key={product.stockItemId}>
-                      <TableCell className="pl-6">
-                        <p className="text-sm font-medium">{product.title}</p>
-                        <p className="font-mono text-xs text-muted-foreground">{product.sku}</p>
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">{product.units}</TableCell>
-                      <TableCell className="pr-6 text-right font-medium tabular-nums">{formatMoney(product.value)}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
-          </CardContent>
-        </Card>
-
-        <div className="space-y-4">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Stock on hand</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-2 text-sm">
-              <Row label="Units" value={String(stock.units)} />
-              <Row label="Retail value" value={formatMoney(stock.retail)} />
-              {stock.cost ? <Row label="Cost value" value={formatMoney(stock.cost)} /> : null}
-              {stock.potentialMargin !== null ? <Row label="Potential margin" value={`${stock.potentialMargin}%`} /> : null}
-              {!showCosts ? <p className="text-xs text-muted-foreground">Costs need the costs.view permission.</p> : null}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Order mix</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-2 text-sm">
-              {sales.byStatus.length === 0 ? (
-                <p className="text-xs text-muted-foreground">Nothing placed in this window.</p>
-              ) : (
-                sales.byStatus.map((row) => (
-                  <div key={row.status} className="flex items-center justify-between gap-2">
-                    <StatusBadge status={row.status} />
-                    <span className="text-xs tabular-nums text-muted-foreground">
-                      {row.orders} · {formatMoney(row.value)}
-                    </span>
-                  </div>
-                ))
-              )}
-              <div className="flex flex-wrap gap-1 pt-1">
-                {sales.byChannel.map((row) => (
-                  <Badge key={row.channel} variant="outline">
-                    {row.channel.replaceAll('_', ' ').toLowerCase()} {row.orders}
-                  </Badge>
-                ))}
-              </div>
-            </CardContent>
-          </Card>
-
-          {profit ? (
+          {!result ? (
             <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-1.5 text-base">
-                  <BarChart3 className="size-4" /> Profitability
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2 text-sm">
-                <Row label="Revenue" value={formatMoney(profit.revenue)} />
-                <Row label="Cost of goods" value={formatMoney(profit.cost)} />
-                <Row label="Refunded" value={formatMoney(profit.refunded)} />
-                <Row label="Gross profit" value={formatMoney(profit.grossProfit)} strong />
-                <p className="text-[11px] text-muted-foreground">
-                  Costs come from the snapshot taken when each line was sold, so later cost changes never rewrite this number.
+              <CardContent className="flex flex-col items-center gap-2 py-12 text-center">
+                <Lock className="size-6 text-muted-foreground" />
+                <p className="text-sm font-medium">This report is hidden for your role</p>
+                <p className="max-w-md text-xs text-muted-foreground">
+                  {requested.needsProfit
+                    ? 'Profit and loss needs the reports.profit permission. Ask an administrator to grant it if you need this figure.'
+                    : 'Your role does not allow running this report.'}
                 </p>
               </CardContent>
             </Card>
           ) : (
+            <>
+              {result.headline.length > 0 ? (
+                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                  {result.headline.map((item) => (
+                    <StatCard key={item.label} label={item.label} value={formatMoneyIfNumeric(item.label, item.value)} hint={item.hint} tone={item.tone} />
+                  ))}
+                </div>
+              ) : null}
+
+              {result.chart && result.chart.points.length > 0 ? <ReportChart chart={result.chart} /> : null}
+
+              <ReportTable result={result} />
+
+              <p className="text-[11px] text-muted-foreground">
+                Showing {range.from} → {range.to} · {storeFilterValue ? visibleStores.find((store) => store.id === storeFilterValue)?.name : 'all my stores'} · business days in Asia/Dhaka.
+                {requested.drilldown ? (
+                  <>
+                    {' '}
+                    <Link className="underline" href={`${requested.drilldown}?from=${range.from}&to=${range.to}`}>
+                      Open the filtered list
+                    </Link>
+                    .
+                  </>
+                ) : null}
+              </p>
+            </>
+          )}
+
+          {recent.length > 0 ? (
             <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-1.5 text-base">
-                  <Package className="size-4" /> Profit hidden
-                </CardTitle>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm">Recent exports</CardTitle>
               </CardHeader>
-              <CardContent>
-                <p className="text-xs text-muted-foreground">Margin requires the reports.profit permission.</p>
+              <CardContent className="flex flex-wrap gap-2">
+                {recent.map((job) => (
+                  <Badge key={job.token} variant={job.status === 'READY' ? 'success' : job.status === 'FAILED' ? 'destructive' : 'outline'}>
+                    {job.title} · {job.format.toUpperCase()} · {job.status.toLowerCase()}
+                  </Badge>
+                ))}
               </CardContent>
             </Card>
-          )}
+          ) : null}
         </div>
       </div>
-
-      <p className="text-[11px] text-muted-foreground">
-        Statuses in the order mix use the internal dimension only: {Object.values(INTERNAL_STATUS_LABELS).slice(0, 3).join(', ')}… Courier and settlement are reported separately on purpose.
-      </p>
     </div>
   );
 }
 
-function Row({ label, value, strong = false }: { label: string; value: string; strong?: boolean }) {
+function formatMoneyIfNumeric(label: string, value: string): string {
+  // Headline values are already formatted by the engine except for plain counts.
+  return /^\d+(\.\d+)?$/.test(value) && !/units|variants|orders|references|stores/i.test(label) ? formatMoney(value) : value;
+}
+
+async function recentExports(userId: string) {
+  return prisma.reportExport.findMany({
+    where: { userId },
+    orderBy: { createdAt: 'desc' },
+    take: 3,
+    select: { token: true, title: true, format: true, status: true },
+  });
+}
+
+/**
+ * Filter values for the bar. Loaded once per request and scoped: only stores the
+ * user can see, and only the dimensions this report actually offers.
+ */
+async function filterOptions(storeIds: string[] | null): Promise<FilterOptions> {
+  const productScope = storeIds ? { stockItems: { some: { stockBalances: { some: { storeId: { in: storeIds } } } } } } : {};
+  const [channels, categories, brands, suppliers, stores, couriers] = await Promise.all([
+    Promise.resolve([
+      { value: 'FACEBOOK', label: 'Facebook' },
+      { value: 'IN_STORE', label: 'In store' },
+      { value: 'OTHER', label: 'Other' },
+    ]),
+    prisma.category.findMany({ where: { isActive: true, ...(storeIds ? {} : {}) }, select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 200 }),
+    prisma.brand.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 200 }),
+    prisma.supplier.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 200 }),
+    prisma.store.findMany({ where: { isActive: true, ...(storeIds ? { id: { in: storeIds } } : {}) }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    prisma.courierAccount.findMany({ select: { provider: true }, orderBy: { provider: 'asc' } }),
+  ]);
+  void productScope;
+  void businessDayRange;
+  return {
+    channels,
+    categories: categories.map((category) => ({ value: category.id, label: category.name })),
+    brands: brands.map((brand) => ({ value: brand.id, label: brand.name })),
+    statuses: Object.entries(INTERNAL_STATUS_LABELS).map(([value, label]) => ({ value, label: String(label) })),
+    stockStatuses: [
+      { value: 'LOW', label: 'Low stock' },
+      { value: 'OUT', label: 'Out of stock' },
+      { value: 'RESERVED', label: 'Has reservations' },
+      { value: 'PENDING_INSPECTION', label: 'Pending inspection' },
+      { value: 'DAMAGED', label: 'Has damaged units' },
+    ],
+    movementTypes: [
+      'PURCHASE_RECEIPT',
+      'SALE',
+      'SALE_RETURN',
+      'RETURN_RECEIPT',
+      'INSPECTION_RESTOCK',
+      'INSPECTION_DAMAGE',
+      'ADJUSTMENT_IN',
+      'ADJUSTMENT_OUT',
+      'DAMAGE_WRITE_OFF',
+      'TRANSFER_OUT',
+      'TRANSFER_IN',
+      'RESERVATION',
+      'RESERVATION_RELEASE',
+      'EXCHANGE_OUT',
+      'EXCHANGE_GOODS_RECEIVED',
+    ].map((value) => ({ value, label: value.replaceAll('_', ' ').toLowerCase() })),
+    suppliers: suppliers.map((supplier) => ({ value: supplier.id, label: supplier.name })),
+    couriers: couriers.map((courier) => ({ value: courier.provider, label: courier.provider })),
+    paymentStatuses: [
+      { value: 'SETTLED', label: 'Settled' },
+      { value: 'IN_PAYMENT', label: 'In payment' },
+      { value: 'UNSETTLED', label: 'Unsettled' },
+      { value: 'DIFFERENT', label: 'Has a difference' },
+    ],
+    reasons: [
+      'CUSTOMER_REJECTED',
+      'WRONG_SIZE',
+      'DEFECTIVE',
+      'WRONG_ITEM',
+      'COURIER_RETURN',
+      'OTHER',
+    ].map((value) => ({ value, label: value.replaceAll('_', ' ').toLowerCase() })),
+    stores: stores.map((store) => ({ value: store.id, label: store.name })),
+  };
+}
+
+function NoReportAccess() {
   return (
-    <div className={`flex justify-between gap-2 ${strong ? 'font-semibold' : ''}`}>
-      <span className={strong ? '' : 'text-muted-foreground'}>{label}</span>
-      <span className="tabular-nums">{value}</span>
+    <div className="flex min-h-[55vh] items-center justify-center">
+      <Card className="w-full max-w-md">
+        <CardContent className="space-y-3 p-6 text-center">
+          <Lock className="mx-auto size-6 text-muted-foreground" />
+          <h1 className="text-lg font-semibold tracking-tight">You do not have access to reports</h1>
+          <p className="text-sm text-muted-foreground">
+            Your role needs the <span className="font-mono text-xs">reports.view</span> permission. Ask an administrator to grant it if reports are part of your work.
+          </p>
+          <Button asChild variant="outline">
+            <Link href="/overview">Back to overview</Link>
+          </Button>
+        </CardContent>
+      </Card>
     </div>
   );
 }

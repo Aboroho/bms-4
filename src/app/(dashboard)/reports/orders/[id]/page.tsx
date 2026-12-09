@@ -1,0 +1,166 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { ArrowLeft, Info } from 'lucide-react';
+import { requirePermission } from '@/lib/auth/session';
+import { PageHeader } from '@/components/shared/page-header';
+import { StatCard } from '@/components/shared/stat-card';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { formatMoney } from '@/lib/money';
+import { orderProfitDetail } from '@/features/reports/order-profit';
+import { StatusBadge } from '@/components/shared/status-badge';
+
+export const metadata: Metadata = { title: 'Order profit' };
+
+/**
+ * Profit per order (spec 3). The whole calculation is laid out so anyone can
+ * check it: collected, delivered cost, courier charge, delivery charge, refunds.
+ * Needs reports.profit — the numbers below are the business's margin.
+ */
+export default async function OrderProfitPage({ params }: { params: Promise<{ id: string }> }) {
+  const user = await requirePermission('reports.profit');
+  void user;
+  const { id } = await params;
+  const detail = await orderProfitDetail(id).catch(() => null);
+  if (!detail) notFound();
+
+  const { order, lines, totals, refunds } = detail;
+  const isProfit = totals.profit.greaterThanOrEqualTo(0);
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title={`Profit · ${order.code}`}
+        description={`${order.mode} order for ${order.storeName} on ${order.date}. ${detail.formula}.`}
+        breadcrumbs={[
+          { label: 'Insight' },
+          { label: 'Reports', href: '/reports' },
+          { label: 'Profit and loss', href: '/reports?report=profit-and-loss' },
+          { label: order.code },
+        ]}
+        actions={
+          <Button asChild variant="outline">
+            <Link href={`/orders/${order.id}`}>
+              <ArrowLeft className="size-4" /> Open order
+            </Link>
+          </Button>
+        }
+      />
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant={order.mode === 'In store' ? 'outline' : 'info'}>{order.mode}</Badge>
+        <StatusBadge status={order.status} />
+        {order.courierStatus !== 'NOT_BOOKED' ? <Badge variant="outline">Courier {order.courierStatus.replaceAll('_', ' ').toLowerCase()}</Badge> : null}
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard label="Collected" value={formatMoney(totals.collected)} hint="What actually reached the business" />
+        <StatCard label="Delivered cost" value={formatMoney(totals.productCost)} hint="Cost snapshots of the delivered lines" />
+        <StatCard
+          label={isProfit ? 'Profit' : 'Loss'}
+          value={formatMoney(totals.profit.abs())}
+          tone={isProfit ? 'success' : 'destructive'}
+          hint={totals.marginOnCollected === null ? 'No collected amount' : `${totals.marginOnCollected}% of collected`}
+        />
+        <StatCard
+          label={order.mode === 'In store' ? 'Charges' : 'Courier + delivery'}
+          value={formatMoney(totals.courierCharge.plus(totals.deliveryCharge))}
+          hint={order.mode === 'In store' ? 'In-store orders have no courier charge' : 'Courier deduction + delivery billed'}
+        />
+      </div>
+
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-base">How this number is built</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-1.5 text-sm">
+          <Line label="Collected" value={formatMoney(totals.collected)} />
+          <Line label="− Delivered product cost" value={formatMoney(totals.productCost)} />
+          {order.mode === 'Online' ? (
+            <>
+              <Line label="− Courier charge" value={formatMoney(totals.courierCharge)} />
+              <Line label="− Delivery charge billed" value={formatMoney(totals.deliveryCharge)} />
+            </>
+          ) : null}
+          <Line label="− Refunds" value={formatMoney(totals.refunds)} />
+          <div className="mt-2 flex items-center justify-between border-t pt-2 font-semibold">
+            <span>{isProfit ? 'Profit' : 'Loss'}</span>
+            <span className={`tabular-nums ${isProfit ? 'text-success' : 'text-destructive'}`}>{formatMoney(totals.profit)}</span>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-base">Lines</CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+          <Table>
+            <TableHeader>
+              <TableRow className="bg-muted/40 hover:bg-muted/40">
+                <TableHead className="pl-4">Product</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="text-right">Qty</TableHead>
+                <TableHead className="text-right">Sold</TableHead>
+                <TableHead className="text-right">Revenue</TableHead>
+                <TableHead className="text-right">Cost</TableHead>
+                <TableHead className="pr-4 text-right">Contribution</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {lines.map((line) => (
+                <TableRow key={line.id}>
+                  <TableCell className="pl-4">
+                    <p className="text-sm font-medium">{line.productTitle}</p>
+                    <p className="font-mono text-xs text-muted-foreground">{line.sku}</p>
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant={line.delivered ? 'success' : 'outline'}>{line.status.replaceAll('_', ' ').toLowerCase()}</Badge>
+                    {line.damagedQuantity > 0 ? <Badge variant="destructive" className="ml-1">damaged {line.damagedQuantity}</Badge> : null}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{line.quantity}</TableCell>
+                  <TableCell className="text-right tabular-nums">{line.soldUnits}</TableCell>
+                  <TableCell className="text-right tabular-nums">{formatMoney(line.revenue)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{formatMoney(line.cost)}</TableCell>
+                  <TableCell className={`pr-4 text-right font-medium tabular-nums ${line.contribution.lessThan(0) ? 'text-destructive' : ''}`}>
+                    {formatMoney(line.contribution)}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <p className="flex items-start gap-1.5 border-t p-3 text-[11px] text-muted-foreground">
+            <Info className="mt-0.5 size-3.5 shrink-0" />
+            Restocked returns give their cost back, so they read as zero revenue and zero cost. Damaged or never-delivered units keep their cost, which is why
+            they show as a loss instead of vanishing.
+          </p>
+        </CardContent>
+      </Card>
+
+      {refunds.length > 0 ? (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Refunds counted</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-1.5 text-sm">
+            {refunds.map((refund) => (
+              <Line key={refund.code} label={`${refund.code} · ${refund.reasonKind.replaceAll('_', ' ').toLowerCase()}`} value={formatMoney(refund.amount)} />
+            ))}
+          </CardContent>
+        </Card>
+      ) : null}
+    </div>
+  );
+}
+
+function Line({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="tabular-nums">{value}</span>
+    </div>
+  );
+}

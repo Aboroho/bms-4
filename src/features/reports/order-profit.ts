@@ -1,0 +1,159 @@
+import 'server-only';
+
+import type { Prisma } from '@prisma/client';
+import { prisma } from '@/lib/db';
+import { dec, money } from '@/lib/money';
+import { businessDateKey } from '@/lib/dates';
+import { NotFoundError } from '@/lib/errors';
+
+/**
+ * Profit per order (spec 3), line by line.
+ *
+ * Online:
+ *   collected (courier collected + any up-front payment)
+ *   − delivered lines' cost
+ *   − courier delivery charge (what the customer was billed for delivery)
+ *   − courier charge (what the courier took from the parcel)
+ * In store:
+ *   collected − delivered lines' cost
+ *
+ * Restocked returns release their cost (returns zero the cost per restocked
+ * unit on the line); damaged units keep theirs, so a written-off item shows as a
+ * loss without a second line of bookkeeping.
+ */
+
+export type OrderProfit = Awaited<ReturnType<typeof orderProfitDetail>>;
+
+/**
+ * Realised sales value of a line: what the customer actually kept.
+ *
+ * Line totals exclude delivery, which is billed separately on the order. A line
+ * that was fully returned or written off earned nothing; a partly returned one
+ * earns its delivered share.
+ */
+function realisedLineRevenue(line: { quantity: number; lineTotal: Prisma.Decimal; returnedQuantity: number; damagedQuantity: number }) {
+  if (line.quantity === 0) return dec(0);
+  const soldUnits = Math.max(0, line.quantity - line.damagedQuantity - Math.max(0, line.returnedQuantity - line.damagedQuantity));
+  return soldUnits === 0 ? dec(0) : money(dec(line.lineTotal).div(line.quantity).times(soldUnits));
+}
+
+export async function orderProfitDetail(orderId: string) {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: {
+      id: true,
+      code: true,
+      orderDate: true,
+      channel: true,
+      internalStatus: true,
+      courierStatus: true,
+      store: { select: { name: true } },
+      customerCollectable: true,
+      amountPaid: true,
+      collectedAmount: true,
+      deliveryCharge: true,
+      courierDeductionDelivery: true,
+      courierDeductionCod: true,
+      courierDeductionOther: true,
+      courierDeductionReturn: true,
+      refundedAmount: true,
+      lines: {
+        orderBy: { position: 'asc' },
+        select: {
+          id: true,
+          position: true,
+          productTitle: true,
+          variantLabel: true,
+          sku: true,
+          imageUrl: true,
+          quantity: true,
+          lineTotal: true,
+          status: true,
+          returnedQuantity: true,
+          damagedQuantity: true,
+          exchangedQuantity: true,
+          productCostSnapshot: true,
+        },
+      },
+      refunds: { select: { code: true, amount: true, reasonKind: true } },
+    },
+  });
+  if (!order) throw new NotFoundError('Order');
+
+  const inStore = order.channel === 'IN_STORE';
+  const lines = order.lines.map((line) => {
+    const delivered = line.status === 'DELIVERED' || line.status === 'EXCHANGED';
+    // `productCostSnapshot` is a *per-unit* cost (see createOrder). The snapshot
+    // is cleared to null once every unit on the line has been restocked.
+    const perUnit = dec(line.productCostSnapshot);
+    // Cost this line still represents: the units the customer kept, plus any
+    // written-off units whose cost never came back to the books.
+    const soldUnits = delivered ? Math.max(0, line.quantity - line.damagedQuantity - Math.max(0, line.returnedQuantity - line.damagedQuantity)) : 0;
+    const lostUnits = line.damagedQuantity;
+    const cost = perUnit.times(soldUnits + lostUnits);
+    const revenue = delivered ? realisedLineRevenue(line) : dec(0);
+    return {
+      ...line,
+      delivered,
+      soldUnits,
+      revenue,
+      cost,
+      contribution: revenue.minus(cost),
+    };
+  });
+
+  const deliveredLines = lines.filter((line) => line.delivered);
+  const productCost = lines.reduce((sum, line) => sum.plus(line.cost), dec(0));
+  const lineRevenue = deliveredLines.reduce((sum, line) => sum.plus(line.revenue), dec(0));
+
+  // Collected: what actually reached the business. In store that is the till
+  // (recorded as the amount paid at creation or later as collected); online it
+  // is the courier's remittance, and only once something was delivered.
+  const collected = inStore
+    ? dec(order.collectedAmount ?? order.amountPaid ?? 0)
+    : deliveredLines.length === 0
+      ? dec(0)
+      : dec(order.collectedAmount ?? order.amountPaid ?? 0);
+
+  const courierCharge = inStore
+    ? dec(0)
+    : dec(order.courierDeductionDelivery).plus(dec(order.courierDeductionCod)).plus(dec(order.courierDeductionOther)).plus(dec(order.courierDeductionReturn));
+  // Only a parcel that reached the customer was charged the delivery fee — and
+  // only then can the fee be a cost.
+  const deliveryCharge = inStore || deliveredLines.length === 0 ? dec(0) : dec(order.deliveryCharge);
+  const refunds = dec(order.refundedAmount);
+  const profit = inStore
+    ? collected.minus(productCost).minus(refunds)
+    : collected.minus(productCost).minus(courierCharge).minus(deliveryCharge).minus(refunds);
+
+  return {
+    order: {
+      id: order.id,
+      code: order.code,
+      date: businessDateKey(order.orderDate),
+      channel: order.channel,
+      mode: inStore ? ('In store' as const) : ('Online' as const),
+      status: order.internalStatus,
+      courierStatus: order.courierStatus,
+      storeName: order.store.name,
+    },
+    lines,
+    refunds: order.refunds,
+    totals: {
+      collected,
+      lineRevenue,
+      productCost,
+      courierCharge,
+      deliveryCharge,
+      refunds,
+      profit,
+      marginOnCollected: collected.isZero() ? null : Number(profit.div(collected).times(100).toFixed(1)),
+    },
+    formula: inStore
+      ? 'Collected − delivered product cost − refunds'
+      : 'Collected − delivered product cost − courier charge − delivery charge − refunds',
+  };
+}
+
+/** What a row-level drill could show without a second round trip. */
+export type OrderProfitSummary = { orderId: string; code: string; profit: Prisma.Decimal };

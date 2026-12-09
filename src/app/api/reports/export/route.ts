@@ -1,13 +1,17 @@
 import { NextResponse } from 'next/server';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
-import { salesSummary, topProducts } from '@/features/reports/service';
 import { defaultReportRange } from '@/lib/dates';
 import { toActionResult } from '@/lib/errors';
+import { reportBySlug } from '@/features/reports/catalogue';
+import { runReport, type ReportFilters } from '@/features/reports/engine';
+import { contentTypeOf, exportBytes, needsBackgroundExport, reportFileName, type ExportFormat } from '@/features/reports/export';
+import { enqueueExport, parseFilters } from '@/features/reports/export-jobs';
 
 /**
- * CSV export of the order book for a date window. Streamed as a plain text
- * response so it works without JavaScript; the permission is re-checked here
- * because route handlers bypass the page guard.
+ * Report export (spec 3). Re-checks permissions here because route handlers
+ * bypass the page guard, honours exactly the filters in the URL, and hands
+ * anything over the row limit to the background queue instead of timing out a
+ * request.
  */
 export async function GET(request: Request) {
   try {
@@ -18,37 +22,49 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const defaults = defaultReportRange();
     const isDate = (value: string | null): value is string => Boolean(value && /^\d{4}-\d{2}-\d{2}$/.test(value));
-    const fromParam = url.searchParams.get('from');
-    const toParam = url.searchParams.get('to');
-    const from = isDate(fromParam) ? fromParam : defaults.from;
-    const to = isDate(toParam) ? toParam : defaults.to;
+    const from = isDate(url.searchParams.get('from')) ? url.searchParams.get('from')! : defaults.from;
+    const to = isDate(url.searchParams.get('to')) ? url.searchParams.get('to')! : defaults.to;
+    const slug = url.searchParams.get('report') ?? 'sales-by-date';
+    const definition = reportBySlug(slug);
+    if (!definition) return NextResponse.json({ error: 'Unknown report.' }, { status: 404 });
+    if (definition.needsProfit && !user.isAdministrator && !user.permissions.has('reports.profit')) {
+      return NextResponse.json({ error: 'Profit and loss figures need the reports.profit permission.' }, { status: 403 });
+    }
+    const formatParam = url.searchParams.get('format');
+    const format: ExportFormat = formatParam === 'xlsx' || formatParam === 'pdf' ? formatParam : 'csv';
 
     const context = await getStoreContext();
-    const storeIds = context.isAllStores ? null : [context.activeStoreId];
-    const [sales, top] = await Promise.all([salesSummary(storeIds, { from, to }), topProducts(storeIds, { from, to }, 50)]);
+    const requestedStore = url.searchParams.get('store');
+    const storeIds = requestedStore && (context.isAllStores || context.stores.some((store) => store.id === requestedStore)) ? [requestedStore] : context.isAllStores ? null : [context.activeStoreId];
 
-    const lines: string[] = [];
-    const cell = (value: string | number) => {
-      const text = String(value);
-      return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-    };
-    lines.push(['Section', 'Label', 'Count', 'Value'].join(','));
-    lines.push(['Summary', 'Orders placed', sales.orders, sales.collectable.toFixed(2)].map(cell).join(','));
-    lines.push(['Summary', 'Collected', '', sales.collected.toFixed(2)].map(cell).join(','));
-    lines.push(['Summary', 'Refunded', '', sales.refunded.toFixed(2)].map(cell).join(','));
-    lines.push(['Summary', 'Delivery charges', '', sales.delivery.toFixed(2)].map(cell).join(','));
-    lines.push(['Summary', 'Discounts', '', sales.discounts.toFixed(2)].map(cell).join(','));
-    lines.push('');
-    lines.push(['Day', 'Orders', 'Customer pays'].join(','));
-    for (const day of sales.daily) lines.push([day.day, day.orders, day.collectable.toFixed(2)].map(cell).join(','));
-    lines.push('');
-    lines.push(['Top product', 'SKU', 'Units', 'Value'].join(','));
-    for (const product of top) lines.push([product.title, product.sku, product.units, product.value.toFixed(2)].map(cell).join(','));
+    // Parse the same filter keys the UI sends, then pin the store scope the user
+    // is actually allowed to see.
+    const filters: ReportFilters = { ...parseFilters(url.searchParams.toString()), storeIds };
 
-    return new NextResponse(lines.join('\n'), {
+    const result = await runReport(user, slug, filters, { from, to });
+    if (!result) return NextResponse.json({ error: 'That report is not available to you.' }, { status: 403 });
+
+    if (needsBackgroundExport(result)) {
+      // Too big to build inside a request: queue it, notify, and point the
+      // browser at the download page.
+      const queued = await enqueueExport(user, { slug, format, range: { from, to }, filters });
+      return NextResponse.json(
+        {
+          queued: true,
+          token: queued.token,
+          message: 'This report is large, so it is being prepared in the background. You will be notified when it is ready.',
+          downloadUrl: `/reports/exports`,
+        },
+        { status: 202 },
+      );
+    }
+
+    const bytes = exportBytes(result, { from, to }, format);
+    const body = typeof bytes === 'string' ? bytes : new Uint8Array(bytes);
+    return new NextResponse(body as BodyInit, {
       headers: {
-        'content-type': 'text/csv; charset=utf-8',
-        'content-disposition': `attachment; filename="sales-${from}-to-${to}.csv"`,
+        'content-type': contentTypeOf(format),
+        'content-disposition': `attachment; filename="${reportFileName(result, { from, to }, format)}"`,
         'cache-control': 'no-store',
       },
     });

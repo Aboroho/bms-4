@@ -1395,6 +1395,37 @@ model IdempotencyKey {
   @@index([createdAt])
 }
 
+/// A queued export (spec 3): very large files are built in the background and
+/// the user is notified when the file is ready to download.
+model ReportExport {
+  id          String    @id @default(cuid())
+  token       String    @unique @db.VarChar(60)
+  userId      String
+  userName    String?   @db.VarChar(150)
+  reportSlug  String    @db.VarChar(60)
+  title       String    @db.VarChar(200)
+  format      String    @db.VarChar(10)
+  status      String    @db.VarChar(20) @default("QUEUED")
+  rangeFrom   String    @db.VarChar(10)
+  rangeTo     String    @db.VarChar(10)
+  /// Query string of the filters in force when the export was requested.
+  query       String?   @db.VarChar(1000)
+  rowCount    Int?
+  byteSize    Int?
+  error       String?   @db.VarChar(500)
+  fileName    String?   @db.VarChar(200)
+  /// The finished file, kept only for a day.
+  content     Bytes?    @db.LongBlob
+  downloadCount Int     @default(0)
+  completedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([status])
+  @@index([createdAt])
+}
+
 model DocumentSequence {
   id      String @id @db.VarChar(30)
   current Int    @default(0)
