@@ -1,0 +1,368 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { PrismaClient } from '@prisma/client';
+import { createTestClient } from './setup';
+import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createProduct } from '@/features/catalogue/service';
+import { applyStockMovements, getAvailability } from '@/features/inventory/service';
+import { withTransaction } from '@/lib/db-utils';
+import {
+  changeInternalStatus,
+  createOrder,
+  getOrderDetail,
+  listOrders,
+  recordCollectedAmount,
+  setCourierStatusFromProvider,
+  updateOrder,
+} from '@/features/orders/service';
+
+let prisma: PrismaClient;
+let admin: Awaited<ReturnType<typeof createUserContext>>;
+let clerk: Awaited<ReturnType<typeof createUserContext>>;
+let storeId: string;
+let stockItemId: string;
+
+async function makeProduct(title: string, price = '1000.00'): Promise<string> {
+  const category = await createCategory(prisma);
+  const { id } = await createProduct(admin, {
+    title,
+    baseSku: unique('ORD').toUpperCase(),
+    productType: 'REGULAR',
+    categoryId: category.id,
+    brandId: null,
+    description: null,
+    sellingPrice: price,
+    discountPrice: null,
+    purchaseCost: '600.00',
+    lowStockThreshold: null,
+    isFeatured: false,
+    primaryImage: null,
+    images: [],
+    seoTitle: null,
+    seoDescription: null,
+    attributeIds: [],
+    variants: [],
+  });
+  return (await prisma.stockItem.findFirstOrThrow({ where: { productId: id } })).id;
+}
+
+async function stockIn(quantity: number, itemId = stockItemId): Promise<void> {
+  await withTransaction(async (tx) => {
+    await applyStockMovements(tx, [{ stockItemId: itemId, storeId, bucket: 'SELLABLE', quantity, type: 'PURCHASE_RECEIPT' }], {
+      actorId: admin.id,
+      actorName: admin.name,
+    });
+  });
+}
+
+async function balanceOf(itemId = stockItemId) {
+  const availability = await getAvailability(storeId, [itemId]);
+  return availability.get(itemId)!;
+}
+
+const baseOrder = () => ({
+  storeId,
+  channel: 'FACEBOOK' as const,
+  orderDate: '',
+  customerId: null,
+  customerName: unique('Buyer'),
+  customerPhone: '01712345678',
+  customerAltPhone: null,
+  saveCustomer: true,
+  internalNote: null,
+  deliveryAddress: '12 Test Road',
+  deliveryDistrict: 'Bogura',
+  deliveryUpazila: 'Sadar',
+  deliveryNote: null,
+  lines: [{ stockItemId, quantity: 2, unitPrice: '1000.00', discountType: null as null, discountValue: null as null }],
+  deliveryCharge: '60.00',
+  orderDiscountType: null as null,
+  orderDiscountValue: null as null,
+  amountPaid: null as null,
+  idempotencyKey: unique('order-create'),
+});
+
+beforeAll(async () => {
+  prisma = createTestClient();
+});
+
+afterAll(async () => {
+  await prisma.$disconnect();
+});
+
+beforeEach(async () => {
+  await resetDatabase(prisma);
+  admin = await createUserContext(prisma, { isAdministrator: true });
+  const store = await createStore(prisma);
+  storeId = store.id;
+  stockItemId = await makeProduct(unique('Order item'));
+  clerk = await createUserContext(prisma, {
+    permissions: ['orders.view', 'orders.create', 'orders.confirm', 'orders.cancel', 'orders.dispatch', 'orders.collect'],
+    storeIds: [storeId],
+  });
+  await stockIn(10);
+});
+
+describe('createOrder', () => {
+  it('prices the order, snapshots the customer and reserves stock without touching on-hand', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    const order = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+
+    expect(order.internalStatus).toBe('PENDING');
+    expect(order.courierStatus).toBe('NOT_BOOKED');
+    expect(order.settlementStatus).toBe('UNSETTLED');
+    expect(order.grossAmount.toString()).toBe('2000');
+    expect(order.deliveryCharge.toString()).toBe('60');
+    expect(order.customerCollectable.toString()).toBe('2060');
+    expect(order.code).toMatch(/^ORD-/);
+    expect(order.lines).toHaveLength(1);
+    expect(order.lines[0]).toMatchObject({ quantity: 2, sku: expect.any(String), productCostSnapshot: expect.anything() });
+
+    const created = await prisma.customer.findFirst({ where: { id: order.customerId ?? '' } });
+    expect(created?.primaryPhone).toBe('01712345678');
+
+    expect(await balanceOf()).toMatchObject({ onHand: 10, reserved: 2, available: 8 });
+  });
+
+  it('rejects a duplicate line, a missing item and is idempotent per key', async () => {
+    const input = baseOrder();
+    input.lines = [input.lines[0], { ...input.lines[0], quantity: 1 }];
+    await expect(createOrder(clerk, input)).rejects.toMatchObject({ code: 'VALIDATION' });
+
+    const single = baseOrder();
+    await expect(createOrder(clerk, { ...single, lines: [{ ...single.lines[0], stockItemId: 'missing' }] })).rejects.toMatchObject({
+      code: 'VALIDATION',
+    });
+
+    const keyed = baseOrder();
+    const first = await createOrder(clerk, keyed);
+    await expect(createOrder(clerk, keyed)).rejects.toMatchObject({ name: expect.stringContaining('Error') });
+    expect(await prisma.order.count()).toBe(1);
+    expect(first.id).toBeTruthy();
+  });
+
+  it('marks an overridden unit price and applies line discounts before the order discount', async () => {
+    const input = baseOrder();
+    const { id } = await createOrder(clerk, {
+      ...input,
+      lines: [{ stockItemId, quantity: 2, unitPrice: '900.00', discountType: 'PERCENT', discountValue: '10.00' }],
+      orderDiscountType: 'FIXED',
+      orderDiscountValue: '50.00',
+    });
+    const order = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+
+    expect(order.lines[0].isPriceOverridden).toBe(true);
+    expect(order.lines[0].lineDiscount.toString()).toBe('180');
+    expect(order.lines[0].lineTotal.toString()).toBe('1620');
+    expect(order.orderDiscountAmount.toString()).toBe('50');
+    expect(order.customerCollectable.toString()).toBe('1630');
+  });
+});
+
+describe('changeInternalStatus', () => {
+  it('moves PENDING → CONFIRMED → DISPATCHED and consumes the reservation on dispatch', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id } })).internalStatus).toBe('CONFIRMED');
+    expect(await balanceOf()).toMatchObject({ onHand: 10, reserved: 2 });
+
+    await changeInternalStatus(clerk, { orderId: id, status: 'DISPATCHED' });
+    const order = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+    expect(order.internalStatus).toBe('DISPATCHED');
+    expect(order.courierStatus).toBe('NOT_BOOKED');
+    expect(order.lines[0].status).toBe('DISPATCHED');
+    expect(await balanceOf()).toMatchObject({ onHand: 8, reserved: 0, available: 8 });
+
+    const movements = await prisma.inventoryMovement.findMany({ where: { stockItemId }, orderBy: { createdAt: 'asc' } });
+    expect(movements.map((movement) => movement.movementType)).toEqual(['PURCHASE_RECEIPT', 'RESERVATION', 'SALE', 'RESERVATION_RELEASE']);
+  });
+
+  it('releases the reservation on cancel and re-reserves if the order is revived', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await changeInternalStatus(clerk, { orderId: id, status: 'CANCELLED', reason: 'Customer changed mind' });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id } })).cancelReason).toBe('Customer changed mind');
+    expect(await balanceOf()).toMatchObject({ onHand: 10, reserved: 0, available: 10 });
+
+    await changeInternalStatus(clerk, { orderId: id, status: 'PENDING', override: true, reason: 'Customer came back' });
+    expect(await balanceOf()).toMatchObject({ onHand: 10, reserved: 2, available: 8 });
+  });
+
+  it('refuses a transition outside the matrix without an override, and needs a reason for one', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await expect(changeInternalStatus(clerk, { orderId: id, status: 'DELIVERED' })).rejects.toMatchObject({ code: 'INVALID_TRANSITION' });
+    await expect(changeInternalStatus(clerk, { orderId: id, status: 'DELIVERED', override: true, reason: 'x' })).rejects.toMatchObject({
+      code: 'VALIDATION',
+    });
+    await changeInternalStatus(clerk, { orderId: id, status: 'DELIVERED', override: true, reason: 'Legacy import correction' });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id } })).internalStatus).toBe('DELIVERED');
+  });
+
+  it('refuses to dispatch when stock is gone unless the override is allowed', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await withTransaction(async (tx) => {
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -8, type: 'ADJUSTMENT_OUT' }], {
+        actorId: admin.id,
+        actorName: admin.name,
+      });
+    });
+    await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
+    await expect(changeInternalStatus(clerk, { orderId: id, status: 'DISPATCHED' })).rejects.toMatchObject({ name: expect.stringContaining('Error') });
+    await changeInternalStatus(clerk, { orderId: id, status: 'DISPATCHED', allowStockOverride: true });
+    expect(await balanceOf()).toMatchObject({ onHand: 0, reserved: 0 });
+  });
+
+  it('keeps courier and settlement dimensions untouched and records history + activity', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
+    const history = await prisma.orderStatusHistory.findMany({ where: { orderId: id }, orderBy: { createdAt: 'asc' } });
+    expect(history.map((entry) => [entry.scope, entry.toStatus])).toEqual([
+      ['ORDER', 'PENDING'],
+      ['ORDER', 'CONFIRMED'],
+    ]);
+    const actions = await prisma.activityLog.findMany({ where: { entityId: id }, orderBy: { createdAt: 'asc' } });
+    expect(actions.map((entry) => entry.action)).toContain('ORDER_CREATED');
+    expect(actions.map((entry) => entry.action)).toContain('ORDER_STATUS_CHANGED');
+    const order = await prisma.order.findUniqueOrThrow({ where: { id } });
+    expect(order.courierStatus).toBe('NOT_BOOKED');
+    expect(order.settlementStatus).toBe('UNSETTLED');
+  });
+});
+
+describe('updateOrder', () => {
+  it('applies a reservation delta and enforces the expected version', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    const before = await prisma.order.findUniqueOrThrow({ where: { id } });
+    await updateOrder(false, clerk, {
+      orderId: id,
+      expectedVersion: before.version,
+      customerName: before.customerName,
+      customerPhone: before.customerPhone ?? '01712345678',
+      customerAltPhone: null,
+      deliveryAddress: '12 Test Road',
+      deliveryDistrict: 'Bogura',
+      deliveryUpazila: 'Sadar',
+      deliveryNote: null,
+      internalNote: 'changed address',
+      lines: [{ stockItemId, quantity: 5, unitPrice: '1000.00', discountType: null, discountValue: null }],
+      deliveryCharge: '60.00',
+      orderDiscountType: null,
+      orderDiscountValue: null,
+      reason: 'Customer increased the quantity',
+      idempotencyKey: unique('order-update'),
+    });
+    expect(await balanceOf()).toMatchObject({ onHand: 10, reserved: 5, available: 5 });
+
+    const stale = await updateOrder(false, clerk, {
+      orderId: id,
+      expectedVersion: before.version,
+      customerName: before.customerName,
+      customerPhone: before.customerPhone ?? '01712345678',
+      customerAltPhone: null,
+      deliveryAddress: '12 Test Road',
+      deliveryDistrict: 'Bogura',
+      deliveryUpazila: 'Sadar',
+      deliveryNote: null,
+      internalNote: null,
+      lines: [{ stockItemId, quantity: 1, unitPrice: '1000.00', discountType: null, discountValue: null }],
+      deliveryCharge: '60.00',
+      orderDiscountType: null,
+      orderDiscountValue: null,
+      reason: null,
+      idempotencyKey: unique('order-update'),
+    }).catch((error) => error);
+    expect(stale.code).toBe('VERSION_CONFLICT');
+  });
+
+  it('is blocked after dispatch unless edit-after-dispatch is granted', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
+    await changeInternalStatus(clerk, { orderId: id, status: 'DISPATCHED' });
+    const order = await prisma.order.findUniqueOrThrow({ where: { id } });
+    const edit = (after: boolean) =>
+      updateOrder(after, clerk, {
+        orderId: id,
+        expectedVersion: order.version,
+        customerName: order.customerName,
+        customerPhone: order.customerPhone ?? '01712345678',
+        customerAltPhone: null,
+        deliveryAddress: '12 Test Road',
+        deliveryDistrict: 'Bogura',
+        deliveryUpazila: 'Sadar',
+        deliveryNote: null,
+        internalNote: 'post dispatch edit',
+        lines: [{ stockItemId, quantity: 2, unitPrice: '1000.00', discountType: null, discountValue: null }],
+        deliveryCharge: '60.00',
+        orderDiscountType: null,
+        orderDiscountValue: null,
+        reason: 'Correcting a typo',
+        idempotencyKey: unique('order-update'),
+      });
+    await expect(edit(false)).rejects.toMatchObject({ code: 'EDIT_AFTER_DISPATCH' });
+    await expect(edit(true)).resolves.toBeUndefined();
+  });
+});
+
+describe('settlement and courier fields', () => {
+  it('caps collected amounts at the customer collectable total', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await expect(recordCollectedAmount(clerk, id, '5000.00')).rejects.toMatchObject({ code: 'OVER_COLLECTION' });
+    await recordCollectedAmount(clerk, id, '2060.00', 'Cash on delivery');
+    expect((await prisma.order.findUniqueOrThrow({ where: { id } })).collectedAmount?.toString()).toBe('2060');
+    await expect(recordCollectedAmount(clerk, id, '-1')).rejects.toMatchObject({ code: 'VALIDATION' });
+  });
+
+  it('accepts a courier status without completing the internal dimension, and flags a sync', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    const applied = await withTransaction((tx) => setCourierStatusFromProvider(tx, id, 'DELIVERED', { note: 'POD received' }));
+    expect(applied.changed).toBe(true);
+
+    const order = await prisma.order.findUniqueOrThrow({ where: { id } });
+    expect(order.courierStatus).toBe('DELIVERED');
+    expect(order.internalStatus).toBe('PENDING');
+    expect(order.settlementStatus).toBe('UNSETTLED');
+    expect(order.courierSyncStatus).toBe('REQUIRED');
+
+    const history = await prisma.orderStatusHistory.findFirstOrThrow({ where: { orderId: id, scope: 'COURIER' } });
+    expect(history.toStatus).toBe('DELIVERED');
+    expect(await prisma.orderDeliveryLog.count({ where: { orderId: id } })).toBe(1);
+  });
+});
+
+describe('listOrders', () => {
+  it('filters by stage, search text and workflow flags', async () => {
+    const first = await createOrder(clerk, baseOrder());
+    const secondInput = baseOrder();
+    secondInput.lines = [{ ...secondInput.lines[0], quantity: 1 }];
+    const second = await createOrder(clerk, secondInput);
+    await changeInternalStatus(clerk, { orderId: second.id, status: 'CONFIRMED' });
+    await withTransaction((tx) => setCourierStatusFromProvider(tx, second.id, 'DELIVERED', {}));
+
+    const all = await listOrders({ page: 1, pageSize: 10, storeId });
+    expect(all.total).toBe(2);
+
+    const confirmed = await listOrders({ page: 1, pageSize: 10, storeId, status: 'CONFIRMED' });
+    expect(confirmed.rows.map((row) => row.id)).toEqual([second.id]);
+
+    const byCode = await listOrders({ page: 1, pageSize: 10, storeId, q: (await prisma.order.findUniqueOrThrow({ where: { id: first.id } })).code });
+    expect(byCode.total).toBe(1);
+
+    const flagged = await listOrders({ page: 1, pageSize: 10, storeId, flag: 'courier_sync' });
+    expect(flagged.rows.map((row) => row.id)).toEqual([second.id]);
+
+    const courierFiltered = await listOrders({ page: 1, pageSize: 10, storeId, courierStatus: 'NOT_BOOKED' });
+    expect(courierFiltered.rows.map((row) => row.id)).toEqual([first.id]);
+
+    const detail = await getOrderDetail(first.id);
+    expect(detail.lines).toHaveLength(1);
+    expect(detail.statusHistory.length).toBeGreaterThan(0);
+  });
+});
+
+describe('cancelOrder', () => {
+  it('cancels with a reason and releases reservations', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await changeInternalStatus(clerk, { orderId: id, status: 'CANCELLED', reason: 'Out of stock' });
+    const order = await prisma.order.findUniqueOrThrow({ where: { id } });
+    expect(order.internalStatus).toBe('CANCELLED');
+    expect(await balanceOf()).toMatchObject({ onHand: 10, reserved: 0 });
+  });
+});

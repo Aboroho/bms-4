@@ -1,0 +1,915 @@
+import 'server-only';
+
+import { Prisma } from '@prisma/client';
+import type { OrderInternalStatus, OrderLineStatus, PrismaClient } from '@prisma/client';
+import { prisma, type Tx } from '@/lib/db';
+import { withTransaction } from '@/lib/db-utils';
+import { DomainError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
+import { nextDocumentNumber } from '@/lib/documents';
+import { reserveIdempotencyKey } from '@/lib/idempotency';
+import { recordActivity } from '@/lib/activity';
+import { dec, money } from '@/lib/money';
+import { parseBusinessDate } from '@/lib/dates';
+import { normalizePhone } from '@/lib/validation/phone';
+import { applyStockMovements } from '@/features/inventory/service';
+import { priceOrder } from '@/features/orders/pricing';
+import {
+  canTransitionInternal,
+  statusHoldsReservation,
+} from '@/features/orders/status';
+import type { SessionUser } from '@/lib/auth/session';
+import type { CreateOrderInput, UpdateOrderInput } from '@/features/orders/schemas';
+
+/**
+ * Order lifecycle service.
+ *
+ * Stock contract:
+ *   - Creating an order in a reservation-holding status reserves `available`
+ *     stock (on-hand stays untouched).
+ *   - Confirming/dispatching does NOT move stock again; dispatch consumes the
+ *     reservation and records the SALE movement (on-hand down, reserved down).
+ *   - Cancelling releases any reservation still held.
+ *   - Status changes never touch the courier or settlement dimensions.
+ *
+ * Every entry point locks stock balances in a stable order inside the same
+ * transaction that writes the status history and ledger rows.
+ */
+
+const ORDER_LIST_SELECT = {
+  id: true,
+  code: true,
+  channel: true,
+  internalStatus: true,
+  courierStatus: true,
+  settlementStatus: true,
+  customerName: true,
+  customerPhone: true,
+  customerCollectable: true,
+  collectedAmount: true,
+  orderDate: true,
+  createdAt: true,
+  isExchange: true,
+  store: { select: { id: true, name: true } },
+  lines: { select: { quantity: true, status: true, returnedQuantity: true, exchangedQuantity: true } },
+} satisfies Prisma.OrderSelect;
+
+export type OrderListRow = Prisma.OrderGetPayload<{ select: typeof ORDER_LIST_SELECT }>;
+
+const LINE_STATUSES: OrderLineStatus[] = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED', 'CANCELLED'];
+
+function lineMirrorStatus(status: OrderInternalStatus): OrderLineStatus {
+  return LINE_STATUSES.includes(status as OrderLineStatus) ? (status as OrderLineStatus) : 'PENDING';
+}
+
+async function writeStatusHistory(
+  tx: Tx,
+  params: { orderId: string; from: string | null; to: string; scope: string; reason?: string | null; user: SessionUser | null; isSystem?: boolean },
+) {
+  await tx.orderStatusHistory.create({
+    data: {
+      orderId: params.orderId,
+      fromStatus: params.from,
+      toStatus: params.to,
+      scope: params.scope,
+      reason: params.reason ?? null,
+      actorId: params.user?.id ?? null,
+      actorName: params.user?.name ?? 'System',
+      isSystem: params.isSystem ?? false,
+    },
+  });
+}
+
+function reservationMovements(
+  lines: Array<{ stockItemId: string; quantity: number }>,
+  storeId: string,
+  direction: 1 | -1,
+  reference: { id: string; code: string },
+) {
+  return lines.map((line) => ({
+    stockItemId: line.stockItemId,
+    storeId,
+    bucket: 'SELLABLE' as const,
+    quantity: direction * line.quantity,
+    type: (direction > 0 ? 'RESERVATION' : 'RESERVATION_RELEASE') as 'RESERVATION' | 'RESERVATION_RELEASE',
+    referenceType: 'Order',
+    referenceId: reference.id,
+    referenceNumber: reference.code,
+  }));
+}
+
+/** Creates the order, resolves/creates the customer, reserves stock. */
+export async function createOrder(user: SessionUser, input: CreateOrderInput): Promise<{ id: string; code: string }> {
+  return withTransaction(async (tx) => {
+    await reserveIdempotencyKey(tx, input.idempotencyKey, 'order.create');
+    const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, name: true } });
+    if (!store || !store.isActive) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
+
+    if (new Set(input.lines.map((line) => line.stockItemId)).size !== input.lines.length) {
+      throw new ValidationError('The same item appears twice. Combine quantities into one line.', { lines: ['Duplicate item'] });
+    }
+
+    const stockItems = await tx.stockItem.findMany({
+      where: { id: { in: input.lines.map((line) => line.stockItemId) }, isActive: true },
+      select: {
+        id: true,
+        sku: true,
+        title: true,
+        variantLabel: true,
+        listPrice: true,
+        sellingPrice: true,
+        discountPrice: true,
+        imageUrl: true,
+        productId: true,
+        product: { select: { title: true, productType: true, purchaseCost: true } },
+        variant: { select: { purchaseCost: true, attributes: { select: { attributeValue: { select: { value: true } } } } } },
+      },
+    });
+    if (stockItems.length !== input.lines.length) throw new ValidationError('One or more items are no longer available.');
+
+    const totals = priceOrder(input);
+    const code = await nextDocumentNumber(tx, 'ORDER');
+    const phone = normalizePhone(input.customerPhone) ?? input.customerPhone;
+
+    let customerId = input.customerId ?? null;
+    if (customerId) {
+      const existing = await tx.customer.findUnique({ where: { id: customerId }, select: { id: true } });
+      if (!existing) customerId = null;
+    }
+    if (!customerId && input.saveCustomer) {
+      const customerCode = await nextDocumentNumber(tx, 'CUSTOMER');
+      const created = await tx.customer.create({
+        data: {
+          code: customerCode,
+          name: input.customerName,
+          primaryPhone: phone,
+          altPhone: input.customerAltPhone,
+          addresses: {
+            create: {
+              addressLine: input.deliveryAddress,
+              district: input.deliveryDistrict,
+              upazila: input.deliveryUpazila,
+              isDefault: true,
+            },
+          },
+        },
+        select: { id: true },
+      });
+      customerId = created.id;
+    }
+
+    const order = await tx.order.create({
+      data: {
+        code,
+        channel: input.channel,
+        storeId: input.storeId,
+        orderDate: input.orderDate ? parseBusinessDate(input.orderDate) : new Date(),
+        internalStatus: 'PENDING',
+        courierStatus: 'NOT_BOOKED',
+        settlementStatus: 'UNSETTLED',
+        customerId,
+        customerName: input.customerName,
+        customerPhone: phone,
+        customerAltPhone: input.customerAltPhone,
+        deliveryAddress: input.deliveryAddress,
+        deliveryDistrict: input.deliveryDistrict,
+        deliveryUpazila: input.deliveryUpazila,
+        deliveryNote: input.deliveryNote,
+        internalNote: input.internalNote,
+        grossAmount: totals.grossAmount,
+        lineDiscountTotal: totals.lineDiscountTotal,
+        orderDiscountType: input.orderDiscountType ?? null,
+        orderDiscountValue: input.orderDiscountValue ? dec(input.orderDiscountValue) : null,
+        orderDiscountAmount: totals.orderDiscountAmount,
+        deliveryCharge: totals.deliveryCharge,
+        customerCollectable: totals.customerCollectable,
+        amountPaid: input.amountPaid ? dec(input.amountPaid) : null,
+        collectedAmount: input.amountPaid ? dec(input.amountPaid) : dec(0),
+        isPriceOverridden: input.lines.some((line) => line.discountType === 'FIXED' && dec(line.discountValue ?? 0).greaterThan(0)),
+        createdById: user.id,
+        createdByName: user.name,
+        idempotencyKey: input.idempotencyKey ?? null,
+        lines: {
+          create: input.lines.map((line, index) => {
+            const item = stockItems.find((candidate) => candidate.id === line.stockItemId)!;
+            const referencePrice = item.discountPrice ?? item.sellingPrice;
+            const overridden = !dec(line.unitPrice).equals(referencePrice);
+            const priced = totals.lines[index];
+            return {
+              stockItemId: item.id,
+              position: index,
+              productTitle: item.product.title,
+              variantLabel: item.variantLabel,
+              sku: item.sku,
+              imageUrl: item.imageUrl,
+              productType: item.product.productType,
+              listPrice: item.listPrice,
+              attributesSnapshot: item.variant ? item.variant.attributes.map((attribute) => attribute.attributeValue.value) : [],
+              quantity: line.quantity,
+              unitPrice: dec(line.unitPrice),
+              isPriceOverridden: overridden,
+              discountType: line.discountType ?? null,
+              discountValue: line.discountValue ? dec(line.discountValue) : null,
+              lineDiscount: priced.lineDiscount,
+              lineTotal: priced.lineTotal,
+              status: 'PENDING',
+              productCostSnapshot: item.variant?.purchaseCost ?? item.product.purchaseCost ?? null,
+              costSnapshotAt: new Date(),
+            };
+          }),
+        },
+      },
+      select: { id: true, code: true },
+    });
+
+    await applyStockMovements(
+      tx,
+      reservationMovements(input.lines, input.storeId, 1, order),
+      { actorId: user.id, actorName: user.name, referenceLabel: order.code },
+    );
+    await writeStatusHistory(tx, { orderId: order.id, from: null, to: 'PENDING', scope: 'ORDER', user });
+    if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: order.id } });
+    await recordActivity(tx, user, {
+      module: 'orders',
+      action: 'ORDER_CREATED',
+      entityType: 'Order',
+      entityId: order.id,
+      entityRef: order.code,
+      storeId: input.storeId,
+      afterData: {
+        collectable: totals.customerCollectable.toString(),
+        lines: input.lines.length,
+        overriddenPrices: input.lines.filter((line) => line.discountType).length,
+      },
+    });
+    return order;
+  });
+}
+
+/**
+ * Edits an order before dispatch. Stock differences are applied as reservation
+ * deltas inside the transaction; disallowed after dispatch without the admin
+ * `orders.edit_after_dispatch` permission.
+ */
+export async function updateOrder(canEditAfterDispatch: boolean, user: SessionUser, input: UpdateOrderInput): Promise<void> {
+  await withTransaction(async (tx) => {
+    await reserveIdempotencyKey(tx, input.idempotencyKey, `order.update.${input.orderId}`);
+    const order = await tx.order.findUnique({
+      where: { id: input.orderId },
+      select: {
+        id: true,
+        code: true,
+        storeId: true,
+        version: true,
+        internalStatus: true,
+        courierStatus: true,
+        settlementStatus: true,
+        lines: { select: { id: true, stockItemId: true, quantity: true, status: true } },
+        consignment: { select: { id: true } },
+      },
+    });
+    if (!order) throw new NotFoundError('Order');
+    if (order.version !== input.expectedVersion) throw new VersionConflictError('order');
+    const dispatchLocked = ['DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURNED', 'RETURN_PROCESSING', 'CANCELLED'].includes(order.internalStatus);
+    // Dispatch is the point where stock has physically left: the reservation was
+    // consumed and on-hand reduced. Rewriting the order after that would desync
+    // the ledger, so it needs an explicit permission — with or without a courier
+    // consignment (orders can be dispatched by hand).
+    if (dispatchLocked && !canEditAfterDispatch) {
+      throw new DomainError(
+        'This order has already been dispatched. Editing requires the "orders.edit_after_dispatch" permission.',
+        'EDIT_AFTER_DISPATCH',
+      );
+    }
+    if (order.consignment && !canEditAfterDispatch) {
+      throw new DomainError('This order has been sent to the courier. Editing requires the "orders.edit_after_dispatch" permission.', 'EDIT_AFTER_DISPATCH');
+    }
+    if (order.settlementStatus === 'SETTLED' && !canEditAfterDispatch) {
+      throw new DomainError('Settled orders cannot be edited.', 'SETTLED_LOCKED');
+    }
+
+    const existingByStockItem = new Map(order.lines.map((line) => [line.stockItemId, line]));
+    const requestedIds = input.lines.map((line) => line.stockItemId);
+    if (new Set(requestedIds).size !== requestedIds.length) throw new ValidationError('Duplicate items on the order.', { lines: ['Duplicate item'] });
+
+    const totals = priceOrder(input);
+    const items = await tx.stockItem.findMany({
+      where: { id: { in: requestedIds } },
+      select: {
+        id: true,
+        sku: true,
+        title: true,
+        variantLabel: true,
+        listPrice: true,
+        sellingPrice: true,
+        discountPrice: true,
+        imageUrl: true,
+        productId: true,
+        product: { select: { title: true, productType: true, purchaseCost: true } },
+        variant: { select: { purchaseCost: true, attributes: { select: { attributeValue: { select: { value: true } } } } } },
+      },
+    });
+    if (items.length !== requestedIds.length) throw new ValidationError('One or more items are no longer available.');
+
+    // Reconcile stock: release lines that disappeared / shrank, reserve growth.
+    const holdsReservation = statusHoldsReservation(order.internalStatus);
+    const reservationChanges: Array<{ stockItemId: string; quantity: number }> = [];
+    if (holdsReservation) {
+      for (const line of order.lines) {
+        const next = input.lines.find((candidate) => candidate.stockItemId === line.stockItemId);
+        const delta = (next?.quantity ?? 0) - line.quantity;
+        if (delta !== 0) reservationChanges.push({ stockItemId: line.stockItemId, quantity: delta });
+      }
+    }
+    if (reservationChanges.length > 0) {
+      const increases = reservationChanges.filter((change) => change.quantity > 0);
+      const decreases = reservationChanges.filter((change) => change.quantity < 0);
+      if (increases.length > 0) {
+        await applyStockMovements(
+          tx,
+          reservationMovements(increases, order.storeId, 1, order),
+          { actorId: user.id, actorName: user.name, referenceLabel: order.code },
+        );
+      }
+      if (decreases.length > 0) {
+        await applyStockMovements(
+          tx,
+          reservationMovements(decreases.map((change) => ({ ...change, quantity: Math.abs(change.quantity) })), order.storeId, -1, order),
+          { actorId: user.id, actorName: user.name, referenceLabel: order.code },
+        );
+      }
+    }
+
+    // Rewrite lines: update existing (same stock item), insert new, delete removed.
+    const keepLineIds: string[] = [];
+    for (const [index, lineInput] of input.lines.entries()) {
+      const existing = existingByStockItem.get(lineInput.stockItemId);
+      const item = items.find((candidate) => candidate.id === lineInput.stockItemId)!;
+      const referencePrice = item.discountPrice ?? item.sellingPrice;
+      const overridden = !dec(lineInput.unitPrice).equals(referencePrice);
+      const priced = totals.lines[index];
+      if (existing) {
+        // Lines that already progressed (delivered/exchanged) must not be rewritten.
+        if (existing.status !== 'PENDING' && existing.status !== 'CONFIRMED' && existing.status !== 'READY_TO_DISPATCH' && existing.status !== 'ON_HOLD' && existing.status !== 'PRE_ORDER') {
+          if (existing.quantity !== lineInput.quantity) {
+            throw new DomainError('This line has already progressed and its quantity cannot be changed.', 'LINE_LOCKED');
+          }
+          keepLineIds.push(existing.id);
+          continue;
+        }
+        await tx.orderLine.update({
+          where: { id: existing.id },
+          data: {
+            position: index,
+            quantity: lineInput.quantity,
+            unitPrice: dec(lineInput.unitPrice),
+            isPriceOverridden: overridden,
+            discountType: lineInput.discountType ?? null,
+            discountValue: lineInput.discountValue ? dec(lineInput.discountValue) : null,
+            lineDiscount: priced.lineDiscount,
+            lineTotal: priced.lineTotal,
+            productTitle: item.product.title,
+            variantLabel: item.variantLabel,
+            sku: item.sku,
+            imageUrl: item.imageUrl,
+            productType: item.product.productType,
+            listPrice: item.listPrice,
+            attributesSnapshot: item.variant ? item.variant.attributes.map((attribute) => attribute.attributeValue.value) : [],
+            productCostSnapshot: item.variant?.purchaseCost ?? item.product.purchaseCost ?? null,
+            costSnapshotAt: new Date(),
+          },
+        });
+        keepLineIds.push(existing.id);
+      } else {
+        const created = await tx.orderLine.create({
+          data: {
+            orderId: order.id,
+            stockItemId: item.id,
+            position: index,
+            productTitle: item.product.title,
+            variantLabel: item.variantLabel,
+            sku: item.sku,
+            imageUrl: item.imageUrl,
+            productType: item.product.productType,
+            listPrice: item.listPrice,
+            attributesSnapshot: item.variant ? item.variant.attributes.map((attribute) => attribute.attributeValue.value) : [],
+            quantity: lineInput.quantity,
+            unitPrice: dec(lineInput.unitPrice),
+            isPriceOverridden: overridden,
+            discountType: lineInput.discountType ?? null,
+            discountValue: lineInput.discountValue ? dec(lineInput.discountValue) : null,
+            lineDiscount: priced.lineDiscount,
+            lineTotal: priced.lineTotal,
+            status: (lineMirrorStatus(order.internalStatus)),
+            productCostSnapshot: item.variant?.purchaseCost ?? item.product.purchaseCost ?? null,
+            costSnapshotAt: new Date(),
+          },
+          select: { id: true },
+        });
+        keepLineIds.push(created.id);
+      }
+    }
+    const removedLines = order.lines.filter((line) => !keepLineIds.includes(line.id));
+    for (const line of removedLines) {
+      const hasHistory = line.status !== 'PENDING' && line.status !== 'CONFIRMED' && line.status !== 'READY_TO_DISPATCH' && line.status !== 'ON_HOLD' && line.status !== 'PRE_ORDER';
+      if (hasHistory) throw new DomainError('An order line with dispatch/return history cannot be removed.', 'LINE_LOCKED');
+      await tx.orderLine.delete({ where: { id: line.id } });
+    }
+
+    await tx.order.update({
+      where: { id: order.id },
+      data: {
+        customerName: input.customerName,
+        customerPhone: normalizePhone(input.customerPhone) ?? input.customerPhone,
+        customerAltPhone: input.customerAltPhone,
+        deliveryAddress: input.deliveryAddress,
+        deliveryDistrict: input.deliveryDistrict,
+        deliveryUpazila: input.deliveryUpazila,
+        deliveryNote: input.deliveryNote,
+        internalNote: input.internalNote,
+        grossAmount: totals.grossAmount,
+        lineDiscountTotal: totals.lineDiscountTotal,
+        orderDiscountType: input.orderDiscountType ?? null,
+        orderDiscountValue: input.orderDiscountValue ? dec(input.orderDiscountValue) : null,
+        orderDiscountAmount: totals.orderDiscountAmount,
+        deliveryCharge: totals.deliveryCharge,
+        customerCollectable: totals.customerCollectable,
+        isPriceOverridden: input.lines.some((line) => line.discountType === 'FIXED' && dec(line.discountValue ?? 0).greaterThan(0)),
+        version: { increment: 1 },
+        hasIncompleteCost: input.lines.some((line) => {
+          const item = items.find((candidate) => candidate.id === line.stockItemId);
+          return !(item?.variant?.purchaseCost ?? item?.product.purchaseCost);
+        }),
+      },
+    });
+    await recordActivity(tx, user, {
+      module: 'orders',
+      action: dispatchLocked ? 'ORDER_EDITED_AFTER_DISPATCH' : 'ORDER_UPDATED',
+      entityType: 'Order',
+      entityId: order.id,
+      entityRef: order.code,
+      reason: input.reason ?? null,
+      beforeData: { collectable: order.lines.length, status: order.internalStatus },
+      afterData: { collectable: totals.customerCollectable.toString(), lines: input.lines.length },
+    });
+    if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: order.id } });
+  });
+}
+
+/**
+ * Changes the internal status. Uses the transition matrix; an override needs
+ * the admin permission and a reason. Dispatch moves stock (consume reservation,
+ * record SALE), cancel releases reservations. Courier and settlement fields are
+ * never touched here.
+ */
+export async function changeInternalStatus(
+  user: SessionUser,
+  input: { orderId: string; status: OrderInternalStatus; reason?: string | null; override?: boolean; allowStockOverride?: boolean },
+): Promise<{ status: OrderInternalStatus }> {
+  return withTransaction(async (tx) => {
+    const order = await tx.order.findUnique({
+      where: { id: input.orderId },
+      select: {
+        id: true,
+        code: true,
+        storeId: true,
+        version: true,
+        internalStatus: true,
+        lines: { select: { id: true, stockItemId: true, quantity: true, status: true, returnedQuantity: true, exchangedQuantity: true, damagedQuantity: true } },
+      },
+    });
+    if (!order) throw new NotFoundError('Order');
+    const from = order.internalStatus;
+    if (from === input.status) return { status: from };
+    const allowed = canTransitionInternal(from, input.status);
+    if (!allowed) {
+      if (!input.override) {
+        throw new DomainError(
+          `Cannot move an order from ${from.replaceAll('_', ' ').toLowerCase()} to ${input.status.replaceAll('_', ' ').toLowerCase()} without an administrator override.`,
+          'INVALID_TRANSITION',
+        );
+      }
+      if (!input.reason || input.reason.trim().length < 5) {
+        throw new ValidationError('An override requires a reason.', { reason: ['Provide a reason of at least 5 characters'] });
+      }
+    }
+
+    const wasHolding = statusHoldsReservation(from);
+    const willHold = statusHoldsReservation(input.status);
+    const activeLines = order.lines.filter((line) => line.status !== 'CANCELLED');
+
+    // Dispatch: consume the reservation and move on-hand stock out.
+    if (input.status === 'DISPATCHED' && wasHolding) {
+      await applyStockMovements(
+        tx,
+        activeLines.flatMap((line) => [
+          {
+            stockItemId: line.stockItemId,
+            storeId: order.storeId,
+            bucket: 'SELLABLE' as const,
+            quantity: -line.quantity,
+            type: 'SALE' as const,
+            referenceType: 'Order',
+            referenceId: order.id,
+            referenceNumber: order.code,
+            reason: 'Order dispatched',
+            allowNegative: input.allowStockOverride ?? false,
+          },
+          {
+            stockItemId: line.stockItemId,
+            storeId: order.storeId,
+            bucket: 'SELLABLE' as const,
+            quantity: -line.quantity,
+            type: 'RESERVATION_RELEASE' as const,
+            referenceType: 'Order',
+            referenceId: order.id,
+            referenceNumber: order.code,
+            reason: 'Reservation consumed on dispatch',
+          },
+        ]),
+        { actorId: user.id, actorName: user.name, referenceLabel: order.code },
+      );
+      await tx.orderLine.updateMany({
+        where: { orderId: order.id, status: { in: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'] } },
+        data: { status: 'DISPATCHED' },
+      });
+    }
+
+    // Any move that leaves the reservation-holding set releases the reservation.
+    if (wasHolding && !willHold && input.status !== 'DISPATCHED') {
+      await applyStockMovements(
+        tx,
+        reservationMovements(activeLines.map((line) => ({ stockItemId: line.stockItemId, quantity: line.quantity })), order.storeId, -1, order),
+        { actorId: user.id, actorName: user.name, referenceLabel: order.code },
+      );
+      if (input.status === 'CANCELLED') {
+        await tx.orderLine.updateMany({ where: { orderId: order.id }, data: { status: 'CANCELLED' } });
+      }
+    }
+
+    // Re-entering a reservation-holding state from a cancelled order re-reserves.
+    if (!wasHolding && willHold) {
+      const resumable = order.lines.filter((line) => line.status !== 'DISPATCHED' && line.status !== 'DELIVERED');
+      if (resumable.length > 0) {
+        await applyStockMovements(
+          tx,
+          reservationMovements(resumable.map((line) => ({ stockItemId: line.stockItemId, quantity: line.quantity })), order.storeId, 1, order),
+          { actorId: user.id, actorName: user.name, referenceLabel: order.code },
+        );
+      }
+    }
+
+    const timestamps: Prisma.OrderUpdateInput = {};
+    if (input.status === 'CONFIRMED') timestamps.confirmedAt = new Date();
+    if (input.status === 'DISPATCHED') timestamps.dispatchedAt = new Date();
+    if (input.status === 'DELIVERED') timestamps.deliveredAt = new Date();
+    if (input.status === 'CANCELLED') timestamps.cancelledAt = new Date();
+
+    await tx.order.update({
+      where: { id: order.id },
+      data: {
+        internalStatus: input.status,
+        version: { increment: 1 },
+        ...(input.status === 'CANCELLED' ? { cancelReason: input.reason ?? 'Cancelled' } : {}),
+        ...timestamps,
+      },
+    });
+    // Keep line-level statuses aligned for the pre-dispatch lifecycle.
+    // Line statuses only mirror internal statuses that exist in BOTH enums.
+    const lineMirror: OrderLineStatus[] = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING'];
+    if (lineMirror.includes(input.status as OrderLineStatus)) {
+      await tx.orderLine.updateMany({
+        where: { orderId: order.id, status: { notIn: ['CANCELLED', 'DELIVERED', 'RETURNED', 'DAMAGED', 'EXCHANGED', 'EXCHANGE_PROCESSING'] } },
+        data: { status: input.status as OrderLineStatus },
+      });
+    }
+    await writeStatusHistory(tx, { orderId: order.id, from, to: input.status, scope: 'ORDER', reason: input.reason ?? null, user });
+    await recordActivity(tx, user, {
+      module: 'orders',
+      action: allowed ? 'ORDER_STATUS_CHANGED' : 'ORDER_STATUS_OVERRIDE',
+      entityType: 'Order',
+      entityId: order.id,
+      entityRef: order.code,
+      storeId: order.storeId,
+      reason: input.reason ?? null,
+      beforeData: { status: from },
+      afterData: { status: input.status },
+    });
+    return { status: input.status };
+  });
+}
+
+/** Per-line resolution used for partial deliveries, returns and exchanges. */
+export async function setLineStatus(
+  user: SessionUser,
+  input: { orderId: string; lineId: string; status: string; reason: string },
+): Promise<void> {
+  await withTransaction(async (tx) => {
+    const line = await tx.orderLine.findFirst({
+      where: { id: input.lineId, orderId: input.orderId },
+      select: { id: true, status: true, quantity: true, returnedQuantity: true, order: { select: { id: true, code: true, storeId: true, internalStatus: true } } },
+    });
+    if (!line) throw new NotFoundError('Order line');
+    await tx.orderLine.update({ where: { id: line.id }, data: { status: input.status as never } });
+    await tx.order.update({ where: { id: line.order.id }, data: { version: { increment: 1 } } });
+    await writeStatusHistory(tx, {
+      orderId: line.order.id,
+      from: line.status,
+      to: input.status,
+      scope: 'LINE',
+      reason: input.reason,
+      user,
+    });
+    await recordActivity(tx, user, {
+      module: 'orders',
+      action: 'ORDER_LINE_STATUS_CHANGED',
+      entityType: 'OrderLine',
+      entityId: line.id,
+      entityRef: line.order.code,
+      reason: input.reason,
+      beforeData: { status: line.status },
+      afterData: { status: input.status },
+    });
+  });
+}
+
+export async function getOrderDetail(id: string) {
+  const order = await prisma.order.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      code: true,
+      channel: true,
+      orderDate: true,
+      createdAt: true,
+      internalStatus: true,
+      courierStatus: true,
+      settlementStatus: true,
+      customerId: true,
+      customerName: true,
+      customerPhone: true,
+      customerAltPhone: true,
+      deliveryAddress: true,
+      deliveryDistrict: true,
+      deliveryUpazila: true,
+      deliveryNote: true,
+      internalNote: true,
+      courierNote: true,
+      grossAmount: true,
+      lineDiscountTotal: true,
+      orderDiscountType: true,
+      orderDiscountValue: true,
+      orderDiscountAmount: true,
+      deliveryCharge: true,
+      customerCollectable: true,
+      amountPaid: true,
+      collectedAmount: true,
+      refundedAmount: true,
+      courierDeductionDelivery: true,
+      courierDeductionCod: true,
+      courierDeductionOther: true,
+      courierDeductionReturn: true,
+      isPriceOverridden: true,
+      lineResolutionNeeded: true,
+      courierSyncStatus: true,
+      version: true,
+      isExchange: true,
+      originalOrderId: true,
+      cancelledAt: true,
+      cancelReason: true,
+      store: { select: { id: true, name: true } },
+      lines: {
+        orderBy: { position: 'asc' },
+        select: {
+          id: true,
+          stockItemId: true,
+          productTitle: true,
+          variantLabel: true,
+          sku: true,
+          imageUrl: true,
+          productType: true,
+          listPrice: true,
+          quantity: true,
+          unitPrice: true,
+          productCostSnapshot: true,
+          isPriceOverridden: true,
+          discountType: true,
+          discountValue: true,
+          lineDiscount: true,
+          lineTotal: true,
+          status: true,
+          inspectionStatus: true,
+          returnedQuantity: true,
+          restockedQuantity: true,
+          damagedQuantity: true,
+          exchangedQuantity: true,
+          pendingInspectionQuantity: true,
+          attributesSnapshot: true,
+        },
+      },
+      statusHistory: { orderBy: { createdAt: 'desc' }, take: 40, select: { id: true, fromStatus: true, toStatus: true, scope: true, reason: true, actorName: true, createdAt: true, isSystem: true } },
+      consignment: { select: { id: true, provider: true, consignmentId: true, trackingCode: true, trackingUrl: true, status: true, codAmount: true, submittedAt: true, cancelledAt: true } },
+      refunds: { orderBy: { createdAt: 'desc' }, select: { id: true, code: true, amount: true, method: true, reasonKind: true, refundDate: true, actorName: true, note: true } },
+      returnEntries: { orderBy: { createdAt: 'desc' }, select: { id: true, code: true, quantity: true, reasonKind: true, status: true, note: true, createdAt: true } },
+      exchangeLinks: { select: { id: true, quantity: true, status: true, exchangeOrderId: true, originalLineId: true } },
+      paymentAssociations: {
+        where: { isActive: true },
+        select: { id: true, amount: true, createdAt: true, courierPayment: { select: { id: true, paymentId: true, paidAt: true, amount: true } } },
+      },
+      originalOrder: { select: { id: true, code: true } },
+      exchangeOrders: { select: { id: true, code: true, internalStatus: true, customerCollectable: true } },
+    },
+  });
+  if (!order) throw new NotFoundError('Order');
+  return order;
+}
+
+export async function listOrders(params: {
+  q?: string;
+  status?: OrderInternalStatus | 'ALL';
+  courierStatus?: string;
+  settlement?: string;
+  storeId?: string | null;
+  flag?: string;
+  page: number;
+  pageSize: number;
+}) {
+  const conditions: Prisma.OrderWhereInput[] = [];
+  if (params.storeId) conditions.push({ storeId: params.storeId });
+  if (params.status && params.status !== 'ALL') conditions.push({ internalStatus: params.status });
+  if (params.courierStatus) conditions.push({ courierStatus: params.courierStatus as never });
+  if (params.settlement) conditions.push({ settlementStatus: params.settlement as never });
+  if (params.q) {
+    const digits = params.q.replace(/[^\d]/g, '');
+    conditions.push({
+      OR: [
+        { code: { contains: params.q } },
+        { customerName: { contains: params.q } },
+        { customerPhone: { contains: params.q } },
+        ...(digits.length >= 3 ? [{ customerPhone: { contains: digits } }] : []),
+      ],
+    });
+  }
+  switch (params.flag) {
+    case 'courier_sync':
+      conditions.push({ courierSyncStatus: 'REQUIRED', internalStatus: { notIn: ['DELIVERED', 'CANCELLED'] } });
+      break;
+    case 'courier_conflict':
+      conditions.push({ courierStatus: 'UNKNOWN', internalStatus: { notIn: ['DELIVERED', 'CANCELLED'] } });
+      break;
+    case 'line_resolution':
+      conditions.push({ lineResolutionNeeded: true });
+      break;
+    case 'exchange_not_received':
+      conditions.push({ isExchange: true, internalStatus: { in: ['DELIVERED', 'PARTIALLY_DELIVERED'] } });
+      break;
+    case 'pending_inspection':
+      conditions.push({ lines: { some: { inspectionStatus: { in: ['PENDING', 'PARTIALLY_INSPECTED'] } } } });
+      break;
+    default:
+      break;
+  }
+  const where: Prisma.OrderWhereInput = conditions.length > 0 ? { AND: conditions } : {};
+  const [rows, total] = await Promise.all([
+    prisma.order.findMany({
+      where,
+      skip: (params.page - 1) * params.pageSize,
+      take: params.pageSize,
+      orderBy: { createdAt: 'desc' },
+      select: ORDER_LIST_SELECT,
+    }),
+    prisma.order.count({ where }),
+  ]);
+  return { rows, total };
+}
+
+/** Convenience summary numbers for the list page header. */
+export async function orderStatusCounts(storeId: string | null): Promise<Record<string, number>> {
+  const groups = await prisma.order.groupBy({
+    by: ['internalStatus'],
+    where: storeId ? { storeId } : {},
+    _count: { _all: true },
+  });
+  return Object.fromEntries(groups.map((group) => [group.internalStatus, group._count._all]));
+}
+
+export async function recalculateOrderTotals(tx: Tx, orderId: string): Promise<void> {
+  const order = await tx.order.findUnique({
+    where: { id: orderId },
+    select: {
+      id: true,
+      deliveryCharge: true,
+      orderDiscountType: true,
+      orderDiscountValue: true,
+      lines: { where: { status: { not: 'CANCELLED' } }, select: { quantity: true, unitPrice: true, discountType: true, discountValue: true } },
+    },
+  });
+  if (!order) return;
+  const totals = priceOrder({
+    lines: order.lines.map((line) => ({
+      quantity: line.quantity,
+      unitPrice: line.unitPrice,
+      discountType: (line.discountType as 'FIXED' | 'PERCENT' | null) ?? null,
+      discountValue: line.discountValue,
+    })),
+    deliveryCharge: order.deliveryCharge,
+    orderDiscountType: (order.orderDiscountType as 'FIXED' | 'PERCENT' | null) ?? null,
+    orderDiscountValue: order.orderDiscountValue,
+  });
+  await tx.order.update({
+    where: { id: orderId },
+    data: {
+      grossAmount: totals.grossAmount,
+      lineDiscountTotal: totals.lineDiscountTotal,
+      orderDiscountAmount: totals.orderDiscountAmount,
+      customerCollectable: totals.customerCollectable,
+    },
+  });
+}
+
+/** Records the amount collected for a delivered order (COD reconciliation). */
+export async function recordCollectedAmount(user: SessionUser, orderId: string, amount: string, note?: string | null): Promise<void> {
+  await withTransaction(async (tx) => {
+    const order = await tx.order.findUnique({
+      where: { id: orderId },
+      select: { id: true, code: true, customerCollectable: true, collectedAmount: true, refundedAmount: true, internalStatus: true },
+    });
+    if (!order) throw new NotFoundError('Order');
+    const collected = money(dec(amount));
+    if (collected.greaterThan(order.customerCollectable)) {
+      throw new DomainError(`Collected amount cannot exceed the customer collectable amount (${order.customerCollectable.toString()}).`, 'OVER_COLLECTION');
+    }
+    if (collected.lessThan(0)) throw new ValidationError('Collected amount cannot be negative.');
+    await tx.order.update({ where: { id: orderId }, data: { collectedAmount: collected, version: { increment: 1 } } });
+    await recordActivity(tx, user, {
+      module: 'orders',
+      action: 'ORDER_COLLECTED_UPDATED',
+      entityType: 'Order',
+      entityId: orderId,
+      entityRef: order.code,
+      reason: note ?? null,
+      beforeData: { collected: order.collectedAmount?.toString() ?? null },
+      afterData: { collected: collected.toString() },
+    });
+  });
+}
+
+/** Used by courier webhooks & sync: apply the courier status without touching internal status. */
+export async function setCourierStatusFromProvider(
+  tx: Tx | PrismaClient,
+  orderId: string,
+  courierStatus: string,
+  detail: { note?: string | null; actorName?: string; isSystem?: boolean; trackingCode?: string | null; consignmentStatus?: string | null },
+): Promise<{ changed: boolean; needsSync: boolean }> {
+  const order = await tx.order.findUnique({ where: { id: orderId }, select: { id: true, code: true, courierStatus: true, internalStatus: true } });
+  if (!order) throw new NotFoundError('Order');
+  const next = courierStatus as never;
+  const changed = order.courierStatus !== next;
+  // The courier dimension never completes the internal one. Two situations need
+  // a human to reconcile them, and both raise the sync flag:
+  //  - the courier reached a terminal state (delivered / partial / returned) while
+  //    the internal workflow is still open, and
+  //  - the provider moved an order that the business already closed.
+  const courierTerminal = ['DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED'].includes(String(courierStatus));
+  const internalClosed = ['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURNED', 'CANCELLED'].includes(order.internalStatus);
+  const needsSync = changed && (courierTerminal || internalClosed);
+  await tx.order.update({
+    where: { id: orderId },
+    data: {
+      courierStatus: next,
+      ...(changed ? { courierSyncStatus: needsSync ? 'REQUIRED' : 'OK' } : {}),
+      version: { increment: 1 },
+    },
+  });
+  if (changed) {
+    await tx.orderStatusHistory.create({
+      data: {
+        orderId,
+        fromStatus: order.courierStatus,
+        toStatus: String(courierStatus),
+        scope: 'COURIER',
+        reason: detail.note ?? null,
+        actorName: detail.actorName ?? 'Courier',
+        isSystem: detail.isSystem ?? true,
+      },
+    });
+    await tx.orderDeliveryLog.create({
+      data: {
+        orderId,
+        event: `COURIER_${courierStatus}`,
+        detail: detail.note ?? null,
+        actorName: detail.actorName ?? 'Courier',
+        isSystem: detail.isSystem ?? true,
+      },
+    });
+  }
+  // A courier delivery never silently completes the internal dimension.
+  return { changed, needsSync };
+}
+
+export { ORDER_LIST_SELECT };
+export type { OrderListRow as OrderListRecord };
+export { rowTotalUnits };
+
+function rowTotalUnits(row: OrderListRow): number {
+  return row.lines.reduce((total, line) => total + line.quantity, 0);
+}

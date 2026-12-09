@@ -1,0 +1,117 @@
+import type { CourierStatus, OrderInternalStatus, SettlementStatus } from '@prisma/client';
+
+/**
+ * Order status rules.
+ *
+ * An order carries three INDEPENDENT status dimensions:
+ *   1. internalStatus   — operational lifecycle (pending → confirmed → … ).
+ *   2. courierStatus    — what the courier reports.
+ *   3. settlementStatus — whether the courier has paid us.
+ *
+ * Changing one dimension never implies another. The matrices below are the
+ * single source of truth used by services (enforcement) and the UI (choices).
+ * Every transition outside the matrix requires the corresponding admin override
+ * permission and a reason.
+ */
+export const INTERNAL_STATUS_LABELS: Record<OrderInternalStatus, string> = {
+  PENDING: 'Pending',
+  PRE_ORDER: 'Pre-order',
+  ON_HOLD: 'On hold',
+  CONFIRMED: 'Confirmed',
+  READY_TO_DISPATCH: 'Ready to dispatch',
+  DISPATCHED: 'Dispatched',
+  DELIVERED: 'Delivered',
+  PARTIALLY_DELIVERED: 'Partially delivered',
+  RETURN_PROCESSING: 'Return processing',
+  RETURNED: 'Returned',
+  DAMAGED: 'Damaged',
+  EXCHANGE_PROCESSING: 'Exchange processing',
+  PARTIALLY_EXCHANGED: 'Partially exchanged',
+  EXCHANGED: 'Exchanged',
+  CANCELLED: 'Cancelled',
+};
+
+export const COURIER_STATUS_LABELS: Record<CourierStatus, string> = {
+  NOT_BOOKED: 'Not booked',
+  BOOKED: 'Booked',
+  IN_TRANSIT: 'In transit',
+  DELIVERED: 'Delivered',
+  PARTIAL_DELIVERED: 'Partially delivered',
+  RETURNED: 'Returned',
+  CANCELLED: 'Cancelled',
+  UNKNOWN: 'Unknown',
+};
+
+export const SETTLEMENT_STATUS_LABELS: Record<SettlementStatus, string> = {
+  NOT_APPLICABLE: 'Not applicable',
+  UNSETTLED: 'Unsettled',
+  IN_PAYMENT: 'In payment',
+  SETTLED: 'Settled',
+};
+
+/** Allowed internal transitions from each state. */
+const INTERNAL_TRANSITIONS: Record<OrderInternalStatus, OrderInternalStatus[]> = {
+  PENDING: ['CONFIRMED', 'ON_HOLD', 'PRE_ORDER', 'CANCELLED'],
+  PRE_ORDER: ['PENDING', 'CONFIRMED', 'ON_HOLD', 'CANCELLED'],
+  ON_HOLD: ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'CANCELLED'],
+  CONFIRMED: ['READY_TO_DISPATCH', 'ON_HOLD', 'CANCELLED', 'DISPATCHED'],
+  READY_TO_DISPATCH: ['DISPATCHED', 'CONFIRMED', 'ON_HOLD', 'CANCELLED'],
+  DISPATCHED: ['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'CANCELLED'],
+  DELIVERED: ['RETURN_PROCESSING', 'EXCHANGE_PROCESSING'],
+  PARTIALLY_DELIVERED: ['DELIVERED', 'RETURN_PROCESSING', 'EXCHANGE_PROCESSING'],
+  RETURN_PROCESSING: ['RETURNED', 'PARTIALLY_DELIVERED', 'DAMAGED', 'EXCHANGE_PROCESSING'],
+  RETURNED: ['EXCHANGE_PROCESSING', 'RETURN_PROCESSING'],
+  DAMAGED: ['RETURNED', 'EXCHANGE_PROCESSING'],
+  EXCHANGE_PROCESSING: ['EXCHANGED', 'PARTIALLY_EXCHANGED', 'RETURNED', 'DELIVERED'],
+  PARTIALLY_EXCHANGED: ['EXCHANGED', 'EXCHANGE_PROCESSING'],
+  EXCHANGED: ['RETURN_PROCESSING'],
+  CANCELLED: [],
+};
+
+/** Allowed courier transitions (driven by Steadfast webhooks or manual sync). */
+const COURIER_TRANSITIONS: Record<CourierStatus, CourierStatus[]> = {
+  NOT_BOOKED: ['BOOKED', 'CANCELLED', 'UNKNOWN'],
+  BOOKED: ['IN_TRANSIT', 'DELIVERED', 'RETURNED', 'CANCELLED', 'UNKNOWN'],
+  IN_TRANSIT: ['DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED', 'UNKNOWN'],
+  DELIVERED: ['RETURNED'],
+  PARTIAL_DELIVERED: ['DELIVERED', 'RETURNED'],
+  RETURNED: ['DELIVERED'],
+  CANCELLED: [],
+  UNKNOWN: ['BOOKED', 'IN_TRANSIT', 'DELIVERED', 'RETURNED', 'CANCELLED'],
+};
+
+/** Statuses that may never be reverted without an administrator override. */
+const TERMINAL_COURIER: CourierStatus[] = ['CANCELLED'];
+
+export function canTransitionInternal(from: OrderInternalStatus, to: OrderInternalStatus): boolean {
+  if (from === to) return true;
+  return INTERNAL_TRANSITIONS[from]?.includes(to) ?? false;
+}
+
+export function allowedInternalTransitions(from: OrderInternalStatus): OrderInternalStatus[] {
+  return INTERNAL_TRANSITIONS[from] ?? [];
+}
+
+export function canTransitionCourier(from: CourierStatus, to: CourierStatus): boolean {
+  if (from === to) return true;
+  if (TERMINAL_COURIER.includes(from)) return false;
+  return COURIER_TRANSITIONS[from]?.includes(to) ?? false;
+}
+
+/** Internal statuses that hold or release reserved stock. */
+export function statusHoldsReservation(status: OrderInternalStatus): boolean {
+  return ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'].includes(status);
+}
+
+export function statusIsDispatchable(status: OrderInternalStatus): boolean {
+  return status === 'CONFIRMED' || status === 'READY_TO_DISPATCH';
+}
+
+export function statusIsCancelled(status: OrderInternalStatus): boolean {
+  return status === 'CANCELLED';
+}
+
+/** Settlement becomes applicable once a courier is involved. */
+export function settlementApplicable(courierStatus: CourierStatus): boolean {
+  return courierStatus !== 'NOT_BOOKED';
+}
