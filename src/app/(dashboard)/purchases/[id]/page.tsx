@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { Pencil, Truck } from 'lucide-react';
+import { PackageCheck, Pencil, Truck } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
@@ -65,6 +65,13 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
               <Button asChild variant="outline">
                 <Link href={`/purchases/${purchase.id}/edit`}>
                   <Pencil className="size-4" /> Edit
+                </Link>
+              </Button>
+            ) : null}
+            {canReceive ? (
+              <Button asChild variant="outline">
+                <Link href={`/purchases/${purchase.id}/receive`}>
+                  <PackageCheck className="size-4" /> Receive goods
                 </Link>
               </Button>
             ) : null}
