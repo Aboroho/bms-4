@@ -179,8 +179,9 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
         rows={rows}
         getRowKey={(row) => row.id}
         getRowHref={(row) => `/transfers/${row.id}`}
-        emptyTitle="No transfers yet"
-        emptyDescription={q || status !== 'ALL' ? 'Try another status or clear the search.' : 'Move stock between branches without losing track of where it is.'}
+        emptyTitle={Boolean(q || (status && status !== 'ALL')) ? 'No transfers match this view' : 'No transfers yet'}
+        emptyDescription={Boolean(q || (status && status !== 'ALL')) ? 'Nothing matches that search and status. Clear the filters to see every transfer.' : 'Move stock between stores without changing its cost or its history.'}
+        emptyClearHref={Boolean(q || (status && status !== 'ALL')) ? '/transfers' : null}
         emptyIcon={ArrowLeftRight}
         emptyAction={
           canCreate ? (

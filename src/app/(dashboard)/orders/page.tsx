@@ -455,6 +455,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         bulkBar={<OrderBulkBar orderIds={rows.map((row) => row.id)} canBookCourier={canBookCourier} canChangeStatus={canChangeStatus} canOverride={canOverride} />}
         emptyTitle="No orders here"
         emptyDescription={q || statuses.length > 0 || courier || settlement || flag ? 'Try clearing filters or another status.' : 'Create your first order to start tracking sales.'}
+        emptyClearHref={Boolean(q || statuses.length > 0 || courier || settlement || flag) ? '/orders' : null}
         emptyIcon={ShoppingBag}
         emptyAction={
           canCreate ? (

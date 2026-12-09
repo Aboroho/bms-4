@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
+import { focusOnInvalid } from '@/lib/forms/focus';
 import { signInAction } from '@/features/auth/actions';
 
 const schema = z.object({
@@ -35,8 +36,11 @@ export function LoginForm() {
     } else {
       setServerError(result.error);
       setPending(false);
+      // The server does not say which field was wrong (deliberately), so send
+      // the cursor back to the password for the common mistake.
+      window.setTimeout(() => document.getElementById('password')?.focus(), 60);
     }
-  });
+  }, focusOnInvalid(form));
 
   return (
     <div className="space-y-6">

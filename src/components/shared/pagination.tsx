@@ -24,6 +24,12 @@ export function Pagination({
   const current = Math.min(Math.max(1, page), pages);
   const from = total === 0 ? 0 : (current - 1) * pageSize + 1;
   const to = Math.min(current * pageSize, total);
+
+  // `makeHref(1)` already carries every active filter; split it so the jump form
+  // can post to the same path with the same filters and only change `page`.
+  const firstHref = makeHref(1);
+  const [jumpPath, jumpQuery = ''] = firstHref.split('?');
+  const preserved = [...new URLSearchParams(jumpQuery).entries()].filter(([key]) => key !== 'page');
   return (
     <div className={cn('flex flex-col items-center justify-between gap-2 sm:flex-row', className)}>
       <p className="text-xs text-muted-foreground">
@@ -42,9 +48,31 @@ export function Pagination({
             </span>
           )}
         </Button>
-        <span className="px-1 text-xs text-muted-foreground">
-          Page {current} of {pages}
-        </span>
+        {/* Direct page jump: 20 rows a page through 60 pages of orders is not a
+            realistic way to reach a specific week. */}
+        <form method="get" action={jumpPath || undefined} className="flex items-center gap-1">
+          {preserved.map(([key, value]) => (
+            <input key={`${key}:${value}`} type="hidden" name={key} value={value} />
+          ))}
+          <label htmlFor={`page-jump-${makeHref(1).length}`} className="sr-only">
+            Jump to page
+          </label>
+          <input
+            key={current}
+            id={`page-jump-${makeHref(1).length}`}
+            name="page"
+            type="number"
+            min={1}
+            max={pages}
+            defaultValue={current}
+            className="h-8 w-14 rounded-md border bg-transparent px-2 text-center text-xs tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
+            aria-label={`Jump to page, 1 to ${pages}`}
+          />
+          <span className="text-xs text-muted-foreground">of {pages}</span>
+          <Button type="submit" variant="ghost" size="sm" className="h-8 px-2 text-xs">
+            Go
+          </Button>
+        </form>
         <Button variant="outline" size="sm" asChild={current < pages} disabled={current >= pages} aria-disabled={current >= pages}>
           {current < pages ? (
             <Link href={makeHref(current + 1)} rel="next">

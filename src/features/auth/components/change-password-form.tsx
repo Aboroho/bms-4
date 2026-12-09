@@ -7,6 +7,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { KeyRound } from 'lucide-react';
 import { toast } from 'sonner';
+import { applyServerFieldErrors, focusOnInvalid } from '@/lib/forms/focus';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/shared/form-field';
@@ -37,14 +38,14 @@ export function ChangePasswordForm({ forced = false }: { forced?: boolean }) {
       return;
     }
     if (result.fieldErrors) {
+      const fields: Record<string, string[]> = {};
       for (const [field, messages] of Object.entries(result.fieldErrors)) {
-        if (field === 'currentPassword' || field === 'newPassword' || field === 'confirmPassword') {
-          form.setError(field, { message: messages[0] });
-        }
+        if (field === 'currentPassword' || field === 'newPassword' || field === 'confirmPassword') fields[field] = messages;
       }
+      applyServerFieldErrors(form, fields, ['currentPassword', 'newPassword', 'confirmPassword']);
     }
     toast.error(result.error);
-  });
+  }, focusOnInvalid(form));
 
   return (
     <form onSubmit={onSubmit} className="space-y-4" noValidate>

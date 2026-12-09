@@ -136,8 +136,9 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
         rows={rows}
         getRowKey={(row) => row.id}
         getRowHref={(row) => `/purchases/${row.id}`}
-        emptyTitle="No purchases yet"
-        emptyDescription="Create a purchase to record incoming stock and supplier invoices."
+        emptyTitle={Boolean(q || (status && status !== 'ALL')) ? 'No purchases match this view' : 'No purchases yet'}
+        emptyDescription={Boolean(q || (status && status !== 'ALL')) ? 'Nothing matches that search and status. Clear the filters to see every purchase.' : 'Raise a purchase to bring stock in and track what the supplier owes you.'}
+        emptyClearHref={Boolean(q || (status && status !== 'ALL')) ? '/purchases' : null}
         emptyIcon={Truck}
         emptyAction={
           user.permissions.has('purchases.create') || user.isAdministrator ? (

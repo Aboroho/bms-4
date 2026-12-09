@@ -40,6 +40,13 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
     getCatalogueOptions(),
   ]);
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
+  const hasFilters = Boolean(
+    filters.q ||
+      (filters.status && filters.status !== 'ALL') ||
+      (filters.type && filters.type !== 'ALL') ||
+      filters.categoryId ||
+      filters.brandId,
+  );
 
   const makeHref = (nextPage: number) => {
     const search = new URLSearchParams();
@@ -156,8 +163,13 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
         rows={rows}
         getRowKey={(row) => row.id}
         getRowHref={(row) => `/products/${row.id}`}
-        emptyTitle="No products found"
-        emptyDescription={filters.q ? 'Try a different search term or filter.' : 'Add your first product to start selling.'}
+        emptyTitle={hasFilters ? 'No products match this view' : 'No products yet'}
+        emptyDescription={
+          hasFilters
+            ? 'Nothing matches that search and those filters. Clear them to see the whole catalogue.'
+            : 'Add your first product to start selling.'
+        }
+        emptyClearHref={hasFilters ? '/products' : null}
         emptyIcon={Package}
         emptyAction={
           user.permissions.has('products.create') || user.isAdministrator ? (

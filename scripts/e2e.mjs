@@ -155,6 +155,13 @@ async function main() {
   await html('/payments?status=UNVERIFIED', { jar: 'admin' });
   await html('/reports?report=profit-and-loss', { jar: 'admin' });
 
+  console.log('\nEmpty states explain themselves');
+  const emptyCustomers = await html('/customers?q=zzzz-no-such-customer', { jar: 'admin' });
+  check('filtered empty state says why', emptyCustomers.includes('No customers match this view'));
+  check('filtered empty state offers a way out', emptyCustomers.includes('Clear filters'));
+  const emptyProducts = await html('/products?status=ARCHIVED&q=zzzz-no-such-sku', { jar: 'admin' });
+  check('products empty state is filter-aware', emptyProducts.includes('match this view') || emptyProducts.includes('Clear filters'));
+
   console.log('\nForms: stage navigation and field errors');
   const orderForm = await html('/orders/new', { jar: 'admin' });
   check('order form shows the stage rail', orderForm.includes('Form sections'));
@@ -166,6 +173,10 @@ async function main() {
 
   const purchaseForm = await html('/purchases/new', { jar: 'admin' });
   check('purchase form shows the stage rail', purchaseForm.includes('Form sections') && purchaseForm.includes('2. Products'));
+
+  console.log('\nPagination');
+  const paged = await html('/orders?q=0', { jar: 'admin' });
+  check('pagination offers a page jump', paged.includes('Jump to page'));
 
   console.log('\nSection navigation');
   const settings = await html('/settings/general', { jar: 'admin' });

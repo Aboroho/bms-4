@@ -188,8 +188,9 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
         getRowKey={(row) => row.id}
         bulkBar={<CustomerBulkBar selectableIds={rows.map((row) => row.id)} canEdit={canEdit} />}
         getRowHref={(row) => `/customers/${row.id}`}
-        emptyTitle="No customers yet"
-        emptyDescription="Customers are created automatically during order entry, or add one now."
+        emptyTitle={Boolean(q || (status && status !== 'ALL')) ? 'No customers match this view' : 'No customers yet'}
+        emptyDescription={Boolean(q || (status && status !== 'ALL')) ? 'Nothing matches that search and status. Clear the filters to see everyone.' : 'Customers are created automatically during order entry, or add one now.'}
+        emptyClearHref={Boolean(q || (status && status !== 'ALL')) ? '/customers' : null}
         emptyIcon={Users}
         emptyAction={
           user.permissions.has('customers.create') || user.isAdministrator ? (

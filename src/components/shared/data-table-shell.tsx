@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { cn } from '@/lib/utils';
 import { EmptyState } from '@/components/ui/empty-state';
+import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { LucideIcon } from 'lucide-react';
@@ -51,6 +52,7 @@ export function DataTable<T>({
   className,
   footer,
   bulkBar,
+  emptyClearHref,
 }: {
   columns: Column<T>[];
   rows: T[];
@@ -65,9 +67,23 @@ export function DataTable<T>({
   footer?: React.ReactNode;
   /** Selection toolbar; rendered above the table when the page supports bulk actions. */
   bulkBar?: React.ReactNode;
+  /**
+   * What the empty state should offer when filters are the reason it is empty.
+   * Pages pass `null` when nothing is filtered, so the "clear" link never shows
+   * on a genuinely empty list.
+   */
+  emptyClearHref?: string | null;
 }) {
   if (rows.length === 0) {
-    return <EmptyState icon={emptyIcon} title={emptyTitle} description={emptyDescription} action={emptyAction} />;
+    const action =
+      emptyClearHref ? (
+        <Button asChild size="sm" variant="outline">
+          <Link href={emptyClearHref}>Clear filters</Link>
+        </Button>
+      ) : (
+        emptyAction
+      );
+    return <EmptyState icon={emptyIcon} title={emptyTitle} description={emptyDescription} action={action} />;
   }
   return (
     <div className={cn('overflow-hidden rounded-xl border bg-card', className)}>

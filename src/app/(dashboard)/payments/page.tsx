@@ -275,10 +275,9 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
         columns={columns}
         rows={rows}
         getRowKey={(row) => row.id}
-        emptyTitle="No courier payments yet"
-        emptyDescription={
-          q || provider || status || quick ? 'Try clearing the filters.' : 'Sync the courier’s payments, or add one manually with its payment id.'
-        }
+        emptyTitle={Boolean(q || status) ? 'No payments match this view' : 'No courier payments yet'}
+        emptyDescription={Boolean(q || status) ? 'Nothing matches that search and status. Clear the filters to see every payment.' : 'Courier remittances land here to be matched against delivered orders.'}
+        emptyClearHref={Boolean(q || provider || status || quick) ? '/payments' : null}
         emptyIcon={Wallet}
         emptyAction={
           canCreate ? (

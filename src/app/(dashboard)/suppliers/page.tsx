@@ -137,10 +137,9 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
         columns={columns}
         rows={rows}
         getRowKey={(row) => row.id}
-        emptyTitle="No suppliers yet"
-        emptyDescription={
-          q ? 'No supplier matches that search.' : 'Add a supplier so purchases can be recorded against them.'
-        }
+        emptyTitle={Boolean(q || (status && status !== 'ALL')) ? 'No suppliers match this view' : 'No suppliers yet'}
+        emptyDescription={Boolean(q || (status && status !== 'ALL')) ? 'Nothing matches that search and status. Clear the filters to see every supplier.' : 'Add the businesses you buy stock from, then record purchases against them.'}
+        emptyClearHref={Boolean(q || (status && status !== 'ALL')) ? '/suppliers' : null}
         emptyIcon={Truck}
         emptyAction={
           canManage ? (

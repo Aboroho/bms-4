@@ -136,8 +136,9 @@ export default async function ReturnsPage({ searchParams }: { searchParams: Prom
         rows={rows}
         getRowKey={(row) => row.id}
         getRowHref={(row) => `/orders/${row.order.id}`}
-        emptyTitle="No returns"
-        emptyDescription={status !== 'ALL' || q ? 'Try another stage or clear the search.' : 'Returns recorded on an order will appear here.'}
+        emptyTitle={Boolean(q || (status && status !== 'ALL')) ? 'No returns match this view' : 'No returns yet'}
+        emptyDescription={Boolean(q || (status && status !== 'ALL')) ? 'Nothing matches that search and status. Clear the filters to see every return.' : 'Returns start from a delivered order — open an order and start a return from there.'}
+        emptyClearHref={Boolean(q || (status && status !== 'ALL')) ? '/returns' : null}
         emptyIcon={RotateCcw}
       />
     </div>
