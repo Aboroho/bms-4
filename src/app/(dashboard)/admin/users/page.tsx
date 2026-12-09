@@ -1,0 +1,105 @@
+import type { Metadata } from 'next';
+import { requirePermission } from '@/lib/auth/session';
+import { PageHeader } from '@/components/shared/page-header';
+import { DataTable, type Column } from '@/components/shared/data-table-shell';
+import { Badge } from '@/components/ui/badge';
+import { Users } from 'lucide-react';
+import { ResetPasswordDialog, UserDialog } from '@/features/admin/components/user-dialog';
+import { listRoles, listStores, listUsers } from '@/features/admin/service';
+import { formatDate, formatRelative } from '@/lib/dates';
+
+export const metadata: Metadata = { title: 'Staff accounts' };
+
+type UserRow = Awaited<ReturnType<typeof listUsers>>[number];
+
+export default async function UsersPage() {
+  const viewer = await requirePermission('users.manage');
+  const [users, roles, stores] = await Promise.all([listUsers(), listRoles(), listStores()]);
+  const roleOptions = roles.map((role) => ({ id: role.id, name: role.name, isAdministrator: role.isAdministrator }));
+  const storeOptions = stores.map((store) => ({ id: store.id, name: store.name }));
+
+  const columns: Column<UserRow>[] = [
+    {
+      key: 'person',
+      header: 'Person',
+      cell: (row) => (
+        <div>
+          <p className="text-sm font-medium">
+            {row.name}
+            {row.id === viewer.id ? <Badge variant="outline" className="ml-1.5">You</Badge> : null}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {row.email} · <span className="font-mono">{row.username}</span>
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: 'role',
+      header: 'Role',
+      cell: (row) => (
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="text-sm">{row.role.name}</span>
+          {row.role.isAdministrator ? <Badge variant="warning">Admin</Badge> : null}
+        </div>
+      ),
+    },
+    {
+      key: 'stores',
+      header: 'Stores',
+      hideOnMobile: true,
+      cell: (row) =>
+        row.stores.length === 0 ? (
+          <span className="text-xs text-muted-foreground">All stores (admin)</span>
+        ) : (
+          <span className="text-xs text-muted-foreground">{row.stores.map((entry) => entry.store.name).join(', ')}</span>
+        ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      cell: (row) => (
+        <div className="flex flex-wrap gap-1">
+          <Badge variant={row.isActive ? 'success' : 'muted'}>{row.isActive ? 'Active' : 'Disabled'}</Badge>
+          {row.mustChangePassword ? <Badge variant="warning">Must reset</Badge> : null}
+        </div>
+      ),
+    },
+    {
+      key: 'lastLogin',
+      header: 'Last sign-in',
+      hideOnMobile: true,
+      cell: (row) => <span className="text-xs text-muted-foreground">{row.lastLoginAt ? formatRelative(row.lastLoginAt) : `never · joined ${formatDate(row.createdAt)}`}</span>,
+    },
+    {
+      key: 'actions',
+      header: 'Actions',
+      align: 'right',
+      cell: (row) => (
+        <div className="flex justify-end gap-1">
+          <UserDialog mode="edit" roles={roleOptions} stores={storeOptions} user={{ id: row.id, name: row.name, email: row.email, username: row.username, phone: row.phone, roleId: row.role.id, isActive: row.isActive, storeIds: row.stores.map((entry) => entry.store.id) }} />
+          <ResetPasswordDialog userId={row.id} name={row.name} />
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title="Staff accounts"
+        description="Who can sign in and what they can do. Roles carry the permissions; store access decides which branch they see."
+        breadcrumbs={[{ label: 'Administration' }, { label: 'Users' }]}
+        actions={<UserDialog mode="create" roles={roleOptions} stores={storeOptions} />}
+      />
+      <DataTable
+        columns={columns}
+        rows={users}
+        getRowKey={(row) => row.id}
+        emptyTitle="No staff accounts"
+        emptyDescription="Add the first person who needs to use the system."
+        emptyIcon={Users}
+      />
+    </div>
+  );
+}

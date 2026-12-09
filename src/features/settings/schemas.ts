@@ -1,0 +1,60 @@
+import { z } from 'zod';
+
+const slugify = (value: string) =>
+  value
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 160);
+
+export const generalSettingsSchema = z.object({
+  businessName: z.string().trim().min(2, 'Enter the business name').max(100),
+  address: z.string().trim().max(300).default(''),
+  phone: z.string().trim().max(30).default(''),
+  email: z.union([z.literal(''), z.string().trim().email('Enter a valid email')]).default(''),
+  logoUrl: z.string().trim().max(300).default(''),
+  dateFormat: z.enum(['DD MMM YYYY', 'DD/MM/YYYY', 'YYYY-MM-DD']),
+  timeFormat: z.enum(['12h', '24h']),
+  numberFormat: z.enum(['en-IN', 'en-US']),
+  lowStockThreshold: z.coerce.number().int().min(0).max(10000),
+  orderAttentionHours: z.coerce.number().int().min(1).max(720),
+  defaultDeliveryCharge: z
+    .union([z.string(), z.number()])
+    .transform((value) => (typeof value === 'number' ? value.toFixed(2) : value.trim() || '0'))
+    .refine((value) => /^\d+(\.\d{1,2})?$/.test(value), { message: 'Enter a valid amount' }),
+});
+
+export type GeneralSettingsInput = z.infer<typeof generalSettingsSchema>;
+
+export const categorySchema = z.object({
+  name: z.string().trim().min(2, 'Enter a category name').max(150),
+  parentId: z
+    .string()
+    .trim()
+    .max(40)
+    .optional()
+    .transform((value) => (value ? value : null)),
+  isActive: z.boolean().default(true),
+});
+
+export const brandSchema = z.object({
+  name: z.string().trim().min(1, 'Enter a brand name').max(150),
+});
+
+export const attributeSchema = z.object({
+  name: z.string().trim().min(1, 'Enter an attribute name').max(100),
+  values: z.array(z.string().trim().min(1).max(100)).max(50, 'Too many values').default([]),
+});
+
+export const attributeValueSchema = z.object({
+  attributeId: z.string().min(1),
+  value: z.string().trim().min(1, 'Enter a value').max(100),
+});
+
+export const toggleActiveSchema = z.object({
+  id: z.string().min(1),
+  isActive: z.boolean(),
+});
+
+export { slugify };

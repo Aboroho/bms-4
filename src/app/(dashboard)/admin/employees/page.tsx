@@ -1,0 +1,99 @@
+import type { Metadata } from 'next';
+import { IdCard } from 'lucide-react';
+import { requirePermission } from '@/lib/auth/session';
+import { PageHeader } from '@/components/shared/page-header';
+import { DataTable, type Column } from '@/components/shared/data-table-shell';
+import { Badge } from '@/components/ui/badge';
+import { EmployeeDialog } from '@/features/admin/components/employee-dialog';
+import { listEmployees, listUsers } from '@/features/admin/service';
+import { formatDate } from '@/lib/dates';
+
+export const metadata: Metadata = { title: 'Employees' };
+
+type EmployeeRow = Awaited<ReturnType<typeof listEmployees>>[number];
+
+export default async function EmployeesPage() {
+  await requirePermission('employees.manage');
+  const [employees, users] = await Promise.all([listEmployees(), listUsers()]);
+  const userOptions = users.map((user) => ({ id: user.id, name: user.name, email: user.email }));
+
+  const columns: Column<EmployeeRow>[] = [
+    {
+      key: 'name',
+      header: 'Employee',
+      cell: (row) => (
+        <div>
+          <p className="text-sm font-medium">{row.name}</p>
+          <p className="text-xs text-muted-foreground">{row.designation ?? 'No designation'}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'contact',
+      header: 'Contact',
+      cell: (row) => (
+        <div className="text-xs text-muted-foreground">
+          {row.phone ? <p className="tabular-nums">{row.phone}</p> : null}
+          {row.email ? <p>{row.email}</p> : null}
+          {!row.phone && !row.email ? <p>—</p> : null}
+        </div>
+      ),
+    },
+    {
+      key: 'joined',
+      header: 'Joined',
+      hideOnMobile: true,
+      cell: (row) => <span className="text-xs text-muted-foreground">{row.joinDate ? formatDate(row.joinDate) : '—'}</span>,
+    },
+    {
+      key: 'login',
+      header: 'Login',
+      hideOnMobile: true,
+      cell: (row) => (row.user ? <span className="font-mono text-xs">{row.user.username}</span> : <span className="text-xs text-muted-foreground">No login</span>),
+    },
+    { key: 'status', header: 'Status', cell: (row) => <Badge variant={row.isActive ? 'success' : 'muted'}>{row.isActive ? 'Active' : 'Former'}</Badge> },
+    {
+      key: 'actions',
+      header: '',
+      align: 'right',
+      cell: (row) => (
+        <div>
+          <EmployeeDialog
+            mode="edit"
+            users={userOptions}
+            employee={{
+              id: row.id,
+              name: row.name,
+              phone: row.phone,
+              email: row.email,
+              address: row.address,
+              designation: row.designation,
+              joinDate: row.joinDate ? row.joinDate.toISOString().slice(0, 10) : null,
+              isActive: row.isActive,
+              userId: row.userId,
+            }}
+          />
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title="Employees"
+        description="The people who work here. A login is optional — an employee record can exist before (or without) one."
+        breadcrumbs={[{ label: 'Administration' }, { label: 'Employees' }]}
+        actions={<EmployeeDialog mode="create" users={userOptions} />}
+      />
+      <DataTable
+        columns={columns}
+        rows={employees}
+        getRowKey={(row) => row.id}
+        emptyTitle="No employees yet"
+        emptyDescription="Add the team so shifts, logins and payroll references have somewhere to point."
+        emptyIcon={IdCard}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,37 @@
+import type { Metadata } from 'next';
+import { requirePermission } from '@/lib/auth/session';
+import { PageHeader } from '@/components/shared/page-header';
+import { RoleEditor } from '@/features/admin/components/role-editor';
+import { listRoles } from '@/features/admin/service';
+import { PERMISSIONS } from '@/lib/permissions';
+
+export const metadata: Metadata = { title: 'Roles & permissions' };
+
+export default async function RolesPage() {
+  const user = await requirePermission('roles.manage');
+  const roles = await listRoles();
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title="Roles & permissions"
+        description="Permissions are explicit and additive. A role never gets an override by accident — those are administrator-only and not selectable here."
+        breadcrumbs={[{ label: 'Administration' }, { label: 'Roles' }]}
+      />
+      <RoleEditor
+        roles={roles.map((role) => ({
+          id: role.id,
+          name: role.name,
+          description: role.description,
+          isAdministrator: role.isAdministrator,
+          isSystem: role.isSystem,
+          version: role.version,
+          users: role._count.users,
+          permissions: role.rolePermissions.map((entry) => entry.permission.key),
+        }))}
+        permissions={PERMISSIONS.map((permission) => ({ key: permission.key, label: permission.label, group: permission.group, adminOnly: permission.adminOnly }))}
+        canManage={user.isAdministrator || user.permissions.has('roles.manage')}
+      />
+    </div>
+  );
+}
