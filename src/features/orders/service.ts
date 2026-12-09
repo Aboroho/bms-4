@@ -15,6 +15,8 @@ import { applyStockMovements } from '@/features/inventory/service';
 import { priceOrder } from '@/features/orders/pricing';
 import {
   canTransitionInternal,
+  canTransitionLine,
+  deriveOrderStatusFromLines,
   statusHoldsReservation,
 } from '@/features/orders/status';
 import type { SessionUser } from '@/lib/auth/session';
@@ -650,8 +652,51 @@ export async function setLineStatus(
       select: { id: true, status: true, quantity: true, returnedQuantity: true, order: { select: { id: true, code: true, storeId: true, internalStatus: true } } },
     });
     if (!line) throw new NotFoundError('Order line');
-    await tx.orderLine.update({ where: { id: line.id }, data: { status: input.status as never } });
-    await tx.order.update({ where: { id: line.order.id }, data: { version: { increment: 1 } } });
+    const next = input.status as OrderLineStatus;
+    // Spec 7.5: a line's outcome is physical, so only the transitions its
+    // current state can actually reach are allowed. Anything else is a bug or
+    // a stale screen, not a legitimate move.
+    if (!canTransitionLine(line.status, next)) {
+      throw new DomainError(
+        `${line.status.replaceAll('_', ' ').toLowerCase()} lines cannot become ${next.replaceAll('_', ' ').toLowerCase()}.`,
+        'INVALID_TRANSITION',
+      );
+    }
+    await tx.orderLine.update({ where: { id: line.id }, data: { status: next } });
+
+    // Re-derive the order status from its lines (BP-47). While the order is
+    // still being prepared the header leads and there is nothing to derive;
+    // once goods are out, the lines are the truth.
+    const linesAfter = await tx.orderLine.findMany({ where: { orderId: line.order.id }, select: { status: true } });
+    const derived = deriveOrderStatusFromLines(linesAfter.map((entry) => entry.status));
+    const postDispatch = ['DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED'];
+    const headerMoves = derived !== null && derived !== line.order.internalStatus && postDispatch.includes(line.order.internalStatus);
+    // "Line resolution needed" flags a line that moved out of step with the
+    // order while other lines had not: the header no longer explains the goods.
+    // It clears once every line is back in a consistent state.
+    const lineStatuses = linesAfter.map((entry) => entry.status);
+    const uniqueLineStatuses = new Set(lineStatuses);
+    const deliveredCount = lineStatuses.filter((entry) => entry === 'DELIVERED').length;
+    const mixed = uniqueLineStatuses.size > 1 && deliveredCount > 0 && deliveredCount < lineStatuses.length;
+    await tx.order.update({
+      where: { id: line.order.id },
+      data: {
+        version: { increment: 1 },
+        ...(headerMoves ? { internalStatus: derived } : {}),
+        lineResolutionNeeded: mixed,
+      },
+    });
+    if (headerMoves) {
+      await writeStatusHistory(tx, {
+        orderId: line.order.id,
+        from: line.order.internalStatus,
+        to: derived,
+        scope: 'ORDER',
+        reason: `Derived from line statuses after ${next.replaceAll('_', ' ').toLowerCase()}`,
+        user,
+        isSystem: true,
+      });
+    }
     await writeStatusHistory(tx, {
       orderId: line.order.id,
       from: line.status,

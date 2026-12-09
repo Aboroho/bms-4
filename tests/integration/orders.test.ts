@@ -6,7 +6,7 @@ import { createProduct } from '@/features/catalogue/service';
 import { applyStockMovements, getAvailability } from '@/features/inventory/service';
 import { withTransaction } from '@/lib/db-utils';
 import { bulkChangeStatus, bulkBookCourier, commonTargets, previewBulkStatus } from '@/features/orders/bulk';
-import { permissionForTransition } from '@/features/orders/status';
+import { canTransitionLine, deriveOrderStatusFromLines, permissionForTransition } from '@/features/orders/status';
 import {
   assertOrderEditable,
   changeInternalStatus,
@@ -15,6 +15,7 @@ import {
   listOrders,
   recordCollectedAmount,
   setCourierStatusFromProvider,
+  setLineStatus,
   updateOrder,
 } from '@/features/orders/service';
 
@@ -23,6 +24,7 @@ let admin: Awaited<ReturnType<typeof createUserContext>>;
 let clerk: Awaited<ReturnType<typeof createUserContext>>;
 let storeId: string;
 let stockItemId: string;
+let secondStockItemId: string;
 
 async function makeProduct(title: string, price = '1000.00'): Promise<string> {
   const category = await createCategory(prisma);
@@ -98,11 +100,13 @@ beforeEach(async () => {
   const store = await createStore(prisma);
   storeId = store.id;
   stockItemId = await makeProduct(unique('Order item'));
+  secondStockItemId = await makeProduct(unique('Order item B'));
   clerk = await createUserContext(prisma, {
     permissions: ['orders.view', 'orders.create', 'orders.confirm', 'orders.cancel', 'orders.dispatch', 'orders.collect'],
     storeIds: [storeId],
   });
   await stockIn(10);
+  await stockIn(10, secondStockItemId);
 });
 
 describe('createOrder', () => {
@@ -492,5 +496,71 @@ describe('status transition permissions (spec 7.2/7.6)', () => {
     // An override is an administrator power, whatever the target.
     expect(permissionForTransition('CANCELLED', true)).toBe('orders.status_override');
     expect(permissionForTransition('DELIVERED', true)).toBe('orders.status_override');
+  });
+});
+
+describe('per-line status rules (spec 7.5, BP-47/48)', () => {
+  it('only allows the physical outcomes a line can reach', () => {
+    expect(canTransitionLine('DISPATCHED', 'DELIVERED')).toBe(true);
+    expect(canTransitionLine('DELIVERED', 'RETURN_PROCESSING')).toBe(true);
+    expect(canTransitionLine('RETURN_PROCESSING', 'RETURNED')).toBe(true);
+    // Goods cannot be returned before they were dispatched, or "delivered"
+    // twice, so those moves are refused rather than silently written.
+    expect(canTransitionLine('CONFIRMED', 'RETURNED')).toBe(false);
+    expect(canTransitionLine('PENDING', 'DELIVERED')).toBe(false);
+    expect(canTransitionLine('DELIVERED', 'DELIVERED')).toBe(false);
+    expect(canTransitionLine('CANCELLED', 'DELIVERED')).toBe(false);
+  });
+
+  it('derives the order status from lines once goods are out', () => {
+    expect(deriveOrderStatusFromLines(['DISPATCHED', 'DISPATCHED'])).toBe('DISPATCHED');
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'DELIVERED'])).toBe('DELIVERED');
+    expect(deriveOrderStatusFromLines(['RETURNED', 'RETURNED'])).toBe('RETURNED');
+    // One delivered, one still out: partially delivered.
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'DISPATCHED'])).toBe('PARTIALLY_DELIVERED');
+    // Preparation-stage lines do not drive the header.
+    expect(deriveOrderStatusFromLines(['PENDING', 'PENDING'])).toBeNull();
+    expect(deriveOrderStatusFromLines([])).toBeNull();
+  });
+
+  it('refuses an invalid line move and leaves the line untouched', async () => {
+    const order = await createOrder(clerk, baseOrder());
+    const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id }, select: { id: true } });
+    await expect(setLineStatus(clerk, { orderId: order.id, lineId: line.id, status: 'RETURNED', reason: 'not dispatched yet' })).rejects.toThrow(
+      /cannot become/i,
+    );
+    const after = await prisma.orderLine.findUniqueOrThrow({ where: { id: line.id }, select: { status: true } });
+    expect(after.status).toBe('PENDING');
+  });
+
+  it('flags line resolution when lines disagree and clears it when they agree', async () => {
+    // Two different variants so the order genuinely has two lines to disagree.
+    const order = await createOrder(clerk, {
+      ...baseOrder(),
+      lines: [
+        { stockItemId, quantity: 1, unitPrice: '1000.00', discountType: null, discountValue: null },
+        { stockItemId: secondStockItemId, quantity: 1, unitPrice: '1500.00', discountType: null, discountValue: null },
+      ],
+    });
+    await changeInternalStatus(clerk, { orderId: order.id, status: 'CONFIRMED' });
+    await changeInternalStatus(clerk, { orderId: order.id, status: 'READY_TO_DISPATCH' });
+    await changeInternalStatus(clerk, { orderId: order.id, status: 'DISPATCHED' });
+
+    const lines = await prisma.orderLine.findMany({ where: { orderId: order.id }, orderBy: { position: 'asc' }, select: { id: true } });
+    expect(lines).toHaveLength(2);
+    const first = lines[0]!;
+    await setLineStatus(clerk, { orderId: order.id, lineId: first.id, status: 'DELIVERED', reason: 'first pair delivered' });
+
+    // Lines now disagree, so the order needs resolution rather than a guess.
+    const mixed = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { lineResolutionNeeded: true, internalStatus: true } });
+    expect(mixed.lineResolutionNeeded).toBe(true);
+
+    // Deliver the rest: the lines agree again and the flag clears itself.
+    for (const line of lines.slice(1)) {
+      await setLineStatus(clerk, { orderId: order.id, lineId: line.id, status: 'DELIVERED', reason: 'rest delivered' });
+    }
+    const settled = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { lineResolutionNeeded: true, internalStatus: true } });
+    expect(settled.lineResolutionNeeded).toBe(false);
+    expect(settled.internalStatus).toBe('DELIVERED');
   });
 });

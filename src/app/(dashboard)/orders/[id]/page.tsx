@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { MapPin, Pencil, Phone, ShoppingBag, Truck, Wallet } from 'lucide-react';
+import { AlertTriangle, MapPin, Pencil, Phone, ShoppingBag, Truck, Wallet } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
@@ -13,6 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Separator } from '@/components/ui/separator';
 import { OrderStatusActions } from '@/features/orders/components/status-actions';
+import { OrderLineActions } from '@/features/orders/components/order-line-actions';
 import { CourierPanel } from '@/features/courier/components/courier-panel';
 import { courierConfigurationSummary, isCourierDemoAllowed } from '@/integrations/courier';
 import { ReturnsPanel } from '@/features/returns/components/returns-panel';
@@ -43,6 +44,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     user.isAdministrator ||
     ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.dispatch'].some((permission) => user.permissions.has(permission as never));
   const canOverride = user.isAdministrator || user.permissions.has('orders.status_override');
+  const canSetLineStatus = user.isAdministrator || user.permissions.has('orders.line_status');
   const refunded = order.refundedAmount;
   const canManageCourier = user.isAdministrator || user.permissions.has('orders.courier');
   const can = (permission: string) => user.isAdministrator || user.permissions.has(permission as never);
@@ -65,6 +67,14 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     : '';
   const defaultRecipientAddress = [order.deliveryAddress, order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ');
   const netCollected = (order.collectedAmount ?? order.amountPaid ?? (order.courierStatus === 'DELIVERED' ? order.customerCollectable : 0)) ?? 0;
+
+  // The same alarms the list surfaces, spelled out for the detail view.
+  const warnings: string[] = [];
+  if (order.courierSyncStatus === 'REQUIRED') warnings.push('Courier Sync Required');
+  if (order.courierStatus === 'UNKNOWN') warnings.push('Courier conflict');
+  if (order.lineResolutionNeeded) warnings.push('Line Resolution Needed');
+  if (order.isExchange && ['DELIVERED', 'PARTIALLY_DELIVERED'].includes(order.internalStatus)) warnings.push('Exchanged goods not received');
+  if (order.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED')) warnings.push('Pending inspection');
 
   return (
     <div className="space-y-5">
@@ -101,6 +111,34 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         }
       />
 
+      {/* Spec 7.5: persistent warnings are promoted above the tabs so nobody
+          has to hunt for the reason an order is stuck. */}
+      {warnings.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+          <AlertTriangle className="size-4 shrink-0 text-warning" />
+          <span className="font-medium">Needs attention</span>
+          {warnings.map((warning) => (
+            <Badge key={warning} variant="warning">
+              {warning}
+            </Badge>
+          ))}
+        </div>
+      ) : null}
+
+      {order.lineResolutionNeeded ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-info/40 bg-info/5 px-3 py-2 text-sm">
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="size-4 text-info" />
+            Line Resolution Needed — a line&apos;s delivered, returned or exchanged quantity no longer adds up to what was sold.
+          </span>
+          <span className="flex gap-1.5">
+            <Badge variant="info">Delivered</Badge>
+            <Badge variant="muted">Return processing</Badge>
+            <span className="text-xs text-muted-foreground">Resolve per line under Items.</span>
+          </span>
+        </div>
+      ) : null}
+
       <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
         <div className="space-y-4">
           <Card>
@@ -118,8 +156,10 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                       <TableHead className="text-right">Unit price</TableHead>
                       <TableHead className="text-right">Discount</TableHead>
                       <TableHead className="text-right">Total</TableHead>
-                      <TableHead>Line status</TableHead>
+                      <TableHead>Delivery status</TableHead>
+                      <TableHead>Inspection</TableHead>
                       {showCosts ? <TableHead className="text-right">Unit cost at sale</TableHead> : null}
+                      {canSetLineStatus ? <TableHead className="w-10" /> : null}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -151,9 +191,21 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                         <TableCell>
                           <StatusBadge status={line.status} />
                         </TableCell>
+                        <TableCell>
+                          {line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED' ? (
+                            <Badge variant="warning">{line.inspectionStatus === 'PENDING' ? 'Pending' : 'Partial'}</Badge>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
                         {showCosts ? (
                           <TableCell className="text-right tabular-nums text-muted-foreground">
                             {line.productCostSnapshot ? `${formatMoney(line.productCostSnapshot)}` : '—'}
+                          </TableCell>
+                        ) : null}
+                        {canSetLineStatus ? (
+                          <TableCell>
+                            <OrderLineActions orderId={order.id} lineId={line.id} status={line.status} productTitle={line.productTitle} />
                           </TableCell>
                         ) : null}
                       </TableRow>
@@ -164,32 +216,69 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             </CardContent>
           </Card>
 
-          <Tabs defaultValue="history">
-            <TabsList>
-              <TabsTrigger value="history">History ({order.statusHistory.length})</TabsTrigger>
-              <TabsTrigger value="returns">Returns ({order.returnEntries.length})</TabsTrigger>
-              <TabsTrigger value="refunds">Refunds ({order.refunds.length})</TabsTrigger>
+          {/*
+            Spec 7.5. Items stays a card above (it is the primary artefact);
+            everything else lives in these tabs, in the spec's order.
+          */}
+          <Tabs defaultValue="customer">
+            <TabsList className="flex w-full flex-wrap justify-start">
+              <TabsTrigger value="customer">Customer &amp; Delivery</TabsTrigger>
+              <TabsTrigger value="financial">Financial Summary</TabsTrigger>
+              <TabsTrigger value="returns">Returns &amp; Exchanges</TabsTrigger>
+              <TabsTrigger value="related">Related Orders</TabsTrigger>
+              <TabsTrigger value="history">Activity History ({order.statusHistory.length})</TabsTrigger>
               <TabsTrigger value="courier">Courier</TabsTrigger>
             </TabsList>
-            <TabsContent value="history" className="mt-3">
-              <div className="space-y-1.5">
-                {order.statusHistory.map((entry) => (
-                  <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2 text-xs">
-                    <span className="font-medium">
-                      <Badge variant="outline" className="mr-1.5 text-[10px] uppercase">
-                        {entry.scope === 'ORDER' ? 'internal' : entry.scope.toLowerCase()}
-                      </Badge>
-                      {entry.fromStatus ? `${humanize(entry.fromStatus)} → ` : ''}
-                      {humanize(entry.toStatus)}
+
+            <TabsContent value="customer" className="mt-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-2 rounded-lg border bg-card p-3 text-sm">
+                  <p className="text-xs font-medium uppercase text-muted-foreground">Customer</p>
+                  <p className="font-medium">{order.customerName}</p>
+                  <p className="flex items-center gap-1.5 text-muted-foreground">
+                    <Phone className="size-3.5" /> {formatPhone(order.customerPhone)}
+                    {order.customerAltPhone ? <span className="text-xs">· alt {formatPhone(order.customerAltPhone)}</span> : null}
+                  </p>
+                  {order.customerId ? (
+                    <Link href={`/customers/${order.customerId}`} className="text-xs underline">
+                      Open customer record
+                    </Link>
+                  ) : null}
+                </div>
+                <div className="space-y-2 rounded-lg border bg-card p-3 text-sm">
+                  <p className="text-xs font-medium uppercase text-muted-foreground">Delivery</p>
+                  <p className="flex items-start gap-1.5">
+                    <MapPin className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                    <span>
+                      {order.deliveryAddress}
+                      <br />
+                      {[order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ')}
                     </span>
-                    <span className="text-muted-foreground">
-                      {entry.actorName ?? 'System'} · {formatDateTime(entry.createdAt)}
-                      {entry.reason ? ` · ${entry.reason}` : ''}
-                    </span>
+                  </p>
+                  {order.deliveryNote ? <p className="text-xs text-muted-foreground">Note: {order.deliveryNote}</p> : null}
+                  <p className="text-xs text-muted-foreground">Channel · {order.channel.replaceAll('_', ' ').toLowerCase()}</p>
+                </div>
+              </div>
+            </TabsContent>
+
+            <TabsContent value="financial" className="mt-3">
+              <div className="space-y-1.5 rounded-lg border bg-card p-3 text-sm">
+                {[
+                  ['Gross product amount', formatMoney(order.grossAmount)],
+                  ['Line discounts', `-${formatMoney(order.lineDiscountTotal)}`],
+                  ['Order discount', `-${formatMoney(order.orderDiscountAmount)}`],
+                  ['Net product amount', formatMoney(order.grossAmount.minus(order.lineDiscountTotal).minus(order.orderDiscountAmount))],
+                  ['Delivery charge', `+${formatMoney(order.deliveryCharge)}`],
+                  ['Collectable from customer', formatMoney(order.customerCollectable)],
+                ].map(([label, value]) => (
+                  <div key={label} className="flex justify-between gap-3">
+                    <span className="text-muted-foreground">{label}</span>
+                    <span className="tabular-nums">{value}</span>
                   </div>
                 ))}
               </div>
             </TabsContent>
+
             <TabsContent value="returns" className="mt-3">
               {order.returnEntries.length === 0 ? (
                 <p className="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground">No returns recorded for this order.</p>
@@ -209,25 +298,57 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 </div>
               )}
             </TabsContent>
-            <TabsContent value="refunds" className="mt-3">
-              {order.refunds.length === 0 ? (
-                <p className="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground">No refunds recorded for this order.</p>
-              ) : (
+
+            <TabsContent value="related" className="mt-3">
+              {order.originalOrder || order.exchangeOrders.length > 0 ? (
                 <div className="space-y-2">
-                  {order.refunds.map((refund) => (
-                    <div key={refund.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card p-3 text-sm">
-                      <div>
-                        <p className="font-mono text-xs font-medium">{refund.code}</p>
-                        <p className="text-xs text-muted-foreground">
-                          {refund.method.replaceAll('_', ' ').toLowerCase()} · {formatDateTime(refund.refundDate)}
-                        </p>
-                      </div>
-                      <span className="font-medium tabular-nums">{formatMoney(refund.amount)}</span>
-                    </div>
+                  {order.originalOrder ? (
+                    <Link href={`/orders/${order.originalOrder.id}`} className="flex items-center justify-between rounded-md border bg-card p-3 text-sm hover:bg-accent">
+                      <span>
+                        <Badge variant="muted" className="mr-1.5">Original</Badge>
+                        {order.originalOrder.code}
+                      </span>
+                      <span className="text-xs text-muted-foreground">This order was raised from it</span>
+                    </Link>
+                  ) : null}
+                  {order.exchangeOrders.map((entry) => (
+                    <Link key={entry.id} href={`/orders/${entry.id}`} className="flex items-center justify-between rounded-md border bg-card p-3 text-sm hover:bg-accent">
+                      <span>
+                        <Badge variant="info" className="mr-1.5">Exchange</Badge>
+                        {entry.code}
+                      </span>
+                      <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                        <StatusBadge status={entry.internalStatus} />
+                        {formatMoney(entry.customerCollectable)}
+                      </span>
+                    </Link>
                   ))}
                 </div>
+              ) : (
+                <p className="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground">No related orders — this order stands alone.</p>
               )}
             </TabsContent>
+
+            <TabsContent value="history" className="mt-3">
+              <div className="space-y-1.5">
+                {order.statusHistory.map((entry) => (
+                  <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2 text-xs">
+                    <span className="font-medium">
+                      <Badge variant="outline" className="mr-1.5 text-[10px] uppercase">
+                        {entry.scope === 'ORDER' ? 'internal' : entry.scope.toLowerCase()}
+                      </Badge>
+                      {entry.fromStatus ? `${humanize(entry.fromStatus)} → ` : ''}
+                      {humanize(entry.toStatus)}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {entry.actorName ?? 'System'} · {formatDateTime(entry.createdAt)}
+                      {entry.reason ? ` · ${entry.reason}` : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </TabsContent>
+
             <TabsContent value="courier" className="mt-3">
               {order.consignment ? (
                 <div className="space-y-3 rounded-lg border bg-card p-3 text-sm">
