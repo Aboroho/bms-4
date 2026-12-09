@@ -426,7 +426,9 @@ describe('demo simulator and tracking', () => {
     expect(afterSync.internalStatus).toBe('CONFIRMED');
     expect(afterSync.courierStatus).toBe(synced.status);
 
-    if (['DELIVERED', 'RETURNED'].includes(synced.status)) {
+    // The demo route's final outcome is hashed from the tracking code, so any
+    // of the three finished states can come back — all of them block a cancel.
+    if (['DELIVERED', 'RETURNED', 'PARTIAL_DELIVERED'].includes(synced.status)) {
       await expect(cancelConsignment(admin, { orderId: order.id, reason: 'Customer asked to keep it' })).rejects.toMatchObject({
         code: 'COURIER_FINISHED',
       });

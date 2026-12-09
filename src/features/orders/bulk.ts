@@ -6,6 +6,7 @@ import type { SessionUser } from '@/lib/auth/session';
 import { changeInternalStatus } from '@/features/orders/service';
 import { allowedInternalTransitions, statusHoldsReservation, INTERNAL_STATUS_LABELS } from '@/features/orders/status';
 import { canAccessStore } from '@/lib/auth/session';
+import { NotFoundError } from '@/lib/errors';
 
 /**
  * Bulk order operations (spec 7.2).
@@ -87,6 +88,64 @@ async function blockReasonFor(
     }
   }
   return null;
+}
+
+/**
+ * Line-by-line effects of forcing one order into an arbitrary status (spec 7.6).
+ *
+ * The override exists for the cases the workflow is too rigid for, so the
+ * person taking it needs to see exactly which lines will move stock, in which
+ * direction, and what happens to the courier before they commit.
+ */
+export async function overridePreview(orderId: string, target: OrderInternalStatus): Promise<{
+  code: string;
+  from: OrderInternalStatus;
+  to: OrderInternalStatus;
+  stock: Array<{ sku: string; productTitle: string; quantity: number; effect: 'reserve' | 'release' | 'deduct' | 'none'; note: string }>;
+  courier: string;
+  settlement: string;
+}> {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: {
+      code: true,
+      internalStatus: true,
+      courierStatus: true,
+      settlementStatus: true,
+      consignment: { select: { id: true } },
+      lines: { where: { status: { notIn: ['CANCELLED'] } }, orderBy: { position: 'asc' }, select: { sku: true, productTitle: true, quantity: true } },
+    },
+  });
+  if (!order) throw new NotFoundError('Order');
+  const wasHolding = statusHoldsReservation(order.internalStatus);
+  const willHold = statusHoldsReservation(target);
+
+  const stock = order.lines.map((line) => {
+    let effect: 'reserve' | 'release' | 'deduct' | 'none' = 'none';
+    let note = 'Stock unchanged';
+    if (target === 'DISPATCHED' && order.internalStatus !== 'DISPATCHED') {
+      effect = 'deduct';
+      note = `Deducts ${line.quantity} from on-hand and records a sale`;
+    } else if (wasHolding && !willHold) {
+      effect = 'release';
+      note = `Releases ${line.quantity} back to available`;
+    } else if (!wasHolding && willHold) {
+      effect = 'reserve';
+      note = `Reserves ${line.quantity}, reducing what others can sell`;
+    }
+    return { sku: line.sku, productTitle: line.productTitle, quantity: line.quantity, effect, note };
+  });
+
+  let courier = 'No courier action';
+  if (target === 'CANCELLED' && order.consignment) courier = 'Existing consignment is cancelled and flagged for sync';
+  else if (target === 'DISPATCHED' && !order.consignment) courier = 'No consignment booked — dispatch will show as unbooked';
+  else if (order.consignment) courier = 'Existing consignment is left as it is';
+
+  const settlement = ['RETURNED', 'EXCHANGED', 'CANCELLED'].includes(target)
+    ? `Settlement moves to ${order.settlementStatus === 'SETTLED' ? 'a refund review' : 'not applicable'}`
+    : 'Settlement unchanged';
+
+  return { code: order.code, from: order.internalStatus, to: target, stock, courier, settlement };
 }
 
 export async function previewBulkStatus(

@@ -9,7 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { changeOrderStatusAction, stockShortagesAction } from '@/features/orders/actions';
+import { changeOrderStatusAction, overridePreviewAction, stockShortagesAction } from '@/features/orders/actions';
 import { allowedInternalTransitions, INTERNAL_STATUS_LABELS } from '@/features/orders/status';
 import type { OrderInternalStatus } from '@prisma/client';
 
@@ -41,6 +41,12 @@ export function OrderStatusActions({
   // Spec 7.6: confirming checks stock first and explains any shortfall.
   const [shortages, setShortages] = React.useState<Array<{ lineId: string; sku: string; productTitle: string; required: number; available: number; shortBy: number }> | null>(null);
   const [checking, setChecking] = React.useState(false);
+  // Spec 7.6: an override previews every line's stock effect and courier outcome.
+  const [preview, setPreview] = React.useState<{
+    stock: Array<{ sku: string; productTitle: string; quantity: number; effect: string; note: string }>;
+    courier: string;
+    settlement: string;
+  } | null>(null);
   const allowed = allowedInternalTransitions(currentStatus);
   const allStatuses = Object.keys(INTERNAL_STATUS_LABELS) as OrderInternalStatus[];
   const unavailable = allStatuses.filter((status) => status !== currentStatus && !allowed.includes(status));
@@ -127,6 +133,10 @@ export function OrderStatusActions({
                     setOverrideMode(true);
                     setReason('');
                     setShortages(null);
+                    setPreview(null);
+                    void overridePreviewAction({ orderId, target: status }).then((response) => {
+                      if (response.ok) setPreview(response.data);
+                    });
                   }}
                 >
                   Force {INTERNAL_STATUS_LABELS[status]}
@@ -150,6 +160,37 @@ export function OrderStatusActions({
             <p className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive">
               This bypasses the normal transition matrix. The override is recorded in the activity log with your name.
             </p>
+          ) : null}
+          {overrideMode && preview ? (
+            <div className="space-y-2 rounded-md border p-2 text-xs">
+              <table className="w-full">
+                <thead>
+                  <tr className="text-muted-foreground">
+                    <th className="text-left font-medium">Line</th>
+                    <th className="text-right font-medium">Qty</th>
+                    <th className="text-left font-medium">Effect</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {preview.stock.map((entry) => (
+                    <tr key={entry.sku}>
+                      <td className="pr-2">
+                        <span className="block truncate">{entry.productTitle}</span>
+                        <span className="block font-mono text-[10px] text-muted-foreground">{entry.sku}</span>
+                      </td>
+                      <td className="text-right tabular-nums">{entry.quantity}</td>
+                      <td className="pl-2">
+                        <span className={entry.effect === 'none' ? 'text-muted-foreground' : 'font-medium'}>{entry.note}</span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div className="space-y-0.5 border-t pt-1 text-muted-foreground">
+                <p>Courier · {preview.courier}</p>
+                <p>Settlement · {preview.settlement}</p>
+              </div>
+            </div>
           ) : null}
           {checking ? <p className="text-xs text-muted-foreground">Checking stock…</p> : null}
           {shortages && shortages.length > 0 ? (

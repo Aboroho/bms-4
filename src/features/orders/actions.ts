@@ -21,7 +21,7 @@ import {
   stockShortagesFor,
   updateOrder,
 } from '@/features/orders/service';
-import { bulkBookCourier, bulkChangeStatus, previewBulkStatus } from '@/features/orders/bulk';
+import { bulkBookCourier, bulkChangeStatus, overridePreview, previewBulkStatus } from '@/features/orders/bulk';
 import { permissionForTransition } from '@/features/orders/status';
 import { z } from 'zod';
 
@@ -121,6 +121,17 @@ const orderStatusEnum = z.enum([
   'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING',
   'PARTIALLY_EXCHANGED', 'EXCHANGED', 'CANCELLED',
 ]);
+
+/**
+ * Spec 7.6: an override is the one action that can move stock or money in a way
+ * the workflow would otherwise refuse, so the dialog previews every line's
+ * effect before it runs.
+ */
+export const overridePreviewAction = guardedAction(
+  { permissions: ['orders.status_override'], schema: z.object({ orderId: z.string().min(1), target: orderStatusEnum }), module: 'orders', action: 'OVERRIDE_PREVIEW', entityType: 'Order' },
+  async ({ input }) => overridePreview(input.orderId, input.target),
+);
+
 
 /** Eligibility preview for the bulk Change Status dialog (spec 7.2). */
 export const previewBulkStatusAction = guardedAction(

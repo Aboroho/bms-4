@@ -5,7 +5,7 @@ import { createCategory, createStore, createUserContext, resetDatabase, unique }
 import { createProduct } from '@/features/catalogue/service';
 import { applyStockMovements, getAvailability } from '@/features/inventory/service';
 import { withTransaction } from '@/lib/db-utils';
-import { bulkChangeStatus, bulkBookCourier, commonTargets, previewBulkStatus } from '@/features/orders/bulk';
+import { bulkChangeStatus, bulkBookCourier, commonTargets, overridePreview, previewBulkStatus } from '@/features/orders/bulk';
 import { canTransitionLine, deriveOrderStatusFromLines, permissionForTransition } from '@/features/orders/status';
 import {
   assertOrderEditable,
@@ -641,5 +641,31 @@ describe('in-store sales (spec 7.4 F)', () => {
     });
     const detail = await getOrderDetail(order.id);
     expect(detail.courierNote).toBeNull();
+  });
+});
+
+describe('administrator override preview (spec 7.6)', () => {
+  it('explains what forcing a dispatched order back will do to stock', async () => {
+    const order = await createOrder(clerk, baseOrder());
+    await changeInternalStatus(clerk, { orderId: order.id, status: 'CONFIRMED' });
+    await changeInternalStatus(clerk, { orderId: order.id, status: 'READY_TO_DISPATCH' });
+    await changeInternalStatus(clerk, { orderId: order.id, status: 'DISPATCHED' });
+
+    // Back to Pending is not in the matrix, so this is the override path.
+    const preview = await overridePreview(order.id, 'PENDING');
+    expect(preview.from).toBe('DISPATCHED');
+    expect(preview.to).toBe('PENDING');
+    // Dispatch consumed the reservation; going back cannot un-deduct the sale.
+    expect(preview.stock.every((line) => line.effect === 'reserve')).toBe(true);
+    expect(preview.stock[0]?.note).toContain('Reserves 2');
+  });
+
+  it('reports a deduction when forcing a pending order straight to dispatched', async () => {
+    const order = await createOrder(clerk, baseOrder());
+    const preview = await overridePreview(order.id, 'DISPATCHED');
+    expect(preview.stock.every((line) => line.effect === 'deduct')).toBe(true);
+    expect(preview.stock[0]?.note).toContain('Deducts 2');
+    // Nothing is booked yet, so the preview says so rather than pretending.
+    expect(preview.courier).toContain('No consignment booked');
   });
 });
