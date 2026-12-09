@@ -10,11 +10,15 @@ export function unique(prefix: string): string {
 }
 
 export async function resetDatabase(prisma: PrismaClient): Promise<void> {
+  // Exchange orders point back at the original order, so the self-FK must be
+  // cleared before the rows can go.
+  await prisma.$executeRawUnsafe('UPDATE `Order` SET originalOrderId = NULL');
   // Child-first deletion keeps FK constraints satisfied.
   const tables = [
     'OrderPaymentAssociation', 'CourierPayment', 'CourierEvent', 'CourierStatusOverride', 'CourierConsignment',
     'Refund', 'ExchangeLink', 'ReturnInspection', 'ReturnEntry', 'OrderDeliveryLog', 'OrderStatusHistory',
-    'OrderLine', 'Order', 'PurchaseReceiptLine', 'PurchaseReceipt', 'PurchaseLine', 'Purchase',
+    'OrderLine',
+    'Order', 'PurchaseReceiptLine', 'PurchaseReceipt', 'PurchaseLine', 'Purchase',
     'TransferLine', 'Transfer', 'InventoryAdjustment', 'InventoryMovement', 'InventoryStockBalance',
     'PurchaseCostHistory', 'ProductImage', 'ProductVariantAttribute', 'ProductAttributeValue',
     'ProductAttribute', 'StockItem', 'ProductVariant', 'Product', 'AttributeValue', 'Attribute',
