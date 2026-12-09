@@ -24,10 +24,7 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
   ];
   // DELETE (not TRUNCATE) so the whole reset can share one connection and run
   // as a single transaction; TRUNCATE is DDL and implicitly commits.
-  await prisma.$transaction(
-    tables.map((table) => prisma.$executeRawUnsafe(`DELETE FROM \`${table}\``)),
-    { timeout: 30_000 },
-  );
+  await prisma.$transaction(tables.map((table) => prisma.$executeRawUnsafe(`DELETE FROM \`${table}\``)));
 }
 
 export async function createStore(prisma: PrismaClient, name = unique('Store')) {

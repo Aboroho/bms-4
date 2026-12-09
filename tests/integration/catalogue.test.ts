@@ -28,7 +28,6 @@ function baseInput(overrides: Partial<CreateProductInput> & { categoryId: string
     title: unique('Product'),
     baseSku: unique('SKU').toUpperCase(),
     productType: 'REGULAR',
-    categoryId: overrides.categoryId,
     brandId: null,
     description: null,
     sellingPrice: '1000.00',
@@ -43,7 +42,7 @@ function baseInput(overrides: Partial<CreateProductInput> & { categoryId: string
     attributeIds: [],
     variants: [],
     ...overrides,
-  };
+  } as CreateProductInput;
 }
 
 describe('regular products', () => {
@@ -88,9 +87,9 @@ describe('variant products', () => {
     const colour = await createAttribute(prisma, 'Colour', ['Black', 'Navy']);
     const size = await createAttribute(prisma, 'Size', ['40', '41']);
     const variants = [
-      { key: 'a', sku: `${unique('V')}-BLK-40`, attributeValueIds: { [colour.id]: colour.values[0]!.id, [size.id]: size.values[0]!.id }, sellingPrice: '1200.00', purchaseCost: '700.00', isActive: true },
-      { key: 'b', sku: `${unique('V')}-BLK-41`, attributeValueIds: { [colour.id]: colour.values[0]!.id, [size.id]: size.values[1]!.id }, sellingPrice: '1200.00', purchaseCost: '700.00', isActive: true },
-      { key: 'c', sku: `${unique('V')}-NVY-40`, attributeValueIds: { [colour.id]: colour.values[1]!.id, [size.id]: size.values[0]!.id }, sellingPrice: '1200.00', purchaseCost: '700.00', isActive: true },
+      { sku: `${unique('V')}-BLK-40`, attributeValueIds: { [colour.id]: colour.values[0]!.id, [size.id]: size.values[0]!.id }, sellingPrice: '1200.00', purchaseCost: '700.00', isActive: true },
+      { sku: `${unique('V')}-BLK-41`, attributeValueIds: { [colour.id]: colour.values[0]!.id, [size.id]: size.values[1]!.id }, sellingPrice: '1200.00', purchaseCost: '700.00', isActive: true },
+      { sku: `${unique('V')}-NVY-40`, attributeValueIds: { [colour.id]: colour.values[1]!.id, [size.id]: size.values[0]!.id }, sellingPrice: '1200.00', purchaseCost: '700.00', isActive: true },
     ];
     const { id } = await createProduct(
       user,
@@ -135,8 +134,8 @@ describe('variant products', () => {
         productType: 'VARIANT',
         attributeIds: [colour.id],
         variants: [
-          { key: 'a', sku: `${unique('V')}-BLK`, attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '900.00', purchaseCost: '500.00', isActive: true },
-          { key: 'b', sku: `${unique('V')}-NVY`, attributeValueIds: { [colour.id]: colour.values[1]!.id }, sellingPrice: '900.00', purchaseCost: '500.00', isActive: true },
+          { sku: `${unique('V')}-BLK`, attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '900.00', purchaseCost: '500.00', isActive: true },
+          { sku: `${unique('V')}-NVY`, attributeValueIds: { [colour.id]: colour.values[1]!.id }, sellingPrice: '900.00', purchaseCost: '500.00', isActive: true },
         ],
       }),
     );
@@ -206,8 +205,8 @@ describe('variant products', () => {
           productType: 'VARIANT',
           attributeIds: [colour.id],
           variants: [
-            { key: 'a', sku, attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '1.00', purchaseCost: '1.00', isActive: true },
-            { key: 'b', sku, attributeValueIds: { [colour.id]: colour.values[1]!.id }, sellingPrice: '1.00', purchaseCost: '1.00', isActive: true },
+            { sku, attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '1.00', purchaseCost: '1.00', isActive: true },
+            { sku, attributeValueIds: { [colour.id]: colour.values[1]!.id }, sellingPrice: '1.00', purchaseCost: '1.00', isActive: true },
           ],
         }),
       ),

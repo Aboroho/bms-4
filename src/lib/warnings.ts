@@ -34,14 +34,15 @@ export async function getOrderWarnings(storeIds: string[] | null): Promise<Opera
 }
 
 export async function getInventoryWarnings(storeIds: string[] | null): Promise<OperationalWarning[]> {
-  const storeFilter = storeIds ? { storeId: { in: storeIds } } : {};
-  const negative = await prisma.$queryRaw<Array<{ n: bigint }>>`
-    SELECT COUNT(*) n FROM InventoryStockBalance
-    WHERE onHand - reserved < 0 ${storeIds ? prisma.$queryRaw`AND storeId IN (${storeIds.join(',')})` : prisma.$queryRaw``}
-  `.catch(() => [{ n: BigInt(0) }]);
-  if (Number(negative[0]?.n ?? 0) > 0) {
-    return [{ code: 'NEGATIVE_STOCK', label: 'Negative stock balances', count: Number(negative[0].n), href: '/inventory?status=negative', severity: 'CRITICAL' }];
+  // Any negative bucket means the ledger diverged from physical stock.
+  const negative = await prisma.inventoryStockBalance.count({
+    where: {
+      ...(storeIds ? { storeId: { in: storeIds } } : {}),
+      OR: [{ onHand: { lt: 0 } }, { reserved: { lt: 0 } }, { damaged: { lt: 0 } }, { pendingInspection: { lt: 0 } }],
+    },
+  });
+  if (negative > 0) {
+    return [{ code: 'NEGATIVE_STOCK', label: 'Negative stock balances', count: negative, href: '/inventory?status=negative', severity: 'CRITICAL' }];
   }
-  void storeFilter;
   return [];
 }

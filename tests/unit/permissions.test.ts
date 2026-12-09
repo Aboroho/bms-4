@@ -25,7 +25,7 @@ describe('permission catalogue', () => {
   });
 
   it('evaluates permission sets and arrays', () => {
-    const set = new Set(['orders.view', 'orders.create'] as never);
+    const set = new Set(['orders.view', 'orders.create'] as const) as Set<'orders.view' | 'orders.create'>;
     expect(hasPermission(set, 'orders.view')).toBe(true);
     expect(hasPermission(set, 'orders.cancel')).toBe(false);
     expect(hasAnyPermission(['orders.cancel', 'orders.view'] as never, ['orders.view'])).toBe(true);
