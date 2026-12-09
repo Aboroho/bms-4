@@ -159,6 +159,23 @@ describe('createOrder', () => {
 });
 
 describe('changeInternalStatus', () => {
+  it('dispatches a confirmed order exactly once even when two requests race', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
+
+    const results = await Promise.allSettled([
+      changeInternalStatus(clerk, { orderId: id, status: 'DISPATCHED' }),
+      changeInternalStatus(clerk, { orderId: id, status: 'DISPATCHED' }),
+    ]);
+    // Either the second call loses the transition check or it succeeds as a
+    // no-op ("already dispatched"); what must never happen is consuming the
+    // reservation twice.
+    expect(results.some((result) => result.status === 'fulfilled')).toBe(true);
+    const balance = await balanceOf();
+    expect(balance).toMatchObject({ onHand: 8, reserved: 0 });
+    expect(await prisma.inventoryMovement.count({ where: { movementType: 'SALE' } })).toBe(1);
+  });
+
   it('moves PENDING → CONFIRMED → DISPATCHED and consumes the reservation on dispatch', async () => {
     const { id } = await createOrder(clerk, baseOrder());
     await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });

@@ -18,7 +18,7 @@ Prisma + MySQL/MariaDB, with feature-first modules under `src/features`.
 | 7 | Returns, inspections, exchanges, refunds | ✅ |
 | 8 | Courier payments, matching, settlement | ✅ |
 | 9 | Dashboard, alerts, reports, exports, P&L | ✅ |
-| 10 | Hardening: concurrency tests, responsive & theme pass, docs | 🔄 |
+| 10 | Hardening: concurrency tests, responsive & theme pass, docs | ✅ |
 
 ## Key architecture decisions
 

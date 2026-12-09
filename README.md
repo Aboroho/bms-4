@@ -120,11 +120,15 @@ host is unreachable:
 ## Testing
 
 - `tests/unit` — money, dates, phone normalisation, permissions, order status
-  matrix and pricing.
+  matrix, pricing, and the form-schema contract (cleared inputs arrive as null).
 - `tests/integration` — real MySQL, one test file per area: catalogue, inventory,
-  purchases, orders, transfers/adjustments, payments, administration.
-  `scripts/test-db.mjs` recreates the test database and applies the schema before
-  each run.
+  purchases, orders, transfers/adjustments, payments, administration, courier and
+  returns. `scripts/test-db.mjs` recreates the test database and applies the
+  schema before each run.
+
+Concurrency is covered by racing the same operation (concurrent sales, double
+dispatch, two simultaneous courier bookings, duplicate webhook deliveries) and
+asserting the invariant rather than a particular interleaving.
 
 Integration tests reset only the test database and never truncate shared tables;
 they delete child rows first and use unique factories, so runs are safe to repeat.

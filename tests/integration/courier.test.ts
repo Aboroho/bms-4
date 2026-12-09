@@ -283,6 +283,40 @@ describe('booking', () => {
   });
 });
 
+describe('booking concurrency', () => {
+  it('lets only one of two simultaneous bookings win, and never duplicates the consignment', async () => {
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
+
+    const results = await Promise.allSettled([bookConsignment(admin, bookInput(order.id)), bookConsignment(admin, bookInput(order.id))]);
+    const won = results.filter((result) => result.status === 'fulfilled');
+    const lost = results.filter((result) => result.status === 'rejected');
+    expect(won).toHaveLength(1);
+    expect(lost).toHaveLength(1);
+    expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(1);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).courierStatus).toBe('BOOKED');
+  });
+
+  it('applies exactly one of two identical webhook deliveries received at the same time', async () => {
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
+    const { trackingCode } = await bookConsignment(admin, bookInput(order.id));
+    const body = demoWebhookPayload(trackingCode, 'delivered', 'Delivered', new Date().toISOString());
+
+    const results = await Promise.allSettled([
+      processCourierWebhook({ provider: 'demo', ...signedDemoRequest(body) }),
+      processCourierWebhook({ provider: 'demo', ...signedDemoRequest(body) }),
+    ]);
+    const settled = results.filter((result) => result.status === 'fulfilled').map((result) => result.value);
+    // One insert wins; the other either reports a duplicate or loses the unique
+    // constraint. What matters is that the event is stored once and the order
+    // moved exactly once.
+    expect(settled.some((value) => value.duplicate === false)).toBe(true);
+    expect(await prisma.courierEvent.count({ where: { provider: 'demo', orderId: order.id } })).toBe(1);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).courierStatus).toBe('DELIVERED');
+  });
+});
+
 describe('webhooks', () => {
   it('is idempotent: a retried delivery applies once and is reported as a duplicate', async () => {
     const order = await makeOrder();
@@ -375,21 +409,33 @@ describe('demo simulator and tracking', () => {
     expect(await prisma.courierEvent.count({ where: { provider: 'demo', orderId: order.id, processed: true } })).toBeGreaterThan(0);
   });
 
-  it('polls the scripted status and cancels a consignment without touching the order', async () => {
+  it('polls the scripted status without touching the internal workflow', async () => {
     const order = await makeOrder();
     await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
-    await bookConsignment(admin, bookInput(order.id));
+    const { trackingCode } = await bookConsignment(admin, bookInput(order.id));
 
-    await prisma.courierConsignment.update({ where: { orderId: order.id }, data: { submittedAt: new Date(Date.now() - 60 * 60_000) } });
+    const bookedAt = new Date(Date.now() - 6 * 60 * 60_000);
+    await prisma.courierConsignment.update({ where: { orderId: order.id }, data: { submittedAt: bookedAt } });
+    // Same route the simulator will replay, so the expectation is exact: a
+    // "stuck" route legitimately stays in transit for hours.
+    const expected = demoTrackingAt(trackingCode, bookedAt.toISOString());
+
     const synced = await syncCourierStatus(admin, order.id);
-    expect(['DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED']).toContain(synced.status);
+    expect(synced.status).toBe(toCourierStatus(expected.status));
     const afterSync = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
     expect(afterSync.internalStatus).toBe('CONFIRMED');
     expect(afterSync.courierStatus).toBe(synced.status);
 
-    await expect(cancelConsignment(admin, { orderId: order.id, reason: 'Customer asked to keep it' })).rejects.toMatchObject({
-      code: expect.stringContaining('COURIER'),
-    });
+    if (['DELIVERED', 'RETURNED'].includes(synced.status)) {
+      await expect(cancelConsignment(admin, { orderId: order.id, reason: 'Customer asked to keep it' })).rejects.toMatchObject({
+        code: 'COURIER_FINISHED',
+      });
+    } else {
+      // Still moving: the parcel can be pulled back, and that never touches the
+      // internal workflow.
+      await cancelConsignment(admin, { orderId: order.id, reason: 'Customer asked to keep it' });
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).internalStatus).toBe('CONFIRMED');
+    }
   });
 
   it('cancels a booked demo parcel and blocks a manual parcel from being polled', async () => {
