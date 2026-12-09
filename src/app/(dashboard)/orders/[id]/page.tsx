@@ -1,13 +1,14 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { MapPin, Phone, ShoppingBag, Truck, Wallet } from 'lucide-react';
+import { MapPin, Pencil, Phone, ShoppingBag, Truck, Wallet } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Separator } from '@/components/ui/separator';
@@ -45,6 +46,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const refunded = order.refundedAmount;
   const canManageCourier = user.isAdministrator || user.permissions.has('orders.courier');
   const can = (permission: string) => user.isAdministrator || user.permissions.has(permission as never);
+  // Pending and Confirmed orders are ordinary work, so anyone who can take an
+  // order can correct one. Past that point the order has moved stock and money,
+  // and only a full administrator may rewrite it.
+  const canEditOrder =
+    user.isAdministrator || (can('orders.create') && ['PENDING', 'CONFIRMED'].includes(order.internalStatus));
   const returns = await getReturnContext(order.id);
   const courierOptions = canManageCourier
     ? (await courierConfigurationSummary())
@@ -80,6 +86,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         breadcrumbs={[{ label: 'Orders', href: '/orders' }, { label: order.code }]}
         actions={
           <>
+            {canEditOrder ? (
+              <Button asChild variant="outline">
+                <Link href={`/orders/${order.id}/edit`}>
+                  <Pencil className="size-4" /> Edit order
+                </Link>
+              </Button>
+            ) : null}
             <OrderStatusActions orderId={order.id} currentStatus={order.internalStatus} version={order.version} canOverride={canOverride} canChangeStatus={canChangeStatus} />
           </>
         }

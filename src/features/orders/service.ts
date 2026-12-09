@@ -250,6 +250,28 @@ export async function createOrder(user: SessionUser, input: CreateOrderInput): P
  * deltas inside the transaction; disallowed after dispatch without the admin
  * `orders.edit_after_dispatch` permission.
  */
+/**
+ * Who may rewrite an order. Pending and Confirmed orders are everyday work, so
+ * anyone who can take an order (orders.create) may correct them. Every later
+ * status has already reserved, dispatched or settled stock and money, so only a
+ * full administrator may touch it. The per-field rules below still apply on top.
+ */
+export async function assertOrderEditable(isAdministrator: boolean, staffMayEdit: boolean, orderId: string): Promise<void> {
+  if (isAdministrator) return;
+  const order = await prisma.order.findUnique({ where: { id: orderId }, select: { internalStatus: true } });
+  if (!order) throw new NotFoundError('Order');
+  if (['PENDING', 'CONFIRMED'].includes(order.internalStatus)) {
+    if (!staffMayEdit) {
+      throw new DomainError('You need the "orders.edit" permission to change this order.', 'FORBIDDEN');
+    }
+    return;
+  }
+  throw new DomainError(
+    `A ${order.internalStatus.replaceAll('_', ' ').toLowerCase()} order can only be edited by an administrator.`,
+    'EDIT_REQUIRES_ADMIN',
+  );
+}
+
 export async function updateOrder(canEditAfterDispatch: boolean, user: SessionUser, input: UpdateOrderInput): Promise<void> {
   await withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, `order.update.${input.orderId}`);
@@ -644,6 +666,7 @@ export async function getOrderDetail(id: string) {
       internalStatus: true,
       courierStatus: true,
       settlementStatus: true,
+      storeId: true,
       customerId: true,
       customerName: true,
       customerPhone: true,

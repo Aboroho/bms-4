@@ -16,7 +16,7 @@ import { FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
 import { CustomerPanel } from '@/features/orders/components/customer-panel';
 import { OrderLineEditor, type OrderDraftLine } from '@/features/orders/components/order-line-editor';
-import { createOrderAction } from '@/features/orders/actions';
+import { createOrderAction, updateOrderAction } from '@/features/orders/actions';
 import type { CustomerMatch } from '@/features/customers/service';
 import { formatMoney, dec } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
@@ -41,24 +41,42 @@ const CHANNELS = [
   { value: 'OTHER', label: 'Other' },
 ] as const;
 
+export type OrderFormInitial = {
+  orderId: string;
+  code: string;
+  expectedVersion: number;
+  orderDate: string;
+  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER';
+  deliveryCharge: string;
+  orderDiscountType: 'FIXED' | 'PERCENT' | null;
+  orderDiscountValue: string;
+  internalNote: string;
+  customer: { id: string | null; name: string; phone: string; altPhone: string; address: string; district: string; upazila: string; note: string };
+  lines: OrderDraftLine[];
+};
+
 export function OrderForm({
   stores,
   activeStoreId,
+  initial,
 }: {
   stores: Array<{ id: string; name: string }>;
   activeStoreId: string;
+  /** Present when editing an existing order instead of creating one. */
+  initial?: OrderFormInitial;
 }) {
   const router = useRouter();
-  const [lines, setLines] = React.useState<OrderDraftLine[]>([]);
+  const isEdit = Boolean(initial);
+  const [lines, setLines] = React.useState<OrderDraftLine[]>(initial?.lines ?? []);
   const [customer, setCustomer] = React.useState({
-    id: null as string | null,
-    name: '',
-    phone: '',
-    altPhone: '',
-    address: '',
-    district: '',
-    upazila: '',
-    note: '',
+    id: (initial?.customer.id ?? null) as string | null,
+    name: initial?.customer.name ?? '',
+    phone: initial?.customer.phone ?? '',
+    altPhone: initial?.customer.altPhone ?? '',
+    address: initial?.customer.address ?? '',
+    district: initial?.customer.district ?? '',
+    upazila: initial?.customer.upazila ?? '',
+    note: initial?.customer.note ?? '',
     saveCustomer: true,
   });
   const [errors, setErrors] = React.useState<Record<string, string>>({});
@@ -69,13 +87,13 @@ export function OrderForm({
     resolver: zodResolver(formSchema),
     defaultValues: {
       storeId: activeStoreId || stores[0]?.id || '',
-      channel: 'FACEBOOK',
-      orderDate: toDateInputValue(new Date()),
-      deliveryCharge: '',
-      orderDiscountType: 'FIXED',
-      orderDiscountValue: '',
+      channel: initial?.channel ?? 'FACEBOOK',
+      orderDate: initial?.orderDate ?? toDateInputValue(new Date()),
+      deliveryCharge: initial?.deliveryCharge ?? '',
+      orderDiscountType: initial?.orderDiscountType ?? 'FIXED',
+      orderDiscountValue: initial?.orderDiscountValue ?? '',
       amountPaid: '',
-      internalNote: '',
+      internalNote: initial?.internalNote ?? '',
     },
   });
   const storeId = form.watch('storeId');
@@ -85,6 +103,8 @@ export function OrderForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [form.watch(), lines, customer],
   );
+  // Draft autosave is a create-only safety net: restoring browser leftovers into
+  // an edit form would silently replace the stored order when it is saved.
   const { clear: clearDraft, hasDraft } = useLocalDraft('bms-order-draft', draft, (saved) => {
     if (!saved) return;
     if (Array.isArray(saved.lines)) setLines(saved.lines);
@@ -152,16 +172,10 @@ export function OrderForm({
       setServerError('Amount paid cannot exceed what the customer must pay.');
       return;
     }
-    setPending(true);
-    const result = await createOrderAction({
-      storeId: values.storeId,
-      channel: values.channel,
-      orderDate: values.orderDate,
-      customerId: customer.id,
+    const shared = {
       customerName: customer.name.trim(),
       customerPhone: customer.phone.trim(),
-      customerAltPhone: customer.altPhone.trim() || undefined,
-      saveCustomer: customer.id ? false : customer.saveCustomer,
+      customerAltPhone: customer.altPhone.trim() || null,
       deliveryAddress: customer.address.trim(),
       deliveryDistrict: customer.district.trim(),
       deliveryUpazila: customer.upazila.trim() || null,
@@ -177,14 +191,36 @@ export function OrderForm({
       deliveryCharge: values.deliveryCharge || null,
       orderDiscountType: values.orderDiscountValue ? values.orderDiscountType : null,
       orderDiscountValue: values.orderDiscountValue || null,
-      amountPaid: values.amountPaid || null,
-      idempotencyKey,
-    });
+    };
+    setPending(true);
+    const result = initial
+      ? await updateOrderAction({
+          ...shared,
+          orderId: initial.orderId,
+          expectedVersion: initial.expectedVersion,
+          idempotencyKey: `${idempotencyKey}-edit-${initial.expectedVersion}`,
+        })
+      : await createOrderAction({
+          ...shared,
+          storeId: values.storeId,
+          channel: values.channel,
+          orderDate: values.orderDate,
+          customerId: customer.id,
+          saveCustomer: customer.id ? false : customer.saveCustomer,
+          amountPaid: values.amountPaid || null,
+          idempotencyKey,
+        });
     setPending(false);
     if (result.ok) {
       clearDraft();
-      toast.success(`Order ${result.data.code} created and stock reserved.`);
-      router.push(`/orders/${result.data.id}`);
+      if (initial) {
+        toast.success(`Order ${initial.code} updated.`);
+        router.push(`/orders/${initial.orderId}`);
+      } else {
+        const created = result.data as { id: string; code: string };
+        toast.success(`Order ${created.code} created and stock reserved.`);
+        router.push(`/orders/${created.id}`);
+      }
       router.refresh();
       return;
     }
@@ -199,8 +235,8 @@ export function OrderForm({
   return (
     <form onSubmit={onSubmit} className="grid gap-5 lg:grid-cols-[1fr_360px]" noValidate>
       <div className="space-y-5">
-        {serverError ? <FormBanner title="Could not create order" description={serverError} /> : null}
-        {hasDraft ? (
+        {serverError ? <FormBanner title={isEdit ? 'Could not update order' : 'Could not create order'} description={serverError} /> : null}
+        {hasDraft && !isEdit ? (
           <FormBanner
             tone="info"
             title="Draft restored"
@@ -228,8 +264,13 @@ export function OrderForm({
             <CardTitle className="text-base">Order setup</CardTitle>
           </CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-3">
-            <FormField id="storeId" label="Store" required description="Reserves stock from this store.">
-              <Select value={storeId} onValueChange={(value) => form.setValue('storeId', value)} disabled={stores.length <= 1}>
+            <FormField
+              id="storeId"
+              label="Store"
+              required
+              description={isEdit ? 'An order cannot move between stores once stock is reserved.' : 'Reserves stock from this store.'}
+            >
+              <Select value={storeId} onValueChange={(value) => form.setValue('storeId', value)} disabled={isEdit || stores.length <= 1}>
                 <SelectTrigger id="storeId">
                   <SelectValue placeholder="Choose store" />
                 </SelectTrigger>
@@ -365,10 +406,12 @@ export function OrderForm({
         </Card>
         <div className="flex flex-col gap-2">
           <Button type="submit" loading={pending}>
-            {!pending ? <ShoppingBag className="size-4" /> : null} Create order
+            {!pending ? <ShoppingBag className="size-4" /> : null} {isEdit ? 'Save changes' : 'Create order'}
           </Button>
           <p className="text-center text-xs text-muted-foreground">
-            Creating an order reserves stock. It does not book a courier — that is a separate step.
+            {isEdit
+              ? 'Saving re-prices the lines and reconciles stock reservations. Courier booking stays a separate step.'
+              : 'Creating an order reserves stock. It does not book a courier — that is a separate step.'}
           </p>
           <Button type="button" variant="outline" onClick={() => router.back()}>
             Cancel

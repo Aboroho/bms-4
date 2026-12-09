@@ -12,6 +12,7 @@ import {
   updateOrderSchema,
 } from '@/features/orders/schemas';
 import {
+  assertOrderEditable,
   changeInternalStatus,
   createOrder,
   recordCollectedAmount,
@@ -35,7 +36,12 @@ export const createOrderAction = guardedAction(
 export const updateOrderAction = guardedAction(
   { permissions: ['orders.edit'], schema: updateOrderSchema, module: 'orders', action: 'UPDATE', entityType: 'Order' },
   async ({ input, user }) => {
+    // Pending and Confirmed orders are still ordinary work, so taking an order
+    // (orders.create) is enough to correct one. Once an order is past that it
+    // has moved stock and money, and rewriting it is an administrator decision.
+    const staffMayEdit = user.permissions.has('orders.create');
     const canEditAfterDispatch = user.isAdministrator || user.permissions.has('orders.edit_after_dispatch');
+    await assertOrderEditable(user.isAdministrator, staffMayEdit, input.orderId);
     await updateOrder(canEditAfterDispatch, user, input);
     revalidatePath('/orders');
     revalidatePath(`/orders/${input.orderId}`);

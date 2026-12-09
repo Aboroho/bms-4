@@ -6,6 +6,7 @@ import { createProduct } from '@/features/catalogue/service';
 import { applyStockMovements, getAvailability } from '@/features/inventory/service';
 import { withTransaction } from '@/lib/db-utils';
 import {
+  assertOrderEditable,
   changeInternalStatus,
   createOrder,
   getOrderDetail,
@@ -241,6 +242,28 @@ describe('changeInternalStatus', () => {
     const order = await prisma.order.findUniqueOrThrow({ where: { id } });
     expect(order.courierStatus).toBe('NOT_BOOKED');
     expect(order.settlementStatus).toBe('UNSETTLED');
+  });
+});
+
+describe('assertOrderEditable', () => {
+  it('lets anyone who can take an order edit a Pending or Confirmed one', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await expect(assertOrderEditable(false, true, id)).resolves.toBeUndefined();
+    await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
+    await expect(assertOrderEditable(false, true, id)).resolves.toBeUndefined();
+  });
+
+  it('sends later statuses to an administrator only', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
+    await changeInternalStatus(clerk, { orderId: id, status: 'READY_TO_DISPATCH' });
+    await expect(assertOrderEditable(false, true, id)).rejects.toMatchObject({ code: 'EDIT_REQUIRES_ADMIN' });
+    await expect(assertOrderEditable(true, false, id)).resolves.toBeUndefined();
+  });
+
+  it('rejects a user without the create permission on an editable order', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await expect(assertOrderEditable(false, false, id)).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });
 
