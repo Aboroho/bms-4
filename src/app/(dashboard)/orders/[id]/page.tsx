@@ -14,6 +14,9 @@ import { Separator } from '@/components/ui/separator';
 import { OrderStatusActions } from '@/features/orders/components/status-actions';
 import { CourierPanel } from '@/features/courier/components/courier-panel';
 import { courierConfigurationSummary, isCourierDemoAllowed } from '@/integrations/courier';
+import { ReturnsPanel } from '@/features/returns/components/returns-panel';
+import { ExchangePanel } from '@/features/returns/components/exchange-panel';
+import { getReturnContext } from '@/features/returns/service';
 import { getOrderDetail } from '@/features/orders/service';
 import { DomainError } from '@/lib/errors';
 import { formatMoney } from '@/lib/money';
@@ -41,6 +44,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const canOverride = user.isAdministrator || user.permissions.has('orders.status_override');
   const refunded = order.refundedAmount;
   const canManageCourier = user.isAdministrator || user.permissions.has('orders.courier');
+  const can = (permission: string) => user.isAdministrator || user.permissions.has(permission as never);
+  const returns = await getReturnContext(order.id);
   const courierOptions = canManageCourier
     ? (await courierConfigurationSummary())
         .filter((entry) => entry.provider.id !== 'manual' && entry.effective)
@@ -275,6 +280,92 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               canBook={canManageCourier}
               canSync={canManageCourier}
             />
+          ) : null}
+
+          {can('returns.manage') || can('returns.inspect') || can('refunds.record') || can('exchanges.manage') ? (
+            <div className="space-y-4">
+              <ReturnsPanel
+                orderId={order.id}
+                orderCode={order.code}
+                lines={returns.lines.map((line) => ({
+                  id: line.id,
+                  productTitle: line.productTitle,
+                  variantLabel: line.variantLabel,
+                  sku: line.sku,
+                  quantity: line.quantity,
+                  unitPrice: line.unitPrice.toFixed(2),
+                  returnedQuantity: line.returnedQuantity,
+                  restockedQuantity: line.restockedQuantity,
+                  damagedQuantity: line.damagedQuantity,
+                  exchangedQuantity: line.exchangedQuantity,
+                  returnable: line.returnable,
+                  inspectionStatus: line.inspectionStatus,
+                }))}
+                entries={returns.order.returnEntries.map((entry) => ({
+                  id: entry.id,
+                  code: entry.code,
+                  orderLineId: entry.orderLineId,
+                  quantity: entry.quantity,
+                  reasonKind: entry.reasonKind,
+                  status: entry.status,
+                  receivedAt: entry.receivedAt?.toISOString() ?? null,
+                  inspectedAt: entry.inspectedAt?.toISOString() ?? null,
+                  restockedQuantity: entry.restockedQuantity,
+                  damagedQuantity: entry.damagedQuantity,
+                  note: entry.note,
+                  createdAt: entry.createdAt.toISOString(),
+                }))}
+                refunds={returns.order.refunds.map((refund) => ({
+                  id: refund.id,
+                  code: refund.code,
+                  amount: refund.amount.toFixed(2),
+                  method: refund.method,
+                  reasonKind: refund.reasonKind,
+                  refundDate: refund.refundDate.toISOString(),
+                  isOverride: refund.isOverride,
+                  note: refund.note,
+                  actorName: refund.actorName,
+                }))}
+                paid={returns.paid.toFixed(2)}
+                refunded={order.refundedAmount.toFixed(2)}
+                refundable={returns.refundable.toFixed(2)}
+                canManageReturns={can('returns.manage')}
+                canInspect={can('returns.inspect')}
+                canRefund={can('refunds.record')}
+                canOverrideRefund={can('refunds.override')}
+                canStartReturn={returns.canStartReturn && can('returns.manage')}
+                canRefundOrder={returns.canRefund}
+              />
+              <ExchangePanel
+                orderId={order.id}
+                orderCode={order.code}
+                storeId={order.store.id}
+                lines={returns.lines.map((line) => ({
+                  id: line.id,
+                  productTitle: line.productTitle,
+                  variantLabel: line.variantLabel,
+                  sku: line.sku,
+                  unitPrice: line.unitPrice.toFixed(2),
+                  returnable: line.returnable,
+                }))}
+                links={returns.order.exchangeLinks.map((link) => ({
+                  id: link.id,
+                  quantity: link.quantity,
+                  status: link.status,
+                  originalLineId: link.originalLineId,
+                  goodsReceivedAt: link.goodsReceivedAt?.toISOString() ?? null,
+                  exchangeOrder: link.exchangeOrder
+                    ? {
+                        id: link.exchangeOrder.id,
+                        code: link.exchangeOrder.code,
+                        internalStatus: link.exchangeOrder.internalStatus,
+                        customerCollectable: link.exchangeOrder.customerCollectable.toFixed(2),
+                      }
+                    : null,
+                }))}
+                canExchange={returns.canExchange && can('exchanges.manage')}
+              />
+            </div>
           ) : null}
         </div>
 

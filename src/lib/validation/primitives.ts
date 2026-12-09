@@ -8,9 +8,9 @@ export const moneyString = z
   .transform((v) => (typeof v === 'number' ? v.toFixed(2) : v.trim()))
   .refine((v) => v === '' || /^-?\d+(\.\d{1,2})?$/.test(v), { message: 'Enter a valid amount with up to 2 decimals' });
 
-export const optionalMoney = moneyString
-  .optional()
-  .transform((v) => (v === '' || v === undefined ? null : v))
+export const optionalMoney = z
+  .union([moneyString, z.null()])
+  .transform((v) => (v === '' || v === undefined || v === null ? null : v))
   .refine((v) => v === null || Number(v) >= 0, { message: 'Amount cannot be negative' });
 
 export const requiredMoney = moneyString.refine((v) => v !== '' && Number(v) >= 0, { message: 'Enter a valid non-negative amount' });
@@ -43,11 +43,15 @@ export const reasonField = z
   .min(5, 'Please provide at least 5 characters')
   .max(500, 'Maximum 500 characters');
 
+/**
+ * Optional free text. `null` is accepted alongside `undefined` because forms and
+ * callers clear a field by sending null, not by omitting it.
+ */
 export const optionalReason = z
   .string()
   .trim()
   .max(500)
-  .optional()
+  .nullish()
   .transform((v) => (v ? v : null));
 
 export const optionalText = (max = 500) =>
@@ -55,7 +59,7 @@ export const optionalText = (max = 500) =>
     .string()
     .trim()
     .max(max)
-    .optional()
+    .nullish()
     .transform((v) => (v ? v : null));
 
 export const idSchema = z.string().min(1, 'Required');

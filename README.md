@@ -53,6 +53,7 @@ demo-only.
 | **Purchasing** | Supplier data as a per-purchase snapshot, partial and over-receipts (permission + reason), receipt costs recorded on the receipt without rewriting catalogue costs. |
 | **Customers** | Phone lookup that tolerates shared numbers and never merges; archive instead of delete when orders exist. |
 | **Orders** | Creation with live pricing preview, stock reservation, dispatch that consumes the reservation, cancel/hold that releases it. Three independent status dimensions — internal, courier, settlement. Optimistic concurrency (`version`), idempotency keys, transition matrix with an administrator override. |
+| **Returns** | Returns received into inspection (never straight back on the shelf), per-line inspection splitting sellable from damaged stock, refunds capped at collected money with a reasoned override, and exchanges that create a normal replacement order. |
 | **Courier** | Provider interface with a live Steadfast adapter and a built-in demo simulator. Booking, cancel, status sync and webhooks from the order page; a settings screen manages per-courier credentials (masked) and the default account. The demo runs in development builds only and is the automatic fallback when no real courier is configured. |
 | **Payments** | Courier settlement batches with the courier's own charges kept separate, order matching (partial matches allowed), reversals, unmatched-amount tracking. |
 | **Reports** | Date-windowed order book, daily value chart, courier success rate, stock value, profitability behind `reports.profit`, CSV export. |
@@ -147,5 +148,3 @@ they delete child rows first and use unique factories, so runs are safe to repea
   locally; add real credentials in Settings → Courier to go live.
 - Only Steadfast is implemented as a live courier. Other couriers can be used
   today by recording their tracking code manually on the order.
-- Returns/exchange and refund documents exist in the schema and are shown on the
-  order page, but their creation flows are not built yet.

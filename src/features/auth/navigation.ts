@@ -24,6 +24,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: 'Create Order', href: '/orders/new', icon: 'PlusCircle', permission: 'orders.create' },
       { label: 'Orders', href: '/orders', icon: 'ShoppingBag', permission: 'orders.view', exact: true },
+      { label: 'Returns', href: '/returns', icon: 'RotateCcw', permission: 'returns.manage' },
     ],
   },
   {

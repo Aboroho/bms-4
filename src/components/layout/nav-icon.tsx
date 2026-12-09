@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   Package,
   PlusCircle,
+  RotateCcw,
   Settings,
   ShieldCheck,
   ShoppingBag,
@@ -41,6 +42,7 @@ const ICONS: Record<string, LucideIcon> = {
   Tags,
   Settings,
   History,
+  RotateCcw,
 };
 
 export function NavIcon({ name, className }: { name: string; className?: string }) {

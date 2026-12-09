@@ -15,7 +15,7 @@ Prisma + MySQL/MariaDB, with feature-first modules under `src/features`.
 | 4 | Purchasing: optional supplier snapshot, partial receiving, receipt costs | ✅ |
 | 5 | Customers & orders: matching, picker, pricing, lifecycle, reservation | ✅ |
 | 6 | Courier: provider interface, Steadfast adapter, webhooks, dispatch | ✅ |
-| 7 | Returns, inspections, exchanges, refunds | ⏳ |
+| 7 | Returns, inspections, exchanges, refunds | ✅ |
 | 8 | Courier payments, matching, settlement | ✅ |
 | 9 | Dashboard, alerts, reports, exports, P&L | ✅ |
 | 10 | Hardening: concurrency tests, responsive & theme pass, docs | 🔄 |
