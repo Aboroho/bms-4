@@ -1,13 +1,14 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { Truck } from 'lucide-react';
+import { Pencil, Truck } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ReceiveDialog } from '@/features/purchases/components/receive-dialog';
@@ -33,6 +34,12 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
   const canReceive = (user.isAdministrator || user.permissions.has('purchases.receive')) && purchase.status !== 'RECEIVED' && purchase.status !== 'CANCELLED';
   const canOverReceive = user.isAdministrator || user.permissions.has('purchases.receive_over');
+  // Pending and Partially Received purchases can still be corrected; a received
+  // or cancelled one is closed history (spec 5.3).
+  const canEdit =
+    (user.isAdministrator || user.permissions.has('purchases.edit')) &&
+    purchase.status !== 'RECEIVED' &&
+    purchase.status !== 'CANCELLED';
   const receivedValue = receivedValueOf(purchase.receipts);
   const orderedUnits = purchase.lines.reduce((total, line) => total + line.quantity, 0);
   const receivedUnits = purchase.lines.reduce((total, line) => total + line.receivedQuantity, 0);
@@ -54,6 +61,13 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
         breadcrumbs={[{ label: 'Purchases', href: '/purchases' }, { label: purchase.code }]}
         actions={
           <>
+            {canEdit ? (
+              <Button asChild variant="outline">
+                <Link href={`/purchases/${purchase.id}/edit`}>
+                  <Pencil className="size-4" /> Edit
+                </Link>
+              </Button>
+            ) : null}
             {canReceive ? (
               <ReceiveDialog
                 purchaseId={purchase.id}

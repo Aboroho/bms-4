@@ -3,7 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createAttribute, createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { cancelPurchase, createPurchase, receivePurchase } from '@/features/purchases/service';
+import { cancelPurchase, createPurchase, receivePurchase, updatePurchase } from '@/features/purchases/service';
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;
@@ -69,6 +69,78 @@ const basePurchase = () => ({
   extraCharge: '250.00',
   note: null,
   lines: [{ stockItemId, quantity: 10, plannedUnitCost: '500.00' }],
+});
+
+describe('updatePurchase', () => {
+  it('edits the header of a pending purchase and bumps the version', async () => {
+    const { id } = await createPurchase(admin, basePurchase());
+    const before = await prisma.purchase.findUniqueOrThrow({ where: { id } });
+    await updatePurchase(admin, {
+      purchaseId: id,
+      expectedVersion: before.version,
+      purchaseDate: before.purchaseDate.toISOString().slice(0, 10),
+      supplierId: null,
+      supplierName: 'Renamed Supplier',
+      supplierContactPerson: null,
+      supplierPhone: null,
+      supplierEmail: null,
+      supplierAddress: null,
+      supplierInvoiceNo: 'INV-NEW',
+      declaredTotal: null,
+      extraCharge: null,
+      note: null,
+    });
+    const after = await prisma.purchase.findUniqueOrThrow({ where: { id } });
+    expect(after.supplierName).toBe('Renamed Supplier');
+    expect(after.supplierInvoiceNo).toBe('INV-NEW');
+    expect(after.version).toBe(before.version + 1);
+  });
+
+  it('clears optional supplier fields when they are emptied', async () => {
+    const { id } = await createPurchase(admin, basePurchase());
+    const before = await prisma.purchase.findUniqueOrThrow({ where: { id } });
+    await updatePurchase(admin, {
+      purchaseId: id,
+      expectedVersion: before.version,
+      purchaseDate: before.purchaseDate.toISOString().slice(0, 10),
+      supplierId: null,
+      supplierName: null,
+      supplierContactPerson: null,
+      supplierPhone: null,
+      supplierEmail: null,
+      supplierAddress: null,
+      supplierInvoiceNo: null,
+      declaredTotal: null,
+      extraCharge: null,
+      note: null,
+    });
+    const after = await prisma.purchase.findUniqueOrThrow({ where: { id } });
+    expect(after.supplierName).toBeNull();
+    expect(after.supplierInvoiceNo).toBeNull();
+  });
+
+  it('refuses to edit a received or cancelled purchase', async () => {
+    const { id } = await createPurchase(admin, basePurchase());
+    await prisma.purchase.update({ where: { id }, data: { status: 'CANCELLED' } });
+    const row = await prisma.purchase.findUniqueOrThrow({ where: { id } });
+    await expect(
+      updatePurchase(admin, {
+        purchaseId: id,
+        expectedVersion: row.version,
+        purchaseDate: row.purchaseDate.toISOString().slice(0, 10),
+        supplierId: null,
+        supplierName: null,
+        supplierContactPerson: null,
+        supplierPhone: null,
+        supplierEmail: null,
+        supplierAddress: null,
+        supplierInvoiceNo: null,
+        declaredTotal: null,
+        extraCharge: null,
+        note: null,
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_STATUS' });
+  });
 });
 
 describe('purchases', () => {

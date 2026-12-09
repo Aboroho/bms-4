@@ -17,7 +17,7 @@ import { FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ItemPicker, type PickedStockItem } from '@/features/purchases/components/item-picker';
-import { createPurchaseAction } from '@/features/purchases/actions';
+import { createPurchaseAction, updatePurchaseAction } from '@/features/purchases/actions';
 import { formatMoney, lineAmount, sum } from '@/lib/money';
 import { PackageSearch } from 'lucide-react';
 import { toDateInputValue } from '@/lib/dates';
@@ -48,39 +48,63 @@ type DraftLine = {
   plannedUnitCost: string;
 };
 
+export type PurchaseFormInitial = {
+  purchaseId: string;
+  code: string;
+  expectedVersion: number;
+  /** True once any stock has arrived: lines are locked, header stays editable. */
+  hasReceipts: boolean;
+  storeId: string;
+  purchaseDate: string;
+  supplierId: string;
+  supplierName: string;
+  supplierContactPerson: string;
+  supplierPhone: string;
+  supplierEmail: string;
+  supplierAddress: string;
+  supplierInvoiceNo: string;
+  declaredTotal: string;
+  extraCharge: string;
+  note: string;
+  lines: DraftLine[];
+};
+
 export function PurchaseForm({
   stores,
   activeStoreId,
   showCosts,
   suppliers = [],
+  initial,
 }: {
   stores: Array<{ id: string; name: string }>;
   activeStoreId: string;
   showCosts: boolean;
   /** Active suppliers offered by the supplier directory, if the user may read it. */
   suppliers?: Array<{ id: string; name: string; contactPerson: string | null; phone: string | null }>;
+  /** Present when editing an existing purchase. */
+  initial?: PurchaseFormInitial;
 }) {
   const router = useRouter();
   const [serverError, setServerError] = React.useState<string | null>(null);
   const [pending, setPending] = React.useState(false);
-  const [lines, setLines] = React.useState<DraftLine[]>([]);
+  const [lines, setLines] = React.useState<DraftLine[]>(initial?.lines ?? []);
   const [lineError, setLineError] = React.useState<string | null>(null);
   const [idempotencyKey] = React.useState(() => (typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date.now())));
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: {
       storeId: activeStoreId && activeStoreId !== 'all' ? activeStoreId : stores[0]?.id ?? '',
-      purchaseDate: toDateInputValue(new Date()),
-      supplierId: '',
-      supplierName: '',
-      supplierContactPerson: '',
-      supplierPhone: '',
-      supplierEmail: '',
-      supplierAddress: '',
-      supplierInvoiceNo: '',
-      declaredTotal: '',
-      extraCharge: '',
-      note: '',
+      purchaseDate: initial?.purchaseDate ?? toDateInputValue(new Date()),
+      supplierId: initial?.supplierId ?? '',
+      supplierName: initial?.supplierName ?? '',
+      supplierContactPerson: initial?.supplierContactPerson ?? '',
+      supplierPhone: initial?.supplierPhone ?? '',
+      supplierEmail: initial?.supplierEmail ?? '',
+      supplierAddress: initial?.supplierAddress ?? '',
+      supplierInvoiceNo: initial?.supplierInvoiceNo ?? '',
+      declaredTotal: initial?.declaredTotal ?? '',
+      extraCharge: initial?.extraCharge ?? '',
+      note: initial?.note ?? '',
     },
   });
   const storeId = form.watch('storeId');
@@ -152,6 +176,34 @@ export function PurchaseForm({
       }
     }
     setPending(true);
+    if (initial) {
+      // Once stock has arrived the lines are fixed history: only the header
+      // (supplier, date, invoice, note) may change, exactly as spec 5.4 requires.
+      const header = await updatePurchaseAction({
+        purchaseId: initial.purchaseId,
+        expectedVersion: initial.expectedVersion,
+        purchaseDate: values.purchaseDate,
+        supplierId: values.supplierId || null,
+        supplierName: values.supplierName || null,
+        supplierContactPerson: values.supplierContactPerson || null,
+        supplierPhone: values.supplierPhone || null,
+        supplierEmail: values.supplierEmail || null,
+        supplierAddress: values.supplierAddress || null,
+        supplierInvoiceNo: values.supplierInvoiceNo || null,
+        declaredTotal: values.declaredTotal || null,
+        extraCharge: values.extraCharge || null,
+        note: values.note || null,
+      });
+      setPending(false);
+      if (header.ok) {
+        toast.success(`Purchase ${initial.code} updated.`);
+        router.push(`/purchases/${initial.purchaseId}`);
+        router.refresh();
+        return;
+      }
+      setServerError(header.error);
+      return;
+    }
     const result = await createPurchaseAction({
       ...values,
       supplierId: values.supplierId || null,
@@ -191,7 +243,14 @@ export function PurchaseForm({
   return (
     <form onSubmit={onSubmit} className="grid gap-5 lg:grid-cols-[1fr_340px]" noValidate>
       <div className="space-y-5">
-        {serverError ? <FormBanner title="Could not save purchase" description={serverError} /> : null}
+        {serverError ? <FormBanner title={initial ? 'Could not update purchase' : 'Could not save purchase'} description={serverError} /> : null}
+        {initial?.hasReceipts ? (
+          <FormBanner
+            tone="info"
+            title="Received quantities and costs are locked"
+            description="Stock has already arrived for this purchase, so the supplier and date can still change but the items and quantities cannot. Historical receiving batches are never rewritten."
+          />
+        ) : null}
         {hasDraft ? (
           <FormBanner
             tone="info"
@@ -284,7 +343,13 @@ export function PurchaseForm({
             <CardTitle className="text-base">Items</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            <ItemPicker storeId={storeId} onPick={addItem} excludeIds={lines.map((line) => line.stockItemId)} showAvailability={false} placeholder="Search products to purchase…" />
+            {initial?.hasReceipts ? (
+              <p className="text-xs text-muted-foreground">
+                Items are locked because stock has already been received against this purchase.
+              </p>
+            ) : (
+              <ItemPicker storeId={storeId} onPick={addItem} excludeIds={lines.map((line) => line.stockItemId)} showAvailability={false} placeholder="Search products to purchase…" />
+            )}
             {lineError ? (
               <p className="text-xs font-medium text-destructive" role="alert">
                 {lineError}
@@ -336,7 +401,14 @@ export function PurchaseForm({
                         ) : null}
                         {showCosts ? <TableCell className="text-right tabular-nums">{formatMoney(totals.lineCosts[index])}</TableCell> : null}
                         <TableCell>
-                          <Button type="button" variant="ghost" size="icon-sm" onClick={() => setLines((previous) => previous.filter((_, i) => i !== index))} aria-label="Remove line">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            disabled={Boolean(initial?.hasReceipts)}
+                            onClick={() => setLines((previous) => previous.filter((_, i) => i !== index))}
+                            aria-label="Remove line"
+                          >
                             <Trash2 className="size-3.5" />
                           </Button>
                         </TableCell>
@@ -386,7 +458,7 @@ export function PurchaseForm({
         </Card>
         <div className="flex flex-col gap-2">
           <Button type="submit" loading={pending}>
-            <Save className="size-4" /> Create purchase
+            <Save className="size-4" /> {initial ? 'Save changes' : 'Create purchase'}
           </Button>
           <Button type="button" variant="outline" onClick={() => router.back()}>
             Cancel
