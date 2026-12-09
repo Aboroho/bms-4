@@ -9,16 +9,16 @@ Prisma + MySQL/MariaDB, with feature-first modules under `src/features`.
 | # | Milestone | Status |
 |---|-----------|--------|
 | 0 | Foundation: scaffold, env, Prisma schema + migrations, DB tooling | ✅ |
-| 1 | Access control: auth, RBAC permissions, store scoping, app shell, themes, activity log, seed | 🔄 |
-| 2 | Catalogue: Regular/Variant products, categories, brands, attributes, images, purchase-cost history | ⏳ |
-| 3 | Inventory: stock items, balances, ledger, adjustments, transfers | ⏳ |
-| 4 | Purchasing: optional supplier snapshot, partial receiving, receipt costs | ⏳ |
-| 5 | Customers & orders: matching, picker, pricing, lifecycle, reservation | ⏳ |
-| 6 | Courier: provider interface, Steadfast adapter, webhooks, dispatch | ⏳ |
+| 1 | Access control: auth, RBAC permissions, store scoping, app shell, themes, activity log, seed | ✅ |
+| 2 | Catalogue: Regular/Variant products, categories, brands, attributes, images, purchase-cost history | ✅ |
+| 3 | Inventory: stock items, balances, ledger, adjustments, transfers | ✅ |
+| 4 | Purchasing: optional supplier snapshot, partial receiving, receipt costs | ✅ |
+| 5 | Customers & orders: matching, picker, pricing, lifecycle, reservation | ✅ |
+| 6 | Courier: provider interface, Steadfast adapter, webhooks, dispatch | 🔄 |
 | 7 | Returns, inspections, exchanges, refunds | ⏳ |
-| 8 | Courier payments, matching, settlement | ⏳ |
-| 9 | Dashboard, alerts, reports, exports, P&L | ⏳ |
-| 10 | Hardening: concurrency tests, responsive & theme pass, docs | ⏳ |
+| 8 | Courier payments, matching, settlement | ✅ |
+| 9 | Dashboard, alerts, reports, exports, P&L | ✅ |
+| 10 | Hardening: concurrency tests, responsive & theme pass, docs | 🔄 |
 
 ## Key architecture decisions
 

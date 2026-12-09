@@ -1,1 +1,142 @@
-# bms-4
+# Shoes & Bags BMS
+
+A multi-store business management system for a shoes and bags business: catalogue,
+inventory, purchasing, orders, courier status, returns, settlement, reporting and
+administration — built as a lean modular monolith.
+
+- **Stack**: Next.js 15 (App Router, React 19), TypeScript strict, Tailwind v4 +
+  hand-written shadcn-style UI primitives, Prisma 6 on MySQL/MariaDB, better-auth,
+  Zod, Vitest.
+- **Money**: `DECIMAL(14,2)` everywhere, all arithmetic in `src/lib/money.ts`
+  (half-up rounding). Currency is BDT.
+- **Time**: stored UTC, rendered and filtered in `Asia/Dhaka`.
+
+## Getting started
+
+```bash
+npm install                 # also tries to generate the Prisma client
+cp .env.example .env        # fill in DATABASE_URL and BETTER_AUTH_SECRET
+npm run db:migrate          # push the schema (uses the engine shim when offline)
+npm run db:seed             # stores, roles/permissions, demo catalogue
+npm run dev                 # http://localhost:3000
+```
+
+Seeded logins:
+
+| Role | Email | Password |
+| --- | --- | --- |
+| Administrator | `admin@bms.local` | `Admin@12345` |
+| Staff | `staff@bms.local` | `Staff@12345` |
+
+The administrator is flagged `mustChangePassword` on the seed; both accounts are
+demo-only.
+
+### Scripts
+
+| Script | What it does |
+| --- | --- |
+| `npm run dev` / `build` / `start` | Next.js dev, production build, production server |
+| `npm run lint` | ESLint (zero warnings allowed) |
+| `npm run typecheck` | `tsc --noEmit` |
+| `npm test` | Vitest (unit + integration) |
+| `npm run test:unit` | Unit tests only |
+| `npm run test:integration` | Recreates `bms_test`, then runs the integration suite |
+| `npm run db:migrate` / `db:reset` / `db:generate` | Prisma schema push / reset / client generation |
+| `npm run db:seed` | Re-runnable seed |
+
+## What is implemented
+
+| Area | Highlights |
+| --- | --- |
+| **Catalogue** | Regular and variant products (variant matrix), categories, brands, attributes, images, purchase-cost history, archive/restore. Costs are redacted without `costs.view`. |
+| **Inventory** | One stock identity per sellable SKU (`StockItem`). Ledger-based balances (sellable / damaged / pending inspection), reservations, adjustments with a document number, inter-store transfers with shortfalls. |
+| **Purchasing** | Supplier data as a per-purchase snapshot, partial and over-receipts (permission + reason), receipt costs recorded on the receipt without rewriting catalogue costs. |
+| **Customers** | Phone lookup that tolerates shared numbers and never merges; archive instead of delete when orders exist. |
+| **Orders** | Creation with live pricing preview, stock reservation, dispatch that consumes the reservation, cancel/hold that releases it. Three independent status dimensions — internal, courier, settlement. Optimistic concurrency (`version`), idempotency keys, transition matrix with an administrator override. |
+| **Payments** | Courier settlement batches with the courier's own charges kept separate, order matching (partial matches allowed), reversals, unmatched-amount tracking. |
+| **Reports** | Date-windowed order book, daily value chart, courier success rate, stock value, profitability behind `reports.profit`, CSV export. |
+| **Administration** | Staff accounts, roles with a grouped permission picker, employee directory, catalogue vocabulary, general settings, append-only activity log. |
+
+Every important mutation writes an `ActivityLog` entry (append-only, with reason
+and before/after snapshots), and any override of a business rule requires a
+reason.
+
+## Architecture
+
+```
+src/
+  app/                 App Router routes (auth, dashboard pages, API routes)
+  components/          layout shell, shared page pieces, UI primitives
+  features/            feature modules (catalogue, inventory, orders, payments, …)
+  lib/                 db, money, dates, errors, auth, permissions, activity, settings
+prisma/                schema + re-runnable seed
+scripts/               DB tooling, engine shim, test database setup
+tests/                 unit and integration suites
+```
+
+**Stock identity.** A `StockItem` row is the single sellable SKU identity.
+Regular products own exactly one (`variantId = NULL`); variant products own one
+per variant. Orders, purchases, transfers and the ledger reference `stockItemId`
+only, so a stock question always has one answer.
+
+**Concurrency.** Every stock change goes through `applyStockMovements`, which
+locks balance rows in a deterministic order inside a short interactive
+transaction, re-validates availability, then writes the balance and the immutable
+ledger row together. Editable aggregates carry `version` for optimistic
+concurrency, and mutations accept idempotency keys so double submits and webhook
+retries are safe.
+
+**Status dimensions.** An order has an internal workflow, a courier status and a
+settlement status. Changing one never implies another: a courier "delivered" webhook
+does not complete the order, and settlement only moves when money is matched. The
+`courierSyncStatus` flag surfaces any conflict for a human to resolve.
+
+**Permissions.** Explicit permission keys (`src/lib/permissions`) are enforced in
+server actions, services, page loads and route handlers. Administrator-only keys
+cannot be granted to a normal role. Store access is separate from role permissions.
+
+## Database tooling in restricted networks
+
+Prisma normally downloads native engines from `binaries.prisma.sh`. Where that
+host is unreachable:
+
+- `scripts/setup-engines.mjs` copies the engines bundled inside the `prisma` npm
+  package and exports `PRISMA_SCHEMA_ENGINE_BINARY` /
+  `PRISMA_QUERY_ENGINE_LIBRARY`.
+- `scripts/prisma-engine-shim.mjs` implements the schema-engine JSON-RPC protocol
+  used by `prisma db push` / `migrate diff` (MySQL DDL generation, additive schema
+  application, index reconciliation, FK ordering).
+- `scripts/with-engines.sh` wraps commands with those environment variables; the
+  npm scripts use it automatically and fall back to normal behaviour when the CDN
+  is reachable.
+
+## Testing
+
+- `tests/unit` — money, dates, phone normalisation, permissions, order status
+  matrix and pricing.
+- `tests/integration` — real MySQL, one test file per area: catalogue, inventory,
+  purchases, orders, transfers/adjustments, payments, administration.
+  `scripts/test-db.mjs` recreates the test database and applies the schema before
+  each run.
+
+Integration tests reset only the test database and never truncate shared tables;
+they delete child rows first and use unique factories, so runs are safe to repeat.
+
+## Business rules worth knowing
+
+- Phone numbers normalise to national `01XXXXXXXXX`; they are not unique and are
+  never auto-merged.
+- Delivery charge is the only extra customer charge.
+- Purchase `extraCharge` stays at the purchase header and never affects product
+  costs or order profit.
+- Purchase cost is manual only; receiving never rewrites catalogue costs. Order
+  lines snapshot the cost at sale time so reports never change retroactively.
+- Refunds can never exceed the amount collected for the order.
+- Deactivating catalogue vocabulary, staff or employees never deletes history.
+
+## Known limitations
+
+- Courier integration is modelled behind a `CourierProvider` interface; only the
+  status-mapping path is wired, live booking calls are not configured.
+- Returns/exchange and refund documents exist in the schema and are shown on the
+  order page, but their creation flows are not built yet.
