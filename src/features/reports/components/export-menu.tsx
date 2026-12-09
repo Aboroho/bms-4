@@ -30,15 +30,47 @@ export function ExportMenu({ slug, query, canExport }: { slug: string; query: st
     );
   }
 
-  const run = (format: (typeof FORMATS)[number]['format']) => {
+  /**
+   * Fetch rather than navigate. The export route answers with a file normally,
+   * but with JSON on 202 (queued) and on 403/400 (refused) — navigating to it
+   * would drop the user on a page of raw JSON. Fetching lets us hand back a
+   * file or a real message, and keeps the button honest while it works.
+   */
+  const run = async (format: (typeof FORMATS)[number]['format']) => {
     setPending(format);
     const target = `/api/reports/export?report=${encodeURIComponent(slug)}&format=${format}&${query}`;
-    // A synchronous download keeps the browser's own progress UI; the route
-    // answers with JSON when the file is too big and has been queued instead.
-    window.location.assign(target);
-    toast.info(`Preparing ${format.toUpperCase()}…`, { description: 'Large reports are queued and you will be notified when the file is ready.' });
-    window.setTimeout(() => setPending(null), 2500);
-    router.refresh();
+    try {
+      const response = await fetch(target);
+      const type = response.headers.get('content-type') ?? '';
+
+      if (response.ok && !type.includes('application/json')) {
+        const blob = await response.blob();
+        const disposition = response.headers.get('content-disposition') ?? '';
+        const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `${slug}.${format}`;
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = name;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+        toast.success(`${format.toUpperCase()} downloaded.`);
+        return;
+      }
+
+      const payload = (await response.json().catch(() => null)) as { queued?: boolean; message?: string; error?: string } | null;
+      if (response.status === 202 && payload?.queued) {
+        toast.info('Large report queued', { description: payload.message ?? 'You will be told when the file is ready.', action: { label: 'View exports', onClick: () => router.push('/reports/exports') } });
+        router.refresh();
+        return;
+      }
+      toast.error(payload?.error ?? 'That export did not work. Try a shorter date range.');
+    } catch {
+      toast.error('Could not reach the server to build that export. Check the connection and try again.');
+    } finally {
+      setPending(null);
+    }
   };
 
   const queue = async () => {
@@ -57,15 +89,15 @@ export function ExportMenu({ slug, query, canExport }: { slug: string; query: st
     <div className="flex items-center gap-1.5">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="outline" disabled={pending !== null}>
-            {pending ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />} Export
+          <Button variant="outline" loading={pending !== null} disabled={pending !== null}>
+            {pending ? null : <Download className="size-4" />} {pending ? `Preparing ${pending.toUpperCase()}…` : 'Export'}
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
           <DropdownMenuLabel>Export this report</DropdownMenuLabel>
           <DropdownMenuSeparator />
           {FORMATS.map((entry) => (
-            <DropdownMenuItem key={entry.format} onSelect={() => run(entry.format)}>
+            <DropdownMenuItem key={entry.format} disabled={pending !== null} onSelect={() => void run(entry.format)}>
               <entry.icon className="size-4" />
               <div className="flex flex-col">
                 <span>{entry.label}</span>
@@ -74,7 +106,7 @@ export function ExportMenu({ slug, query, canExport }: { slug: string; query: st
             </DropdownMenuItem>
           ))}
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => void queue()}>
+          <DropdownMenuItem disabled={pending !== null} onSelect={() => void queue()}>
             <Loader2 className="size-4" /> Run in background
           </DropdownMenuItem>
         </DropdownMenuContent>

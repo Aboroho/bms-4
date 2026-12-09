@@ -1,14 +1,14 @@
-'use client';
+"use client";
 
-import * as React from 'react';
-import { usePathname } from 'next/navigation';
-import { Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
-import { cn } from '@/lib/utils';
-import { Button } from '@/components/ui/button';
-import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
-import { SidebarNav } from '@/components/layout/sidebar';
-import { Topbar } from '@/components/layout/topbar';
-import type { NavGroup } from '@/features/auth/navigation';
+import * as React from "react";
+import { usePathname } from "next/navigation";
+import { Menu, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { SidebarNav } from "@/components/layout/sidebar";
+import { Topbar } from "@/components/layout/topbar";
+import type { NavGroup } from "@/features/auth/navigation";
 
 export type ShellUser = {
   name: string;
@@ -44,7 +44,7 @@ export function AppShell({
   // Remember the collapse preference per browser (explicit user choice only).
   React.useEffect(() => {
     try {
-      setCollapsed(localStorage.getItem('bms-sidebar-collapsed') === '1');
+      setCollapsed(localStorage.getItem("bms-sidebar-collapsed") === "1");
     } catch {
       /* storage unavailable */
     }
@@ -52,7 +52,7 @@ export function AppShell({
   const toggleCollapsed = () => {
     setCollapsed((value) => {
       try {
-        localStorage.setItem('bms-sidebar-collapsed', value ? '0' : '1');
+        localStorage.setItem("bms-sidebar-collapsed", value ? "0" : "1");
       } catch {
         /* ignore */
       }
@@ -63,46 +63,87 @@ export function AppShell({
   React.useEffect(() => setMobileOpen(false), [pathname]);
 
   return (
-    <div className="flex min-h-dvh bg-background">
-      {/* Desktop sidebar */}
-      <aside
-        className={cn(
-          'hidden shrink-0 border-r bg-sidebar text-sidebar-foreground transition-[width] duration-200 md:sticky md:top-0 md:flex md:h-dvh md:flex-col',
-          collapsed ? 'w-[72px]' : 'w-[260px]',
-        )}
+    <>
+      {/* Keyboard users can jump straight past the navigation. */}
+      <a
+        href="#main-content"
+        className="sr-only z-[60] rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground focus:not-sr-only focus:fixed focus:left-3 focus:top-3"
       >
-        <SidebarNav groups={groups} collapsed={collapsed} businessName={businessName} />
-      </aside>
+        Skip to content
+      </a>
+      <div className="flex min-h-dvh bg-background">
+        {/* Desktop sidebar */}
+        <aside
+          className={cn(
+            "hidden shrink-0 border-r bg-sidebar text-sidebar-foreground transition-[width] duration-200 md:sticky md:top-0 md:flex md:h-dvh md:flex-col",
+            collapsed ? "w-[72px]" : "w-[260px]",
+          )}
+        >
+          <SidebarNav
+            groups={groups}
+            collapsed={collapsed}
+            businessName={businessName}
+          />
+        </aside>
 
-      {/* Mobile drawer */}
-      <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
-        <SheetContent side="left" className="w-[280px] bg-sidebar p-0 text-sidebar-foreground" showClose={false}>
-          <SheetTitle className="sr-only">Navigation</SheetTitle>
-          <SidebarNav groups={groups} collapsed={false} onNavigate={() => setMobileOpen(false)} businessName={businessName} />
-        </SheetContent>
-      </Sheet>
+        {/* Mobile drawer */}
+        <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
+          <SheetContent
+            side="left"
+            className="w-[280px] bg-sidebar p-0 text-sidebar-foreground"
+            showClose={false}
+          >
+            <SheetTitle className="sr-only">Navigation</SheetTitle>
+            <SidebarNav
+              groups={groups}
+              collapsed={false}
+              onNavigate={() => setMobileOpen(false)}
+              businessName={businessName}
+            />
+          </SheetContent>
+        </Sheet>
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <Topbar
-          user={user}
-          stores={stores}
-          activeStoreId={activeStoreId}
-          notificationsUnread={notificationsUnread}
-          leading={
-            <>
-              <Button variant="ghost" size="icon" className="md:hidden" onClick={() => setMobileOpen(true)} aria-label="Open navigation">
-                <Menu className="size-5" />
-              </Button>
-              <Button variant="ghost" size="icon" className="hidden text-muted-foreground md:inline-flex" onClick={toggleCollapsed} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
-                {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
-              </Button>
-            </>
-          }
-        />
-        <main id="main-content" className="min-w-0 flex-1 px-4 py-5 sm:px-6 sm:py-6">
-          <div className="mx-auto w-full max-w-[1400px]">{children}</div>
-        </main>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <Topbar
+            user={user}
+            stores={stores}
+            activeStoreId={activeStoreId}
+            notificationsUnread={notificationsUnread}
+            leading={
+              <>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="md:hidden"
+                  onClick={() => setMobileOpen(true)}
+                  aria-label="Open navigation"
+                >
+                  <Menu className="size-5" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="hidden text-muted-foreground md:inline-flex"
+                  onClick={toggleCollapsed}
+                  aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+                >
+                  {collapsed ? (
+                    <PanelLeftOpen className="size-4" />
+                  ) : (
+                    <PanelLeftClose className="size-4" />
+                  )}
+                </Button>
+              </>
+            }
+          />
+          <main
+            id="main-content"
+            className="min-w-0 flex-1 px-4 py-5 sm:px-6 sm:py-6"
+          >
+            <div className="mx-auto w-full max-w-[1400px]">{children}</div>
+          </main>
+        </div>
       </div>
-    </div>
+    </>
   );
 }
