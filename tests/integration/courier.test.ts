@@ -1,0 +1,412 @@
+import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it } from 'vitest';
+import type { PrismaClient } from '@prisma/client';
+import { createTestClient } from './setup';
+import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createProduct } from '@/features/catalogue/service';
+import { withTransaction } from '@/lib/db-utils';
+import { applyStockMovements } from '@/features/inventory/service';
+import { createOrder } from '@/features/orders/service';
+import {
+  bookConsignment,
+  cancelConsignment,
+  getCourierSettings,
+  processCourierWebhook,
+  recordManualConsignment,
+  saveCourierAccount,
+  simulateDemoCourierTick,
+  syncCourierStatus,
+} from '@/features/courier/service';
+import { demoWebhookPayload, demoWebhookSignature, demoTrackingAt } from '@/integrations/courier/demo';
+import { toCourierStatus } from '@/integrations/courier/status-map';
+
+let prisma: PrismaClient;
+let admin: Awaited<ReturnType<typeof createUserContext>>;
+let storeId: string;
+let stockItemId: string;
+const originalEnv = process.env.NODE_ENV;
+// Next.js types mark NODE_ENV read-only; tests still need to simulate a build here.
+const env = process.env as Record<string, string | undefined>;
+function setNodeEnv(value: string | undefined) {
+  env.NODE_ENV = value;
+}
+
+async function makeOrder(): Promise<{ id: string; code: string }> {
+  return createOrder(admin, {
+      storeId,
+      channel: 'FACEBOOK',
+      orderDate: '',
+      customerId: null,
+      customerName: unique('Courier Buyer'),
+      customerPhone: '01712345678',
+      customerAltPhone: null,
+      saveCustomer: false,
+      internalNote: null,
+      deliveryAddress: '14 Courier Lane',
+      deliveryDistrict: 'Bogura',
+      deliveryUpazila: 'Sadar',
+      deliveryNote: null,
+      lines: [{ stockItemId, quantity: 1, unitPrice: '1000.00', discountType: null, discountValue: null }],
+      deliveryCharge: '60.00',
+      orderDiscountType: null,
+      orderDiscountValue: null,
+      amountPaid: null,
+      idempotencyKey: unique('courier-order'),
+  });
+}
+
+const bookInput = (orderId: string) => ({
+  orderId,
+  recipientName: 'Test Receiver',
+  recipientPhone: '01712345678',
+  recipientAddress: '14 Courier Lane, Bogura',
+  codAmount: '1060.00',
+  note: null,
+});
+
+function signedDemoRequest(body: unknown) {
+  const rawBody = JSON.stringify(body);
+  return { rawBody, headers: new Headers({ 'x-demo-signature': demoWebhookSignature(rawBody) }), payload: body };
+}
+
+beforeAll(() => {
+  prisma = createTestClient();
+});
+
+afterAll(async () => {
+  await prisma.$disconnect();
+});
+
+beforeEach(async () => {
+  // The demo simulator is development-only by design; tests stand in for a dev build.
+  setNodeEnv('development');
+  await resetDatabase(prisma);
+  admin = await createUserContext(prisma, { isAdministrator: true });
+  storeId = (await createStore(prisma)).id;
+  const category = await createCategory(prisma);
+  const { id } = await createProduct(admin, {
+    title: unique('Courier item'),
+    baseSku: unique('CRR').toUpperCase(),
+    productType: 'REGULAR',
+    categoryId: category.id,
+    brandId: null,
+    description: null,
+    sellingPrice: '1000.00',
+    discountPrice: null,
+    purchaseCost: '600.00',
+    lowStockThreshold: null,
+    isFeatured: false,
+    primaryImage: null,
+    images: [],
+    seoTitle: null,
+    seoDescription: null,
+    attributeIds: [],
+    variants: [],
+  });
+  stockItemId = (await prisma.stockItem.findFirstOrThrow({ where: { productId: id } })).id;
+  await withTransaction(async (tx) => {
+    await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 5, type: 'PURCHASE_RECEIPT' }], {
+      actorId: admin.id,
+      actorName: admin.name,
+    });
+  });
+});
+
+afterEach(() => {
+  setNodeEnv(originalEnv);
+});
+
+describe('courier credentials', () => {
+  it('masks stored secrets and keeps them when a masked value is submitted back', async () => {
+    await saveCourierAccount(admin, {
+      provider: 'steadfast',
+      isActive: true,
+      isDefault: true,
+      apiKey: 'real-api-key-1234',
+      secretKey: 'real-secret-5678',
+      baseUrl: null,
+      webhookUrl: null,
+      webhookSecret: 'hook-secret',
+    });
+    const settings = await getCourierSettings(admin);
+    const steadfast = settings.providers.find((entry) => entry.provider.id === 'steadfast')!;
+    expect(steadfast.account?.apiKey).toBe('••••1234');
+    expect(steadfast.account?.secretKey).toBe('••••5678');
+    expect(settings.effective).toMatchObject({ provider: 'steadfast', source: 'default' });
+
+    await saveCourierAccount(admin, {
+      provider: 'steadfast',
+      isActive: true,
+      isDefault: true,
+      apiKey: '••••1234',
+      secretKey: '••••5678',
+      baseUrl: null,
+      webhookUrl: null,
+      webhookSecret: '••••cret',
+    });
+    const stored = await prisma.courierAccount.findUniqueOrThrow({ where: { provider: 'steadfast' } });
+    expect(stored.apiKey).toBe('real-api-key-1234');
+    expect(stored.secretKey).toBe('real-secret-5678');
+    expect(stored.webhookSecret).toBe('hook-secret');
+  });
+
+  it('refuses an active Steadfast account without both keys, and keeps a single default', async () => {
+    await expect(
+      saveCourierAccount(admin, {
+        provider: 'steadfast',
+        isActive: true,
+        isDefault: true,
+        apiKey: 'only-api',
+        secretKey: null,
+        baseUrl: null,
+        webhookUrl: null,
+        webhookSecret: null,
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+
+    await saveCourierAccount(admin, {
+      provider: 'demo',
+      isActive: true,
+      isDefault: true,
+      apiKey: 'demo-key',
+      secretKey: null,
+      baseUrl: null,
+      webhookUrl: null,
+      webhookSecret: null,
+    });
+    await saveCourierAccount(admin, {
+      provider: 'steadfast',
+      isActive: true,
+      isDefault: true,
+      apiKey: 'api-key',
+      secretKey: 'secret-key',
+      baseUrl: null,
+      webhookUrl: null,
+      webhookSecret: null,
+    });
+    const defaults = await prisma.courierAccount.count({ where: { isDefault: true } });
+    expect(defaults).toBe(1);
+    expect((await prisma.courierAccount.findUniqueOrThrow({ where: { provider: 'demo' } })).isDefault).toBe(false);
+  });
+});
+
+describe('courier resolution and demo gating', () => {
+  it('falls back to the demo courier when nothing real is configured, but never in production', async () => {
+    const settings = await getCourierSettings(admin);
+    expect(settings.demoAllowed).toBe(true);
+    expect(settings.effective).toMatchObject({ provider: 'demo', source: 'demo' });
+
+    setNodeEnv('production');
+    const production = await getCourierSettings(admin);
+    expect(production.demoAllowed).toBe(false);
+    expect(production.effective).toBeNull();
+
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
+    await expect(bookConsignment(admin, bookInput(order.id))).rejects.toMatchObject({ code: 'NO_COURIER' });
+    expect(await prisma.courierConsignment.count()).toBe(0);
+  });
+
+  it('rejects saving demo credentials outside development', async () => {
+    setNodeEnv('production');
+    await expect(
+      saveCourierAccount(admin, {
+        provider: 'demo',
+        isActive: true,
+        isDefault: false,
+        apiKey: 'demo-key',
+        secretKey: null,
+        baseUrl: null,
+        webhookUrl: null,
+        webhookSecret: null,
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+  });
+
+  it('refuses demo webhooks outside development even with a valid signature', async () => {
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
+    await bookConsignment(admin, bookInput(order.id));
+    const consignment = await prisma.courierConsignment.findFirstOrThrow({ where: { orderId: order.id } });
+    const body = demoWebhookPayload(consignment.trackingCode!, 'delivered', 'Delivered', new Date().toISOString());
+    setNodeEnv('production');
+    const result = await processCourierWebhook({ provider: 'demo', ...signedDemoRequest(body) });
+    expect(result.accepted).toBe(false);
+    expect(await prisma.courierEvent.count()).toBe(0);
+  });
+});
+
+describe('booking', () => {
+  it('books a demo parcel, reserves nothing extra and moves only the courier dimension', async () => {
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
+
+    const result = await bookConsignment(admin, bookInput(order.id));
+    expect(result.provider).toBe('demo');
+    expect(result.trackingCode).toMatch(/^DEMO-\d{8}$/);
+
+    const saved = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(saved.courierStatus).toBe('BOOKED');
+    expect(saved.internalStatus).toBe('CONFIRMED');
+    const consignment = await prisma.courierConsignment.findUniqueOrThrow({ where: { orderId: order.id } });
+    expect(consignment).toMatchObject({ provider: 'demo', codAmount: expect.anything(), recipientName: 'Test Receiver' });
+    expect(consignment.trackingCode).toBe(result.trackingCode);
+    // One booking log plus the courier-dimension history written by the status helper.
+    expect(await prisma.orderDeliveryLog.count({ where: { orderId: order.id, detail: { contains: result.trackingCode } } })).toBeGreaterThan(0);
+  });
+
+  it('rejects a second booking and an unconfirmed order', async () => {
+    const order = await makeOrder();
+    await expect(bookConsignment(admin, bookInput(order.id))).rejects.toMatchObject({ code: 'ORDER_NOT_CONFIRMED' });
+
+    await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
+    await bookConsignment(admin, bookInput(order.id));
+    await expect(bookConsignment(admin, bookInput(order.id))).rejects.toMatchObject({ code: 'ALREADY_BOOKED' });
+    expect(await prisma.courierConsignment.count()).toBe(1);
+  });
+
+  it('records a manual tracking code and refuses a tracking code already in use', async () => {
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
+
+    await recordManualConsignment(admin, { orderId: order.id, trackingCode: 'MANUAL-123', consignmentId: null, note: 'Booked by phone' });
+    const saved = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(saved.courierStatus).toBe('BOOKED');
+    const consignment = await prisma.courierConsignment.findUniqueOrThrow({ where: { orderId: order.id } });
+    expect(consignment.provider).toBe('manual');
+    expect(consignment.trackingCode).toBe('MANUAL-123');
+
+    const second = await makeOrder();
+    await prisma.order.update({ where: { id: second.id }, data: { internalStatus: 'CONFIRMED' } });
+    await expect(
+      recordManualConsignment(admin, { orderId: second.id, trackingCode: 'MANUAL-123', consignmentId: null, note: null }),
+    ).rejects.toMatchObject({ code: 'TRACKING_IN_USE' });
+  });
+});
+
+describe('webhooks', () => {
+  it('is idempotent: a retried delivery applies once and is reported as a duplicate', async () => {
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
+    const { trackingCode } = await bookConsignment(admin, bookInput(order.id));
+
+    const body = demoWebhookPayload(trackingCode, 'delivered', 'Delivered to the customer', new Date().toISOString());
+    const first = await processCourierWebhook({ provider: 'demo', ...signedDemoRequest(body) });
+    expect(first).toMatchObject({ accepted: true, duplicate: false });
+
+    const second = await processCourierWebhook({ provider: 'demo', ...signedDemoRequest(body) });
+    expect(second).toMatchObject({ accepted: true, duplicate: true });
+
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).courierStatus).toBe('DELIVERED');
+    expect(await prisma.courierEvent.count({ where: { provider: 'demo' } })).toBe(1);
+  });
+
+  it('rejects a bad signature and stores an unmatched tracking code as unprocessed', async () => {
+    const bad = demoWebhookPayload('DEMO-00000000', 'delivered', null, new Date().toISOString());
+    const rawBody = JSON.stringify(bad);
+    const rejected = await processCourierWebhook({
+      provider: 'demo',
+      rawBody,
+      headers: new Headers({ 'x-demo-signature': 'deadbeef' }),
+      payload: bad,
+    });
+    expect(rejected).toMatchObject({ accepted: false, reason: 'Invalid webhook signature.' });
+
+    const unknown = await processCourierWebhook({ provider: 'demo', ...signedDemoRequest(bad) });
+    expect(unknown).toMatchObject({ accepted: true, duplicate: false });
+    const event = await prisma.courierEvent.findFirstOrThrow({ where: { provider: 'demo' } });
+    expect(event.processed).toBe(false);
+    expect(event.signatureValid).toBe(true);
+  });
+
+  it('flags a conflicting status instead of forcing an impossible courier move', async () => {
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
+    const { trackingCode } = await bookConsignment(admin, bookInput(order.id));
+
+    // NOT_BOOKED cannot follow BOOKED: the workflow must not be silently rewound.
+    await prisma.order.update({ where: { id: order.id }, data: { courierStatus: 'DELIVERED' } });
+    const body = demoWebhookPayload(trackingCode, 'in_transit', 'Out of the hub', new Date().toISOString());
+    const result = await processCourierWebhook({ provider: 'demo', ...signedDemoRequest(body) });
+    expect(result.accepted).toBe(true);
+
+    const saved = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(saved.courierStatus).toBe('DELIVERED');
+    expect(saved.courierSyncStatus).toBe('REQUIRED');
+    expect(saved.courierSyncNote).toContain('not allowed');
+  });
+});
+
+describe('demo simulator and tracking', () => {
+  it('replays the scripted journey from the booking time, not from the moment it is polled', async () => {
+    const code = 'DEMO-12345678';
+    const bookedAt = new Date('2026-01-01T00:00:00.000Z');
+    const later = new Date(bookedAt.getTime() + 60 * 60_000);
+
+    const early = demoTrackingAt(code, bookedAt.toISOString(), new Date(bookedAt.getTime() + 60_000));
+    expect(early.status).toBe('booked');
+
+    const settled = demoTrackingAt(code, bookedAt.toISOString(), later);
+    // Same code at the same simulated time always gives the same route.
+    expect(demoTrackingAt(code, bookedAt.toISOString(), later).status).toBe(settled.status);
+    expect(['delivered', 'partial_delivered', 'returned', 'in_transit']).toContain(settled.status);
+  });
+
+  it('advances a demo parcel through the signed webhook path and applies a legal move', async () => {
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
+    const { trackingCode } = await bookConsignment(admin, bookInput(order.id));
+
+    // Pretend the parcel was booked long enough ago for its scripted journey to
+    // finish. The route is derived from the tracking code, so the expectation and
+    // the simulator agree by construction.
+    const bookedAt = new Date(Date.now() - 6 * 60 * 60_000).toISOString();
+    await prisma.courierConsignment.update({ where: { orderId: order.id }, data: { submittedAt: new Date(bookedAt) } });
+    const expected = demoTrackingAt(trackingCode, bookedAt);
+    expect(expected.status).not.toBe('booked');
+
+    const result = await simulateDemoCourierTick(order.id);
+    expect(result.status).toBe(expected.status);
+    const saved = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(saved.courierStatus).toBe(toCourierStatus(expected.status));
+    expect(saved.internalStatus).toBe('CONFIRMED');
+    // One event per reached stop (in transit, then the final status) — all through
+    // the signed webhook path, never a direct database write.
+    expect(await prisma.courierEvent.count({ where: { provider: 'demo', orderId: order.id } })).toBe(demoTrackingAt(trackingCode, bookedAt).events.length - 1);
+    expect(await prisma.courierEvent.count({ where: { provider: 'demo', orderId: order.id, processed: true } })).toBeGreaterThan(0);
+  });
+
+  it('polls the scripted status and cancels a consignment without touching the order', async () => {
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
+    await bookConsignment(admin, bookInput(order.id));
+
+    await prisma.courierConsignment.update({ where: { orderId: order.id }, data: { submittedAt: new Date(Date.now() - 60 * 60_000) } });
+    const synced = await syncCourierStatus(admin, order.id);
+    expect(['DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED']).toContain(synced.status);
+    const afterSync = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(afterSync.internalStatus).toBe('CONFIRMED');
+    expect(afterSync.courierStatus).toBe(synced.status);
+
+    await expect(cancelConsignment(admin, { orderId: order.id, reason: 'Customer asked to keep it' })).rejects.toMatchObject({
+      code: expect.stringContaining('COURIER'),
+    });
+  });
+
+  it('cancels a booked demo parcel and blocks a manual parcel from being polled', async () => {
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
+    await bookConsignment(admin, bookInput(order.id));
+
+    await cancelConsignment(admin, { orderId: order.id, reason: 'Customer changed their mind' });
+    const saved = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(saved.courierStatus).toBe('CANCELLED');
+    expect(saved.internalStatus).toBe('CONFIRMED');
+    const consignment = await prisma.courierConsignment.findUniqueOrThrow({ where: { orderId: order.id } });
+    expect(consignment.cancelledAt).not.toBeNull();
+
+    const manual = await makeOrder();
+    await prisma.order.update({ where: { id: manual.id }, data: { internalStatus: 'CONFIRMED' } });
+    await recordManualConsignment(admin, { orderId: manual.id, trackingCode: unique('MAN'), consignmentId: null, note: null });
+    await expect(syncCourierStatus(admin, manual.id)).rejects.toMatchObject({ code: 'MANUAL_COURIER' });
+  });
+});

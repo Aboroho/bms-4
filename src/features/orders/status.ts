@@ -71,7 +71,9 @@ const INTERNAL_TRANSITIONS: Record<OrderInternalStatus, OrderInternalStatus[]> =
 /** Allowed courier transitions (driven by Steadfast webhooks or manual sync). */
 const COURIER_TRANSITIONS: Record<CourierStatus, CourierStatus[]> = {
   NOT_BOOKED: ['BOOKED', 'CANCELLED', 'UNKNOWN'],
-  BOOKED: ['IN_TRANSIT', 'DELIVERED', 'RETURNED', 'CANCELLED', 'UNKNOWN'],
+  // A courier can report a completed delivery without ever reporting the transit
+  // step, so completion is reachable straight from BOOKED.
+  BOOKED: ['IN_TRANSIT', 'DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED', 'CANCELLED', 'UNKNOWN'],
   IN_TRANSIT: ['DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED', 'UNKNOWN'],
   DELIVERED: ['RETURNED'],
   PARTIAL_DELIVERED: ['DELIVERED', 'RETURNED'],

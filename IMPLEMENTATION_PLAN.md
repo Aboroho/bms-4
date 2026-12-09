@@ -14,7 +14,7 @@ Prisma + MySQL/MariaDB, with feature-first modules under `src/features`.
 | 3 | Inventory: stock items, balances, ledger, adjustments, transfers | ✅ |
 | 4 | Purchasing: optional supplier snapshot, partial receiving, receipt costs | ✅ |
 | 5 | Customers & orders: matching, picker, pricing, lifecycle, reservation | ✅ |
-| 6 | Courier: provider interface, Steadfast adapter, webhooks, dispatch | 🔄 |
+| 6 | Courier: provider interface, Steadfast adapter, webhooks, dispatch | ✅ |
 | 7 | Returns, inspections, exchanges, refunds | ⏳ |
 | 8 | Courier payments, matching, settlement | ✅ |
 | 9 | Dashboard, alerts, reports, exports, P&L | ✅ |
@@ -37,7 +37,15 @@ Prisma + MySQL/MariaDB, with feature-first modules under `src/features`.
   write ledger + balance together. Editable aggregates carry a `version` for
   optimistic concurrency. Mutations accept idempotency keys.
 - **Courier**: `src/integrations/courier` exposes a `CourierProvider` interface;
-  business services never contain Steadfast payloads.
+  business services never contain Steadfast payloads. Resolution order is
+  order-pinned provider → default active account → demo simulator (development
+  builds only, no credentials needed) → refusal. Production never fakes a
+  courier: with nothing configured, booking raises `NO_COURIER`.
+- **Demo courier**: a scripted journey derived from the tracking code (stable,
+  repeatable), events replaying through the same signed webhook path a real
+  courier uses, so booking/tracking/sync logic is exercised end to end without
+  credentials. Gated by `NODE_ENV === 'development'` at the provider registry,
+  the account form, and the webhook processor.
 - **Authorization**: explicit permission keys (`src/lib/permissions`) enforced in
   server actions, services, page loads and route handlers through
   `requirePermission` / `requireStoreAccess`. Costs require `costs.view`; profit

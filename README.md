@@ -53,6 +53,7 @@ demo-only.
 | **Purchasing** | Supplier data as a per-purchase snapshot, partial and over-receipts (permission + reason), receipt costs recorded on the receipt without rewriting catalogue costs. |
 | **Customers** | Phone lookup that tolerates shared numbers and never merges; archive instead of delete when orders exist. |
 | **Orders** | Creation with live pricing preview, stock reservation, dispatch that consumes the reservation, cancel/hold that releases it. Three independent status dimensions — internal, courier, settlement. Optimistic concurrency (`version`), idempotency keys, transition matrix with an administrator override. |
+| **Courier** | Provider interface with a live Steadfast adapter and a built-in demo simulator. Booking, cancel, status sync and webhooks from the order page; a settings screen manages per-courier credentials (masked) and the default account. The demo runs in development builds only and is the automatic fallback when no real courier is configured. |
 | **Payments** | Courier settlement batches with the courier's own charges kept separate, order matching (partial matches allowed), reversals, unmatched-amount tracking. |
 | **Reports** | Date-windowed order book, daily value chart, courier success rate, stock value, profitability behind `reports.profit`, CSV export. |
 | **Administration** | Staff accounts, roles with a grouped permission picker, employee directory, catalogue vocabulary, general settings, append-only activity log. |
@@ -90,6 +91,11 @@ retries are safe.
 settlement status. Changing one never implies another: a courier "delivered" webhook
 does not complete the order, and settlement only moves when money is matched. The
 `courierSyncStatus` flag surfaces any conflict for a human to resolve.
+
+**Courier setup.** Settings → Courier stores credentials per provider. The
+effective courier is shown at the top of the screen; with nothing configured, a
+development build uses the demo simulator automatically. In production nothing is
+faked — booking refuses until a real account is active.
 
 **Permissions.** Explicit permission keys (`src/lib/permissions`) are enforced in
 server actions, services, page loads and route handlers. Administrator-only keys
@@ -136,7 +142,10 @@ they delete child rows first and use unique factories, so runs are safe to repea
 
 ## Known limitations
 
-- Courier integration is modelled behind a `CourierProvider` interface; only the
-  status-mapping path is wired, live booking calls are not configured.
+- The Steadfast adapter is written against Steadfast's documented API but has not
+  been exercised against a live account. The demo courier covers the whole flow
+  locally; add real credentials in Settings → Courier to go live.
+- Only Steadfast is implemented as a live courier. Other couriers can be used
+  today by recording their tracking code manually on the order.
 - Returns/exchange and refund documents exist in the schema and are shown on the
   order page, but their creation flows are not built yet.

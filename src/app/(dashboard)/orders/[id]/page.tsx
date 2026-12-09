@@ -12,6 +12,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Separator } from '@/components/ui/separator';
 import { OrderStatusActions } from '@/features/orders/components/status-actions';
+import { CourierPanel } from '@/features/courier/components/courier-panel';
+import { courierConfigurationSummary, isCourierDemoAllowed } from '@/integrations/courier';
 import { getOrderDetail } from '@/features/orders/service';
 import { DomainError } from '@/lib/errors';
 import { formatMoney } from '@/lib/money';
@@ -38,6 +40,16 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.dispatch'].some((permission) => user.permissions.has(permission as never));
   const canOverride = user.isAdministrator || user.permissions.has('orders.status_override');
   const refunded = order.refundedAmount;
+  const canManageCourier = user.isAdministrator || user.permissions.has('orders.courier');
+  const courierOptions = canManageCourier
+    ? (await courierConfigurationSummary())
+        .filter((entry) => entry.provider.id !== 'manual' && entry.effective)
+        .map((entry) => ({ id: entry.provider.id as string, name: entry.provider.name }))
+    : [];
+  const providerName = order.consignment
+    ? (await courierConfigurationSummary()).find((entry) => entry.provider.id === order.consignment!.provider)?.provider.name ?? order.consignment.provider
+    : '';
+  const defaultRecipientAddress = [order.deliveryAddress, order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ');
   const netCollected = (order.collectedAmount ?? order.amountPaid ?? (order.courierStatus === 'DELIVERED' ? order.customerCollectable : 0)) ?? 0;
 
   return (
@@ -228,6 +240,42 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               )}
             </TabsContent>
           </Tabs>
+
+          {canManageCourier ? (
+            <CourierPanel
+              orderId={order.id}
+              orderCode={order.code}
+              orderConfirmed={['CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED'].includes(order.internalStatus)}
+              courierStatus={order.courierStatus}
+              internalStatus={order.internalStatus}
+              consignment={
+                order.consignment
+                  ? {
+                      provider: order.consignment.provider,
+                      providerName,
+                      trackingCode: order.consignment.trackingCode,
+                      consignmentId: order.consignment.consignmentId,
+                      trackingUrl: order.consignment.trackingUrl,
+                      status: order.consignment.status,
+                      cancelledAt: order.consignment.cancelledAt?.toISOString() ?? null,
+                      submittedAt: order.consignment.submittedAt.toISOString(),
+                      note: order.consignment.note,
+                      codAmount: order.consignment.codAmount.toFixed(2),
+                    }
+                  : null
+              }
+              defaults={{
+                recipientName: order.customerName,
+                recipientPhone: order.customerPhone ?? '',
+                recipientAddress: defaultRecipientAddress,
+                codAmount: order.customerCollectable.toFixed(2),
+              }}
+              providerOptions={courierOptions}
+              demoAllowed={isCourierDemoAllowed()}
+              canBook={canManageCourier}
+              canSync={canManageCourier}
+            />
+          ) : null}
         </div>
 
         <div className="space-y-4">

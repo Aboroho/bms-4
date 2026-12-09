@@ -51,6 +51,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Users', href: '/admin/users', icon: 'UserCog', permission: 'users.manage' },
       { label: 'Roles', href: '/admin/roles', icon: 'ShieldCheck', permission: 'roles.manage' },
       { label: 'Employees', href: '/admin/employees', icon: 'IdCard', permission: 'employees.manage' },
+      { label: 'Courier Settings', href: '/settings/courier', icon: 'Truck', permission: 'settings.manage' },
       { label: 'Catalog Settings', href: '/settings/catalog', icon: 'Tags', permission: 'catalog_settings.manage' },
       { label: 'General Settings', href: '/settings/general', icon: 'Settings', permission: 'settings.manage' },
       { label: 'Activity', href: '/activity', icon: 'History', permission: 'activity.view' },
