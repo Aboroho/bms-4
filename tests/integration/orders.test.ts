@@ -609,3 +609,37 @@ describe('stock shortage on confirm (spec 7.6)', () => {
     expect(after.internalStatus).toBe('CONFIRMED');
   });
 });
+
+describe('in-store sales (spec 7.4 F)', () => {
+  it('creates a delivered, fully paid order and deducts stock immediately', async () => {
+    const before = await getAvailability(storeId, [stockItemId]);
+    const order = await createOrder(clerk, {
+      ...baseOrder(),
+      channel: 'IN_STORE',
+      deliveryCharge: null,
+      customerPhone: '01712345678',
+    });
+
+    const detail = await getOrderDetail(order.id);
+    expect(detail.internalStatus).toBe('DELIVERED');
+    expect(detail.settlementStatus).toBe('SETTLED');
+    expect(detail.deliveryCharge.toFixed(2)).toBe('0.00');
+    expect(detail.amountPaid?.toFixed(2)).toBe(detail.customerCollectable.toFixed(2));
+    expect(detail.lines.every((line) => line.status === 'DELIVERED')).toBe(true);
+
+    // Stock left the shelf now: on hand drops, and nothing stays reserved.
+    const after = await getAvailability(storeId, [stockItemId]);
+    expect(after.get(stockItemId)!.onHand).toBe(before.get(stockItemId)!.onHand - 2);
+    expect(after.get(stockItemId)!.reserved).toBe(before.get(stockItemId)!.reserved);
+  });
+
+  it('keeps a courier note off an in-store sale', async () => {
+    const order = await createOrder(clerk, {
+      ...baseOrder(),
+      channel: 'IN_STORE',
+      courierNote: 'never printed, this is a counter sale',
+    });
+    const detail = await getOrderDetail(order.id);
+    expect(detail.courierNote).toBeNull();
+  });
+});

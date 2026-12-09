@@ -191,6 +191,7 @@ export async function createOrder(user: SessionUser, input: CreateOrderInput): P
         deliveryUpazila: input.deliveryUpazila,
         deliveryNote: input.deliveryNote,
         internalNote: input.internalNote,
+        courierNote: ('channel' in input && input.channel === 'IN_STORE' ? null : input.courierNote) ?? null,
         grossAmount: totals.grossAmount,
         lineDiscountTotal: totals.lineDiscountTotal,
         orderDiscountType: input.orderDiscountType ?? null,
@@ -237,12 +238,48 @@ export async function createOrder(user: SessionUser, input: CreateOrderInput): P
       select: { id: true, code: true },
     });
 
-    await applyStockMovements(
-      tx,
-      reservationMovements(input.lines, input.storeId, 1, order),
-      { actorId: user.id, actorName: user.name, referenceLabel: order.code },
-    );
-    await writeStatusHistory(tx, { orderId: order.id, from: null, to: 'PENDING', scope: 'ORDER', user });
+    // Spec 7.4 F: an in-store sale is handed over the counter, so it starts
+    // Delivered — paid in full, stock deducted now, no reservation involved.
+    const inStore = input.channel === 'IN_STORE';
+    if (inStore) {
+      await applyStockMovements(
+        tx,
+        input.lines.map((line) => ({
+          stockItemId: line.stockItemId,
+          storeId: input.storeId,
+          bucket: 'SELLABLE' as const,
+          quantity: -line.quantity,
+          type: 'SALE' as const,
+          referenceType: 'Order',
+          referenceId: order.id,
+          referenceNumber: order.code,
+          reason: 'In-store sale',
+        })),
+        { actorId: user.id, actorName: user.name, referenceLabel: order.code },
+      );
+      await tx.order.update({
+        where: { id: order.id },
+        data: {
+          internalStatus: 'DELIVERED',
+          // Walk-in sales are settled at the counter: the customer paid the
+          // full collectable, so amount paid and collected are both that total.
+          amountPaid: totals.customerCollectable,
+          collectedAmount: totals.customerCollectable,
+          settlementStatus: 'SETTLED',
+          confirmedAt: new Date(),
+          deliveredAt: new Date(),
+        },
+      });
+      await tx.orderLine.updateMany({ where: { orderId: order.id }, data: { status: 'DELIVERED' } });
+      await writeStatusHistory(tx, { orderId: order.id, from: null, to: 'DELIVERED', scope: 'ORDER', user, reason: 'In-store sale, paid and handed over' });
+    } else {
+      await applyStockMovements(
+        tx,
+        reservationMovements(input.lines, input.storeId, 1, order),
+        { actorId: user.id, actorName: user.name, referenceLabel: order.code },
+      );
+      await writeStatusHistory(tx, { orderId: order.id, from: null, to: 'PENDING', scope: 'ORDER', user });
+    }
     if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: order.id } });
     await recordActivity(tx, user, {
       module: 'orders',
@@ -469,6 +506,7 @@ export async function updateOrder(canEditAfterDispatch: boolean, user: SessionUs
         deliveryUpazila: input.deliveryUpazila,
         deliveryNote: input.deliveryNote,
         internalNote: input.internalNote,
+        courierNote: ('channel' in input && input.channel === 'IN_STORE' ? null : input.courierNote) ?? null,
         grossAmount: totals.grossAmount,
         lineDiscountTotal: totals.lineDiscountTotal,
         orderDiscountType: input.orderDiscountType ?? null,

@@ -26,6 +26,8 @@ export const createOrderSchema = orderAddressSchema.extend({
   customerAltPhone: optionalPhoneField,
   saveCustomer: z.boolean().default(true),
   internalNote: optionalText(1000),
+  // Spec 7.4 D: the courier sees this note, so it is hidden for in-store sales.
+  courierNote: optionalText(500).optional(),
   lines: z.array(orderLineSchema).min(1, 'Add at least one item').max(50, 'Too many lines for one order'),
   deliveryCharge: optionalMoney,
   orderDiscountType: z.enum(['FIXED', 'PERCENT']).nullable().optional(),
@@ -41,6 +43,7 @@ export const updateOrderSchema = orderAddressSchema.extend({
   customerPhone: phoneField,
   customerAltPhone: optionalPhoneField,
   internalNote: optionalText(1000),
+  courierNote: optionalText(500).optional(),
   lines: z.array(orderLineSchema.extend({ id: z.string().optional() })).min(1).max(50),
   deliveryCharge: optionalMoney,
   orderDiscountType: z.enum(['FIXED', 'PERCENT']).nullable().optional(),

@@ -256,6 +256,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                     </span>
                   </p>
                   {order.deliveryNote ? <p className="text-xs text-muted-foreground">Note: {order.deliveryNote}</p> : null}
+                  {order.courierNote ? <p className="text-xs text-muted-foreground">Courier note: {order.courierNote}</p> : null}
                   <p className="text-xs text-muted-foreground">Channel · {order.channel.replaceAll('_', ' ').toLowerCase()}</p>
                 </div>
               </div>

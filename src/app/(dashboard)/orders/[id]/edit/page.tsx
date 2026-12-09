@@ -49,6 +49,7 @@ export default async function EditOrderPage({ params }: { params: Promise<{ id: 
     orderDiscountType: order.orderDiscountType === 'PERCENT' ? 'PERCENT' : order.orderDiscountType === 'FIXED' ? 'FIXED' : null,
     orderDiscountValue: order.orderDiscountValue ? inputAmount(order.orderDiscountValue) : '',
     internalNote: order.internalNote ?? '',
+    courierNote: order.courierNote ?? '',
     customer: {
       id: order.customerId,
       name: order.customerName ?? '',

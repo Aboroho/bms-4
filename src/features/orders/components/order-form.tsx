@@ -34,6 +34,7 @@ const formSchema = z.object({
   orderDiscountValue: z.string(),
   amountPaid: z.string(),
   internalNote: z.string(),
+  courierNote: z.string(),
 });
 type FormValues = z.infer<typeof formSchema>;
 
@@ -53,6 +54,7 @@ export type OrderFormInitial = {
   orderDiscountType: 'FIXED' | 'PERCENT' | null;
   orderDiscountValue: string;
   internalNote: string;
+  courierNote: string;
   customer: { id: string | null; name: string; phone: string; altPhone: string; address: string; district: string; upazila: string; note: string };
   lines: OrderDraftLine[];
 };
@@ -115,6 +117,7 @@ export function OrderForm({
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [serverError, setServerError] = React.useState<string | null>(null);
   const [pending, setPending] = React.useState(false);
+  const [submitIntent, setSubmitIntent] = React.useState<'save' | 'another'>('save');
   const [idempotencyKey] = React.useState(() => (typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date.now())));
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
@@ -127,6 +130,7 @@ export function OrderForm({
       orderDiscountValue: initial?.orderDiscountValue ?? '',
       amountPaid: '',
       internalNote: initial?.internalNote ?? '',
+      courierNote: initial?.courierNote ?? '',
     },
   });
   const storeId = form.watch('storeId');
@@ -281,6 +285,7 @@ export function OrderForm({
       deliveryUpazila: customer.upazila.trim() || null,
       deliveryNote: customer.note.trim() || null,
       internalNote: values.internalNote.trim() || null,
+      courierNote: values.courierNote.trim() || null,
       lines: lines.map((line) => ({
         stockItemId: line.stockItemId,
         quantity: Number(line.quantity),
@@ -318,7 +323,13 @@ export function OrderForm({
         router.push(`/orders/${initial.orderId}`);
       } else {
         const created = result.data as { id: string; code: string };
-        toast.success(`Order ${created.code} created and stock reserved.`);
+        toast.success(`Order ${created.code} created`);
+        if (submitIntent === 'another') {
+          // Spec 7.4 F: keep trading — channel and store survive, the customer
+          // and the basket do not.
+          resetForAnother();
+          return;
+        }
         router.push(`/orders/${created.id}`);
       }
       router.refresh();
@@ -330,6 +341,35 @@ export function OrderForm({
       for (const [field, messages] of Object.entries(result.fieldErrors)) mapped[field] = messages[0] ?? '';
       setErrors(mapped);
     }
+  };
+
+  /**
+   * "Save & Create Another" (spec 7.4) keeps the trading context — the same
+   * channel and store — and clears everything specific to the finished sale.
+   */
+  const resetForAnother = () => {
+    const keepStore = form.getValues('storeId');
+    const keepChannel = form.getValues('channel');
+    const keepDate = form.getValues('orderDate');
+    form.reset({
+      storeId: keepStore,
+      channel: keepChannel,
+      orderDate: keepDate,
+      internalNote: '',
+      courierNote: '',
+      deliveryCharge: '',
+      orderDiscountType: 'FIXED',
+      orderDiscountValue: '',
+      amountPaid: '',
+    });
+    setLines([]);
+    setCustomer({ id: null, name: '', phone: '', altPhone: '', address: '', district: '', upazila: '', note: '', saveCustomer: true });
+    setServerError(null);
+    setErrors({});
+    setInStoreConfirmed(false);
+    setSubmitIntent('save');
+    setPending(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const submitOrder = form.handleSubmit(sendOrder);
@@ -558,9 +598,14 @@ export function OrderForm({
                 <Input id="amountPaid" inputMode="decimal" className="text-right tabular-nums" {...form.register('amountPaid')} />
               </FormField>
             )}
-            <FormField id="internalNote" label="Internal note">
+            <FormField id="internalNote" label="Internal note" hint="Visible to staff only.">
               <Textarea id="internalNote" rows={2} {...form.register('internalNote')} />
             </FormField>
+            {!inStore ? (
+              <FormField id="courierNote" label="Courier note" hint="Printed for the courier — keep it short and useful.">
+                <Textarea id="courierNote" rows={2} maxLength={250} {...form.register('courierNote')} />
+              </FormField>
+            ) : null}
           </CardContent>
         </Card>
         {shortLines.length > 0 ? (
@@ -570,9 +615,14 @@ export function OrderForm({
           </div>
         ) : null}
         <div className="flex flex-col gap-2">
-          <Button type="submit" loading={pending}>
+          <Button type="submit" loading={pending && submitIntent === 'save'}>
             {!pending ? <ShoppingBag className="size-4" /> : null} {isEdit ? 'Save changes' : 'Create order'}
           </Button>
+          {!isEdit ? (
+            <Button type="submit" variant="secondary" loading={pending && submitIntent === 'another'} onClick={() => setSubmitIntent('another')}>
+              Save &amp; Create Another
+            </Button>
+          ) : null}
           <p className="text-center text-xs text-muted-foreground">
             {isEdit
               ? 'Saving re-prices the lines and reconciles stock reservations. Courier booking stays a separate step.'
