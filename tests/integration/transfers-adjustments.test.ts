@@ -5,7 +5,7 @@ import { createCategory, createStore, createUserContext, resetDatabase, unique }
 import { createProduct } from '@/features/catalogue/service';
 import { applyStockMovements, getAvailability } from '@/features/inventory/service';
 import { createAdjustment } from '@/features/inventory/adjustments';
-import { cancelTransfer, createTransfer, receiveTransfer, sendTransfer } from '@/features/inventory/transfers';
+import { cancelTransfer, createTransfer, getTransferDetail, receiveTransfer, sendTransfer, updateTransfer } from '@/features/inventory/transfers';
 import { withTransaction } from '@/lib/db-utils';
 
 let prisma: PrismaClient;
@@ -269,5 +269,58 @@ describe('inventory adjustments', () => {
     await expect(
       createAdjustment(admin, { ...base, direction: -1, quantity: 1, reasonKind: 'LOST', allowNegative: true }),
     ).rejects.toMatchObject({ code: 'VALIDATION' });
+  });
+});
+
+describe('draft transfer editing (spec 4.5)', () => {
+  it('rewrites a draft and bumps the version', async () => {
+    const { id } = await createTransfer(admin, {
+      fromStoreId: storeA,
+      toStoreId: storeB,
+      note: 'first draft',
+      lines: [{ stockItemId, quantity: 2 }],
+      idempotencyKey: unique('transfer'),
+    });
+    const before = await getTransferDetail(id);
+    await updateTransfer(admin, {
+      transferId: id,
+      expectedVersion: before.version,
+      fromStoreId: storeA,
+      toStoreId: storeB,
+      note: 'edited draft',
+      lines: [{ stockItemId, quantity: 4 }],
+    });
+    const after = await getTransferDetail(id);
+    expect(after.note).toBe('edited draft');
+    expect(after.lines).toHaveLength(1);
+    expect(after.lines[0].quantity).toBe(4);
+    expect(after.version).toBe(before.version + 1);
+  });
+
+  it('refuses to edit a transfer that is already in transit', async () => {
+    // Stock must exist before it can be sent.
+    await withTransaction(async (tx) => {
+      await applyStockMovements(tx, [{ stockItemId, storeId: storeA, bucket: 'SELLABLE', quantity: 10, type: 'ADJUSTMENT_IN' }], {});
+    });
+    const { id } = await createTransfer(admin, {
+      fromStoreId: storeA,
+      toStoreId: storeB,
+      note: null,
+      lines: [{ stockItemId, quantity: 2 }],
+      idempotencyKey: unique('transfer'),
+    });
+    const draft = await getTransferDetail(id);
+    await sendTransfer(admin, { transferId: id, expectedVersion: draft.version });
+    const inTransit = await getTransferDetail(id);
+    await expect(
+      updateTransfer(admin, {
+        transferId: id,
+        expectedVersion: inTransit.version,
+        fromStoreId: storeA,
+        toStoreId: storeB,
+        note: 'too late',
+        lines: [{ stockItemId, quantity: 1 }],
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_TRANSITION' });
   });
 });

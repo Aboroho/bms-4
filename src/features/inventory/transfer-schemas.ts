@@ -33,6 +33,16 @@ export const createTransferSchema = z
     path: ['lines'],
   });
 
+/** Draft transfers are the only editable ones (spec 4.5). */
+export const updateTransferSchema = createTransferSchema.and(
+  z.object({
+    transferId: z.string().min(1),
+    expectedVersion: z.coerce.number().int().min(0),
+  }),
+);
+
+export type UpdateTransferInput = TransferInput & { transferId: string; expectedVersion: number };
+
 export const sendTransferSchema = z.object({
   transferId: z.string().min(1),
   expectedVersion: z.coerce.number().int().min(0),

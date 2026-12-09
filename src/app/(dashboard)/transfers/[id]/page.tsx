@@ -1,11 +1,12 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowRight, Truck } from 'lucide-react';
+import { ArrowRight, Pencil, Truck } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TransferActions } from '@/features/inventory/components/transfer-actions';
 import { getTransferDetail, transferAvailability } from '@/features/inventory/transfers';
@@ -46,6 +47,14 @@ export default async function TransferDetailPage({ params }: { params: Promise<{
         }
         breadcrumbs={[{ label: 'Transfers', href: '/transfers' }, { label: transfer.code }]}
         actions={
+          <>
+          {transfer.status === 'DRAFT' ? (
+            <Button asChild variant="outline">
+              <Link href={`/transfers/${transfer.id}/edit`}>
+                <Pencil className="size-4" /> Edit draft
+              </Link>
+            </Button>
+          ) : null}
           <TransferActions
             transferId={transfer.id}
             code={transfer.code}
@@ -57,6 +66,7 @@ export default async function TransferDetailPage({ params }: { params: Promise<{
             canSend={canSend}
             canReceive={canReceive}
           />
+          </>
         }
       />
 

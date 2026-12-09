@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ItemPicker, type PickedStockItem } from '@/features/purchases/components/item-picker';
-import { createTransferAction } from '@/features/inventory/transfer-actions';
+import { createTransferAction, updateTransferAction } from '@/features/inventory/transfer-actions';
 import { useLocalDraft } from '@/lib/use-local-draft';
 import { Package } from 'lucide-react';
 
@@ -23,9 +23,32 @@ type TransferDraft = { fromStoreId: string; toStoreId: string; note: string; lin
  * Transfer builder. Drafts never move stock, so the page can be filled in
  * gradually; sending is a separate, explicit step on the transfer detail page.
  */
-export function TransferForm({ stores, defaultFromStoreId }: { stores: Array<{ id: string; name: string }>; defaultFromStoreId: string }) {
+export type TransferFormInitial = {
+  transferId: string;
+  code: string;
+  expectedVersion: number;
+  fromStoreId: string;
+  toStoreId: string;
+  note: string;
+  lines: DraftLine[];
+};
+
+export function TransferForm({
+  stores,
+  defaultFromStoreId,
+  initial,
+}: {
+  stores: Array<{ id: string; name: string }>;
+  defaultFromStoreId: string;
+  /** Present when editing a draft transfer (spec 4.5). */
+  initial?: TransferFormInitial;
+}) {
   const router = useRouter();
-  const [draft, setDraft] = React.useState<TransferDraft>({ fromStoreId: defaultFromStoreId, toStoreId: '', note: '', lines: [] });
+  const [draft, setDraft] = React.useState<TransferDraft>(
+    initial
+      ? { fromStoreId: initial.fromStoreId, toStoreId: initial.toStoreId, note: initial.note, lines: initial.lines }
+      : { fromStoreId: defaultFromStoreId, toStoreId: '', note: '', lines: [] },
+  );
   const { clear: clearDraft } = useLocalDraft<TransferDraft>('bms-transfer-draft', draft, (saved) => {
     if (saved) setDraft({ ...saved, fromStoreId: saved.fromStoreId || defaultFromStoreId });
   });
@@ -65,6 +88,25 @@ export function TransferForm({ stores, defaultFromStoreId }: { stores: Array<{ i
       return;
     }
     startTransition(async () => {
+      if (initial) {
+        const updated = await updateTransferAction({
+          transferId: initial.transferId,
+          expectedVersion: initial.expectedVersion,
+          fromStoreId: draft.fromStoreId,
+          toStoreId: draft.toStoreId,
+          note: draft.note || null,
+          lines: draft.lines.map((line) => ({ stockItemId: line.stockItemId, quantity: line.quantity })),
+        });
+        if (updated.ok) {
+          clearDraft();
+          toast.success(`Draft ${initial.code} updated.`);
+          router.push(`/transfers/${initial.transferId}`);
+          router.refresh();
+          return;
+        }
+        toast.error(updated.error);
+        return;
+      }
       const result = await createTransferAction({
         fromStoreId: draft.fromStoreId,
         toStoreId: draft.toStoreId,
@@ -209,7 +251,7 @@ export function TransferForm({ stores, defaultFromStoreId }: { stores: Array<{ i
             Saving a draft does not move stock. Stock leaves the sending store only when you send it, and reaches the destination when it is received.
           </p>
           <Button type="submit" className="w-full" loading={pending} disabled={pending || draft.lines.length === 0 || !draft.toStoreId}>
-            <Plus className="size-4" /> Save draft transfer
+            <Plus className="size-4" /> {initial ? 'Save changes' : 'Save draft transfer'}
           </Button>
         </CardContent>
       </Card>

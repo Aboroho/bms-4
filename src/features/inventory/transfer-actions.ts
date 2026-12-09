@@ -3,8 +3,9 @@
 import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
 import { requireStoreAccess } from '@/lib/auth/session';
-import { cancelTransferSchema, createTransferSchema, receiveTransferSchema, sendTransferSchema } from '@/features/inventory/transfer-schemas';
-import { cancelTransfer, createTransfer, receiveTransfer, sendTransfer } from '@/features/inventory/transfers';
+import { cancelTransferSchema, createTransferSchema, receiveTransferSchema, sendTransferSchema, updateTransferSchema } from '@/features/inventory/transfer-schemas';
+import { cancelTransfer, createTransfer, receiveTransfer, sendTransfer, updateTransfer,
+} from '@/features/inventory/transfers';
 
 const paths = (id?: string) => {
   revalidatePath('/transfers');
@@ -19,6 +20,16 @@ export const createTransferAction = guardedAction(
     const result = await createTransfer(user, input);
     paths(result.id);
     return result;
+  },
+);
+
+export const updateTransferAction = guardedAction(
+  { permissions: ['transfers.create'], schema: updateTransferSchema, module: 'transfers', action: 'UPDATE', entityType: 'Transfer' },
+  async ({ input, user }) => {
+    await requireStoreAccess(input.fromStoreId, user);
+    await updateTransfer(user, input);
+    paths(input.transferId);
+    return { id: input.transferId };
   },
 );
 

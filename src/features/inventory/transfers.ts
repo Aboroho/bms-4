@@ -9,7 +9,7 @@ import { recordActivity } from '@/lib/activity';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { applyStockMovements, getBalanceList } from '@/features/inventory/service';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
-import type { TransferInput, TransferLineInput } from '@/features/inventory/transfer-schemas';
+import type { TransferInput, TransferLineInput, UpdateTransferInput } from '@/features/inventory/transfer-schemas';
 
 const TRANSFER_SELECT = {
   id: true,
@@ -274,6 +274,67 @@ export async function cancelTransfer(user: SessionUser, input: { transferId: str
       afterData: { status: 'CANCELLED' },
     });
   });
+}
+
+/**
+ * Rewrites a DRAFT transfer (spec 4.5). Drafts hold no stock, so editing one is
+ * pure record-keeping; once it is in transit the lines are frozen and any
+ * correction goes through receiving and adjusting instead.
+ */
+export async function updateTransfer(user: SessionUser, input: UpdateTransferInput): Promise<void> {
+  requireStore(user, input.fromStoreId);
+  requireStore(user, input.toStoreId);
+  if (input.fromStoreId === input.toStoreId) throw new ValidationError('Source and destination must be different.', { toStoreId: ['Same store'] });
+
+  await withTransaction(async (tx) => {
+    const transfer = await tx.transfer.findUnique({ where: { id: input.transferId }, select: { id: true, code: true, status: true, version: true } });
+    if (!transfer) throw new NotFoundError('Transfer');
+    if (transfer.version !== input.expectedVersion) throw new VersionConflictError('transfer');
+    if (transfer.status !== 'DRAFT') throw new DomainError('Only a draft transfer can be edited.', 'INVALID_TRANSITION');
+
+    const items = await tx.stockItem.findMany({
+      where: { id: { in: input.lines.map((line) => line.stockItemId) }, isActive: true },
+      select: { id: true, sku: true, title: true, variantLabel: true },
+    });
+    if (items.length !== input.lines.length) throw new ValidationError('One or more items are no longer available.');
+
+    await tx.transferLine.deleteMany({ where: { transferId: transfer.id } });
+    await tx.transfer.update({
+      where: { id: transfer.id },
+      data: {
+        fromStoreId: input.fromStoreId,
+        toStoreId: input.toStoreId,
+        note: input.note,
+        version: { increment: 1 },
+        lines: {
+          create: input.lines.map((line) => {
+            const item = items.find((candidate) => candidate.id === line.stockItemId)!;
+            return {
+              stockItemId: item.id,
+              quantity: line.quantity,
+              snapshotTitle: item.title,
+              snapshotSku: item.sku,
+              snapshotVariantLabel: item.variantLabel,
+            };
+          }),
+        },
+      },
+    });
+    await recordActivity(tx, user, {
+      module: 'transfers',
+      action: 'TRANSFER_UPDATED',
+      entityType: 'Transfer',
+      entityId: transfer.id,
+      entityRef: transfer.code,
+      storeId: input.fromStoreId,
+      afterData: { lines: input.lines.length },
+    });
+  });
+}
+
+/** Stores offered by the transfer form. */
+export async function transferStoreOptions() {
+  return prisma.store.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true } });
 }
 
 export async function getTransferDetail(id: string): Promise<TransferRow> {
