@@ -14,8 +14,9 @@
     "db:seed": "tsx prisma/seed.ts",
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",
-    "test:integration": "vitest run tests/integration",
-    "typecheck": "tsc --noEmit"
+    "test:integration": "node scripts/test-db.mjs && vitest run tests/integration",
+    "typecheck": "tsc --noEmit",
+    "db:test:setup": "node scripts/test-db.mjs"
   },
   "dependencies": {
     "@date-fns/tz": "^1.5.0",
@@ -71,6 +72,7 @@
     "@types/node": "^22.20.7",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "dotenv": "^18.0.10",
     "eslint": "^9",
     "eslint-config-next": "15.5.29",
     "jsdom": "^31.0.1",

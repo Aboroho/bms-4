@@ -1,0 +1,196 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { PrismaClient } from '@prisma/client';
+import { createTestClient } from './setup';
+import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createProduct } from '@/features/catalogue/service';
+import { applyStockMovements, getAvailability } from '@/features/inventory/service';
+import { withTransaction, lockStockBalances } from '@/lib/db-utils';
+
+let prisma: PrismaClient;
+let actor: Awaited<ReturnType<typeof createUserContext>>;
+let storeId: string;
+let stockItemId: string;
+
+beforeAll(async () => {
+  prisma = createTestClient();
+});
+
+afterAll(async () => {
+  await prisma.$disconnect();
+});
+
+beforeEach(async () => {
+  await resetDatabase(prisma);
+  actor = await createUserContext(prisma, { isAdministrator: true });
+  const store = await createStore(prisma);
+  storeId = store.id;
+  const category = await createCategory(prisma);
+  const { id } = await createProduct(actor, {
+    title: unique('Ledger item'),
+    baseSku: unique('LG').toUpperCase(),
+    productType: 'REGULAR',
+    categoryId: category.id,
+    brandId: null,
+    description: null,
+    sellingPrice: '500.00',
+    discountPrice: null,
+    purchaseCost: '300.00',
+    lowStockThreshold: null,
+    isFeatured: false,
+    primaryImage: null,
+    images: [],
+    seoTitle: null,
+    seoDescription: null,
+    attributeIds: [],
+    variants: [],
+  });
+  const item = await prisma.stockItem.findFirstOrThrow({ where: { productId: id } });
+  stockItemId = item.id;
+});
+
+const context = { actorId: 'test-actor', actorName: 'Test Actor' };
+
+describe('inventory ledger', () => {
+  it('records signed movements and keeps a replayable running balance', async () => {
+    await withTransaction(async (tx) => {
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 10, type: 'PURCHASE_RECEIPT' }], context);
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -3, type: 'SALE' }], context);
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 2, type: 'SALE_RETURN' }], context);
+    });
+    const balance = await prisma.inventoryStockBalance.findFirstOrThrow({ where: { stockItemId, storeId } });
+    expect(balance.onHand).toBe(9);
+    const movements = await prisma.inventoryMovement.findMany({ where: { stockItemId, storeId }, orderBy: { createdAt: 'asc' } });
+    expect(movements.map((movement) => movement.quantity)).toEqual([10, -3, 2]);
+    expect(movements.at(-1)?.balanceAfter).toBe(9);
+    // Replay the ledger to prove the balance is derivable
+    expect(movements.reduce((total, movement) => total + movement.quantity, 0)).toBe(balance.onHand);
+  });
+
+  it('rejects a sale that would make available stock negative', async () => {
+    await withTransaction(async (tx) => {
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 2, type: 'PURCHASE_RECEIPT' }], context);
+    });
+    await expect(
+      withTransaction(async (tx) => {
+        await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -3, type: 'SALE' }], context);
+      }),
+    ).rejects.toThrow(/Not enough available stock/i);
+    const balance = await prisma.inventoryStockBalance.findFirstOrThrow({ where: { stockItemId, storeId } });
+    expect(balance.onHand).toBe(2);
+  });
+
+  it('reservation reduces availability without changing on-hand', async () => {
+    await withTransaction(async (tx) => {
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 5, type: 'PURCHASE_RECEIPT' }], context);
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 2, type: 'RESERVATION' }], context);
+    });
+    const availability = await getAvailability(storeId, [stockItemId]);
+    expect(availability.get(stockItemId)).toMatchObject({ onHand: 5, reserved: 2, available: 3 });
+
+    await expect(
+      withTransaction(async (tx) => {
+        await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -4, type: 'SALE' }], context);
+      }),
+    ).rejects.toThrow(/Not enough available stock/i);
+
+    await withTransaction(async (tx) => {
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -2, type: 'RESERVATION_RELEASE' }], context);
+    });
+    expect((await getAvailability(storeId, [stockItemId])).get(stockItemId)).toMatchObject({ reserved: 0, available: 5 });
+  });
+
+  it('keeps damaged and pending-inspection stock in separate buckets', async () => {
+    await withTransaction(async (tx) => {
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 6, type: 'PURCHASE_RECEIPT' }], context);
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'PENDING_INSPECTION', quantity: 2, type: 'SALE_RETURN' }], context);
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'DAMAGED', quantity: 1, type: 'INSPECTION_DAMAGE' }], context);
+    });
+    const availability = (await getAvailability(storeId, [stockItemId])).get(stockItemId)!;
+    expect(availability).toMatchObject({ onHand: 6, pendingInspection: 2, damaged: 1 });
+  });
+
+  it('rolls back the balance when the transaction fails', async () => {
+    await expect(
+      withTransaction(async (tx) => {
+        await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 4, type: 'ADJUSTMENT_IN' }], context);
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    expect(await prisma.inventoryStockBalance.count({ where: { stockItemId, storeId } })).toBe(0);
+    expect(await prisma.inventoryMovement.count({ where: { stockItemId, storeId } })).toBe(0);
+  });
+
+  it('serialises concurrent sales and never oversells', async () => {
+    await withTransaction(async (tx) => {
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 5, type: 'PURCHASE_RECEIPT' }], context);
+    });
+    const results: string[] = [];
+    await Promise.allSettled(
+      Array.from({ length: 8 }).map(async () => {
+        try {
+          await withTransaction((tx) =>
+            applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -1, type: 'SALE' }], context),
+          );
+          results.push('sold');
+        } catch (error) {
+          // Row-lock timeouts and stock errors both mean "not sold"; either way
+          // the invariant is that no more than 5 sales can commit.
+          results.push(String((error as Error).message).slice(0, 40));
+        }
+      }),
+    );
+    expect(results.filter((result) => result === 'sold')).toHaveLength(5);
+    const balance = await prisma.inventoryStockBalance.findFirstOrThrow({ where: { stockItemId, storeId } });
+    expect(balance.onHand).toBe(0);
+    expect(await prisma.inventoryMovement.count({ where: { stockItemId, storeId, movementType: 'SALE' } })).toBe(5);
+  });
+
+  it('locks balances in a stable order for multiple items', async () => {
+    const category = await createCategory(prisma);
+    const other = await createProduct(actor, {
+      title: unique('Ledger item 2'),
+      baseSku: unique('LG2').toUpperCase(),
+      productType: 'REGULAR',
+      categoryId: category.id,
+      brandId: null,
+      description: null,
+      sellingPrice: '100.00',
+      discountPrice: null,
+      purchaseCost: null,
+      lowStockThreshold: null,
+      isFeatured: false,
+      primaryImage: null,
+      images: [],
+      seoTitle: null,
+      seoDescription: null,
+      attributeIds: [],
+      variants: [],
+    });
+    const otherItem = await prisma.stockItem.findFirstOrThrow({ where: { productId: other.id } });
+    await withTransaction(async (tx) => {
+      const locked = await lockStockBalances(tx, [
+        { stockItemId: otherItem.id, storeId },
+        { stockItemId, storeId },
+        { stockItemId, storeId },
+      ]);
+      expect(locked.size).toBe(2);
+    });
+  });
+
+  it('allows negative stock only with an explicit override', async () => {
+    await expect(
+      withTransaction(async (tx) => {
+        await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -2, type: 'ADJUSTMENT_OUT' }], context);
+      }),
+    ).rejects.toThrow();
+    await withTransaction(async (tx) => {
+      await applyStockMovements(
+        tx,
+        [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -2, type: 'ADJUSTMENT_OUT', allowNegative: true }],
+        context,
+      );
+    });
+    const balance = await prisma.inventoryStockBalance.findFirstOrThrow({ where: { stockItemId, storeId } });
+    expect(balance.onHand).toBe(-2);
+  });
+});

@@ -196,15 +196,19 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
         });
       } else {
         if (input.variants.length > MAX_VARIANTS_PER_PRODUCT) throw new ValidationError(`A product may not exceed ${MAX_VARIANTS_PER_PRODUCT} variants.`);
+        // A variant product with no attribute axes always owns one Default variant.
+        const variantInputs = input.variants.length > 0
+          ? input.variants
+          : [{ id: undefined, sku: input.baseSku, label: DEFAULT_VARIANT_LABEL, attributeValueIds: {}, sellingPrice: input.sellingPrice, purchaseCost: input.purchaseCost ?? null, isActive: true }];
         const seen = new Set<string>();
-        for (const [index, variantInput] of input.variants.entries()) {
+        for (const [index, variantInput] of variantInputs.entries()) {
           const valueIds = Object.values(variantInput.attributeValueIds ?? {});
           const signature = valueIds.slice().sort().join('|');
           if (seen.has(signature)) throw new ValidationError('Duplicate variant combination detected.', { variants: ['Duplicate variant combination detected'] });
           seen.add(signature);
 
           const resolved = await resolveVariantValues(tx, variantInput.attributeValueIds ?? {}, productAttributeRows);
-          const label = resolved.label;
+          const label = attributeIds.length === 0 ? DEFAULT_VARIANT_LABEL : resolved.label;
           const variant = await tx.productVariant.create({
             data: {
               productId: product.id,
@@ -264,7 +268,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
       }
 
       if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: product.id } });
-      recordActivity(tx, user, {
+      await recordActivity(tx, user, {
         module: 'products',
         action: 'PRODUCT_CREATED',
         entityType: 'Product',
@@ -382,7 +386,7 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
         await syncVariants(tx, current.id, input.variants, showCosts, user.id, input.attributeIds);
       }
 
-      recordActivity(tx, user, {
+      await recordActivity(tx, user, {
         module: 'products',
         action: 'PRODUCT_UPDATED',
         entityType: 'Product',
@@ -556,6 +560,15 @@ async function syncVariants(
       await tx.productVariant.update({ where: { id: variant.id }, data: { isActive: false } });
       if (stock) await tx.stockItem.update({ where: { id: stock.id }, data: { isActive: false } });
     } else {
+      // Never traded: drop the stock item first (the FK points variant -> none,
+      // but StockItem references the variant), then the variant itself.
+      await tx.productVariantAttribute.deleteMany({ where: { variantId: variant.id } });
+      if (stock) {
+        await tx.inventoryMovement.deleteMany({ where: { stockItemId: stock.id } });
+        await tx.inventoryStockBalance.deleteMany({ where: { stockItemId: stock.id } });
+        await tx.purchaseCostHistory.deleteMany({ where: { stockItemId: stock.id } });
+        await tx.stockItem.delete({ where: { id: stock.id } });
+      }
       await tx.productVariant.delete({ where: { id: variant.id } });
     }
   }
@@ -671,7 +684,7 @@ export async function setPurchaseCost(
     } else {
       await tx.product.update({ where: { id: input.productId }, data: { purchaseCost: next } });
     }
-    recordActivity(tx, user, {
+    await recordActivity(tx, user, {
       module: 'products',
       action: 'PURCHASE_COST_CHANGED',
       entityType: 'Product',
@@ -691,7 +704,7 @@ export async function archiveProduct(user: SessionUser, productId: string, reaso
     if (product.status === 'ARCHIVED') return;
     await tx.product.update({ where: { id: productId }, data: { status: 'ARCHIVED', archivedAt: new Date(), version: { increment: 1 } } });
     await tx.stockItem.updateMany({ where: { productId }, data: { isActive: false } });
-    recordActivity(tx, user, {
+    await recordActivity(tx, user, {
       module: 'products',
       action: 'PRODUCT_ARCHIVED',
       entityType: 'Product',
@@ -709,7 +722,7 @@ export async function restoreProduct(user: SessionUser, productId: string): Prom
     await tx.product.update({ where: { id: productId }, data: { status: 'ACTIVE', archivedAt: null, version: { increment: 1 } } });
     await tx.stockItem.updateMany({ where: { productId }, data: { isActive: true } });
     await tx.productVariant.updateMany({ where: { productId }, data: { isActive: true } });
-    recordActivity(tx, user, {
+    await recordActivity(tx, user, {
       module: 'products',
       action: 'PRODUCT_RESTORED',
       entityType: 'Product',
