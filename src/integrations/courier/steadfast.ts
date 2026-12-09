@@ -5,6 +5,8 @@ import type {
   CourierBookingResult,
   CourierCancelResult,
   CourierCredentials,
+  CourierPaymentSnapshot,
+  CourierPaymentSummary,
   CourierProvider,
   CourierTrackingSnapshot,
   CourierWebhookEvent,
@@ -27,6 +29,14 @@ import type {
  */
 
 const DEFAULT_BASE_URL = 'https://portal.packzy.com/api/v1';
+/** Documented settlements endpoint; overridable per account in courier settings. */
+const DEFAULT_PAYMENT_PATH = '/payments';
+// Payloads vary between API versions, so the parser accepts the common aliases.
+const asAlias = (row: Record<string, unknown> | undefined, keys: string[]): unknown => {
+  if (!row) return undefined;
+  for (const key of keys) if (row[key] != null) return row[key];
+  return undefined;
+};
 
 export class CourierIntegrationError extends Error {
   readonly provider: string;
@@ -115,6 +125,56 @@ export const steadfastProvider: CourierProvider = {
     };
   },
 
+  /**
+   * Steadfast reports settlements as payment batches. The endpoint is
+   * configurable per account because the merchant panel has moved it between
+   * API versions; `DEFAULT_PAYMENT_PATH` is the documented one.
+   *
+   * Payloads are parsed defensively: a batch without a recognisable reference is
+   * dropped rather than guessed at, and the caller reports it as a failure.
+   */
+  async listPayments(credentials: CourierCredentials): Promise<CourierPaymentSummary[]> {
+    const response = await callJson(credentials, paymentPath(credentials), 'GET', null);
+    const rows = Array.isArray(response?.data) ? (response.data as SteadfastBody[]) : Array.isArray(response?.payments) ? (response.payments as SteadfastBody[]) : [];
+    return rows
+      .map((row) => ({
+        paymentId: asString(row?.payment_id) ?? asString(row?.id) ?? '',
+        status: asString(row?.status) ?? 'unknown',
+        paidAt: asString(row?.paid_at) ?? asString(asAlias(row, ['created_at', 'paid_at']) as string) ?? null,
+        amount: Number(row?.amount ?? 0).toFixed(2),
+      }))
+      .filter((row) => row.paymentId.length > 0);
+  },
+
+  async fetchPayment(credentials: CourierCredentials, paymentId: string): Promise<CourierPaymentSnapshot> {
+    const response = await callJson(credentials, `${paymentPath(credentials)}/${encodeURIComponent(paymentId)}`, 'GET', null);
+    const body = (response?.data ?? response) as SteadfastBody;
+    const consignments = Array.isArray(body?.consignments) ? (body.consignments as SteadfastBody[]) : [];
+    return {
+      paymentId,
+      status: asString(body?.status) ?? 'unknown',
+      paidAt: asString(body?.paid_at) ?? null,
+      amount: Number(body?.amount ?? 0).toFixed(2),
+      deliveryCharge: body?.delivery_charge != null ? Number(body.delivery_charge).toFixed(2) : null,
+      codCharge: body?.cod_charge != null ? Number(body.cod_charge).toFixed(2) : null,
+      otherCharge: body?.other_charge != null ? Number(body.other_charge).toFixed(2) : null,
+      returnCharge: body?.return_charge != null ? Number(body.return_charge).toFixed(2) : null,
+      paidBills: Array.isArray(body?.consignments) ? consignments.length : null,
+      consignments: consignments
+        .map((row) => ({
+          reference: asString(row?.consignment_id) ?? asString(row?.invoice) ?? asString(row?.tracking_code) ?? '',
+          trackingCode: asString(row?.tracking_code) ?? null,
+          collectedAmount: row?.collected_amount != null ? Number(row.collected_amount).toFixed(2) : null,
+          deliveryCharge: row?.delivery_charge != null ? Number(row.delivery_charge).toFixed(2) : null,
+          codCharge: row?.cod_charge != null ? Number(row.cod_charge).toFixed(2) : null,
+          otherCharge: row?.other_charge != null ? Number(row.other_charge).toFixed(2) : null,
+          returnCharge: row?.return_charge != null ? Number(row.return_charge).toFixed(2) : null,
+        }))
+        .filter((row) => row.reference.length > 0),
+      responsePayload: response,
+    };
+  },
+
   verifyWebhook({ headers, credentials }) {
     // Steadfast webhooks carry a shared secret rather than a body signature. The
     // merchant panel sends it as the `x-webhook-secret` header; no secret set
@@ -142,6 +202,15 @@ export const steadfastProvider: CourierProvider = {
     };
   },
 };
+
+/**
+ * The payment endpoint for this account. Staff set it in courier settings; the
+ * default matches Steadfast's documented settlements API.
+ */
+function paymentPath(credentials: CourierCredentials): string {
+  const configured = credentials.paymentApiPath?.trim();
+  return configured && configured.length > 0 ? (configured.startsWith('/') ? configured : `/${configured}`) : DEFAULT_PAYMENT_PATH;
+}
 
 async function callJson(credentials: CourierCredentials, path: string, method: 'GET' | 'POST', body: unknown) {
   const base = (credentials.baseUrl?.trim() || DEFAULT_BASE_URL).replace(/\/$/, '');

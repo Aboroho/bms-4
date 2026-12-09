@@ -18,6 +18,9 @@ export const courierAccountSchema = z.object({
   baseUrl: optionalSecret(300),
   webhookUrl: optionalSecret(300),
   webhookSecret: optionalSecret(300),
+  // Spec 12.2: where the courier reports its payment batches. Blank means the
+  // adapter's documented default.
+  paymentApiPath: optionalSecret(300),
 });
 
 export const bookConsignmentSchema = z.object({

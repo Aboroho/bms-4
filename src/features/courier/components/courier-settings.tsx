@@ -29,6 +29,7 @@ type AccountView = {
   baseUrl: string | null;
   webhookUrl: string | null;
   webhookSecret: string | null;
+  paymentApiPath: string | null;
 } | null;
 
 type ProviderState = { provider: ProviderInfo; account: AccountView; configured: boolean; effective: boolean };
@@ -100,6 +101,7 @@ function ProviderCard({ state, demoAllowed, demoWebhookSecret }: { state: Provid
   const [secretKey, setSecretKey] = React.useState('');
   const [baseUrl, setBaseUrl] = React.useState(account?.baseUrl ?? '');
   const [webhookSecret, setWebhookSecret] = React.useState('');
+  const [paymentApiPath, setPaymentApiPath] = React.useState(account?.paymentApiPath ?? '');
   const [pending, startTransition] = React.useTransition();
 
   const save = (event: React.FormEvent) => {
@@ -114,6 +116,7 @@ function ProviderCard({ state, demoAllowed, demoWebhookSecret }: { state: Provid
         baseUrl,
         webhookUrl: account?.webhookUrl ?? null,
         webhookSecret,
+        paymentApiPath: paymentApiPath.trim() || null,
       });
       if (result.ok) {
         toast.success(`${provider.name} settings saved.`);
@@ -202,6 +205,27 @@ function ProviderCard({ state, demoAllowed, demoWebhookSecret }: { state: Provid
               {isDemo
                 ? 'The simulator signs events with this secret. The demo default is shown on the simulation panel below.'
                 : 'Set the same value in the courier panel so webhook calls can be authenticated.'}
+            </p>
+          </div>
+
+          {/* Spec 12.2: where this courier reports settlement payments. */}
+          <div className="space-y-1.5 rounded-md border bg-muted/30 p-2">
+            <Label htmlFor={`${provider.id}-payment-path`} className="text-xs">
+              Courier payment API route
+            </Label>
+            <Input
+              id={`${provider.id}-payment-path`}
+              type="text"
+              value={paymentApiPath}
+              onChange={(event) => setPaymentApiPath(event.target.value)}
+              disabled={disabled || pending}
+              placeholder={isDemo ? '/payments (simulated)' : '/payments'}
+              autoComplete="off"
+            />
+            <p className="text-[11px] text-muted-foreground">
+              {isDemo
+                ? 'The demo courier serves its payment batches from the built-in simulator; any path keeps that behaviour.'
+                : 'Path, relative to the base URL above, that lists payment batches and serves one by id (for example /payments). Leave empty for the documented default.'}
             </p>
           </div>
 

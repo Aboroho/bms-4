@@ -44,7 +44,7 @@ export const COURIER_STATUS_LABELS: Record<CourierStatus, string> = {
 };
 
 export const SETTLEMENT_STATUS_LABELS: Record<SettlementStatus, string> = {
-  NOT_APPLICABLE: 'Not applicable',
+  NOT_APPLICABLE: 'Not Applicable',
   UNSETTLED: 'Unsettled',
   IN_PAYMENT: 'In payment',
   SETTLED: 'Settled',

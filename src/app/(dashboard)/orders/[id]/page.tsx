@@ -523,6 +523,30 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               {refunded.greaterThan(0) ? <Row label="Refunded" value={`−${formatMoney(refunded)}`} /> : null}
               {showCosts && order.courierDeductionDelivery ? <Row label="Courier deducted delivery" value={formatMoney(order.courierDeductionDelivery)} /> : null}
               <p className="pt-1 text-[11px] text-muted-foreground">Refunds can never exceed the amount collected.</p>
+
+              {/* Spec 12.6: the courier payment this order was matched into. */}
+              {order.paymentAssociations.length > 0 ? (
+                <div className="space-y-1 border-t pt-1.5">
+                  {order.paymentAssociations.map((association) => (
+                    <div key={association.id} className="text-[11px]">
+                      <p className="flex items-center justify-between gap-2">
+                        <Link href={`/payments/${association.courierPayment.id}`} className="font-mono underline-offset-2 hover:underline">
+                          {association.courierPayment.paymentId}
+                        </Link>
+                        <span className="tabular-nums">{formatMoney(association.amount)}</span>
+                      </p>
+                      <p className="text-muted-foreground">
+                        Payment {association.courierPayment.paymentId} ·{' '}
+                        {Number(association.allocatedDeduction) > 0 ? `charges ${formatMoney(association.allocatedDeduction)} allocated` : 'no allocated charges'}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              ) : order.settlementStatus !== 'NOT_APPLICABLE' ? (
+                <p className="border-t pt-1.5 text-[11px] text-muted-foreground">
+                  Not yet matched to a courier payment. Settlement stays UNSETTLED until it is.
+                </p>
+              ) : null}
             </CardContent>
           </Card>
 

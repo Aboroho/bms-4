@@ -900,7 +900,7 @@ export async function getOrderDetail(id: string) {
       exchangeLinks: { select: { id: true, quantity: true, status: true, exchangeOrderId: true, originalLineId: true } },
       paymentAssociations: {
         where: { isActive: true },
-        select: { id: true, amount: true, createdAt: true, courierPayment: { select: { id: true, paymentId: true, paidAt: true, amount: true } } },
+        select: { id: true, amount: true, allocatedDeduction: true, matchedBy: true, createdAt: true, courierPayment: { select: { id: true, paymentId: true, paidAt: true, amount: true, status: true } } },
       },
       originalOrder: { select: { id: true, code: true } },
       exchangeOrders: { select: { id: true, code: true, internalStatus: true, customerCollectable: true } },

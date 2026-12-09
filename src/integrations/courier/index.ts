@@ -50,7 +50,7 @@ export function getProvider(id: string): CourierProvider {
 
 export function providerCredentials(
   row:
-    | { apiKey: string | null; secretKey: string | null; baseUrl: string | null; webhookSecret: string | null }
+    | { apiKey: string | null; secretKey: string | null; baseUrl: string | null; webhookSecret: string | null; paymentApiPath?: string | null }
     | null
     | undefined,
 ): CourierCredentials {
@@ -59,6 +59,7 @@ export function providerCredentials(
     secretKey: row?.secretKey ?? null,
     baseUrl: row?.baseUrl ?? null,
     webhookSecret: row?.webhookSecret ?? null,
+    paymentApiPath: row?.paymentApiPath ?? null,
   };
 }
 
@@ -144,6 +145,8 @@ export async function courierConfigurationSummary() {
     return {
       provider: provider.info,
       account,
+      /** The adapter can report settlement payments (spec 12.2). */
+      supportsPayments: Boolean(provider.fetchPayment),
       configured: provider.isConfigured(credentials),
       isActive: Boolean(account?.isActive),
       isDefault: Boolean(account?.isDefault),

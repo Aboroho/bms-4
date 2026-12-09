@@ -5,6 +5,8 @@ import type {
   CourierBookingResult,
   CourierCancelResult,
   CourierCredentials,
+  CourierPaymentSnapshot,
+  CourierPaymentSummary,
   CourierProvider,
   CourierProviderStatus,
   CourierTrackingSnapshot,
@@ -191,4 +193,71 @@ export const demoProvider: CourierProvider = {
       payload,
     };
   },
+
+  /**
+   * Deterministic payment batches (spec 12). The set is derived from the payment
+   * id, so syncing twice reports the same bills and the "updated, never
+   * duplicated" rule is visible instead of theoretical.
+   */
+  async listPayments(): Promise<CourierPaymentSummary[]> {
+    const now = Date.now();
+    return Array.from({ length: 3 }, (_, index) => {
+      const paymentId = `DEMO-PAY-${1001 + index}`;
+      const cycle = 3 + (hashOf(paymentId) % 4);
+      return {
+        paymentId,
+        status: index === 2 ? 'processing' : 'completed',
+        paidAt: new Date(now - (index + 1) * cycle * 24 * 60 * 60_000).toISOString(),
+        amount: demoPaymentFigure(paymentId, 'amount'),
+      };
+    });
+  },
+
+  async fetchPayment(_credentials, paymentId): Promise<CourierPaymentSnapshot> {
+    return demoPaymentSnapshot(paymentId);
+  },
 };
+
+/**
+ * A payment's figures are a pure function of its id, so the same statement is
+ * reported on every sync and tests can assert exact amounts.
+ */
+const demoPaymentFigure = (paymentId: string, field: 'amount' | 'delivery' | 'cod' | 'other' | 'bills'): string => {
+  const seed = hashOf(`${paymentId}:${field}`);
+  if (field === 'bills') return String(2 + (seed % 4));
+  const base = field === 'amount' ? 5000 : field === 'delivery' ? 60 : field === 'cod' ? 15 : 25;
+  return (base + (seed % 40) * (field === 'amount' ? 37 : 1)).toFixed(2);
+};
+
+export function demoPaymentSnapshot(paymentId: string): CourierPaymentSnapshot {
+  const bills = Number(demoPaymentFigure(paymentId, 'bills'));
+  // Consignment references are invoices the courier reported. Every second batch
+  // carries one reference that matches no order, so unmatched records are
+  // exercisable without hand-crafting data.
+  const hasStray = hashOf(paymentId) % 2 === 1;
+  const consignments = Array.from({ length: bills }, (_, index) => {
+    const invoice = `ORD-${String(900000 + ((hashOf(paymentId) + index * 7) % 9000)).slice(0, 6)}`;
+    return {
+      reference: index === bills - 1 && hasStray ? `DEMO-UNMATCHED-${index + 1}` : invoice,
+      trackingCode: `DEMO-${String(hashOf(`${paymentId}:${index}`)).padStart(8, '0').slice(0, 8)}`,
+      collectedAmount: (900 + (hashOf(`${paymentId}:c:${index}`) % 600)).toFixed(2),
+      deliveryCharge: '60.00',
+      codCharge: '15.00',
+      otherCharge: index === 0 ? '10.00' : null,
+      returnCharge: null,
+    };
+  });
+  return {
+    paymentId,
+    status: 'completed',
+    paidAt: new Date().toISOString(),
+    amount: demoPaymentFigure(paymentId, 'amount'),
+    deliveryCharge: (bills * 60).toFixed(2),
+    codCharge: (bills * 15).toFixed(2),
+    otherCharge: '10.00',
+    returnCharge: null,
+    paidBills: bills,
+    consignments,
+    responsePayload: { paymentId, simulated: true, consignments },
+  };
+}

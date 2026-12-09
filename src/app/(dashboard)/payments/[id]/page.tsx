@@ -1,17 +1,18 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { Wallet } from 'lucide-react';
+import { AlertTriangle, Wallet } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Separator } from '@/components/ui/separator';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EmptyState } from '@/components/ui/empty-state';
 import { AllocateDialog, UnmatchButton } from '@/features/payments/components/allocate-dialog';
-import { getCourierPayment, matchableOrders } from '@/features/payments/service';
+import { AllocateDeductionDialog, MatchOrderDialog } from '@/features/payments/components/payment-match-dialogs';
+import { PaymentWarningChips, VerifyPaymentButton } from '@/features/payments/components/payment-sync-dialogs';
+import { getCourierPayment, matchableOrders, paymentWarnings } from '@/features/payments/service';
 import { DomainError } from '@/lib/errors';
 import { formatMoney } from '@/lib/money';
 import { formatDate, formatDateTime } from '@/lib/dates';
@@ -19,10 +20,10 @@ import { formatDate, formatDateTime } from '@/lib/dates';
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
   const payment = await getCourierPayment(id).catch(() => null);
-  return { title: payment ? `${payment.provider} ${payment.paymentId}` : 'Courier payment' };
+  return { title: payment ? `Courier Payment ${payment.paymentId}` : 'Courier Payment' };
 }
 
-export default async function PaymentDetailPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function CourierPaymentDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('payments.view');
   const { id } = await params;
   const payment = await getCourierPayment(id).catch((error) => {
@@ -30,154 +31,295 @@ export default async function PaymentDetailPage({ params }: { params: Promise<{ 
     throw error;
   });
   const canMatch = user.isAdministrator || user.permissions.has('payments.match');
+  const canVerify = user.isAdministrator || user.permissions.has('payments.create');
   const open = payment.unallocatedAmount ?? payment.amount;
   const candidates = canMatch ? await matchableOrders(undefined, 60) : [];
+
   const deductions =
     Number(payment.deliveryCharge ?? 0) + Number(payment.codCharge ?? 0) + Number(payment.otherCharge ?? 0) + Number(payment.returnCharge ?? 0);
-  const matched = payment.associations.reduce((total, association) => total + Number(association.amount), 0);
+  const allocatedDeductions = Number(payment.allocatedDeductions ?? 0);
+  const unallocatedDeductions = Math.max(0, deductions - allocatedDeductions);
+  const warnings = paymentWarnings(payment);
+  // Spec 12.4: what the orders in this batch should have collected versus what
+  // the courier actually paid. They differ whenever the courier keeps a charge.
+  const expectedTotal = payment.associations.reduce((total, association) => total + Number(association.order.customerCollectable), 0);
+  const discrepancy = expectedTotal - Number(payment.amount);
 
   return (
     <div className="space-y-5">
       <PageHeader
-        title={`${payment.provider} · ${payment.paymentId}`}
+        title={`Courier Payment ${payment.paymentId}`}
         description={
           <span className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="text-muted-foreground">{payment.provider}</span>
+            <StatusBadge status={payment.status} />
+            <Badge variant="outline">{payment.method ?? 'Method not reported'}</Badge>
             {payment.paidAt ? <span className="text-muted-foreground">Paid {formatDate(payment.paidAt)}</span> : null}
-            {payment.isVerified ? <Badge variant="success">Reconciled</Badge> : <StatusBadge status="UNPAID" />}
             <span className="text-muted-foreground">{payment.associations.length} order(s) matched</span>
           </span>
         }
-        breadcrumbs={[{ label: 'Payments', href: '/payments' }, { label: payment.paymentId }]}
-        actions={canMatch ? <AllocateDialog paymentId={payment.id} paymentOpen={open.toString()} orders={candidates.map((order) => ({ ...order, openAmount: order.openAmount.toString() }))} /> : undefined}
+        breadcrumbs={[{ label: 'Courier Payment', href: '/payments' }, { label: payment.paymentId }]}
+        actions={
+          <div className="flex flex-wrap gap-2">
+            {canVerify && (!payment.isVerified || payment.status === 'UNVERIFIED') ? <VerifyPaymentButton paymentId={payment.id} /> : null}
+            {canMatch ? (
+              <AllocateDialog paymentId={payment.id} paymentOpen={open.toString()} orders={candidates.map((order) => ({ ...order, openAmount: order.openAmount.toString() }))} />
+            ) : null}
+          </div>
+        }
       />
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-        <div className="space-y-4">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Matched orders</CardTitle>
-            </CardHeader>
-            <CardContent className="p-0">
-              {payment.associations.length === 0 ? (
-                <EmptyState
-                  icon={Wallet}
-                  title="Nothing matched yet"
-                  description="Match delivered orders to this batch. Until an order is matched, its settlement stays UNSETTLED no matter what the courier says."
-                />
-              ) : (
-                <div className="overflow-x-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow className="bg-muted/40 hover:bg-muted/40">
-                        <TableHead className="pl-6">Order</TableHead>
-                        <TableHead>Courier</TableHead>
-                        <TableHead>Settlement</TableHead>
-                        <TableHead className="text-right">Order pays</TableHead>
-                        <TableHead className="text-right">Matched</TableHead>
-                        {canMatch ? <TableHead className="pr-6 text-right">Action</TableHead> : null}
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {payment.associations.map((association) => (
-                        <TableRow key={association.id}>
-                          <TableCell className="pl-6">
-                            <Link href={`/orders/${association.order.id}`} className="font-mono text-sm underline-offset-2 hover:underline">
-                              {association.order.code}
-                            </Link>
-                            <p className="text-xs text-muted-foreground">{association.order.customerName ?? 'Customer'}</p>
-                          </TableCell>
-                          <TableCell>
-                            <StatusBadge status={association.order.courierStatus} />
-                          </TableCell>
-                          <TableCell>
-                            <StatusBadge status={association.order.settlementStatus} />
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums text-muted-foreground">{formatMoney(association.order.customerCollectable)}</TableCell>
-                          <TableCell className="text-right font-medium tabular-nums">{formatMoney(association.amount)}</TableCell>
-                          {canMatch ? (
-                            <TableCell className="pr-6 text-right">
-                              <UnmatchButton associationId={association.id} orderCode={association.order.code} />
-                            </TableCell>
-                          ) : null}
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          {canMatch && open.greaterThan(0) && candidates.length > 0 ? (
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Waiting to be matched</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-1.5 text-sm">
-                {candidates.slice(0, 8).map((order) => (
-                  <div key={order.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2">
-                    <Link href={`/orders/${order.id}`} className="font-mono text-xs underline-offset-2 hover:underline">
-                      {order.code}
-                    </Link>
-                    <span className="text-xs text-muted-foreground">{order.customerName ?? 'Customer'}</span>
-                    <span className="ml-auto text-xs">open {formatMoney(order.openAmount)}</span>
-                  </div>
-                ))}
-                <p className="pt-1 text-xs text-muted-foreground">
-                  Showing delivered orders whose settlement is not complete. Open an order to see its full settlement state.
-                </p>
-              </CardContent>
-            </Card>
-          ) : null}
+      {/* Persistent warnings strip (spec 12.4) */}
+      {warnings.length > 0 || payment.verificationError ? (
+        <div className="space-y-1 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <AlertTriangle className="size-4 text-warning" />
+            <span className="font-medium">Needs attention</span>
+            <PaymentWarningChips warnings={warnings} />
+          </div>
+          {payment.verificationError ? <p className="text-xs text-muted-foreground">{payment.verificationError}</p> : null}
         </div>
+      ) : null}
 
-        <div className="space-y-4">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Batch</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-2 text-sm">
-              <Row label="Received" value={formatMoney(payment.amount)} />
-              <Row label="Charges kept" value={deductions > 0 ? formatMoney(deductions) : '—'} />
-              <Separator />
-              <Row label="Matched" value={formatMoney(matched)} />
-              <Row label="Unmatched" value={formatMoney(open)} strong={open.greaterThan(0)} />
-              <p className="pt-1 text-[11px] text-muted-foreground">
-                A batch can stay partially matched when the courier pays an order across two transfers. Nothing is lost — the gap stays visible here.
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Card>
+          <CardHeader className="pb-1">
+            <CardTitle className="text-xs font-medium uppercase text-muted-foreground">Payment amount</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-xl font-semibold tabular-nums">{formatMoney(payment.amount)}</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="pb-1">
+            <CardTitle className="text-xs font-medium uppercase text-muted-foreground">Courier charges</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-0.5 text-xs">
+            {[
+              ['Delivery', payment.deliveryCharge],
+              ['COD', payment.codCharge],
+              ['Other', payment.otherCharge],
+              ['Return', payment.returnCharge],
+            ].map(([label, value]) => (
+              <p key={String(label)} className="flex justify-between">
+                <span className="text-muted-foreground">{String(label)}</span>
+                <span className="tabular-nums">{formatMoney((value ?? 0) as number)}</span>
               </p>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Details</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-2 text-sm">
-              <Row label="Courier" value={payment.provider} />
-              <Row label="Payment id" value={payment.paymentId} />
-              <Row label="Paid on" value={payment.paidAt ? formatDate(payment.paidAt) : '—'} />
-              <Row label="Recorded" value={formatDateTime(payment.createdAt)} />
-              {Number(payment.deliveryCharge ?? 0) > 0 ? <Row label="Delivery charges" value={formatMoney(payment.deliveryCharge ?? 0)} /> : null}
-              {Number(payment.codCharge ?? 0) > 0 ? <Row label="COD charges" value={formatMoney(payment.codCharge ?? 0)} /> : null}
-              {Number(payment.returnCharge ?? 0) > 0 ? <Row label="Return charges" value={formatMoney(payment.returnCharge ?? 0)} /> : null}
-              {Number(payment.otherCharge ?? 0) > 0 ? <Row label="Other charges" value={formatMoney(payment.otherCharge ?? 0)} /> : null}
-            </CardContent>
-          </Card>
-
-          <Link href="/payments" className="text-xs underline">
-            Back to all payments
-          </Link>
-        </div>
+            ))}
+            <p className="flex justify-between border-t pt-0.5 font-medium">
+              <span>Total</span>
+              <span className="tabular-nums">{formatMoney(deductions)}</span>
+            </p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="pb-1">
+            <CardTitle className="text-xs font-medium uppercase text-muted-foreground">Bills</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-0.5 text-sm">
+            <p className="flex justify-between">
+              <span className="text-muted-foreground">Due bills</span>
+              <span className="tabular-nums">{payment.dueBills ?? '—'}</span>
+            </p>
+            <p className="flex justify-between">
+              <span className="text-muted-foreground">Paid bills</span>
+              <span className="tabular-nums">{payment.paidBills ?? '—'}</span>
+            </p>
+          </CardContent>
+        </Card>
+        <Card className={discrepancy !== 0 ? 'border-destructive/40' : undefined}>
+          <CardHeader className="pb-1">
+            <CardTitle className="text-xs font-medium uppercase text-muted-foreground">Discrepancy</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className={`text-xl font-semibold tabular-nums ${discrepancy !== 0 ? 'text-destructive' : ''}`}>{formatMoney(discrepancy)}</p>
+            <p className="text-[11px] text-muted-foreground">
+              Orders should collect {formatMoney(expectedTotal)}. Differences never block matching.
+            </p>
+          </CardContent>
+        </Card>
       </div>
-    </div>
-  );
-}
 
-function Row({ label, value, strong = false }: { label: string; value: string; strong?: boolean }) {
-  return (
-    <div className={`flex justify-between gap-2 ${strong ? 'font-semibold' : ''}`}>
-      <span className={strong ? '' : 'text-muted-foreground'}>{label}</span>
-      <span className="tabular-nums">{value}</span>
+      {/* Associated orders (spec 12.4) */}
+      <Card>
+        <CardHeader className="flex-row items-center justify-between space-y-0">
+          <CardTitle className="text-base">Associated orders</CardTitle>
+          {canMatch ? (
+            <MatchOrderDialog
+              paymentId={payment.id}
+              trigger={
+                <button type="button" className="text-xs underline">
+                  Match an order
+                </button>
+              }
+            />
+          ) : null}
+        </CardHeader>
+        <CardContent className="p-0">
+          {payment.associations.length === 0 ? (
+            <EmptyState
+              icon={Wallet}
+              title="Nothing matched yet"
+              description="Match delivered orders to this batch. Until an order is matched, its settlement stays UNSETTLED no matter what the courier says."
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow className="bg-muted/40 hover:bg-muted/40">
+                    <TableHead className="pl-6">Order number</TableHead>
+                    <TableHead>Customer</TableHead>
+                    <TableHead className="text-right">Collectable</TableHead>
+                    <TableHead className="text-right">Collected</TableHead>
+                    <TableHead className="text-right">Difference</TableHead>
+                    <TableHead>Charges (line)</TableHead>
+                    <TableHead>Matched by</TableHead>
+                    {canMatch ? <TableHead className="pr-6 text-right">Action</TableHead> : null}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {payment.associations.map((association) => {
+                    const collectable = Number(association.order.customerCollectable);
+                    const collected = Number(association.amount);
+                    const difference = collectable - collected;
+                    const lineCharges =
+                      Number(association.allocatedDelivery ?? 0) + Number(association.allocatedCod ?? 0) + Number(association.allocatedOther ?? 0) + Number(association.allocatedReturn ?? 0);
+                    return (
+                      <TableRow key={association.id}>
+                        <TableCell className="pl-6">
+                          <Link href={`/orders/${association.order.id}`} className="font-mono text-sm underline-offset-2 hover:underline">
+                            {association.order.code}
+                          </Link>
+                          <p className="text-[11px] text-muted-foreground">
+                            {association.order.consignment?.consignmentId ?? association.order.consignment?.trackingCode ?? 'no consignment'}
+                          </p>
+                        </TableCell>
+                        <TableCell className="text-sm">{association.order.customerName}</TableCell>
+                        <TableCell className="text-right tabular-nums">{formatMoney(collectable)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{formatMoney(collected)}</TableCell>
+                        <TableCell className={`text-right tabular-nums ${difference !== 0 ? 'font-medium text-destructive' : 'text-muted-foreground'}`}>
+                          {difference === 0 ? '—' : formatMoney(difference)}
+                        </TableCell>
+                        <TableCell className="text-xs tabular-nums">
+                          {lineCharges > 0 ? formatMoney(lineCharges) : '—'}
+                          {Number(association.allocatedDeduction) > 0 ? (
+                            <Badge variant="info" className="ml-1 text-[10px]">
+                              alloc {formatMoney(association.allocatedDeduction ?? 0)}
+                            </Badge>
+                          ) : null}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={association.matchedBy === 'AUTOMATIC' ? 'muted' : 'outline'}>{association.matchedBy === 'AUTOMATIC' ? 'Automatic' : 'Manual'}</Badge>
+                        </TableCell>
+                        {canMatch ? (
+                          <TableCell className="pr-6 text-right">
+                            <div className="flex justify-end gap-1">
+                              <MatchOrderDialog
+                                paymentId={payment.id}
+                                trigger={
+                                  <button type="button" className="text-xs underline">
+                                    Replace
+                                  </button>
+                                }
+                              />
+                              <UnmatchButton associationId={association.id} orderCode={association.order.code} />
+                            </div>
+                          </TableCell>
+                        ) : null}
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Unmatched records (spec 12.4) */}
+      {payment.unmatchedRecords.length > 0 ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Unmatched records</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-1.5">
+            <p className="text-xs text-muted-foreground">
+              References the courier reported that matched no order. Match them by hand — the amount is never guessed onto an order.
+            </p>
+            {payment.unmatchedRecords.map((record) => (
+              <div key={record.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs">
+                <div>
+                  <p className="font-mono font-medium">{record.reference}</p>
+                  <p className="text-muted-foreground">
+                    Collected {record.collectedAmount ? formatMoney(record.collectedAmount) : '—'}
+                    {record.deliveryCharge ? ` · delivery ${formatMoney(record.deliveryCharge)}` : ''}
+                    {record.codCharge ? ` · COD ${formatMoney(record.codCharge)}` : ''}
+                  </p>
+                </div>
+                {canMatch ? <MatchOrderDialog paymentId={payment.id} unmatchedReference={record.reference} /> : null}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/* Deduction allocation (spec 12.4) */}
+      <Card>
+        <CardHeader className="flex-row items-center justify-between space-y-0">
+          <div>
+            <CardTitle className="text-base">Deduction allocation</CardTitle>
+            <p className="text-xs text-muted-foreground">
+              Couriers that report only a batch total leave their charges unattributed. They stay here until someone allocates them to an order.
+            </p>
+          </div>
+          {canMatch ? (
+            <AllocateDeductionDialog
+              paymentId={payment.id}
+              orders={payment.associations.map((association) => ({ id: association.order.id, code: association.order.code }))}
+              unallocated={unallocatedDeductions.toFixed(2)}
+            />
+          ) : null}
+        </CardHeader>
+        <CardContent className="grid gap-2 text-sm sm:grid-cols-3">
+          <div className="rounded-md border p-2">
+            <p className="text-xs text-muted-foreground">Total deductions</p>
+            <p className="font-medium tabular-nums">{formatMoney(deductions)}</p>
+          </div>
+          <div className="rounded-md border p-2">
+            <p className="text-xs text-muted-foreground">Allocated</p>
+            <p className="font-medium tabular-nums">{formatMoney(allocatedDeductions)}</p>
+          </div>
+          <div className={`rounded-md border p-2 ${unallocatedDeductions > 0 ? 'border-warning/40 bg-warning/10' : ''}`}>
+            <p className="text-xs text-muted-foreground">Unallocated deductions</p>
+            <p className="font-medium tabular-nums">{formatMoney(unallocatedDeductions)}</p>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Replaced associations stay visible (BP-65) */}
+      {payment.replaced.length > 0 ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Association history</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-1.5">
+            {payment.replaced.map((entry) => (
+              <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs text-muted-foreground">
+                <span>
+                  <Link href={`/orders/${entry.order.id}`} className="font-mono underline-offset-2 hover:underline">
+                    {entry.order.code}
+                  </Link>{' '}
+                  replaced
+                </span>
+                <span>
+                  {entry.actorName ?? 'System'} · {entry.replacedAt ? formatDateTime(entry.replacedAt) : '—'}
+                  {entry.replacedReason ? ` · ${entry.replacedReason}` : ''}
+                </span>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      ) : null}
     </div>
   );
 }

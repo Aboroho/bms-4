@@ -29,3 +29,31 @@ export const unallocatePaymentSchema = z.object({
 });
 
 export type CourierPaymentInput = z.infer<typeof recordCourierPaymentSchema>;
+
+export const syncPaymentsSchema = z.object({
+  provider: z.string().trim().min(1, 'Choose a courier'),
+});
+
+export const importPaymentSchema = z.object({
+  provider: z.string().trim().min(1, 'Choose a courier'),
+  paymentId: z.string().trim().min(1, 'Enter the courier payment id').max(80),
+});
+
+export const verifyPaymentSchema = z.object({
+  paymentId: z.string().min(1),
+});
+
+export const matchOrderSchema = z.object({
+  paymentId: z.string().min(1),
+  orderId: z.string().min(1),
+  unmatchedReference: z.string().trim().max(80).nullish(),
+  replaceAssociation: z.boolean().optional(),
+  reason: z.string().trim().max(500).nullish(),
+});
+
+export const allocateDeductionSchema = z.object({
+  paymentId: z.string().min(1),
+  orderId: z.string().min(1),
+  amount: requiredMoney,
+  reason: z.string().trim().min(5, 'Give a reason (5+ characters)').max(500),
+});

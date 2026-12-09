@@ -118,6 +118,7 @@ enum TransferStatus {
 
 enum PaymentStatus {
   UNPAID
+  UNVERIFIED
   PAID
   PARTIAL
   CANCELLED_PAYMENT
@@ -1173,6 +1174,9 @@ model CourierAccount {
   baseUrl      String?  @db.VarChar(300)
   webhookUrl   String?  @db.VarChar(300)
   webhookSecret String? @db.VarChar(300)
+  /// Provider-relative path of the payment-report endpoint (spec 12.2). Empty
+  /// means the adapter's default; null means the courier has no payment API.
+  paymentApiPath String? @db.VarChar(300)
   metadata     Json?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
@@ -1237,6 +1241,13 @@ model CourierPayment {
   provider      String    @db.VarChar(40)
   paymentId     String    @db.VarChar(80)
   status        PaymentStatus @default(PAID)
+  /// Free-text method the courier used, e.g. bank transfer or cash.
+  method        String?   @db.VarChar(40)
+  /// Bills the courier reported as due/paid in this batch, when it supplies them.
+  dueBills      Int?
+  paidBills     Int?
+  /// Set when a manual entry could not be verified with the courier (spec 12.3).
+  verificationError String? @db.VarChar(500)
   paidAt        DateTime?
   amount        Decimal   @db.Decimal(14, 2)
   deliveryCharge Decimal? @db.Decimal(14, 2)
@@ -1251,10 +1262,31 @@ model CourierPayment {
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
   associations  OrderPaymentAssociation[]
+  unmatchedRecords CourierPaymentUnmatched[]
 
   @@unique([provider, paymentId])
   @@index([paidAt])
   @@index([status])
+}
+
+/// A courier reference on a payment that matched no order (spec 12.4).
+model CourierPaymentUnmatched {
+  id           String   @id @default(cuid())
+  courierPaymentId String
+  courierPayment CourierPayment @relation(fields: [courierPaymentId], references: [id], onDelete: Cascade)
+  reference    String   @db.VarChar(80)
+  collectedAmount Decimal? @db.Decimal(14, 2)
+  deliveryCharge Decimal? @db.Decimal(14, 2)
+  codCharge    Decimal? @db.Decimal(14, 2)
+  otherCharge  Decimal? @db.Decimal(14, 2)
+  /// Cleared once staff match the reference to an order.
+  resolvedAt   DateTime?
+  resolvedOrderId String?
+  resolvedActorName String? @db.VarChar(150)
+  createdAt    DateTime @default(now())
+
+  @@unique([courierPaymentId, reference])
+  @@index([courierPaymentId])
 }
 
 model OrderPaymentAssociation {
@@ -1268,6 +1300,10 @@ model OrderPaymentAssociation {
   allocatedCod  Decimal? @db.Decimal(14, 2)
   allocatedOther Decimal? @db.Decimal(14, 2)
   allocatedReturn Decimal? @db.Decimal(14, 2)
+  /// Amount of the payment's aggregate deductions allocated to this order (spec 12.4).
+  allocatedDeduction Decimal @db.Decimal(14, 2) @default(0)
+  /// Matching provenance: AUTOMATIC from courier references, MANUAL by staff.
+  matchedBy      String   @default("MANUAL") @db.VarChar(20)
   allocationNote String? @db.VarChar(500)
   isActive      Boolean  @default(true)
   replacedAt    DateTime?

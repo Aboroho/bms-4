@@ -34,6 +34,9 @@ export async function getCourierSettings(user: SessionUser) {
   const summary = await courierConfigurationSummary();
   const resolved = await resolveCourierForOrder();
   return {
+    // Whether each adapter can report payments at all drives the UI copy: a
+    // courier without a payment API must say so rather than offer a dead button.
+    paymentSupport: Object.fromEntries(summary.map((entry) => [entry.provider.id, entry.supportsPayments])),
     providers: summary.map((entry) => ({
       ...entry,
       account: entry.account
@@ -43,6 +46,7 @@ export async function getCourierSettings(user: SessionUser) {
             apiKey: maskSecret(entry.account.apiKey),
             secretKey: maskSecret(entry.account.secretKey),
             webhookSecret: maskSecret(entry.account.webhookSecret),
+            paymentApiPath: entry.account.paymentApiPath,
           }
         : null,
     })),
@@ -72,6 +76,8 @@ export async function saveCourierAccount(
     baseUrl: string | null;
     webhookUrl: string | null;
     webhookSecret: string | null;
+    /** Provider-relative payment-report endpoint (spec 12.2). */
+    paymentApiPath?: string | null;
   },
 ): Promise<{ id: string }> {
   if (input.provider === 'demo' && !isCourierDemoAllowed()) {
@@ -105,6 +111,7 @@ export async function saveCourierAccount(
         baseUrl: input.baseUrl ?? null,
         webhookUrl: input.webhookUrl ?? null,
         webhookSecret,
+        paymentApiPath: input.paymentApiPath?.trim() || null,
       },
       update: {
         isActive: input.isActive,
@@ -114,6 +121,7 @@ export async function saveCourierAccount(
         baseUrl: input.baseUrl ?? null,
         webhookUrl: input.webhookUrl ?? null,
         webhookSecret,
+        paymentApiPath: input.paymentApiPath?.trim() || null,
       },
       select: { id: true, provider: true },
     });
