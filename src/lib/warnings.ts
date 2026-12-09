@@ -28,7 +28,7 @@ export async function getOrderWarnings(storeIds: string[] | null): Promise<Opera
   if (syncRequired > 0) warnings.push({ code: 'COURIER_SYNC', label: 'Courier sync required', count: syncRequired, href: '/orders?flag=courier_sync', severity: 'WARNING' });
   if (conflicts > 0) warnings.push({ code: 'COURIER_CONFLICT', label: 'Courier status conflicts', count: conflicts, href: '/orders?flag=courier_conflict', severity: 'WARNING' });
   if (lineResolution > 0) warnings.push({ code: 'LINE_RESOLUTION', label: 'Line resolution needed', count: lineResolution, href: '/orders?flag=line_resolution', severity: 'WARNING' });
-  if (pendingInspection > 0) warnings.push({ code: 'PENDING_INSPECTION', label: 'Returns awaiting inspection', count: pendingInspection, href: '/inventory?status=pending_inspection', severity: 'WARNING' });
+  if (pendingInspection > 0) warnings.push({ code: 'PENDING_INSPECTION', label: 'Returns awaiting inspection', count: pendingInspection, href: '/returns?status=PENDING_INSPECTION', severity: 'WARNING' });
   if (exchangeNotReceived > 0) warnings.push({ code: 'EXCHANGE_NOT_RECEIVED', label: 'Exchanged goods not received', count: exchangeNotReceived, href: '/orders?flag=exchange_not_received', severity: 'WARNING' });
   return warnings;
 }

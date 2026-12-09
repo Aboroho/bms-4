@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { bookConsignmentSchema, courierAccountSchema, manualTrackingSchema } from '@/features/courier/schemas';
 import { createReturnSchema, inspectReturnSchema, recordRefundSchema } from '@/features/returns/schemas';
+import { createOrderSchema } from '@/features/orders/schemas';
+import { recordCourierPaymentSchema } from '@/features/payments/schemas';
+import { createUserSchema } from '@/features/admin/schemas';
 
 /**
  * Forms submit the whole dialog, including the fields the user left blank, and a
@@ -83,6 +86,87 @@ describe('form schemas accept cleared fields', () => {
       reasonKind: 'DEFECTIVE',
       note: null,
       receiveNow: true,
+    });
+    expect(parsed.success).toBe(false);
+  });
+});
+
+describe('order, payment and admin form schemas accept cleared fields', () => {
+  it('parses a create-order payload where the optional inputs were left blank', () => {
+    const parsed = createOrderSchema.safeParse({
+      storeId: 'store-1',
+      channel: 'FACEBOOK',
+      orderDate: '',
+      customerId: null,
+      customerName: 'Walk-in Buyer',
+      customerPhone: '01712345678',
+      customerAltPhone: null,
+      saveCustomer: true,
+      internalNote: null,
+      deliveryAddress: '12 Demo Road',
+      deliveryDistrict: 'Bogura',
+      deliveryUpazila: null,
+      deliveryNote: null,
+      lines: [{ stockItemId: 'item-1', quantity: 1, unitPrice: '1100.00', discountType: null, discountValue: null }],
+      deliveryCharge: null,
+      orderDiscountType: null,
+      orderDiscountValue: null,
+      amountPaid: null,
+    });
+    expect(parsed.success).toBe(true);
+  });
+
+  it('parses a courier payment with no charges and no date', () => {
+    const parsed = recordCourierPaymentSchema.safeParse({
+      provider: 'Steadfast',
+      paymentId: 'PAY-1',
+      paidAt: null,
+      amount: '5000.00',
+      deliveryCharge: null,
+      codCharge: null,
+      otherCharge: null,
+      returnCharge: null,
+      note: null,
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.deliveryCharge).toBeNull();
+  });
+
+  it('parses staff and role forms with blank optional fields', () => {
+    const parsed = createUserSchema.safeParse({
+      name: 'New Clerk',
+      email: 'clerk@bms.local',
+      username: 'clerk.one',
+      phone: null,
+      roleId: 'role-1',
+      storeIds: ['store-1'],
+      primaryStoreId: null,
+      password: 'Passw0rd1',
+      mustChangePassword: true,
+    });
+    expect(parsed.success).toBe(true);
+  });
+
+  it('still requires a valid phone number and blocks an invalid one', () => {
+    const parsed = createOrderSchema.safeParse({
+      storeId: 'store-1',
+      channel: 'FACEBOOK',
+      orderDate: '',
+      customerId: null,
+      customerName: 'Walk-in Buyer',
+      customerPhone: '12345',
+      customerAltPhone: null,
+      saveCustomer: true,
+      internalNote: null,
+      deliveryAddress: '12 Demo Road',
+      deliveryDistrict: 'Bogura',
+      deliveryUpazila: null,
+      deliveryNote: null,
+      lines: [{ stockItemId: 'item-1', quantity: 1, unitPrice: '1100.00', discountType: null, discountValue: null }],
+      deliveryCharge: null,
+      orderDiscountType: null,
+      orderDiscountValue: null,
+      amountPaid: null,
     });
     expect(parsed.success).toBe(false);
   });

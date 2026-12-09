@@ -7,6 +7,7 @@ import { withTransaction } from '@/lib/db-utils';
 import { applyStockMovements, getAvailability } from '@/features/inventory/service';
 import { changeInternalStatus, createOrder, recordCollectedAmount } from '@/features/orders/service';
 import {
+  cancelExchange,
   createExchangeOrder,
   createReturn,
   getReturnContext,
@@ -380,6 +381,96 @@ describe('exchanges', () => {
     await expect(
       linkExchange(admin, { orderId: order.id, lines: [{ orderLineId: order.lineId, quantity: 1 }], note: null, idempotencyKey: undefined }),
     ).rejects.toMatchObject({ code: 'EXCHANGE_EXCEEDS_QUANTITY' });
+  });
+});
+
+describe('cancelling an exchange', () => {
+  it('releases the units so they can be returned again, and refuses an order that already has a replacement', async () => {
+    const order = await makeOrder(1);
+    await deliver(order.id);
+    const linked = await linkExchange(admin, {
+      orderId: order.id,
+      lines: [{ orderLineId: order.lineId, quantity: 1 }],
+      note: null,
+      idempotencyKey: undefined,
+    });
+    expect((await prisma.orderLine.findUniqueOrThrow({ where: { id: order.lineId } })).exchangedQuantity).toBe(1);
+
+    await cancelExchange(admin, linked.linkIds[0], 'Customer kept the item');
+    expect((await prisma.orderLine.findUniqueOrThrow({ where: { id: order.lineId } })).exchangedQuantity).toBe(0);
+    expect((await prisma.exchangeLink.findUniqueOrThrow({ where: { id: linked.linkIds[0] } })).status).toBe('CANCELLED');
+
+    // The unit is available again, so a return can take it.
+    const returned = await createReturn(admin, {
+      orderId: order.id,
+      lines: [{ orderLineId: order.lineId, quantity: 1, damagedQuantity: 0 }],
+      reasonKind: 'WRONG_SIZE',
+      note: null,
+      receiveNow: true,
+    });
+    expect(returned.entryIds).toHaveLength(1);
+
+    // A replacement order cannot be created from a cancelled link.
+    await expect(
+      createExchangeOrder(admin, {
+        exchangeLinkId: linked.linkIds[0],
+        stockItemId: replacementItemId,
+        quantity: 1,
+        unitPrice: '1000.00',
+        deliveryCharge: '60.00',
+        amountPaid: null,
+        idempotencyKey: undefined,
+      }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('refuses to cancel an exchange that already has a replacement order', async () => {
+    const order = await makeOrder(1);
+    await deliver(order.id);
+    const linked = await linkExchange(admin, {
+      orderId: order.id,
+      lines: [{ orderLineId: order.lineId, quantity: 1 }],
+      note: null,
+      idempotencyKey: undefined,
+    });
+    await createExchangeOrder(admin, {
+      exchangeLinkId: linked.linkIds[0],
+      stockItemId: replacementItemId,
+      quantity: 1,
+      unitPrice: '1000.00',
+      deliveryCharge: '60.00',
+      amountPaid: null,
+      idempotencyKey: undefined,
+    });
+    await expect(cancelExchange(admin, linked.linkIds[0], 'Too late now')).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('refuses an exchange on an order that was not delivered', async () => {
+    const created = await createOrder(admin, {
+      storeId,
+      channel: 'FACEBOOK',
+      orderDate: '',
+      customerId: null,
+      customerName: unique('Undelivered Buyer'),
+      customerPhone: '01712345678',
+      customerAltPhone: null,
+      saveCustomer: false,
+      internalNote: null,
+      deliveryAddress: '9 Return Road',
+      deliveryDistrict: 'Bogura',
+      deliveryUpazila: 'Sadar',
+      deliveryNote: null,
+      lines: [{ stockItemId, quantity: 1, unitPrice: '1000.00', discountType: null, discountValue: null }],
+      deliveryCharge: '60.00',
+      orderDiscountType: null,
+      orderDiscountValue: null,
+      amountPaid: null,
+      idempotencyKey: unique('exchange-undelivered'),
+    });
+    const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: created.id } });
+    await expect(
+      linkExchange(admin, { orderId: created.id, lines: [{ orderLineId: line.id, quantity: 1 }], note: null, idempotencyKey: undefined }),
+    ).rejects.toMatchObject({ code: 'ORDER_NOT_DELIVERED' });
   });
 });
 

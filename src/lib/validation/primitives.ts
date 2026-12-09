@@ -33,7 +33,7 @@ export const phoneField = z
 export const optionalPhoneField = z
   .string()
   .trim()
-  .optional()
+  .nullish()
   .transform((v) => (v ? normalizePhone(v) : null))
   .refine((v) => v === null || !v || isValidPhone(v), { message: 'Enter a valid Bangladeshi mobile number' });
 

@@ -3,6 +3,8 @@ import Link from 'next/link';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { getOrderWarnings, getInventoryWarnings } from '@/lib/warnings';
+import { needsCourierSetup, isCourierDemoAllowed } from '@/integrations/courier';
+import { Info } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatCard } from '@/components/shared/stat-card';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -22,7 +24,7 @@ export default async function OverviewPage() {
   const storeIds = context.isAllStores ? null : [context.activeStoreId];
 
   const scope = storeIds ? { storeId: { in: storeIds } } : {};
-  const [newOrders, toDispatch, awaitingSettlement, products, recentOrders, warnings, inventoryWarnings] = await Promise.all([
+  const [newOrders, toDispatch, awaitingSettlement, products, recentOrders, warnings, inventoryWarnings, courierUnconfigured] = await Promise.all([
     prisma.order.count({ where: { ...scope, internalStatus: { in: ['PENDING', 'ON_HOLD', 'PRE_ORDER', 'CONFIRMED', 'READY_TO_DISPATCH'] } } }),
     prisma.order.count({ where: { ...scope, internalStatus: { in: ['CONFIRMED', 'READY_TO_DISPATCH'] } } }),
     prisma.order.count({ where: { ...scope, courierStatus: { in: ['BOOKED', 'IN_TRANSIT', 'DELIVERED'] }, settlementStatus: { notIn: ['SETTLED', 'NOT_APPLICABLE'] } } }),
@@ -45,6 +47,7 @@ export default async function OverviewPage() {
     }),
     getOrderWarnings(storeIds),
     getInventoryWarnings(storeIds),
+    needsCourierSetup(),
   ]);
 
   return (
@@ -62,6 +65,26 @@ export default async function OverviewPage() {
           ) : undefined
         }
       />
+
+      {courierUnconfigured && !isCourierDemoAllowed() ? (
+        <Alert>
+          <Info />
+          <AlertTitle>No courier is configured</AlertTitle>
+          <AlertDescription>
+            Parcels cannot be booked until a courier account is active.
+            {user.isAdministrator || user.permissions.has('settings.manage') ? (
+              <>
+                {' '}
+                <Link href="/settings/courier" className="underline underline-offset-2">
+                  Add courier credentials
+                </Link>
+              </>
+            ) : (
+              ' Ask an administrator to add courier credentials.'
+            )}
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
       {warnings.length > 0 || inventoryWarnings.length > 0 ? (
         <div className="space-y-2">
