@@ -230,6 +230,10 @@ async function main() {
   // silently gone back to being a server component holding state.
   check('order rows expand in place', (ordersList.match(/aria-expanded="false"/g) ?? []).length > 0);
   check('cancelled orders stay reachable from the chips', ordersList.includes('status=CANCELLED'));
+  // Single-select status filter: the chip href must replace, not append, so two
+  // chips can never narrow the list to nothing.
+  check('status filter chips do not stack', !/status=(PENDING|CONFIRMED)&(?:amp;)?status=/.test(ordersList));
+  check('order code has a copy control', ordersList.includes('Copy order code'));
 
   // A pending order still shows the controls that act on its existence.
   const pendingList = await html('/orders?status=PENDING', { jar: 'admin' });
@@ -241,6 +245,11 @@ async function main() {
     check('a pre-dispatch order can have its customer edited', pendingDetail.includes('Edit customer'));
     check('the financial tab explains what is still owed', pendingDetail.includes('Still to collect'));
     check('net collected is stated separately from gross', pendingDetail.includes('Net collected'));
+    check('the order states when it was placed', pendingDetail.includes('Placed'));
+    check('the courier payable amount is called out', pendingDetail.includes('Courier collects'));
+    check('returns and exchanges live in their own tab', pendingDetail.includes('Returns &amp; Exchanges'));
+    // Removing an item belongs in Edit items, not in a per-line "cancel" action.
+    check('line actions no longer offer a per-line cancel', !pendingDetail.includes('Cancel this line'));
   }
 
   console.log('\nCreate form: counter sales');

@@ -30,6 +30,7 @@ import { OrderLifecycleActions } from '@/features/orders/components/order-lifecy
 import { getCatalogueOptions } from '@/features/catalogue/queries';
 import { payableAfterAdvance } from '@/features/orders/pricing';
 import { formatDateTime } from '@/lib/dates';
+import { CopyButton } from '@/components/shared/copy-button';
 import { formatPhone } from '@/lib/validation/phone';
 import { INTERNAL_STATUS_LABELS, COURIER_STATUS_LABELS, SETTLEMENT_STATUS_LABELS } from '@/features/orders/status';
 
@@ -65,9 +66,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // edit-after-dispatch permission.
   const EDITABLE_STATUSES = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'];
   const canEditOrder =
-    user.isAdministrator ||
-    (can('orders.edit') &&
-      (EDITABLE_STATUSES.includes(order.internalStatus) || can('orders.edit_after_dispatch')));
+    user.isAdministrator || (can('orders.edit') && (EDITABLE_STATUSES.includes(order.internalStatus) || can('orders.edit_after_dispatch')));
   // The line editor's picker needs the same options the create form uses; only
   // fetch them when the order can actually be edited.
   const catalogueOptions = canEditOrder ? await getCatalogueOptions() : { categories: [], brands: [] };
@@ -81,7 +80,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         .map((entry) => ({ id: entry.provider.id as string, name: entry.provider.name }))
     : [];
   const providerName = order.consignment
-    ? (await courierConfigurationSummary()).find((entry) => entry.provider.id === order.consignment!.provider)?.provider.name ?? order.consignment.provider
+    ? ((await courierConfigurationSummary()).find((entry) => entry.provider.id === order.consignment!.provider)?.provider.name ??
+      order.consignment.provider)
     : '';
   const defaultRecipientAddress = [order.deliveryAddress, order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ');
   /*
@@ -101,8 +101,10 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   if (order.lineResolutionNeeded) warnings.push('Line Resolution Needed');
   // Spec 10.3: the alarm is that the exchanged goods have not arrived yet — it
   // never blocks the exchange from completing.
-  if (order.isExchange && order.exchangeLinksAsNew.some((link) => !link.goodsReceivedAt && link.status !== 'CANCELLED')) warnings.push('Exchanged goods not received');
-  if (order.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED')) warnings.push('Pending inspection');
+  if (order.isExchange && order.exchangeLinksAsNew.some((link) => !link.goodsReceivedAt && link.status !== 'CANCELLED'))
+    warnings.push('Exchanged goods not received');
+  if (order.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED'))
+    warnings.push('Pending inspection');
 
   return (
     <div className="space-y-5">
@@ -149,7 +151,14 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             !['DELIVERED', 'PARTIALLY_DELIVERED', 'CANCELLED'].includes(order.internalStatus) ? (
               <CancelExchangeOrderButton exchangeOrderId={order.id} orderCode={order.code} />
             ) : null}
-            <OrderStatusActions orderId={order.id} currentStatus={order.internalStatus} version={order.version} canOverride={canOverride} canChangeStatus={canChangeStatus} canOverrideStock={can('orders.stock_override')} />
+            <OrderStatusActions
+              orderId={order.id}
+              currentStatus={order.internalStatus}
+              version={order.version}
+              canOverride={canOverride}
+              canChangeStatus={canChangeStatus}
+              canOverrideStock={can('orders.stock_override')}
+            />
           </>
         }
       />
@@ -256,17 +265,25 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                             <p className="mt-0.5 flex flex-wrap gap-1">
                               {line.returnedQuantity > 0 ? <Badge variant="muted">returned {line.returnedQuantity}</Badge> : null}
                               {line.exchangedQuantity > 0 ? <Badge variant="info">exchanged {line.exchangedQuantity}</Badge> : null}
-                              {line.pendingInspectionQuantity > 0 ? <Badge variant="warning">inspection {line.pendingInspectionQuantity}</Badge> : null}
+                              {line.pendingInspectionQuantity > 0 ? (
+                                <Badge variant="warning">inspection {line.pendingInspectionQuantity}</Badge>
+                              ) : null}
                             </p>
                           ) : null}
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
                           {line.quantity}
-                          {line.isPriceOverridden ? <Badge variant="warning" className="ml-1">price</Badge> : null}
+                          {line.isPriceOverridden ? (
+                            <Badge variant="warning" className="ml-1">
+                              price
+                            </Badge>
+                          ) : null}
                         </TableCell>
                         <TableCell className="text-right tabular-nums">{formatMoney(line.unitPrice)}</TableCell>
                         <TableCell className="text-right tabular-nums">
-                          {line.discountType ? `${formatMoney(line.lineDiscount)}${line.discountType === 'PERCENT' ? ` (${line.discountValue?.toString()}%)` : ''}` : '—'}
+                          {line.discountType
+                            ? `${formatMoney(line.lineDiscount)}${line.discountType === 'PERCENT' ? ` (${line.discountValue?.toString()}%)` : ''}`
+                            : '—'}
                         </TableCell>
                         <TableCell className="text-right font-medium tabular-nums">{formatMoney(line.lineTotal)}</TableCell>
                         <TableCell>
@@ -432,8 +449,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                     </span>
                   </div>
                   <p className="text-muted-foreground">
-                    Change either one through <span className="font-medium">Edit items</span> — the totals above are recalculated on save, so
-                    nothing here is edited directly.
+                    Change either one through <span className="font-medium">Edit items</span> — the totals above are recalculated on save,
+                    so nothing here is edited directly.
                   </p>
                 </div>
               </div>
@@ -471,24 +488,134 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                     : null,
                 }))}
               />
+
+              {/*
+                The operations live in this tab, next to the history they act on.
+                They used to sit below the tab strip in the page body: starting a
+                return meant scrolling past every other card, and the tab that
+                summarised returns had no way to do anything with them.
+              */}
+              {can('returns.manage') || can('returns.inspect') || can('refunds.record') || can('exchanges.manage') ? (
+                <div className="space-y-4">
+                  <ReturnsPanel
+                    orderId={order.id}
+                    orderCode={order.code}
+                    storeName={order.store.name}
+                    lines={returns.lines.map((line) => ({
+                      id: line.id,
+                      productTitle: line.productTitle,
+                      variantLabel: line.variantLabel,
+                      sku: line.sku,
+                      quantity: line.quantity,
+                      unitPrice: line.unitPrice.toFixed(2),
+                      returnedQuantity: line.returnedQuantity,
+                      restockedQuantity: line.restockedQuantity,
+                      damagedQuantity: line.damagedQuantity,
+                      exchangedQuantity: line.exchangedQuantity,
+                      returnable: line.returnable,
+                      pendingInspection: line.pendingInspectionQuantity,
+                      inspectionStatus: line.inspectionStatus,
+                      splitFromPosition: line.splitFromPosition,
+                    }))}
+                    entries={returns.order.returnEntries.map((entry) => ({
+                      id: entry.id,
+                      code: entry.code,
+                      orderLineId: entry.orderLineId,
+                      quantity: entry.quantity,
+                      reasonKind: entry.reasonKind,
+                      status: entry.status,
+                      receivedAt: entry.receivedAt?.toISOString() ?? null,
+                      inspectedAt: entry.inspectedAt?.toISOString() ?? null,
+                      restockedQuantity: entry.restockedQuantity,
+                      damagedQuantity: entry.damagedQuantity,
+                      note: entry.note,
+                      createdAt: entry.createdAt.toISOString(),
+                      actorName: entry.actorName,
+                    }))}
+                    refunds={returns.order.refunds.map((refund) => ({
+                      id: refund.id,
+                      code: refund.code,
+                      amount: refund.amount.toFixed(2),
+                      method: refund.method,
+                      reasonKind: refund.reasonKind,
+                      refundDate: refund.refundDate.toISOString(),
+                      isOverride: refund.isOverride,
+                      note: refund.note,
+                      actorName: refund.actorName,
+                    }))}
+                    paid={returns.paid.toFixed(2)}
+                    refunded={order.refundedAmount.toFixed(2)}
+                    refundable={returns.refundable.toFixed(2)}
+                    canManageReturns={can('returns.manage')}
+                    canInspect={can('returns.inspect')}
+                    canRefund={can('refunds.record')}
+                    canOverrideRefund={can('refunds.override')}
+                    canStartReturn={returns.canStartReturn && can('returns.manage')}
+                    canRefundOrder={returns.canRefund}
+                  />
+                  <ExchangePanel
+                    orderId={order.id}
+                    orderCode={order.code}
+                    storeName={order.store.name}
+                    lines={returns.lines
+                      // Spec 10.1: only Delivered units not already in an exchange qualify.
+                      .filter((line) => line.status === 'DELIVERED' && line.returnable > 0)
+                      .map((line) => ({
+                        id: line.id,
+                        productTitle: line.productTitle,
+                        variantLabel: line.variantLabel,
+                        sku: line.sku,
+                        eligible: line.returnable,
+                      }))}
+                    links={returns.order.exchangeLinks.map((link) => ({
+                      id: link.id,
+                      quantity: link.quantity,
+                      status: link.status,
+                      originalLineId: link.originalLineId,
+                      productTitle: link.originalLine.productTitle,
+                      sku: link.originalLine.sku,
+                      goodsReceivedAt: link.goodsReceivedAt?.toISOString() ?? null,
+                      exchangeOrder: link.exchangeOrder
+                        ? {
+                            id: link.exchangeOrder.id,
+                            code: link.exchangeOrder.code,
+                            internalStatus: link.exchangeOrder.internalStatus,
+                          }
+                        : null,
+                    }))}
+                    canExchange={returns.canExchange && can('exchanges.manage')}
+                  />
+                </div>
+              ) : null}
             </TabsContent>
 
             <TabsContent value="related" className="mt-3">
               {order.originalOrder || order.exchangeOrders.length > 0 ? (
                 <div className="space-y-2">
                   {order.originalOrder ? (
-                    <Link href={`/orders/${order.originalOrder.id}`} className="flex items-center justify-between rounded-md border bg-card p-3 text-sm hover:bg-accent">
+                    <Link
+                      href={`/orders/${order.originalOrder.id}`}
+                      className="flex items-center justify-between rounded-md border bg-card p-3 text-sm hover:bg-accent"
+                    >
                       <span>
-                        <Badge variant="muted" className="mr-1.5">Original</Badge>
+                        <Badge variant="muted" className="mr-1.5">
+                          Original
+                        </Badge>
                         {order.originalOrder.code}
                       </span>
                       <span className="text-xs text-muted-foreground">This order was raised from it</span>
                     </Link>
                   ) : null}
                   {order.exchangeOrders.map((entry) => (
-                    <Link key={entry.id} href={`/orders/${entry.id}`} className="flex items-center justify-between rounded-md border bg-card p-3 text-sm hover:bg-accent">
+                    <Link
+                      key={entry.id}
+                      href={`/orders/${entry.id}`}
+                      className="flex items-center justify-between rounded-md border bg-card p-3 text-sm hover:bg-accent"
+                    >
                       <span>
-                        <Badge variant="info" className="mr-1.5">Exchange</Badge>
+                        <Badge variant="info" className="mr-1.5">
+                          Exchange
+                        </Badge>
                         {entry.code}
                       </span>
                       <span className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -513,7 +640,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                               {line.originalLine.productTitle}
                               {line.originalLine.variantLabel ? ` · ${line.originalLine.variantLabel}` : ''}
                             </span>
-                            <span className="tabular-nums">×{line.quantity} · {humanize(line.status)}</span>
+                            <span className="tabular-nums">
+                              ×{line.quantity} · {humanize(line.status)}
+                            </span>
                           </li>
                         ))}
                       </ul>
@@ -521,14 +650,19 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   ) : null}
                 </div>
               ) : (
-                <p className="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground">No related orders — this order stands alone.</p>
+                <p className="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground">
+                  No related orders — this order stands alone.
+                </p>
               )}
             </TabsContent>
 
             <TabsContent value="history" className="mt-3">
               <div className="space-y-1.5">
                 {order.statusHistory.map((entry) => (
-                  <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2 text-xs">
+                  <div
+                    key={entry.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2 text-xs"
+                  >
                     <span className="font-medium">
                       <Badge variant="outline" className="mr-1.5 text-[10px] uppercase">
                         {entry.scope === 'ORDER' ? 'internal' : entry.scope.toLowerCase()}
@@ -546,74 +680,64 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             </TabsContent>
 
             <TabsContent value="courier" className="mt-3">
-              {order.consignment ? (
-                <div className="space-y-3 rounded-lg border bg-card p-3 text-sm">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="font-medium">{order.consignment.provider}</p>
-                      <p className="font-mono text-xs text-muted-foreground">
-                        {order.consignment.consignmentId ?? 'no id'} · {order.consignment.trackingCode ?? 'no tracking code'}
-                      </p>
-                    </div>
+              {!canManageCourier && order.consignment ? (
+                <div className="space-y-2 rounded-lg border bg-card p-3 text-sm">
+                  <p className="flex items-center justify-between gap-2">
+                    <span className="font-medium">{order.consignment.provider}</span>
                     <StatusBadge status={order.consignment.status} />
-                  </div>
-                  <div className="flex justify-between">
+                  </p>
+                  <p className="flex items-center gap-1 font-mono text-xs text-muted-foreground">
+                    {order.consignment.consignmentId ?? 'no id'} · {order.consignment.trackingCode ?? 'no tracking code'}
+                    <CopyButton value={order.consignment.trackingCode} label="Tracking code" />
+                  </p>
+                  <p className="flex justify-between">
                     <span className="text-muted-foreground">COD amount</span>
                     <span className="tabular-nums">{formatMoney(order.consignment.codAmount)}</span>
-                  </div>
-                  <div className="flex justify-between">
+                  </p>
+                  <p className="flex justify-between">
                     <span className="text-muted-foreground">Submitted</span>
                     <span>{formatDateTime(order.consignment.submittedAt)}</span>
-                  </div>
-                  {order.consignment.trackingUrl ? (
-                    <Link href={order.consignment.trackingUrl} className="text-xs underline" target="_blank" rel="noreferrer">
-                      Open tracking page
-                    </Link>
-                  ) : null}
+                  </p>
                 </div>
-              ) : (
-                <p className="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground">
-                  Not booked with a courier yet. Courier booking becomes available once the order is confirmed.
-                </p>
-              )}
+              ) : null}
+
+              {canManageCourier ? (
+                <CourierPanel
+                  orderId={order.id}
+                  orderCode={order.code}
+                  orderConfirmed={['CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED'].includes(order.internalStatus)}
+                  courierStatus={order.courierStatus}
+                  internalStatus={order.internalStatus}
+                  consignment={
+                    order.consignment
+                      ? {
+                          provider: order.consignment.provider,
+                          providerName,
+                          trackingCode: order.consignment.trackingCode,
+                          consignmentId: order.consignment.consignmentId,
+                          trackingUrl: order.consignment.trackingUrl,
+                          status: order.consignment.status,
+                          cancelledAt: order.consignment.cancelledAt?.toISOString() ?? null,
+                          submittedAt: order.consignment.submittedAt.toISOString(),
+                          note: order.consignment.note,
+                          codAmount: order.consignment.codAmount.toFixed(2),
+                        }
+                      : null
+                  }
+                  defaults={{
+                    recipientName: order.customerName,
+                    recipientPhone: order.customerPhone ?? '',
+                    recipientAddress: defaultRecipientAddress,
+                    codAmount: codDue.toFixed(2),
+                  }}
+                  providerOptions={courierOptions}
+                  demoAllowed={isCourierDemoAllowed()}
+                  canBook={canManageCourier}
+                  canSync={canManageCourier}
+                />
+              ) : null}
             </TabsContent>
           </Tabs>
-
-          {canManageCourier ? (
-            <CourierPanel
-              orderId={order.id}
-              orderCode={order.code}
-              orderConfirmed={['CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED'].includes(order.internalStatus)}
-              courierStatus={order.courierStatus}
-              internalStatus={order.internalStatus}
-              consignment={
-                order.consignment
-                  ? {
-                      provider: order.consignment.provider,
-                      providerName,
-                      trackingCode: order.consignment.trackingCode,
-                      consignmentId: order.consignment.consignmentId,
-                      trackingUrl: order.consignment.trackingUrl,
-                      status: order.consignment.status,
-                      cancelledAt: order.consignment.cancelledAt?.toISOString() ?? null,
-                      submittedAt: order.consignment.submittedAt.toISOString(),
-                      note: order.consignment.note,
-                      codAmount: order.consignment.codAmount.toFixed(2),
-                    }
-                  : null
-              }
-              defaults={{
-                recipientName: order.customerName,
-                recipientPhone: order.customerPhone ?? '',
-                recipientAddress: defaultRecipientAddress,
-                codAmount: codDue.toFixed(2),
-              }}
-              providerOptions={courierOptions}
-              demoAllowed={isCourierDemoAllowed()}
-              canBook={canManageCourier}
-              canSync={canManageCourier}
-            />
-          ) : null}
 
           {can('returns.manage') || can('returns.inspect') || can('refunds.record') || can('exchanges.manage') ? (
             <div className="space-y-4">
@@ -717,13 +841,34 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             <CardContent className="space-y-2 text-sm">
               <Row label="Items gross" value={formatMoney(order.grossAmount)} />
               <Row label="Line discounts" value={`−${formatMoney(order.lineDiscountTotal)}`} />
-              {order.orderDiscountAmount.greaterThan(0) ? <Row label="Order discount" value={`−${formatMoney(order.orderDiscountAmount)}`} /> : null}
+              {order.orderDiscountAmount.greaterThan(0) ? (
+                <Row label="Order discount" value={`−${formatMoney(order.orderDiscountAmount)}`} />
+              ) : null}
               <Row label="Delivery charge" value={formatMoney(order.deliveryCharge)} />
               <Separator />
               <Row label="Customer pays" value={formatMoney(order.customerCollectable)} strong />
               <Row label="Collected" value={formatMoney(order.collectedAmount ?? order.amountPaid)} />
+              {/*
+                What the courier is instructed to collect. This is the number that
+                decides whether the parcel is handed over, so it gets a block of its
+                own rather than a line among the arithmetic.
+              */}
+              <div className="my-1 rounded-md border border-primary/30 bg-primary/5 px-2.5 py-2">
+                <p className="flex items-baseline justify-between gap-2">
+                  <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Courier collects</span>
+                  <span className="text-base font-semibold tabular-nums">{formatMoney(codDue)}</span>
+                </p>
+                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  {dec(order.amountPaid ?? 0).greaterThan(0)
+                    ? `Customer pays ${formatMoney(order.customerCollectable)} less the ${formatMoney(order.amountPaid)} advance already received.`
+                    : 'The full customer payable amount, collected on delivery.'}
+                  {order.courierStatus === 'NOT_BOOKED' ? ' Not yet booked with a courier.' : ''}
+                </p>
+              </div>
               {refunded.greaterThan(0) ? <Row label="Refunded" value={`−${formatMoney(refunded)}`} /> : null}
-              {showCosts && order.courierDeductionDelivery ? <Row label="Courier deducted delivery" value={formatMoney(order.courierDeductionDelivery)} /> : null}
+              {showCosts && order.courierDeductionDelivery ? (
+                <Row label="Courier deducted delivery" value={formatMoney(order.courierDeductionDelivery)} />
+              ) : null}
               <p className="pt-1 text-[11px] text-muted-foreground">Refunds can never exceed the amount collected.</p>
 
               {/* Spec 12.6: the courier payment this order was matched into. */}
@@ -739,7 +884,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                       </p>
                       <p className="text-muted-foreground">
                         Payment {association.courierPayment.paymentId} ·{' '}
-                        {Number(association.allocatedDeduction) > 0 ? `charges ${formatMoney(association.allocatedDeduction)} allocated` : 'no allocated charges'}
+                        {Number(association.allocatedDeduction) > 0
+                          ? `charges ${formatMoney(association.allocatedDeduction)} allocated`
+                          : 'no allocated charges'}
                       </p>
                     </div>
                   ))}
@@ -778,7 +925,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 </span>
               </p>
               {order.deliveryNote ? <p className="rounded bg-muted/40 p-2 text-xs">{order.deliveryNote}</p> : null}
-              {order.internalNote ? <p className="rounded bg-muted/40 p-2 text-xs text-muted-foreground">Internal: {order.internalNote}</p> : null}
+              {order.internalNote ? (
+                <p className="rounded bg-muted/40 p-2 text-xs text-muted-foreground">Internal: {order.internalNote}</p>
+              ) : null}
               <p className="flex items-center gap-1 text-xs text-muted-foreground">
                 <ShoppingBag className="size-3" /> Channel: {order.channel.replaceAll('_', ' ').toLowerCase()}
               </p>
@@ -809,8 +958,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 <StatusBadge status={order.settlementStatus} />
               </div>
               <p className="text-[11px] text-muted-foreground">
-                {INTERNAL_STATUS_LABELS[order.internalStatus]} · {COURIER_STATUS_LABELS[order.courierStatus]} · {SETTLEMENT_STATUS_LABELS[order.settlementStatus]}. These move
-                independently.
+                {INTERNAL_STATUS_LABELS[order.internalStatus]} · {COURIER_STATUS_LABELS[order.courierStatus]} ·{' '}
+                {SETTLEMENT_STATUS_LABELS[order.settlementStatus]}. These move independently.
               </p>
             </CardContent>
           </Card>
@@ -823,7 +972,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               <Row label="Lines" value={String(order.lines.length)} />
               <Row label="Net collected" value={formatMoney(netCollected)} />
               {order.isExchange ? <p>This is an exchange order linked to an original order. Prices are settled independently.</p> : null}
-              {order.courierSyncStatus === 'REQUIRED' ? <p className="text-warning-foreground dark:text-warning">Courier reports a status that conflicts with the internal workflow.</p> : null}
+              {order.courierSyncStatus === 'REQUIRED' ? (
+                <p className="text-warning-foreground dark:text-warning">
+                  Courier reports a status that conflicts with the internal workflow.
+                </p>
+              ) : null}
             </CardContent>
           </Card>
         </div>

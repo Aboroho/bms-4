@@ -266,19 +266,42 @@ describe('booking', () => {
     expect(await prisma.courierConsignment.count()).toBe(1);
   });
 
-  it('records a manual tracking code and refuses a tracking code already in use', async () => {
+  it('refuses a tracking code before the order has gone to a courier', async () => {
     const order = await makeOrder();
     await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
 
-    await recordManualConsignment(admin, { orderId: order.id, trackingCode: 'MANUAL-123', consignmentId: null, note: 'Booked by phone' });
-    const saved = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
-    expect(saved.courierStatus).toBe('BOOKED');
+    /*
+     * Nothing has left the shop, so the courier has issued nothing. Recording a
+     * code here would make an untraceable order look traceable.
+     */
+    await expect(
+      recordManualConsignment(admin, { orderId: order.id, trackingCode: 'MANUAL-EARLY', consignmentId: null, note: null }),
+    ).rejects.toMatchObject({ code: 'NOT_BOOKED_TO_COURIER' });
+    expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(0);
+  });
+
+  it('fills in a tracking code for a parcel already with a courier', async () => {
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
+    await bookConsignment(admin, bookInput(order.id));
+    // A courier that never returns the code at booking time.
+    await prisma.courierConsignment.update({ where: { orderId: order.id }, data: { trackingCode: null } });
+
+    await recordManualConsignment(admin, { orderId: order.id, trackingCode: 'MANUAL-123', consignmentId: null, note: 'Issued over the phone' });
     const consignment = await prisma.courierConsignment.findUniqueOrThrow({ where: { orderId: order.id } });
-    expect(consignment.provider).toBe('manual');
     expect(consignment.trackingCode).toBe('MANUAL-123');
+    // The same parcel, not a second one.
+    expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(1);
+
+    // And it cannot be overwritten once it is there.
+    await expect(
+      recordManualConsignment(admin, { orderId: order.id, trackingCode: 'MANUAL-456', consignmentId: null, note: null }),
+    ).rejects.toMatchObject({ code: 'TRACKING_ALREADY_RECORDED' });
 
     const second = await makeOrder();
     await prisma.order.update({ where: { id: second.id }, data: { internalStatus: 'CONFIRMED' } });
+    await bookConsignment(admin, bookInput(second.id));
+    await prisma.courierConsignment.update({ where: { orderId: second.id }, data: { trackingCode: null } });
     await expect(
       recordManualConsignment(admin, { orderId: second.id, trackingCode: 'MANUAL-123', consignmentId: null, note: null }),
     ).rejects.toMatchObject({ code: 'TRACKING_IN_USE' });
@@ -468,9 +491,14 @@ describe('demo simulator and tracking', () => {
     const consignment = await prisma.courierConsignment.findUniqueOrThrow({ where: { orderId: order.id } });
     expect(consignment.cancelledAt).not.toBeNull();
 
+    /*
+     * A manually recorded parcel: booked with the courier first, then the code
+     * filled in. Manual parcels are never polled — there is no API behind them.
+     */
     const manual = await makeOrder();
     await prisma.order.update({ where: { id: manual.id }, data: { internalStatus: 'CONFIRMED' } });
-    await recordManualConsignment(admin, { orderId: manual.id, trackingCode: unique('MAN'), consignmentId: null, note: null });
+    await bookConsignment(admin, bookInput(manual.id));
+    await prisma.courierConsignment.update({ where: { orderId: manual.id }, data: { provider: 'manual', trackingCode: unique('MAN') } });
     await expect(syncCourierStatus(admin, manual.id)).rejects.toMatchObject({ code: 'MANUAL_COURIER' });
   });
 });

@@ -34,13 +34,18 @@ import { canTransitionLine } from '@/features/orders/status';
  * needs a reason, and the service re-derives the order status from the lines
  * afterwards (BP-47, BP-48) rather than letting the UI guess.
  */
-const LINE_TARGETS: Array<{ status: OrderLineStatus; label: string }> = [
-  { status: 'DELIVERED', label: 'Mark delivered' },
-  { status: 'RETURN_PROCESSING', label: 'Move to return processing' },
-  { status: 'RETURNED', label: 'Mark returned' },
-  { status: 'DAMAGED', label: 'Mark damaged' },
-  { status: 'EXCHANGE_PROCESSING', label: 'Move to exchange processing' },
-  { status: 'CANCELLED', label: 'Cancel this line' },
+const LINE_TARGETS: Array<{ status: OrderLineStatus; label: string; description: string }> = [
+  { status: 'DELIVERED', label: 'Mark delivered', description: 'The goods reached the customer.' },
+  { status: 'RETURN_PROCESSING', label: 'Start return processing', description: 'The goods are on their way back to the store.' },
+  { status: 'RETURNED', label: 'Mark returned', description: 'The goods are back and have been accepted.' },
+  { status: 'DAMAGED', label: 'Mark damaged', description: 'The goods came back unusable and go to damaged stock.' },
+  { status: 'EXCHANGE_PROCESSING', label: 'Start exchange processing', description: 'A replacement is being arranged for this line.' },
+  /*
+   * There is deliberately no "cancel this line". Removing an item is a change to
+   * what was sold, which belongs in Edit items — that path re-prices the order and
+   * releases the reservation properly. A line-level cancel only relabelled the row
+   * and left the order's money and stock disagreeing with its lines.
+   */
 ];
 
 export function OrderLineActions({
@@ -94,8 +99,9 @@ export function OrderLineActions({
           <DropdownMenuLabel className="text-xs">Line actions</DropdownMenuLabel>
           <DropdownMenuSeparator />
           {available.map((entry) => (
-            <DropdownMenuItem key={entry.status} onSelect={() => setTarget(entry.status)}>
-              {entry.label}
+            <DropdownMenuItem key={entry.status} onSelect={() => setTarget(entry.status)} className="flex-col items-start gap-0.5">
+              <span>{entry.label}</span>
+              <span className="text-[11px] text-muted-foreground">{entry.description}</span>
             </DropdownMenuItem>
           ))}
         </DropdownMenuContent>

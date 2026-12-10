@@ -21,7 +21,9 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { useIsMobile } from '@/components/shared/responsive-dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { EmptyState } from '@/components/ui/empty-state';
 import { orderPickerAvailabilityAction, orderProductDetailAction, searchOrderProductsAction } from '@/features/orders/picker-actions';
@@ -267,18 +269,25 @@ export function OrderProductPicker({
   // Lines that exceed what is on the shelf at this store.
   const shortLineCount = lines.filter((line) => line.quantity > (available[line.stockItemId] ?? 0)).length;
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[100dvh] w-full max-w-none flex-col gap-0 rounded-none p-0 md:h-[88vh] md:max-w-5xl md:rounded-xl">
-        <DialogHeader className="border-b px-4 py-3 text-left md:px-6">
-          <DialogTitle>Add products</DialogTitle>
-          <DialogDescription>
-            {inStore
-              ? 'In-store orders deduct stock at the counter. Anything short of the shelf quantity is flagged for you.'
-              : 'Choose a product, pick one value per attribute, then add the exact variant. Out-of-stock lines are taken as pre-orders.'}
-          </DialogDescription>
-        </DialogHeader>
+  /*
+   * Phone: a drawer rising from the bottom, which is where a thumb already is and
+   * where the on-screen keyboard leaves a usable viewport. Desktop keeps the large
+   * centred dialog, which suits the two-pane product/variant layout.
+   */
+  const isMobile = useIsMobile();
+  const title = 'Add products';
+  const description = inStore
+    ? 'In-store orders deduct stock at the counter. Anything short of the shelf quantity is flagged for you.'
+    : 'Choose a product, pick one value per attribute, then add the exact variant. Out-of-stock lines are taken as pre-orders.';
 
+  const body =
+    (
+      /*
+       * The shell provides the frame; this fills it and must not grow past it, or
+       * the pinned selection strip and the scrolling list below fight over height
+       * on a phone.
+       */
+      <div className="flex min-h-0 flex-1 flex-col">
         {/* Selected items stay pinned here so reopening the picker shows them. */}
         <div className="border-b bg-muted/20">
           <button
@@ -606,7 +615,7 @@ export function OrderProductPicker({
           </div>
         ) : null}
 
-        <DialogFooter className="flex-row items-center justify-between gap-2 border-t px-4 py-3 md:px-6">
+        <div className="flex flex-row items-center justify-between gap-2 border-t px-4 py-3 md:px-6">
           <div className="flex items-center gap-2 text-sm">
             <span className="font-medium">
               {lines.length} {lines.length === 1 ? 'item' : 'items'} selected
@@ -643,10 +652,34 @@ export function OrderProductPicker({
               <Check className="size-4" /> Done
             </Button>
           </div>
-        </DialogFooter>
+        </div>
         {loading ? <Loader2 className="absolute right-3 top-3 size-4 animate-spin text-muted-foreground" /> : null}
-      </DialogContent>
-    </Dialog>
+      </div>
+    );
+
+  return (
+    <>
+      {/* Mobile: bottom drawer. Desktop: the large centred dialog. */}
+      <Sheet open={open && isMobile} onOpenChange={onOpenChange}>
+        <SheetContent side="bottom" className="h-[100dvh] max-h-[100dvh] gap-0 rounded-none border-0 p-0" showClose>
+          <SheetHeader className="border-b px-4 py-3 text-left">
+            <SheetTitle>{title}</SheetTitle>
+            <SheetDescription className="text-xs">{description}</SheetDescription>
+          </SheetHeader>
+          {body}
+        </SheetContent>
+      </Sheet>
+
+      <Dialog open={open && !isMobile} onOpenChange={onOpenChange}>
+        <DialogContent className="flex h-[88vh] w-full max-w-5xl flex-col gap-0 rounded-xl p-0">
+          <DialogHeader className="border-b px-6 py-3 text-left">
+            <DialogTitle>{title}</DialogTitle>
+            <DialogDescription className="text-xs">{description}</DialogDescription>
+          </DialogHeader>
+          {body}
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 

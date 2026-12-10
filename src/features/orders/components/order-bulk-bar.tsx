@@ -64,6 +64,13 @@ export function OrderBulkBar({
     return () => boxes.forEach((box) => box.removeEventListener('change', sync));
   }, [idSignature]);
 
+  /*
+   * Only a confirmed order can go to a courier: the parcel has to exist before it
+   * can be booked. Selecting anything else used to fail per order after the fact;
+   * now the button says so up front.
+   */
+  const confirmedSelected = selected.filter((id) => currentStatuses[id] === 'CONFIRMED');
+  const bookableSelected = confirmedSelected.length;
   const allSelected = orderIds.length > 0 && selected.length === orderIds.length;
   const toggleAll = () => {
     const boxes = document.querySelectorAll<HTMLInputElement>(`input[data-bulk-form="${formId}"]`);
@@ -158,7 +165,10 @@ export function OrderBulkBar({
 
   const bookAll = async () => {
     setBooking(true);
-    const response = await bulkCourierBookingAction({ orderIds: selected });
+    // Only confirmed orders are sent: the server would reject the rest anyway,
+    // and a partial failure list is a worse experience than booking the ones
+    // that can go.
+    const response = await bulkCourierBookingAction({ orderIds: confirmedSelected });
     setBooking(false);
     if (!response.ok) {
       toast.error(response.error);
@@ -201,8 +211,22 @@ export function OrderBulkBar({
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {canBookCourier ? (
-            <Button type="button" size="sm" variant="outline" disabled={selected.length === 0 || booking} onClick={bookAll}>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={bookableSelected === 0 || booking}
+              onClick={bookAll}
+              title={
+                selected.length === 0
+                  ? 'Select at least one confirmed order.'
+                  : bookableSelected === 0
+                    ? 'Only confirmed orders can be sent to a courier.'
+                    : `Send ${bookableSelected} confirmed order${bookableSelected === 1 ? '' : 's'} to the courier`
+              }
+            >
               {booking ? <Loader2 className="size-4 animate-spin" /> : <Truck className="size-4" />} Send to Courier
+              {selected.length > 0 ? ` (${bookableSelected})` : ''}
             </Button>
           ) : null}
           {canChangeStatus ? (

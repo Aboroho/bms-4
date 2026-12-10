@@ -1,6 +1,6 @@
 import 'server-only';
 
-import type { OrderInternalStatus } from '@prisma/client';
+import type { OrderInternalStatus, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import type { SessionUser } from '@/lib/auth/session';
 import { changeInternalStatus } from '@/features/orders/service';
@@ -331,6 +331,48 @@ export async function bulkBookCourier(
   }
 
   return { updated, failed };
+}
+
+/**
+ * Books every confirmed order that has no consignment yet.
+ *
+ * This is the "send all to courier" shortcut: confirming an order and booking its
+ * parcel are usually the same thought, and doing it one row at a time is how
+ * orders end up sitting in Confirmed past the day's pickup. The scope is bounded
+ * on purpose — the caller's store access, plus any filter the list is showing —
+ * so it can never sweep another branch's orders.
+ *
+ * Same per-order rules as a selection: an unbookable order is reported, never
+ * forced, and the rest still go.
+ */
+export async function bulkBookAllConfirmed(
+  user: SessionUser,
+  input: { storeId: string | null; provider?: string; filters?: { q?: string; from?: string; to?: string; district?: string }; limit?: number },
+): Promise<BulkResult> {
+  const conditions: Prisma.OrderWhereInput[] = [{ internalStatus: 'CONFIRMED' }, { consignment: { is: null } }];
+  if (input.storeId) conditions.push({ storeId: input.storeId });
+  if (!user.isAdministrator) conditions.push({ storeId: { in: user.storeIds.length ? user.storeIds : ['__none__'] } });
+  if (input.filters?.q) {
+    const q = input.filters.q;
+    conditions.push({
+      OR: [
+        { code: { contains: q } },
+        { customerName: { contains: q } },
+        { customerPhone: { contains: q } },
+      ],
+    });
+  }
+  if (input.filters?.district) conditions.push({ deliveryDistrict: input.filters.district });
+  // A ceiling keeps one click from becoming an unbounded job (and a stuck request).
+  const limit = Math.min(Math.max(input.limit ?? 100, 1), 200);
+  const candidates = await prisma.order.findMany({
+    where: { AND: conditions },
+    select: { id: true },
+    orderBy: { createdAt: 'asc' },
+    take: limit,
+  });
+  if (candidates.length === 0) return { updated: [], failed: [] };
+  return bulkBookCourier(user, { orderIds: candidates.map((row) => row.id), provider: input.provider });
 }
 
 /** Statuses present in a selection, for the dialog's dropdown. */

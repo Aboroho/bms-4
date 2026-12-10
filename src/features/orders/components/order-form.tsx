@@ -397,42 +397,38 @@ export function OrderForm({
       }
     }
     setPending(true);
-    const result = initial
-      ? await updateOrderAction({
-          ...shared,
-          orderId: initial.orderId,
-          expectedVersion: initial.expectedVersion,
-          idempotencyKey: `${idempotencyKey}-edit-${initial.expectedVersion}`,
-        })
-      : exchange
-        ? await createExchangeOrderAction({
-            ...shared,
-            linkIds: exchange.linkIds,
-            storeId: values.storeId,
-            channel: values.channel,
-            orderDate: values.orderDate,
-            customerId: customer.id,
-            saveCustomer: customer.id ? false : customer.saveCustomer,
-            amountPaid: values.amountPaid || null,
-            idempotencyKey,
-          })
-        : await createOrderAction({
-            ...shared,
-            storeId: values.storeId,
-            channel: values.channel,
-            orderDate: values.orderDate,
-            customerId: customer.id,
-            saveCustomer: customer.id ? false : customer.saveCustomer,
-            amountPaid: values.amountPaid || null,
-            idempotencyKey,
-          });
+    // The three branches return different payloads (create, edit, exchange), so
+    // the result is read structurally rather than through one action's type.
+    let result: Awaited<ReturnType<typeof dispatch>>;
+    try {
+      result = await dispatch(values, shared);
+    } catch (error) {
+      /*
+       * A server action can throw where no result is returned — a network drop, a
+       * lost session, a body too large for the action transport. That used to
+       * look like a button that did nothing: the spinner cleared and the form sat
+       * there unchanged, so staff pressed it again and again. Whatever happens,
+       * say what happened.
+       */
+      setPending(false);
+      const message = error instanceof Error && error.message ? error.message : 'Something went wrong while saving.';
+      setServerError(
+        /unexpected response|failed to fetch|network/i.test(message)
+          ? 'The connection dropped before the order was saved. Check the order list before trying again — it may have gone through.'
+          : message,
+      );
+      toast.error('Could not save the order. See the message at the top of the form.');
+      return;
+    }
     setPending(false);
     if (result.ok) {
       if (initial) {
         toast.success(`Order ${initial.code} updated.`);
         router.push(`/orders/${initial.orderId}`);
       } else {
-        const created = result.data as { id: string; code: string };
+        // Create returns `id`; the exchange action returns `orderId` for the same thing.
+        const payload = (result as { data: { id?: string; orderId?: string; code: string } }).data;
+        const created = { id: payload.id ?? payload.orderId ?? '', code: payload.code };
         if (exchange) {
           // Spec 10.2: show the new order and the way back to the original.
           toast.success(`Exchange order ${created.code} created for ${exchange.originalOrderCode}.`, {
@@ -459,13 +455,53 @@ export function OrderForm({
       router.refresh();
       return;
     }
+    // A rejected save is never silent: the banner names it and the toast repeats
+    // it, so a scrolled-down form still reports the failure.
     setServerError(result.error);
+    toast.error(result.error);
     if (result.fieldErrors) {
       const mapped: Record<string, string> = {};
       for (const [field, messages] of Object.entries(result.fieldErrors)) mapped[field] = messages[0] ?? '';
       setErrors(mapped);
+      // Send the eye to the first field the server objected to.
+      const first = Object.keys(mapped)[0];
+      if (first) {
+        window.setTimeout(() => focusField(first), 60);
+      }
     }
   };
+
+  /** The one call that actually persists. Kept separate so its errors are catchable. */
+  const dispatch = async (values: FormValues, shared: Record<string, unknown>) =>
+    initial
+      ? updateOrderAction({
+          ...shared,
+          orderId: initial.orderId,
+          expectedVersion: initial.expectedVersion,
+          idempotencyKey: `${idempotencyKey}-edit-${initial.expectedVersion}`,
+        })
+      : exchange
+        ? createExchangeOrderAction({
+            ...shared,
+            linkIds: exchange.linkIds,
+            storeId: values.storeId,
+            channel: values.channel,
+            orderDate: values.orderDate,
+            customerId: customer.id,
+            saveCustomer: customer.id ? false : customer.saveCustomer,
+            amountPaid: values.amountPaid || null,
+            idempotencyKey,
+          })
+        : createOrderAction({
+            ...shared,
+            storeId: values.storeId,
+            channel: values.channel,
+            orderDate: values.orderDate,
+            customerId: customer.id,
+            saveCustomer: customer.id ? false : customer.saveCustomer,
+            amountPaid: values.amountPaid || null,
+            idempotencyKey,
+          });
 
   /**
    * "Save & Create Another" (spec 7.4) keeps the trading context — the same
@@ -571,11 +607,24 @@ export function OrderForm({
 
   return (
     <form onSubmit={onSubmit} className="grid gap-5 lg:grid-cols-[1fr_360px]" noValidate>
+      {serverError ? (
+        <div className="lg:col-span-2">
+          {/*
+            The banner lives at the top of the form, not in the sidebar. On a
+            phone the sidebar is far below the button that was pressed, so a
+            failure there was easy to miss — the form simply appeared to do
+            nothing.
+          */}
+          <FormBanner
+            title={isEdit ? 'Could not update order' : 'Could not create order'}
+            description={serverError}
+          />
+        </div>
+      ) : null}
       <div className="space-y-5 lg:col-span-2">
         <FormStages stages={stages} />
       </div>
       <div className="space-y-5">
-        {serverError ? <FormBanner title={isEdit ? 'Could not update order' : 'Could not create order'} description={serverError} /> : null}
         <Card id="stage-setup" className="scroll-mt-32">
           <CardHeader>
             <CardTitle className="text-base">1. Order setup</CardTitle>
@@ -845,7 +894,7 @@ export function OrderForm({
               onClick={() => setSubmitIntent('another')}
               disabled={pending || checkingPending}
             >
-              Save &amp; Create Another
+              {pending && submitIntent === 'another' ? 'Saving…' : 'Save & Create New'}
             </Button>
           ) : null}
           <p className="text-center text-xs text-muted-foreground">

@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
 import { DomainError, ValidationError } from '@/lib/errors';
-import { requirePermission, requireStoreAccess } from '@/lib/auth/session';
+import { getStoreContext, requirePermission, requireStoreAccess } from '@/lib/auth/session';
 import {
   cancelOrderSchema,
   changeOrderStatusSchema,
@@ -22,7 +22,7 @@ import {
   stockShortagesFor,
   updateOrder,
 } from '@/features/orders/service';
-import { bulkBookCourier, bulkChangeStatus, overridePreview, previewBulkStatus } from '@/features/orders/bulk';
+import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, overridePreview, previewBulkStatus } from '@/features/orders/bulk';
 import { permissionForTransition } from '@/features/orders/status';
 import { reasonField } from '@/lib/validation/primitives';
 import { z } from 'zod';
@@ -201,6 +201,37 @@ export const bulkCourierBookingAction = guardedAction(
   },
   async ({ input, user }) => {
     const result = await bulkBookCourier(user, input);
+    revalidatePath('/orders');
+    revalidatePath('/overview');
+    return result;
+  },
+);
+
+/**
+ * Book every confirmed order that still has no parcel — the one-click sweep used
+ * from the Confirmed filter. Bounded by the caller's stores and the list filters.
+ */
+export const bulkBookAllConfirmedAction = guardedAction(
+  {
+    permissions: ['orders.courier'],
+    schema: z.object({
+      provider: z.string().trim().max(40).optional(),
+      filterQ: z.string().trim().max(120).optional(),
+      district: z.string().trim().max(100).optional(),
+      limit: z.coerce.number().int().min(1).max(200).optional(),
+    }),
+    module: 'orders',
+    action: 'BULK_COURIER_ALL',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => {
+    const context = await getStoreContext();
+    const result = await bulkBookAllConfirmed(user, {
+      storeId: context.isAllStores ? null : context.activeStoreId,
+      provider: input.provider,
+      filters: { q: input.filterQ, district: input.district },
+      limit: input.limit,
+    });
     revalidatePath('/orders');
     revalidatePath('/overview');
     return result;

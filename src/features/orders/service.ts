@@ -58,7 +58,13 @@ const ORDER_LIST_SELECT = {
   originalOrderId: true,
   lineResolutionNeeded: true,
   courierSyncStatus: true,
-  consignment: { select: { trackingCode: true, provider: true } },
+  consignment: { select: { consignmentId: true, trackingCode: true, provider: true } },
+  /*
+   * Where the parcel goes. The district and thana are what a courier asks for
+   * first, and they were only visible after opening the order.
+   */
+  deliveryDistrict: true,
+  deliveryUpazila: true,
   refunds: { select: { id: true } },
   store: { select: { id: true, name: true } },
   lines: {
@@ -1112,6 +1118,11 @@ export async function getOrderDetail(id: string) {
       channel: true,
       orderDate: true,
       createdAt: true,
+      // Milestone timestamps: the detail page states the order's timeline.
+      confirmedAt: true,
+      dispatchedAt: true,
+      deliveredAt: true,
+      cancelledAt: true,
       internalStatus: true,
       courierStatus: true,
       settlementStatus: true,
@@ -1146,7 +1157,6 @@ export async function getOrderDetail(id: string) {
       version: true,
       isExchange: true,
       originalOrderId: true,
-      cancelledAt: true,
       cancelReason: true,
       store: { select: { id: true, name: true } },
       lines: {

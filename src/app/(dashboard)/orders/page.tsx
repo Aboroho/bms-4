@@ -16,6 +16,8 @@ import { OrderBulkBar } from '@/features/orders/components/order-bulk-bar';
 import { OrderFilters } from '@/features/orders/components/order-filters';
 import { STATUS_ORDER } from '@/features/orders/status-rules';
 import { StatusChips } from '@/features/orders/components/status-chips';
+import { SendAllToCourier } from '@/features/orders/components/send-all-to-courier';
+import { CopyButton } from '@/components/shared/copy-button';
 import { courierConfigurationSummary } from '@/integrations/courier';
 import { formatMoney } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
@@ -57,7 +59,8 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const courierProvider = first('courier');
   const paymentStatus = first('payment');
   const product = first('product');
-  const isExchange = (first('exchange') === 'yes' || first('exchange') === 'no' ? first('exchange') : undefined) as 'yes' | 'no' | undefined;
+  const isExchange = (first('exchange') === 'yes' || first('exchange') === 'no' ? first('exchange') : undefined) as
+    'yes' | 'no' | undefined;
   const district = first('district');
   const from = first('from');
   const to = first('to');
@@ -94,7 +97,11 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const canBookCourier = user.isAdministrator || user.permissions.has('orders.courier');
   // Any single status permission unlocks the bar; the dialog and the action
   // then authorise each target against its own permission (spec 7.2/7.6).
-  const canChangeStatus = user.isAdministrator || ['orders.confirm', 'orders.dispatch', 'orders.hold', 'orders.cancel', 'orders.status_override'].some((permission) => user.permissions.has(permission as never));
+  const canChangeStatus =
+    user.isAdministrator ||
+    ['orders.confirm', 'orders.dispatch', 'orders.hold', 'orders.cancel', 'orders.status_override'].some((permission) =>
+      user.permissions.has(permission as never),
+    );
   const canOverride = user.isAdministrator || user.permissions.has('orders.status_override');
 
   const totalsByStatus = STATUS_ORDER.reduce(
@@ -138,8 +145,13 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     return `/orders?${search.toString()}`;
   };
 
+  /*
+   * One status at a time. Chips used to append, so "Confirmed" then "Cancelled"
+   * narrowed to nothing — an empty list that looked like a bug rather than a
+   * filter. Picking the active chip again clears the filter.
+   */
   const toggleStatus = (status: OrderInternalStatus) => {
-    const next = statuses.includes(status) ? statuses.filter((entry) => entry !== status) : [...statuses, status];
+    const next = statuses.includes(status) && statuses.length === 1 ? [] : [status];
     const search = query({ status: next, page: undefined });
     return `/orders?${search.toString()}`;
   };
@@ -179,8 +191,12 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
             <Link href={`/orders/${row.id}`} className="underline-offset-4 hover:underline">
               {row.code}
             </Link>
+            <CopyButton value={row.code} label="Order code" />
             {row.isExchange && row.originalOrderId ? (
-              <Link href={`/orders/${row.originalOrderId}`} className="rounded bg-info/10 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-info hover:underline">
+              <Link
+                href={`/orders/${row.originalOrderId}`}
+                className="rounded bg-info/10 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-info hover:underline"
+              >
                 Exchange
               </Link>
             ) : null}
@@ -195,20 +211,63 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       cell: (row) => (
         <div className="min-w-0">
           <p className="truncate text-sm font-medium">{row.customerName}</p>
-          <p className="text-xs tabular-nums text-muted-foreground">{formatPhone(row.customerPhone)}</p>
+          <p className="flex items-center gap-0.5 text-xs tabular-nums text-muted-foreground">
+            {formatPhone(row.customerPhone)}
+            <CopyButton value={row.customerPhone} label="Phone number" />
+          </p>
+          {/* Where the parcel actually goes: the two fields a courier asks for first. */}
+          {row.deliveryDistrict ? (
+            <p className="truncate text-[11px] text-muted-foreground">
+              {[row.deliveryUpazila, row.deliveryDistrict].filter(Boolean).join(', ')}
+            </p>
+          ) : null}
         </div>
       ),
     },
-    { key: 'phone', header: 'Phone', hideOnMobile: true, cell: (row) => <span className="tabular-nums text-sm">{formatPhone(row.customerPhone)}</span> },
-    { key: 'channel', header: 'Channel', hideOnMobile: true, cell: (row) => <span className="text-sm">{CHANNELS[row.channel] ?? row.channel}</span> },
+    {
+      key: 'phone',
+      header: 'Phone',
+      hideOnMobile: true,
+      cell: (row) => <span className="tabular-nums text-sm">{formatPhone(row.customerPhone)}</span>,
+    },
+    {
+      key: 'channel',
+      header: 'Channel',
+      hideOnMobile: true,
+      cell: (row) => <span className="text-sm">{CHANNELS[row.channel] ?? row.channel}</span>,
+    },
     { key: 'store', header: 'Store', hideOnMobile: true, cell: (row) => <span className="text-sm">{row.store.name}</span> },
-    { key: 'total', header: 'Total amount', align: 'right', cell: (row) => <span className="font-medium tabular-nums">{formatMoney(row.customerCollectable)}</span> },
+    {
+      key: 'total',
+      header: 'Total amount',
+      align: 'right',
+      cell: (row) => <span className="font-medium tabular-nums">{formatMoney(row.customerCollectable)}</span>,
+    },
     { key: 'internal', header: 'Internal status', cell: (row) => <StatusBadge status={row.internalStatus} /> },
     {
       key: 'courier',
-      header: 'Courier status',
+      header: 'Courier',
       hideOnMobile: true,
-      cell: (row) => (row.courierStatus === 'NOT_BOOKED' ? <span className="text-xs text-muted-foreground">—</span> : <StatusBadge status={row.courierStatus} />),
+      /*
+       * The consignment id sits above the status: it is the reference staff read
+       * out to the courier, and hunting for it in the detail page mid-call was
+       * the slowest part of chasing a parcel.
+       */
+      cell: (row) => (
+        <div className="space-y-0.5">
+          {row.consignment?.consignmentId || row.consignment?.trackingCode ? (
+            <p className="flex items-center gap-0.5 font-mono text-xs">
+              {row.consignment.consignmentId ?? row.consignment.trackingCode}
+              <CopyButton value={row.consignment.consignmentId ?? row.consignment.trackingCode} label="Consignment ID" />
+            </p>
+          ) : null}
+          {row.courierStatus === 'NOT_BOOKED' ? (
+            <span className="text-xs text-muted-foreground">Not booked</span>
+          ) : (
+            <StatusBadge status={row.courierStatus} />
+          )}
+        </div>
+      ),
     },
     { key: 'settlement', header: 'Settlement', hideOnMobile: true, cell: (row) => <StatusBadge status={row.settlementStatus} /> },
     {
@@ -219,8 +278,10 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         if (row.courierSyncStatus === 'REQUIRED') warnings.push('Courier Sync Required');
         if (row.courierStatus === 'UNKNOWN') warnings.push('Courier conflict');
         if (row.lineResolutionNeeded) warnings.push('Line Resolution Needed');
-        if (row.isExchange && ['DELIVERED', 'PARTIALLY_DELIVERED'].includes(row.internalStatus)) warnings.push('Exchanged goods not received');
-        if (row.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED')) warnings.push('Pending inspection');
+        if (row.isExchange && ['DELIVERED', 'PARTIALLY_DELIVERED'].includes(row.internalStatus))
+          warnings.push('Exchanged goods not received');
+        if (row.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED'))
+          warnings.push('Pending inspection');
         if (warnings.length === 0) return <span className="text-xs text-muted-foreground">—</span>;
         return (
           <span className="flex items-center gap-0.5" title={warnings.join(' · ')}>
@@ -312,6 +373,19 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         }}
       />
 
+      {/*
+        The one-click sweep, offered only while looking at Confirmed. Anywhere else
+        it would act on rows that are not on screen.
+      */}
+      {canBookCourier && statuses.length === 1 && statuses[0] === 'CONFIRMED' ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-success/30 bg-success/5 px-3 py-2">
+          <p className="text-xs text-muted-foreground">
+            Booking every confirmed order books each parcel and moves it to Ready to Dispatch.
+          </p>
+          <SendAllToCourier count={totalsByStatus.CONFIRMED} filterQ={q || undefined} district={district || undefined} />
+        </div>
+      ) : null}
+
       <DataTable
         columns={columns}
         rows={rows}
@@ -330,7 +404,11 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
           labels: Object.fromEntries(rows.map((row) => [row.id, `Show lines and history for ${row.code}`])),
         }}
         emptyTitle="No orders here"
-        emptyDescription={q || statuses.length > 0 || courier || settlement || flag ? 'Try clearing filters or another status.' : 'Create your first order to start tracking sales.'}
+        emptyDescription={
+          q || statuses.length > 0 || courier || settlement || flag
+            ? 'Try clearing filters or another status.'
+            : 'Create your first order to start tracking sales.'
+        }
         emptyClearHref={Boolean(q || statuses.length > 0 || courier || settlement || flag) ? '/orders' : null}
         emptyIcon={ShoppingBag}
         emptyAction={
@@ -368,20 +446,27 @@ const ACTION_EFFECTS: Partial<Record<OrderInternalStatus, string>> = {
 
 /** Only the moves worth offering inline; the detail page owns everything else. */
 function rowTargets(row: OrderListRow): RowActionTarget[] {
-  const skip = new Set(['RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED', 'CANCELLED']);
+  const skip = new Set([
+    'RETURN_PROCESSING',
+    'RETURNED',
+    'DAMAGED',
+    'EXCHANGE_PROCESSING',
+    'PARTIALLY_EXCHANGED',
+    'EXCHANGED',
+    'CANCELLED',
+  ]);
   if (skip.has(row.internalStatus)) return [];
   const shortLines = row.lines.filter((line) => line.status === 'ON_HOLD' || line.status === 'PRE_ORDER');
-  return allowedInternalTransitions(row.internalStatus)
-    .map((status) => ({
-      status,
-      effect: ACTION_EFFECTS[status] ?? 'The order moves to this status. Stock rules and the transition matrix still apply.',
-      warnings:
-        status === 'DISPATCHED' && shortLines.length > 0
-          ? [`${shortLines.length} line(s) are still waiting for stock — dispatching now will take on-hand stock negative.`]
-          : status === 'CONFIRMED' && shortLines.length > 0
-            ? [`${shortLines.length} line(s) exceed available stock; confirming may fail unless stock arrives.`]
-            : undefined,
-    }));
+  return allowedInternalTransitions(row.internalStatus).map((status) => ({
+    status,
+    effect: ACTION_EFFECTS[status] ?? 'The order moves to this status. Stock rules and the transition matrix still apply.',
+    warnings:
+      status === 'DISPATCHED' && shortLines.length > 0
+        ? [`${shortLines.length} line(s) are still waiting for stock — dispatching now will take on-hand stock negative.`]
+        : status === 'CONFIRMED' && shortLines.length > 0
+          ? [`${shortLines.length} line(s) exceed available stock; confirming may fail unless stock arrives.`]
+          : undefined,
+  }));
 }
 
 /** Row-level alarms, shown in the action dialog so context is not lost. */
@@ -391,6 +476,7 @@ function rowWarnings(row: OrderListRow): string[] {
   if (row.courierStatus === 'UNKNOWN') warnings.push('Courier conflict');
   if (row.lineResolutionNeeded) warnings.push('Line resolution needed');
   if (row.isExchange && ['DELIVERED', 'PARTIALLY_DELIVERED'].includes(row.internalStatus)) warnings.push('Exchanged goods not received');
-  if (row.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED')) warnings.push('Pending inspection');
+  if (row.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED'))
+    warnings.push('Pending inspection');
   return warnings;
 }

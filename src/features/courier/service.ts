@@ -9,10 +9,22 @@ import { money } from '@/lib/money';
 import { payableAfterAdvance } from '@/features/orders/pricing';
 import { setCourierStatusFromProvider } from '@/features/orders/service';
 import { canTransitionCourier } from '@/features/orders/status';
-import { courierConfigurationSummary, getProvider, providerCredentials, resolveCourierForOrder, type ResolvedCourier } from '@/integrations/courier';
+import {
+  courierConfigurationSummary,
+  getProvider,
+  providerCredentials,
+  resolveCourierForOrder,
+  type ResolvedCourier,
+} from '@/integrations/courier';
 import { CourierIntegrationError } from '@/integrations/courier/steadfast';
 import { toCourierStatus } from '@/integrations/courier/status-map';
-import { DEMO_WEBHOOK_SECRET, demoTrackingAt, demoWebhookPayload, demoWebhookSignature, isCourierDemoAllowed } from '@/integrations/courier/demo';
+import {
+  DEMO_WEBHOOK_SECRET,
+  demoTrackingAt,
+  demoWebhookPayload,
+  demoWebhookSignature,
+  isCourierDemoAllowed,
+} from '@/integrations/courier/demo';
 import type { CourierProviderStatus } from '@/integrations/courier/types';
 import type { SessionUser } from '@/lib/auth/session';
 
@@ -195,11 +207,17 @@ export async function bookConsignment(
 
   const resolved = input.provider ? await resolveSpecific(input.provider) : await resolveCourierForOrder(order.id);
   if (!resolved) {
-    throw new DomainError('No courier is configured. Add credentials in Settings → Courier, or set up the demo courier in development.', 'NO_COURIER');
+    throw new DomainError(
+      'No courier is configured. Add credentials in Settings → Courier, or set up the demo courier in development.',
+      'NO_COURIER',
+    );
   }
   const { provider, credentials } = resolved;
   if (!provider.isConfigured(credentials)) {
-    throw new DomainError(`${provider.info.name} is not fully configured. Add its credentials in Settings → Courier.`, 'COURIER_NOT_CONFIGURED');
+    throw new DomainError(
+      `${provider.info.name} is not fully configured. Add its credentials in Settings → Courier.`,
+      'COURIER_NOT_CONFIGURED',
+    );
   }
   if (provider.info.id === 'demo' && !isCourierDemoAllowed()) {
     throw new DomainError('The demo courier only runs in development builds.', 'DEMO_FORBIDDEN');
@@ -283,7 +301,10 @@ export async function bookConsignment(
     // Pin the provider on the order so later syncs/cancels talk to the same
     // courier even if the default account changes.
     const current = await tx.order.findUnique({ where: { id: order.id }, select: { metadata: true } });
-    const metadata = current?.metadata && typeof current.metadata === 'object' && !Array.isArray(current.metadata) ? (current.metadata as Record<string, unknown>) : {};
+    const metadata =
+      current?.metadata && typeof current.metadata === 'object' && !Array.isArray(current.metadata)
+        ? (current.metadata as Record<string, unknown>)
+        : {};
     await tx.order.update({
       where: { id: order.id },
       data: { metadata: { ...metadata, courierProvider: provider.info.id } },
@@ -349,18 +370,68 @@ export async function recordManualConsignment(
       deliveryDistrict: true,
       customerCollectable: true,
       amountPaid: true,
-      consignment: { select: { id: true } },
+      consignment: { select: { id: true, provider: true, trackingCode: true } },
     },
   });
   if (!order) throw new NotFoundError('Order');
-  if (order.consignment) throw new DomainError('This order already has a consignment.', 'ALREADY_BOOKED');
-  if (!['CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED'].includes(order.internalStatus)) {
-    throw new DomainError('Confirm the order before adding courier details.', 'ORDER_NOT_CONFIRMED');
+  /*
+   * A tracking code is the courier's receipt for a parcel in their hands. It only
+   * exists once the order has actually gone to them, so until then there is
+   * nothing to record — and recording one would make the order look traceable
+   * while nothing had left the shop. The button was hidden in that state; the
+   * rule belongs here, where every caller passes through it.
+   */
+  const sentToCourier =
+    order.consignment !== null ||
+    ['BOOKED', 'PICKED_UP', 'IN_TRANSIT', 'OUT_FOR_DELIVERY', 'PARTIALLY_DELIVERED', 'DELIVERED'].includes(order.courierStatus);
+  if (!sentToCourier) {
+    throw new DomainError('Send the order to a courier first. The tracking code is issued with the booking.', 'NOT_BOOKED_TO_COURIER');
+  }
+  if (order.consignment?.trackingCode) {
+    throw new DomainError('This order already has a tracking code.', 'TRACKING_ALREADY_RECORDED');
+  }
+  if (
+    !['CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING'].includes(
+      order.internalStatus,
+    )
+  ) {
+    throw new DomainError('This order is not in a state that can carry courier details.', 'ORDER_NOT_CONFIRMED');
   }
   const clash = await prisma.courierConsignment.findFirst({ where: { trackingCode: input.trackingCode }, select: { id: true } });
   if (clash) throw new DomainError('That tracking code is already attached to another order.', 'TRACKING_IN_USE');
 
   await withTransaction(async (tx) => {
+    if (order.consignment) {
+      /*
+       * The parcel is already booked — only the code was missing (the courier
+       * issued it later, or it was booked outside the app). Fill the gap rather
+       * than creating a second consignment.
+       */
+      await tx.courierConsignment.update({
+        where: { id: order.consignment.id },
+        data: {
+          trackingCode: input.trackingCode,
+          consignmentId: input.consignmentId ?? undefined,
+          note: input.note ?? undefined,
+        },
+      });
+      await tx.orderDeliveryLog.create({
+        data: { orderId: order.id, event: 'TRACKING_CODE_RECORDED', detail: input.trackingCode, actorId: user.id, actorName: user.name },
+      });
+      await tx.order.update({ where: { id: order.id }, data: { version: { increment: 1 } } });
+      await recordActivity(tx, user, {
+        module: 'orders',
+        action: 'TRACKING_CODE_RECORDED',
+        entityType: 'Order',
+        entityId: order.id,
+        entityRef: order.code,
+        storeId: order.storeId,
+        afterData: { trackingCode: input.trackingCode },
+      });
+      return;
+    }
+
+    // No booking on file: record the one that exists on paper.
     await tx.courierConsignment.create({
       data: {
         orderId: order.id,
@@ -381,7 +452,12 @@ export async function recordManualConsignment(
     await tx.orderDeliveryLog.create({
       data: { orderId: order.id, event: 'COURIER_BOOKED_MANUAL', detail: input.trackingCode, actorId: user.id, actorName: user.name },
     });
-    await setCourierStatusFromProvider(tx, order.id, 'BOOKED', { note: 'Booked manually', actorName: user.name, isSystem: false, trackingCode: input.trackingCode });
+    await setCourierStatusFromProvider(tx, order.id, 'BOOKED', {
+      note: 'Booked manually',
+      actorName: user.name,
+      isSystem: false,
+      trackingCode: input.trackingCode,
+    });
     await recordActivity(tx, user, {
       module: 'orders',
       action: 'COURIER_BOOKED_MANUAL',
@@ -423,7 +499,8 @@ export async function cancelConsignment(user: SessionUser, input: { orderId: str
       throw new DomainError('Courier credentials are missing, so the parcel cannot be cancelled at the courier.', 'COURIER_NOT_CONFIGURED');
     }
     const result = await resolved.provider.cancel(resolved.credentials, order.consignment);
-    if (!result.cancelled) throw new DomainError(`The courier refused the cancellation: ${result.detail ?? 'no detail'}`, 'COURIER_CANCEL_FAILED');
+    if (!result.cancelled)
+      throw new DomainError(`The courier refused the cancellation: ${result.detail ?? 'no detail'}`, 'COURIER_CANCEL_FAILED');
     detail = result.detail;
   }
 
@@ -452,7 +529,10 @@ export async function cancelConsignment(user: SessionUser, input: { orderId: str
  * the UI can explain it — including "the courier reports a status the workflow
  * does not allow", which is exactly the situation the sync flag exists for.
  */
-export async function syncCourierStatus(user: SessionUser, orderId: string): Promise<{ status: string; changed: boolean; needsSync: boolean; note: string | null }> {
+export async function syncCourierStatus(
+  user: SessionUser,
+  orderId: string,
+): Promise<{ status: string; changed: boolean; needsSync: boolean; note: string | null }> {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     select: {
@@ -504,11 +584,22 @@ export async function syncCourierStatus(user: SessionUser, orderId: string): Pro
       });
     }
     if (same) {
-      return { status: nextStatus, changed: false, needsSync: order.courierStatus !== 'DELIVERED' && order.courierStatus !== 'CANCELLED', note: snapshot.note };
+      return {
+        status: nextStatus,
+        changed: false,
+        needsSync: order.courierStatus !== 'DELIVERED' && order.courierStatus !== 'CANCELLED',
+        note: snapshot.note,
+      };
     }
     if (!allowed) {
       // Never force an impossible move: flag it for a human instead.
-      await tx.order.update({ where: { id: order.id }, data: { courierSyncStatus: 'REQUIRED', courierSyncNote: `Courier reports ${nextStatus}; the workflow does not allow it from ${order.courierStatus}.` } });
+      await tx.order.update({
+        where: { id: order.id },
+        data: {
+          courierSyncStatus: 'REQUIRED',
+          courierSyncNote: `Courier reports ${nextStatus}; the workflow does not allow it from ${order.courierStatus}.`,
+        },
+      });
       await recordActivity(tx, user, {
         module: 'orders',
         action: 'COURIER_SYNC_CONFLICT',
@@ -520,7 +611,12 @@ export async function syncCourierStatus(user: SessionUser, orderId: string): Pro
         beforeData: { courierStatus: order.courierStatus },
         afterData: { reported: nextStatus },
       });
-      return { status: nextStatus, changed: false, needsSync: true, note: 'Courier status conflicts with the workflow — flag raised for review.' };
+      return {
+        status: nextStatus,
+        changed: false,
+        needsSync: true,
+        note: 'Courier status conflicts with the workflow — flag raised for review.',
+      };
     }
     const applied = await setCourierStatusFromProvider(tx, order.id, nextStatus, {
       note: snapshot.note,
@@ -588,7 +684,10 @@ export async function processCourierWebhook(input: {
 
   return withTransaction(async (tx) => {
     const order = consignment
-      ? await tx.order.findUnique({ where: { id: consignment.orderId }, select: { id: true, code: true, storeId: true, courierStatus: true } })
+      ? await tx.order.findUnique({
+          where: { id: consignment.orderId },
+          select: { id: true, code: true, storeId: true, courierStatus: true },
+        })
       : null;
 
     let result = 'Stored without an order — no consignment matches this tracking code.';
@@ -598,7 +697,10 @@ export async function processCourierWebhook(input: {
       if (!allowed) {
         await tx.order.update({
           where: { id: order.id },
-          data: { courierSyncStatus: 'REQUIRED', courierSyncNote: `Webhook reports ${nextStatus}; not allowed from ${order.courierStatus}.` },
+          data: {
+            courierSyncStatus: 'REQUIRED',
+            courierSyncNote: `Webhook reports ${nextStatus}; not allowed from ${order.courierStatus}.`,
+          },
         });
         result = `Conflict: ${nextStatus} from ${order.courierStatus} — sync flag raised.`;
       } else if (order.courierStatus === nextStatus) {
@@ -653,7 +755,9 @@ export async function simulateDemoCourierTick(orderId: string): Promise<{ status
   // Replay every reached stop in order, the way a courier would deliver them, so
   // the intermediate (in transit) step is applied too. Event ids carry the event
   // time, so re-running the simulator only adds the stops that are genuinely new.
-  const stops = snapshot.events.filter((event, index, all) => all.findIndex((candidate) => candidate.status === event.status) === index && event.status !== 'booked');
+  const stops = snapshot.events.filter(
+    (event, index, all) => all.findIndex((candidate) => candidate.status === event.status) === index && event.status !== 'booked',
+  );
   let applied: string | null = 'The demo parcel has not moved yet — its route has no event beyond booking.';
   for (const stop of stops) {
     const payload = demoWebhookPayload(consignment.trackingCode, stop.status, stop.note, stop.at);

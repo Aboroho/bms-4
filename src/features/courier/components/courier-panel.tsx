@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
+import { CopyButton } from '@/components/shared/copy-button';
 import { Ban, BookOpen, Link2, Play, RefreshCw, Send, Truck, ExternalLink } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -95,7 +96,7 @@ export function CourierPanel({
         toast.success(`Booked with ${result.data.provider} · ${result.data.trackingCode}`);
         setDialog(null);
       } else {
-        toast.error(result.fieldErrors ? Object.values(result.fieldErrors).flat()[0] ?? result.error : result.error);
+        toast.error(result.fieldErrors ? (Object.values(result.fieldErrors).flat()[0] ?? result.error) : result.error);
       }
     });
   };
@@ -108,7 +109,7 @@ export function CourierPanel({
         toast.success('Tracking code recorded.');
         setDialog(null);
       } else {
-        toast.error(result.fieldErrors ? Object.values(result.fieldErrors).flat()[0] ?? result.error : result.error);
+        toast.error(result.fieldErrors ? (Object.values(result.fieldErrors).flat()[0] ?? result.error) : result.error);
       }
     });
   };
@@ -135,7 +136,9 @@ export function CourierPanel({
     act(async () => {
       const result = await syncCourierStatusAction({ orderId });
       if (result.ok) {
-        toast.success(result.data.needsSync ? result.data.note ?? 'Courier reports a conflicting status.' : `Courier status: ${result.data.status}`);
+        toast.success(
+          result.data.needsSync ? (result.data.note ?? 'Courier reports a conflicting status.') : `Courier status: ${result.data.status}`,
+        );
       } else {
         toast.error(result.error);
       }
@@ -153,6 +156,10 @@ export function CourierPanel({
   const isDemo = consignment?.provider === 'demo';
   const finished = ['DELIVERED', 'RETURNED', 'PARTIAL_DELIVERED'].includes(courierStatus);
   const canBookNow = canBook && !consignment && orderConfirmed;
+  /** The order has physically gone to a courier, with or without a consignment row. */
+  const sentToCourier =
+    Boolean(consignment) ||
+    ['BOOKED', 'PICKED_UP', 'IN_TRANSIT', 'OUT_FOR_DELIVERY', 'PARTIALLY_DELIVERED', 'DELIVERED'].includes(courierStatus);
 
   return (
     <Card>
@@ -175,7 +182,10 @@ export function CourierPanel({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-xs text-muted-foreground">Tracking code</p>
-                <p className="font-mono text-sm font-medium">{consignment.trackingCode ?? '—'}</p>
+                <p className="flex items-center gap-1 font-mono text-sm font-medium">
+                  {consignment.trackingCode ?? 'Awaiting the courier'}
+                  <CopyButton value={consignment.trackingCode} label="Tracking code" />
+                </p>
               </div>
               <div className="text-right">
                 <p className="text-xs text-muted-foreground">COD</p>
@@ -198,14 +208,31 @@ export function CourierPanel({
 
         <div className="flex flex-wrap gap-2">
           {canBookNow ? (
-            <>
-              <Button size="sm" onClick={() => setDialog('book')} disabled={pending}>
-                <Send className="size-3.5" /> Book with courier
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => setDialog('manual')} disabled={pending}>
-                <Link2 className="size-3.5" /> Enter tracking code
-              </Button>
-            </>
+            <Button size="sm" onClick={() => setDialog('book')} disabled={pending}>
+              <Send className="size-3.5" /> Book with courier
+            </Button>
+          ) : null}
+
+          {/*
+            The tracking code is the courier's to give, not ours to invent. This is
+            only for the case where a parcel was booked outside the system (a walk-in
+            counter drop, a phone booking): the order has a consignment, the courier
+            has since issued the code, so there is one gap to fill.
+          */}
+          {/*
+            Only offered when there is a gap to fill: something is already with a
+            courier but this order has no code for it. That is either a courier the
+            app cannot call, or a booking made elsewhere.
+          */}
+          {canBook && !consignment && sentToCourier ? (
+            <Button size="sm" variant="outline" onClick={() => setDialog('manual')} disabled={pending}>
+              <Link2 className="size-3.5" /> Add tracking code
+            </Button>
+          ) : null}
+          {canBook && consignment && !consignment.trackingCode && !consignment.cancelledAt ? (
+            <Button size="sm" variant="outline" onClick={() => setDialog('manual')} disabled={pending}>
+              <Link2 className="size-3.5" /> Add missing tracking code
+            </Button>
           ) : null}
 
           {consignment && canSync && !consignment.cancelledAt && consignment.provider !== 'manual' && !finished ? (
@@ -234,13 +261,19 @@ export function CourierPanel({
         </div>
 
         <p className="text-[11px] text-muted-foreground">
-          The courier status is its own dimension. Booking a parcel does not dispatch the order, and a courier “delivered” event never settles payment.
+          The courier status is its own dimension. Booking a parcel does not dispatch the order, and a courier “delivered” event never
+          settles payment.
           {internalStatus !== 'DISPATCHED' && consignment ? ' Remember to dispatch it when the goods physically leave.' : ''}
         </p>
       </CardContent>
 
       {/* Book with a provider */}
-      <Dialog open={dialog === 'book'} onOpenChange={(open) => { if (!open) setDialog(null); }}>
+      <Dialog
+        open={dialog === 'book'}
+        onOpenChange={(open) => {
+          if (!open) setDialog(null);
+        }}
+      >
         <DialogContent className="sm:max-w-lg">
           <form onSubmit={book}>
             <DialogHeader>
@@ -274,7 +307,13 @@ export function CourierPanel({
               </div>
               <div className="space-y-1.5 sm:col-span-2">
                 <Label htmlFor="recipient-address">Delivery address</Label>
-                <Textarea id="recipient-address" value={recipientAddress} onChange={(event) => setRecipientAddress(event.target.value)} rows={2} required />
+                <Textarea
+                  id="recipient-address"
+                  value={recipientAddress}
+                  onChange={(event) => setRecipientAddress(event.target.value)}
+                  rows={2}
+                  required
+                />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="cod">Cash on delivery</Label>
@@ -305,21 +344,39 @@ export function CourierPanel({
       </Dialog>
 
       {/* Manual tracking code */}
-      <Dialog open={dialog === 'manual'} onOpenChange={(open) => { if (!open) setDialog(null); }}>
+      <Dialog
+        open={dialog === 'manual'}
+        onOpenChange={(open) => {
+          if (!open) setDialog(null);
+        }}
+      >
         <DialogContent className="sm:max-w-md">
           <form onSubmit={recordManual}>
             <DialogHeader>
-              <DialogTitle>Record a tracking code</DialogTitle>
-              <DialogDescription>Use this when the parcel was booked with a courier the app cannot call.</DialogDescription>
+              <DialogTitle>Add the courier&apos;s tracking code</DialogTitle>
+              <DialogDescription>
+                The parcel is booked — this fills in the code the courier issued so the order can be tracked here.
+              </DialogDescription>
             </DialogHeader>
             <div className="space-y-3 py-4">
               <div className="space-y-1.5">
                 <Label htmlFor="tracking-code">Tracking code</Label>
-                <Input id="tracking-code" value={trackingCode} onChange={(event) => setTrackingCode(event.target.value)} required maxLength={80} />
+                <Input
+                  id="tracking-code"
+                  value={trackingCode}
+                  onChange={(event) => setTrackingCode(event.target.value)}
+                  required
+                  maxLength={80}
+                />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="consignment-id">Courier consignment id (optional)</Label>
-                <Input id="consignment-id" value={consignmentId} onChange={(event) => setConsignmentId(event.target.value)} maxLength={80} />
+                <Input
+                  id="consignment-id"
+                  value={consignmentId}
+                  onChange={(event) => setConsignmentId(event.target.value)}
+                  maxLength={80}
+                />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="manual-note">Note (optional)</Label>
@@ -339,20 +396,33 @@ export function CourierPanel({
       </Dialog>
 
       {/* Cancel */}
-      <Dialog open={dialog === 'cancel'} onOpenChange={(open) => { if (!open) setDialog(null); }}>
+      <Dialog
+        open={dialog === 'cancel'}
+        onOpenChange={(open) => {
+          if (!open) setDialog(null);
+        }}
+      >
         <DialogContent className="sm:max-w-md">
           <form onSubmit={cancel}>
             <DialogHeader>
               <DialogTitle>Cancel the parcel?</DialogTitle>
               <DialogDescription>
-                This calls the courier and moves the courier dimension to cancelled. The order itself is unchanged — cancel the order separately if it should not ship.
+                This calls the courier and moves the courier dimension to cancelled. The order itself is unchanged — cancel the order
+                separately if it should not ship.
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-1.5 py-4">
               <Label htmlFor="cancel-reason">
                 Reason <span className="text-destructive">*</span>
               </Label>
-              <Textarea id="cancel-reason" value={reason} onChange={(event) => setReason(event.target.value)} rows={3} maxLength={500} required />
+              <Textarea
+                id="cancel-reason"
+                value={reason}
+                onChange={(event) => setReason(event.target.value)}
+                rows={3}
+                maxLength={500}
+                required
+              />
             </div>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setDialog(null)} disabled={pending}>
