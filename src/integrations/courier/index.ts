@@ -50,17 +50,26 @@ export function getProvider(id: string): CourierProvider {
 
 export function providerCredentials(
   row:
-    | { apiKey: string | null; secretKey: string | null; baseUrl: string | null; webhookSecret: string | null; paymentApiPath?: string | null }
+    | { provider?: string; apiKey: string | null; secretKey: string | null; baseUrl: string | null; webhookSecret: string | null; paymentApiPath?: string | null }
     | null
     | undefined,
+  providerId?: string,
 ): CourierCredentials {
+  const isSteadfast = (providerId ?? row?.provider) === 'steadfast';
+  // Environment values are optional secure server-side overrides. They make
+  // rotation possible without code changes; the settings screen never receives
+  // these unmasked values.
   return {
-    apiKey: row?.apiKey ?? null,
-    secretKey: row?.secretKey ?? null,
-    baseUrl: row?.baseUrl ?? null,
-    webhookSecret: row?.webhookSecret ?? null,
+    apiKey: (isSteadfast ? process.env.STEADFAST_API_KEY?.trim() : null) || row?.apiKey || null,
+    secretKey: (isSteadfast ? process.env.STEADFAST_SECRET_KEY?.trim() : null) || row?.secretKey || null,
+    baseUrl: (isSteadfast ? process.env.STEADFAST_API_BASE_URL?.trim() : null) || row?.baseUrl || null,
+    webhookSecret: (isSteadfast ? process.env.STEADFAST_WEBHOOK_TOKEN?.trim() : null) || row?.webhookSecret || null,
     paymentApiPath: row?.paymentApiPath ?? null,
   };
+}
+
+function steadfastEnvironmentConfigured(): boolean {
+  return Boolean(process.env.STEADFAST_API_KEY?.trim() && process.env.STEADFAST_SECRET_KEY?.trim());
 }
 
 export type ResolvedCourier = {
@@ -96,7 +105,7 @@ export async function resolveCourierForOrder(orderId?: string): Promise<Resolved
       const provider = getProvider(pinned);
       // A demo order stays bookable/trackable even if the demo account row was
       // never saved: the simulator needs no real credentials to be consistent.
-      const credentials = provider.info.id === 'demo' && isCourierDemoAllowed() ? demoCredentials(account) : providerCredentials(account);
+      const credentials = provider.info.id === 'demo' && isCourierDemoAllowed() ? demoCredentials(account) : providerCredentials(account, provider.info.id);
       return { provider, credentials, accountId: account?.id ?? null, source: 'order', configured: provider.isConfigured(credentials) };
     }
   }
@@ -106,8 +115,14 @@ export async function resolveCourierForOrder(orderId?: string): Promise<Resolved
   const preferred = realAccounts.find((account) => account.isDefault) ?? realAccounts[0];
   if (preferred) {
     const provider = getProvider(preferred.provider);
-    const credentials = providerCredentials(preferred);
+    const credentials = providerCredentials(preferred, preferred.provider);
     return { provider, credentials, accountId: preferred.id, source: 'default', configured: provider.isConfigured(credentials) };
+  }
+
+  if (steadfastEnvironmentConfigured()) {
+    const provider = getProvider('steadfast');
+    const credentials = providerCredentials(null, 'steadfast');
+    return { provider, credentials, accountId: null, source: 'default', configured: provider.isConfigured(credentials) };
   }
 
   const demoAccount = accounts.find((account) => account.provider === 'demo');
@@ -139,18 +154,23 @@ function providerFromMetadata(metadata: unknown): string | null {
 export async function courierConfigurationSummary() {
   const accounts = await prisma.courierAccount.findMany({ orderBy: { provider: 'asc' } });
   const byProvider = new Map(accounts.map((account) => [account.provider, account]));
+  const resolved = await resolveCourierForOrder();
   return availableProviders().map((provider) => {
     const account = byProvider.get(provider.info.id) ?? null;
-    const credentials = providerCredentials(account);
+    const credentials = providerCredentials(account, provider.info.id);
+    const environmentConfigured = provider.info.id === 'steadfast' && steadfastEnvironmentConfigured();
+    const isActive = Boolean(account?.isActive || environmentConfigured);
+    const isDefault = Boolean(account?.isDefault || (environmentConfigured && !accounts.some((entry) => entry.provider !== 'demo' && entry.isActive)));
     return {
       provider: provider.info,
       account,
-      /** The adapter can report settlement payments (spec 12.2). */
-      supportsPayments: Boolean(provider.fetchPayment),
+      /** Payment sync requires both the documented list and detail operations. */
+      supportsPayments: Boolean(provider.listPayments && provider.fetchPayment),
+      webhookConfigured: provider.info.id === 'demo' ? isCourierDemoAllowed() : Boolean(credentials.webhookSecret),
       configured: provider.isConfigured(credentials),
-      isActive: Boolean(account?.isActive),
-      isDefault: Boolean(account?.isDefault),
-      effective: Boolean(account?.isActive && provider.isConfigured(credentials)),
+      isActive,
+      isDefault,
+      effective: resolved?.provider.info.id === provider.info.id,
     };
   });
 }
@@ -158,5 +178,5 @@ export async function courierConfigurationSummary() {
 /** True when nothing real is configured, so the demo is the effective courier. */
 export async function needsCourierSetup(): Promise<boolean> {
   const accounts = await prisma.courierAccount.findMany({ where: { isActive: true } });
-  return !accounts.some((account) => account.provider !== 'demo');
+  return !accounts.some((account) => account.provider !== 'demo') && !steadfastEnvironmentConfigured();
 }

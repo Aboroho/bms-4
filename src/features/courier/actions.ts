@@ -18,6 +18,7 @@ import {
   saveCourierAccount,
   simulateDemoCourierTick,
   syncCourierStatus,
+  retryCourierWebhookEvent,
 } from '@/features/courier/service';
 import { z } from 'zod';
 
@@ -87,6 +88,16 @@ export const syncCourierStatusAction = guardedAction(
 );
 
 /** Development-only: advances a demo parcel's scripted journey by one event. */
+export const retryCourierWebhookEventAction = guardedAction(
+  { permissions: ['settings.manage'], schema: z.object({ eventId: z.string().min(1) }), module: 'settings', action: 'COURIER_WEBHOOK_RETRY', entityType: 'CourierEvent' },
+  async ({ input, user }) => {
+    const result = await retryCourierWebhookEvent(user, input.eventId);
+    revalidatePath('/settings/courier');
+    if (result.orderId) revalidatePath(`/orders/${result.orderId}`);
+    return result;
+  },
+);
+
 export const simulateDemoTickAction = guardedAction(
   { permissions: ['orders.courier'], schema: syncCourierSchema, module: 'orders', action: 'DEMO_TICK', entityType: 'Order' },
   async ({ input }) => {

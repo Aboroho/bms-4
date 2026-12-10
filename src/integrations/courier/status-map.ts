@@ -2,11 +2,9 @@ import type { CourierStatus } from '@prisma/client';
 import type { CourierProviderStatus } from '@/integrations/courier/types';
 
 /**
- * Courier vocabulary → our courier-status dimension.
- *
- * Providers use a zoo of words ("picked", "hold", "delivered_approval_pending").
- * They all resolve here, and anything unrecognised becomes UNKNOWN — which the
- * order list flags for a human instead of silently guessing.
+ * Steadfast's external status is stored verbatim on the consignment/event. This
+ * map is only for the separate internal courier workflow dimension; it must
+ * never turn a rider's approval-pending update into a confirmed outcome.
  */
 const FROM_PROVIDER: Record<CourierProviderStatus, CourierStatus> = {
   booked: 'BOOKED',
@@ -18,41 +16,58 @@ const FROM_PROVIDER: Record<CourierProviderStatus, CourierStatus> = {
   unknown: 'UNKNOWN',
 };
 
-/** Raw provider status strings, lower-cased and punctuation-stripped. */
 const RAW_ALIASES: Record<string, CourierProviderStatus> = {
-  // Steadfast and similar Bangladeshi couriers
+  // Booking / awaiting courier approval.
+  in_review: 'booked',
   pending: 'booked',
   booked: 'booked',
   accepted: 'booked',
-  in_review: 'booked',
-  hold: 'unknown',
   pickup_pending: 'booked',
+
+  // Courier has the parcel or is moving it between delivery/return stages.
+  delivery_processing: 'in_transit',
+  cod_processing: 'in_transit',
   picked: 'in_transit',
   picked_up: 'in_transit',
   in_transit: 'in_transit',
   transit: 'in_transit',
   out_for_delivery: 'in_transit',
+  partial_delivered_return_proccessing: 'in_transit',
+  partial_delivered_return_rider_assigned: 'in_transit',
+  cancelled_return_proccessing: 'in_transit',
+  cancelled_return_rider_assigned: 'in_transit',
+
+  // Only the courier's confirmed statuses become completed outcomes.
   delivered: 'delivered',
-  delivered_approval_pending: 'delivered',
   partial_delivered: 'partial_delivered',
   partially_delivered: 'partial_delivered',
+  cancelled: 'cancelled',
+  canceled: 'cancelled',
+  partial_delivered_return_received: 'returned',
+  cancelled_return_received: 'returned',
   returned: 'returned',
   return: 'returned',
   returned_to_merchant: 'returned',
-  cancelled: 'cancelled',
-  canceled: 'cancelled',
+
+  // Approval-pending, held, exceptional, or unrecognized updates are not final.
+  hold: 'unknown',
+  delivered_approval_pending: 'unknown',
+  partial_delivered_approval_pending: 'unknown',
+  cancelled_approval_pending: 'unknown',
+  unknown_approval_pending: 'unknown',
+  exceptional: 'unknown',
   lost: 'unknown',
   damaged: 'unknown',
   unknown: 'unknown',
 };
 
+/** Normalize only for workflow decisions; callers keep the exact raw value too. */
 export function normalizeProviderStatus(raw: string | null | undefined): CourierProviderStatus {
   if (!raw) return 'unknown';
   const key = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
   return RAW_ALIASES[key] ?? 'unknown';
 }
 
-/** The courier dimension a provider update should move the order to. */
 export function toCourierStatus(raw: string | null | undefined): CourierStatus {
   return FROM_PROVIDER[normalizeProviderStatus(raw)];
 }
@@ -62,7 +77,7 @@ export const PROVIDER_STATUS_LABELS: Record<CourierProviderStatus, string> = {
   in_transit: 'In transit',
   delivered: 'Delivered',
   partial_delivered: 'Partially delivered',
-  returned: 'Returned',
+  returned: 'Return received',
   cancelled: 'Cancelled',
-  unknown: 'Unknown',
+  unknown: 'Needs review',
 };

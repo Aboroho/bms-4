@@ -7,7 +7,6 @@ import { changeInternalStatus, stockShortagesFor } from '@/features/orders/servi
 import { allowedInternalTransitions, statusHoldsReservation, INTERNAL_STATUS_LABELS } from '@/features/orders/status';
 import { canAccessStore } from '@/lib/auth/session';
 import { NotFoundError } from '@/lib/errors';
-import { payableAfterAdvance } from '@/features/orders/pricing';
 
 /**
  * Bulk order operations (spec 7.2).
@@ -260,68 +259,8 @@ export async function bulkBookCourier(
   user: SessionUser,
   input: { orderIds: string[]; provider?: string },
 ): Promise<BulkResult> {
-  const { bookConsignment } = await import('@/features/courier/service');
-  const orders = await prisma.order.findMany({
-    where: { id: { in: input.orderIds } },
-    select: {
-      id: true,
-      code: true,
-      storeId: true,
-      internalStatus: true,
-      courierStatus: true,
-      customerName: true,
-      customerPhone: true,
-      deliveryAddress: true,
-      deliveryDistrict: true,
-      customerCollectable: true,
-      amountPaid: true,
-      consignment: { select: { id: true } },
-    },
-  });
-  const byId = new Map(orders.map((order) => [order.id, order]));
-
-  const updated: BulkResult['updated'] = [];
-  const failed: BulkResult['failed'] = [];
-
-  for (const orderId of input.orderIds) {
-    const order = byId.get(orderId);
-    if (!order) {
-      failed.push({ orderId, code: orderId, reason: 'Order not found.' });
-      continue;
-    }
-    if (!canAccessStore(user, order.storeId)) {
-      failed.push({ orderId, code: order.code, reason: 'You do not have access to this order’s store.' });
-      continue;
-    }
-    if (order.consignment) {
-      failed.push({ orderId, code: order.code, reason: 'Already booked with a courier.' });
-      continue;
-    }
-    if (!['CONFIRMED', 'READY_TO_DISPATCH'].includes(order.internalStatus)) {
-      failed.push({
-        orderId,
-        code: order.code,
-        reason: `Must be Confirmed or Ready to Dispatch before booking (currently ${STATUS_FLOW_LABEL(order.internalStatus)}).`,
-      });
-      continue;
-    }
-    try {
-      await bookConsignment(user, {
-        orderId: order.id,
-        provider: input.provider,
-        recipientName: order.customerName,
-        recipientPhone: order.customerPhone ?? '',
-        recipientAddress: `${order.deliveryAddress}${order.deliveryDistrict ? `, ${order.deliveryDistrict}` : ''}`,
-        // An advance already paid is not collected again at the door.
-        codAmount: payableAfterAdvance({ customerCollectable: order.customerCollectable, amountPaid: order.amountPaid }).toString(),
-      });
-      updated.push({ orderId: order.id, code: order.code });
-    } catch (error) {
-      failed.push({ orderId: order.id, code: order.code, reason: error instanceof Error ? error.message : 'Booking failed.' });
-    }
-  }
-
-  return { updated, failed };
+  const { bookConsignmentsBulk } = await import('@/features/courier/service');
+  return bookConsignmentsBulk(user, input.orderIds, input.provider);
 }
 
 /**

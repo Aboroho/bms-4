@@ -1293,10 +1293,15 @@ model CourierPaymentUnmatched {
   courierPaymentId String
   courierPayment CourierPayment @relation(fields: [courierPaymentId], references: [id], onDelete: Cascade)
   reference    String   @db.VarChar(80)
+  invoice      String?  @db.VarChar(80)
+  trackingCode String?  @db.VarChar(80)
   collectedAmount Decimal? @db.Decimal(14, 2)
   deliveryCharge Decimal? @db.Decimal(14, 2)
   codCharge    Decimal? @db.Decimal(14, 2)
   otherCharge  Decimal? @db.Decimal(14, 2)
+  returnCharge Decimal? @db.Decimal(14, 2)
+  /// Original item-level statement row, with credential-like fields redacted.
+  rawPayload   Json?
   /// Cleared once staff match the reference to an order.
   resolvedAt   DateTime?
   resolvedOrderId String?

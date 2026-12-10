@@ -474,8 +474,8 @@ async function paymentProviderFor(providerId: string): Promise<{
   const provider = getProvider(providerId);
   return {
     provider,
-    credentials: providerCredentials(account),
-    supportsPayments: Boolean(provider.fetchPayment),
+    credentials: providerCredentials(account, providerId),
+    supportsPayments: Boolean(provider.listPayments && provider.fetchPayment),
   };
 }
 
@@ -697,15 +697,15 @@ async function upsertPaymentFromProvider(
 
     const data = {
       status,
-      method: null,
+      method: snapshot.method ?? null,
       paidAt: snapshot.paidAt ? new Date(snapshot.paidAt) : null,
       amount: dec(snapshot.amount),
       deliveryCharge: snapshot.deliveryCharge ? dec(snapshot.deliveryCharge) : null,
       codCharge: snapshot.codCharge ? dec(snapshot.codCharge) : null,
       otherCharge: snapshot.otherCharge ? dec(snapshot.otherCharge) : null,
       returnCharge: snapshot.returnCharge ? dec(snapshot.returnCharge) : null,
-      paidBills: snapshot.paidBills ?? snapshot.consignments.length,
-      dueBills: null as number | null,
+      paidBills: snapshot.paidBills,
+      dueBills: snapshot.dueBills ?? null,
       isVerified: true,
       verificationError: null,
       rawPayload: snapshot.responsePayload as Prisma.InputJsonValue,
@@ -724,13 +724,29 @@ async function upsertPaymentFromProvider(
         create: {
           courierPaymentId: payment.id,
           reference: consignment.reference,
+          invoice: consignment.invoice,
+          trackingCode: consignment.trackingCode,
           collectedAmount: consignment.collectedAmount ? dec(consignment.collectedAmount) : null,
           deliveryCharge: consignment.deliveryCharge ? dec(consignment.deliveryCharge) : null,
           codCharge: consignment.codCharge ? dec(consignment.codCharge) : null,
           otherCharge: consignment.otherCharge ? dec(consignment.otherCharge) : null,
+          returnCharge: consignment.returnCharge ? dec(consignment.returnCharge) : null,
+          ...(consignment.responsePayload !== undefined ? { rawPayload: consignment.responsePayload as Prisma.InputJsonValue } : {}),
         },
         // A reference that matched on a later sync must not stay on the open list.
-        update: { resolvedAt: null, resolvedOrderId: null, resolvedActorName: null },
+        update: {
+          invoice: consignment.invoice,
+          trackingCode: consignment.trackingCode,
+          collectedAmount: consignment.collectedAmount ? dec(consignment.collectedAmount) : null,
+          deliveryCharge: consignment.deliveryCharge ? dec(consignment.deliveryCharge) : null,
+          codCharge: consignment.codCharge ? dec(consignment.codCharge) : null,
+          otherCharge: consignment.otherCharge ? dec(consignment.otherCharge) : null,
+          returnCharge: consignment.returnCharge ? dec(consignment.returnCharge) : null,
+          ...(consignment.responsePayload !== undefined ? { rawPayload: consignment.responsePayload as Prisma.InputJsonValue } : {}),
+          resolvedAt: null,
+          resolvedOrderId: null,
+          resolvedActorName: null,
+        },
       });
     }
     // References that now match an order are cleared from the unmatched list.

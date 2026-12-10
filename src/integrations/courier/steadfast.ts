@@ -1,68 +1,461 @@
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { isValidPhone } from '@/lib/validation/phone';
 import { normalizeProviderStatus } from '@/integrations/courier/status-map';
 import type {
   CourierBookingRequest,
   CourierBookingResult,
+  CourierBulkBookingResult,
   CourierCancelResult,
   CourierCredentials,
+  CourierPaymentConsignment,
+  CourierPaymentListOptions,
   CourierPaymentSnapshot,
   CourierPaymentSummary,
   CourierProvider,
+  CourierTrackingEvent,
   CourierTrackingSnapshot,
   CourierWebhookEvent,
 } from '@/integrations/courier/types';
 
-/**
- * Steadfast adapter.
- *
- * The real API needs an API key plus a secret key and is called server-side only;
- * credentials live in the CourierAccount row and never reach the browser. Calls
- * are written against the documented REST surface:
- *
- *   POST {base}/create_order      — book a consignment
- *   POST {base}/cancel_order/{id} — cancel before dispatch
- *   GET  {base}/status_by_trackingcode/{code} — poll a parcel
- *
- * Nothing is hard-coded per environment except the default base URL. Failures are
- * surfaced as `CourierIntegrationError` with the provider's own message so staff
- * can see what the courier said instead of a generic error.
- */
+/** Steadfast's versioned API root. Deployments may override this per account or by env. */
+export const STEADFAST_DEFAULT_BASE_URL = 'https://portal.packzy.com/api/v1';
+const MAX_BULK_ORDERS = 500;
+const POLICE_STATION_CACHE_MS = 6 * 60 * 60 * 1000;
 
-const DEFAULT_BASE_URL = 'https://portal.packzy.com/api/v1';
-/** Documented settlements endpoint; overridable per account in courier settings. */
-const DEFAULT_PAYMENT_PATH = '/payments';
-// Payloads vary between API versions, so the parser accepts the common aliases.
-const asAlias = (row: Record<string, unknown> | undefined, keys: string[]): unknown => {
-  if (!row) return undefined;
-  for (const key of keys) if (row[key] != null) return row[key];
-  return undefined;
+type SteadfastBody = Record<string, unknown>;
+type PageOptions = { page?: number; perPage?: number; sort?: 'asc' | 'desc' };
+type PickupRequest = {
+  address_id: string | number;
+  police_station_id: string | number;
+  address: string;
+  contact_number: string;
+  note?: string;
+  estim_qty?: number;
+};
+type ReturnRequest = {
+  consignment_id?: string | number;
+  invoice?: string;
+  tracking_code?: string;
+  reason?: string;
 };
 
 export class CourierIntegrationError extends Error {
   readonly provider: string;
   readonly status: number | null;
+  readonly code: string | null;
+  readonly retryable: boolean;
+  readonly fieldErrors?: Record<string, string[]>;
   readonly detail: unknown;
-  constructor(provider: string, message: string, status: number | null = null, detail: unknown = null) {
+
+  constructor(
+    provider: string,
+    message: string,
+    status: number | null = null,
+    detail: unknown = null,
+    options: { code?: string | null; retryable?: boolean; fieldErrors?: Record<string, string[]> } = {},
+  ) {
     super(message);
     this.name = 'CourierIntegrationError';
     this.provider = provider;
     this.status = status;
+    this.code = options.code ?? null;
+    this.retryable = options.retryable ?? false;
+    this.fieldErrors = options.fieldErrors;
     this.detail = detail;
   }
 }
 
-type SteadfastBody = Record<string, unknown>;
+export type SteadfastProvider = CourierProvider & {
+  ping(credentials: CourierCredentials): Promise<{ ok: boolean; message: string; response: unknown }>;
+  listPayments(credentials: CourierCredentials, options?: CourierPaymentListOptions): Promise<CourierPaymentSummary[]>;
+  fetchPayment(credentials: CourierCredentials, paymentId: string): Promise<CourierPaymentSnapshot>;
+  fraudCheck(credentials: CourierCredentials, phone: string): Promise<unknown>;
+  getBalance(credentials: CourierCredentials): Promise<unknown>;
+  getParcelStates(credentials: CourierCredentials): Promise<unknown>;
+  getParcelsByState(credentials: CourierCredentials, state: string, options?: PageOptions): Promise<unknown>;
+  getStats(credentials: CourierCredentials, query?: Record<string, string>): Promise<unknown>;
+  createPickupRequest(credentials: CourierCredentials, request: PickupRequest): Promise<unknown>;
+  createReturnRequest(credentials: CourierCredentials, request: ReturnRequest): Promise<unknown>;
+  getReturnRequests(credentials: CourierCredentials, options?: PageOptions): Promise<unknown>;
+  getReturnRequest(credentials: CourierCredentials, id: string | number): Promise<unknown>;
+  getPoliceStations(credentials: CourierCredentials, forceRefresh?: boolean): Promise<unknown>;
+  statusByConsignmentId(credentials: CourierCredentials, id: string | number): Promise<unknown>;
+  statusWithReturnByConsignmentId(credentials: CourierCredentials, id: string | number): Promise<unknown>;
+  statusByInvoice(credentials: CourierCredentials, invoice: string): Promise<unknown>;
+  statusByTrackingCode(credentials: CourierCredentials, trackingCode: string): Promise<unknown>;
+  trackingsByInvoice(credentials: CourierCredentials, invoice: string): Promise<unknown>;
+};
 
-export const steadfastProvider: CourierProvider = {
+const asObject = (value: unknown): SteadfastBody | null =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as SteadfastBody) : null;
+
+const asString = (value: unknown): string | null => {
+  if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return null;
+};
+
+const asFiniteNumber = (value: unknown): number | null => {
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  if (typeof value === 'string' && !value.trim()) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+};
+
+const moneyString = (value: unknown): string | null => {
+  const number = asFiniteNumber(value);
+  return number === null ? null : number.toFixed(2);
+};
+
+const asRows = (value: unknown): SteadfastBody[] => (Array.isArray(value) ? value.map(asObject).filter((row): row is SteadfastBody => row !== null) : []);
+
+function responseRows(body: SteadfastBody | null, keys: string[] = ['data', 'payments']): SteadfastBody[] {
+  if (!body) return [];
+  for (const key of keys) {
+    if (Array.isArray(body[key])) return asRows(body[key]);
+    const nested = asObject(body[key]);
+    if (nested) {
+      for (const nestedKey of ['data', 'items', 'results']) {
+        if (Array.isArray(nested[nestedKey])) return asRows(nested[nestedKey]);
+      }
+    }
+  }
+  return [];
+}
+
+function unwrapObject(body: SteadfastBody | null): SteadfastBody | null {
+  if (!body) return null;
+  const data = asObject(body.data);
+  if (data) return data;
+  const consignment = asObject(body.consignment);
+  if (consignment) return consignment;
+  return body;
+}
+
+function safeJson(text: string): unknown {
+  if (!text) return null;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return { raw: text.slice(0, 1000) };
+  }
+}
+
+function redact(value: unknown, secrets: Array<string | null | undefined>): unknown {
+  const safeSecrets = secrets.filter((secret): secret is string => Boolean(secret));
+  const redactString = (input: string) => safeSecrets.reduce((current, secret) => current.split(secret).join('[REDACTED]'), input);
+  if (typeof value === 'string') return redactString(value);
+  if (Array.isArray(value)) return value.map((entry) => redact(entry, safeSecrets));
+  const row = asObject(value);
+  if (!row) return value;
+  return Object.fromEntries(
+    Object.entries(row).map(([key, entry]) => {
+      const safeKey = safeSecrets.reduce((current, secret) => current.split(secret).join('[REDACTED]'), key);
+      const sensitiveKey = /api[-_]?key|secret|authorization|token|password/i.test(key);
+      return [safeKey, sensitiveKey ? '[REDACTED]' : redact(entry, safeSecrets)];
+    }),
+  );
+}
+
+export function sanitizeSteadfastPayload(value: unknown, credentials: CourierCredentials): unknown {
+  return redact(value, [credentials.apiKey, credentials.secretKey, credentials.webhookSecret]);
+}
+
+function messageFrom(body: SteadfastBody | null): string | null {
+  return asString(body?.message) ?? asString(body?.error_description) ?? asString(body?.error);
+}
+
+function apiCodeFrom(body: SteadfastBody | null): string | null {
+  return asString(body?.error_code) ?? asString(body?.code) ?? asString(body?.error);
+}
+
+function fieldErrorsFrom(value: unknown): Record<string, string[]> | undefined {
+  const row = asObject(value);
+  if (!row) return undefined;
+  const errors: Record<string, string[]> = {};
+  for (const [field, messages] of Object.entries(row)) {
+    const values = Array.isArray(messages) ? messages : [messages];
+    const normalized = values.map(asString).filter((entry): entry is string => Boolean(entry));
+    if (normalized.length > 0) errors[field] = normalized;
+  }
+  return Object.keys(errors).length > 0 ? errors : undefined;
+}
+
+function statusMessage(status: number | null, code: string | null, fallback: string): { message: string; retryable: boolean } {
+  const normalized = (code ?? '').toUpperCase();
+  if (normalized === 'THIS_INVOICE_ALREADY_EXISTS') return { message: 'Steadfast already has this invoice. Checking the existing booking is safe; do not create a new invoice.', retryable: false };
+  if (normalized === 'SERVICE_TEMPORARILY_SUSPENDED') return { message: 'Steadfast has temporarily suspended booking. Wait for its service alert to clear before trying again.', retryable: false };
+  if (normalized === 'SERVICE_AVAILABILITY_UNAVAILABLE') return { message: 'Steadfast booking is temporarily unavailable. Try again later using the same invoice.', retryable: true };
+  if (status === 401) return { message: 'Steadfast rejected the API credentials (HTTP 401). Check the API key and secret key in Courier settings.', retryable: false };
+  if (status === 403) return { message: 'Steadfast denied this account (HTTP 403). Check account permissions and KYC status.', retryable: false };
+  if (status === 422) return { message: 'Steadfast rejected one or more fields. Correct the highlighted values and try again.', retryable: false };
+  if (status === 429) return { message: 'Steadfast rate limit reached. Wait before trying again.', retryable: true };
+  if (status !== null && status >= 500) return { message: 'Steadfast returned a server error. It is safe to retry with the same invoice.', retryable: true };
+  return { message: fallback, retryable: false };
+}
+
+function baseUrl(credentials: CourierCredentials): string {
+  const configured = credentials.baseUrl?.trim() || process.env.STEADFAST_API_BASE_URL?.trim() || STEADFAST_DEFAULT_BASE_URL;
+  return configured.replace(/\/+$/, '');
+}
+
+function assertBaseUrl(credentials: CourierCredentials): void {
+  const configured = baseUrl(credentials);
+  try {
+    const url = new URL(configured);
+    const developmentLoopback = process.env.NODE_ENV !== 'production' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    const validProtocol = url.protocol === 'https:' || (developmentLoopback && url.protocol === 'http:');
+    const canonicalBase = (candidate: URL) => `${candidate.origin}${candidate.pathname.replace(/\/+$/, '')}`;
+    const defaultUrl = new URL(STEADFAST_DEFAULT_BASE_URL);
+    const configuredBaseUrl = process.env.STEADFAST_API_BASE_URL?.trim();
+    const trustedDefault = canonicalBase(url) === canonicalBase(defaultUrl);
+    const trustedCustom = configuredBaseUrl ? canonicalBase(url) === canonicalBase(new URL(configuredBaseUrl)) : false;
+    const trustedHost = process.env.NODE_ENV !== 'production' || trustedDefault || trustedCustom;
+    if (!validProtocol || !trustedHost || !url.hostname || url.username || url.password || url.search || url.hash) throw new Error('url');
+  } catch {
+    throw new CourierIntegrationError('steadfast', 'The Steadfast API base URL must be a trusted HTTPS URL without embedded credentials, query parameters or a fragment. Configure custom production hosts with STEADFAST_API_BASE_URL.');
+  }
+}
+
+async function callJson(
+  credentials: CourierCredentials,
+  path: string,
+  method: 'GET' | 'POST',
+  body?: unknown,
+  options: { authenticated?: boolean; query?: Record<string, string> } = {},
+): Promise<SteadfastBody | null> {
+  assertBaseUrl(credentials);
+  const root = baseUrl(credentials);
+  const query = new URLSearchParams(options.query ?? {}).toString();
+  const url = `${root}${path}${query ? `?${query}` : ''}`;
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (options.authenticated !== false) {
+    if (!credentials.apiKey?.trim() || !credentials.secretKey?.trim()) {
+      throw new CourierIntegrationError('steadfast', 'Steadfast API key and secret key are required for this endpoint.');
+    }
+    headers['Api-Key'] = credentials.apiKey;
+    headers['Secret-Key'] = credentials.secretKey;
+  }
+  if (method === 'POST') headers['Content-Type'] = 'application/json';
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method,
+      headers,
+      body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
+      redirect: 'error',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    throw new CourierIntegrationError('steadfast', 'Could not reach Steadfast. Check the connection and try again.', null, null, { retryable: true });
+  }
+
+  const parsed = asObject(safeJson(await response.text()));
+  if (!response.ok) {
+    const providerCode = apiCodeFrom(parsed)?.trim().toUpperCase() ?? null;
+    const knownCodes = new Set(['THIS_INVOICE_ALREADY_EXISTS', 'SERVICE_TEMPORARILY_SUSPENDED', 'SERVICE_AVAILABILITY_UNAVAILABLE']);
+    const code = providerCode && knownCodes.has(providerCode) ? providerCode : null;
+    const generic = `Steadfast returned HTTP ${response.status}.`;
+    const failure = statusMessage(response.status, code, generic);
+    const sanitizedErrors = redact(parsed?.errors ?? parsed?.validation_errors, [credentials.apiKey, credentials.secretKey, credentials.webhookSecret]);
+    const errors = fieldErrorsFrom(sanitizedErrors);
+    throw new CourierIntegrationError(
+      'steadfast',
+      failure.message,
+      response.status,
+      redact(parsed, [credentials.apiKey, credentials.secretKey, credentials.webhookSecret]),
+      { code, retryable: failure.retryable, fieldErrors: errors },
+    );
+  }
+  return parsed ? (redact(parsed, [credentials.apiKey, credentials.secretKey, credentials.webhookSecret]) as SteadfastBody) : null;
+}
+
+function normalizePageOptions(options: PageOptions = {}): Record<string, string> {
+  const page = Number.isInteger(options.page) && (options.page ?? 0) > 0 ? options.page! : 1;
+  const requested = Number.isInteger(options.perPage) ? options.perPage! : 20;
+  const perPage = Math.min(Math.max(requested, 1), 100);
+  return { page: String(page), per_page: String(perPage), sort: options.sort === 'asc' ? 'asc' : 'desc' };
+}
+
+function stableInvoice(request: CourierBookingRequest): string {
+  return request.orderCode;
+}
+
+function validateBookingRequest(request: CourierBookingRequest): Record<string, string[]> {
+  const errors: Record<string, string[]> = {};
+  const invoice = stableInvoice(request);
+  if (!/^[A-Za-z0-9_-]{1,100}$/.test(invoice)) errors.invoice = ['Use only letters, digits, hyphens, and underscores (maximum 100 characters).'];
+  if (!request.recipientName.trim()) errors.recipient_name = ['Enter the recipient name.'];
+  else if (request.recipientName.length > 100) errors.recipient_name = ['Maximum 100 characters.'];
+  if (!isValidPhone(request.recipientPhone)) errors.recipient_phone = ['Enter a valid Bangladeshi mobile number before booking.'];
+  else if (request.recipientPhone.length > 40) errors.recipient_phone = ['Maximum 40 characters.'];
+  if (!request.recipientAddress.trim()) errors.recipient_address = ['Enter the delivery address.'];
+  else if (request.recipientAddress.length > 490) errors.recipient_address = ['Maximum 490 characters.'];
+  if (request.note && request.note.length > 480) errors.note = ['Maximum 480 characters.'];
+  if (request.alternativePhone && (!isValidPhone(request.alternativePhone) || request.alternativePhone.length > 40)) {
+    errors.alternative_phone = ['Enter a valid Bangladeshi mobile number of at most 40 characters.'];
+  }
+  if (request.recipientEmail && request.recipientEmail.length > 191) errors.recipient_email = ['Maximum 191 characters.'];
+  if (request.itemDescription && request.itemDescription.length > 255) errors.item_description = ['Maximum 255 characters.'];
+  if (request.totalLot !== undefined && (!Number.isInteger(request.totalLot) || request.totalLot < 1)) errors.total_lot = ['Must be a positive whole-number quantity.'];
+  if (request.deliveryType !== undefined && request.deliveryType !== 0 && request.deliveryType !== 1) errors.delivery_type = ['Choose home delivery (0) or point delivery (1).'];
+  if (!Number.isFinite(Number(request.codAmount)) || Number(request.codAmount) < 0) errors.cod_amount = ['Enter a valid non-negative COD amount.'];
+  return errors;
+}
+
+function buildBookingBody(request: CourierBookingRequest): SteadfastBody {
+  const body: SteadfastBody = {
+    invoice: stableInvoice(request),
+    recipient_name: request.recipientName.trim(),
+    recipient_phone: request.recipientPhone.trim(),
+    recipient_address: request.recipientAddress.trim(),
+    cod_amount: Number(request.codAmount),
+    note: request.note?.trim() ?? '',
+    delivery_type: request.deliveryType ?? 0,
+    exchange: request.exchange ?? false,
+  };
+  if (request.alternativePhone) body.alternative_phone = request.alternativePhone.trim();
+  if (request.recipientEmail) body.recipient_email = request.recipientEmail.trim();
+  if (request.itemDescription) body.item_description = request.itemDescription;
+  if (request.totalLot !== undefined) body.total_lot = request.totalLot;
+  return body;
+}
+
+function validateOrThrow(request: CourierBookingRequest): void {
+  const fieldErrors = validateBookingRequest(request);
+  if (Object.keys(fieldErrors).length > 0) {
+    throw new CourierIntegrationError('steadfast', 'Check the booking details before sending them to Steadfast.', null, null, { fieldErrors });
+  }
+}
+
+function parseBooking(response: SteadfastBody | null, request: CourierBookingRequest, requestPayload: unknown): CourierBookingResult {
+  const row = unwrapObject(response);
+  const invoice = asString(row?.invoice) ?? stableInvoice(request);
+  const consignmentId = asString(row?.consignment_id) ?? asString(row?.consignmentId) ?? asString(row?.cid);
+  const trackingCode = asString(row?.tracking_code) ?? asString(row?.trackingCode);
+  const trackingUrl = asString(row?.tracking_link) ?? asString(row?.tracking_url) ?? asString(row?.trackingUrl);
+  const reportedStatus = asString(row?.delivery_status) ?? asString(row?.parcel_status) ?? (typeof row?.status === 'string' ? row.status : null);
+  const rawStatus = reportedStatus ?? 'in_review';
+  const serviceAlert = row?.service_alert ?? response?.service_alert ?? null;
+  if (invoice !== stableInvoice(request)) {
+    throw new CourierIntegrationError('steadfast', 'Steadfast returned a different invoice than the one submitted. The booking was not attached to this order.', 200, response);
+  }
+  if (!consignmentId && !trackingCode) {
+    throw new CourierIntegrationError('steadfast', 'Steadfast accepted the request but did not return a consignment ID or tracking code.', 200, response);
+  }
+  return {
+    consignmentId,
+    invoice,
+    trackingCode,
+    trackingUrl,
+    status: normalizeProviderStatus(rawStatus),
+    rawStatus,
+    requestPayload,
+    responsePayload: response,
+    ...(serviceAlert ? { serviceAlert } : {}),
+  };
+}
+
+function itemMessage(row: SteadfastBody): string {
+  const message = messageFrom(row);
+  if (message) return message;
+  const errors = fieldErrorsFrom(row.errors ?? row.validation_errors);
+  if (errors) return Object.entries(errors).map(([field, values]) => `${field}: ${values.join(', ')}`).join('; ');
+  return 'Steadfast did not book this parcel.';
+}
+
+function bulkItemSucceeded(row: SteadfastBody): boolean {
+  const statusValue = row.success ?? row.status;
+  if (statusValue === false || statusValue === 0 || statusValue === '0') return false;
+  const code = asFiniteNumber(row.status_code ?? row.http_status);
+  if (code !== null && code >= 400) return false;
+  const explicit = typeof statusValue === 'string' ? statusValue.trim().toLowerCase() : statusValue;
+  if (['failed', 'error', 'invalid', 'rejected', 'false', 'failed_validation'].includes(String(explicit))) return false;
+  return Boolean(
+    statusValue === true ||
+      ['success', 'successful', 'created', 'booked', 'ok', '200', '201'].includes(String(explicit)) ||
+      asString(row.consignment_id) ||
+      asString(row.tracking_code) ||
+      asString(asObject(row.consignment)?.consignment_id) ||
+      asString(asObject(row.consignment)?.tracking_code),
+  );
+}
+
+function bulkRowToResult(row: SteadfastBody, request: CourierBookingRequest): CourierBulkBookingResult {
+  const nested = asObject(row.consignment) ?? asObject(row.data) ?? row;
+  const invoice = asString(nested.invoice) ?? asString(row.invoice);
+  const fieldErrors = fieldErrorsFrom(row.errors ?? row.validation_errors);
+  const success = bulkItemSucceeded(row) && invoice === stableInvoice(request);
+  if (!success) {
+    const mismatch = invoice && invoice !== stableInvoice(request);
+    return {
+      invoice,
+      success: false,
+      message: mismatch ? `Steadfast returned invoice ${invoice} in the response slot for ${stableInvoice(request)}. This result was not attached to either order.` : itemMessage(row),
+      fieldErrors,
+      responsePayload: row,
+    };
+  }
+  try {
+    return {
+      invoice,
+      success: true,
+      booking: parseBooking(nested, request, { ...buildBookingBody(request), response: row }),
+      responsePayload: row,
+    };
+  } catch (error) {
+    return { invoice, success: false, message: error instanceof Error ? error.message : 'Could not read Steadfast booking result.', fieldErrors, responsePayload: row };
+  }
+}
+
+function extractStatus(row: SteadfastBody | null): string | null {
+  return asString(row?.delivery_status) ?? asString(row?.parcel_status) ?? asString(row?.status);
+}
+
+function extractReturnStatus(row: SteadfastBody | null): string | null {
+  return asString(row?.return_status) ?? asString(row?.returnStatus);
+}
+
+function eventFromTrackingRow(row: SteadfastBody): CourierTrackingEvent {
+  const rawStatus = asString(row.delivery_status) ?? asString(row.status) ?? 'unknown';
+  return {
+    at: asString(row.updated_at) ?? asString(row.created_at) ?? asString(row.event_time) ?? '',
+    status: normalizeProviderStatus(rawStatus),
+    rawStatus,
+    note: asString(row.tracking_message) ?? asString(row.message) ?? asString(row.note),
+    payload: row,
+  };
+}
+
+function timestampMillis(value: string): number {
+  const parsed = Date.parse(value.replace(' ', 'T'));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function safeWebhookKey(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function compareText(provided: string, expected: string): boolean {
+  const left = Buffer.from(provided);
+  const right = Buffer.from(expected);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+const policeStationCache = new Map<string, { expiresAt: number; payload: unknown }>();
+
+export const steadfastProvider: SteadfastProvider = {
   info: {
     id: 'steadfast',
     name: 'Steadfast',
     docsUrl: 'https://portal.packzy.com/api/v1',
-    description: 'Live Steadfast API. Needs the API key and secret key from the Steadfast merchant panel; webhooks must point at this app’s webhook URL.',
+    description: 'Live Steadfast API. Configure the API key, secret key and separate webhook token. Credentials are sent server-side only.',
     credentialFields: [
       { key: 'apiKey', label: 'API key', secret: true },
       { key: 'secretKey', label: 'Secret key', secret: true },
-      { key: 'baseUrl', label: 'Base URL', hint: 'Leave empty for the Steadfast production URL.', secret: false },
+      { key: 'baseUrl', label: 'API base URL', hint: 'Leave empty to use https://portal.packzy.com/api/v1.', secret: false },
     ],
   },
 
@@ -70,182 +463,358 @@ export const steadfastProvider: CourierProvider = {
     return Boolean(credentials.apiKey?.trim() && credentials.secretKey?.trim());
   },
 
+  async ping(credentials) {
+    // Steadfast documents GET /ping as public: deliberately send no API credentials.
+    const response = await callJson(credentials, '/ping', 'GET', undefined, { authenticated: false });
+    return { ok: true, message: messageFrom(response) ?? 'Steadfast API is reachable.', response };
+  },
+
   async book(credentials, request: CourierBookingRequest): Promise<CourierBookingResult> {
-    const body = {
-      invoice: request.orderCode,
-      recipient_name: request.recipientName,
-      recipient_phone: request.recipientPhone,
-      recipient_address: request.recipientAddress,
-      cod_amount: Number(request.codAmount),
-      note: request.note ?? '',
-    };
-    const response = await callJson(credentials, '/create_order', 'POST', body);
-    const consignment = (response?.consignment ?? response) as SteadfastBody;
-    const trackingCode = asString(consignment?.tracking_code);
-    if (!trackingCode) throw new CourierIntegrationError('steadfast', 'Steadfast did not return a tracking code.', 200, response);
-    return {
-      consignmentId: asString(consignment?.consignment_id) ?? String(consignment?.consignment_id ?? trackingCode),
-      trackingCode,
-      trackingUrl: `/courier/track/${trackingCode}`,
-      status: normalizeProviderStatus(asString(consignment?.status)),
-      requestPayload: body,
-      responsePayload: response,
-    };
+    validateOrThrow(request);
+    const payload = buildBookingBody(request);
+    try {
+      const response = await callJson(credentials, '/create_order', 'POST', payload);
+      return parseBooking(response, request, payload);
+    } catch (error) {
+      if (!(error instanceof CourierIntegrationError) || error.code?.toUpperCase() !== 'THIS_INVOICE_ALREADY_EXISTS') throw error;
+      // A lost response after a successful remote booking is reconciled by the
+      // stable invoice. Never invent a second invoice on a retry.
+      try {
+        const existing = await this.statusByInvoice(credentials, stableInvoice(request));
+        const candidate = unwrapObject(asObject(existing));
+        if (asString(candidate?.consignment_id) || asString(candidate?.tracking_code)) {
+          return parseBooking(asObject(existing), request, payload);
+        }
+      } catch {
+        // Preserve the original duplicate-invoice error; it contains the safe
+        // staff instruction and does not expose credentials.
+      }
+      throw error;
+    }
+  },
+
+  async bookBulk(credentials, requests: CourierBookingRequest[]): Promise<CourierBulkBookingResult[]> {
+    if (requests.length < 1 || requests.length > MAX_BULK_ORDERS) {
+      throw new CourierIntegrationError('steadfast', `Steadfast bulk booking accepts 1 to ${MAX_BULK_ORDERS} parcels per request.`);
+    }
+    const validation = requests.map((request) => ({ request, errors: validateBookingRequest(request) })).filter((entry) => Object.keys(entry.errors).length > 0);
+    if (validation.length > 0) {
+      throw new CourierIntegrationError('steadfast', 'Correct the booking details before sending the bulk request.', null, null, {
+        fieldErrors: Object.fromEntries(validation.flatMap(({ request, errors }) => Object.entries(errors).map(([field, messages]) => [`${request.orderId}.${field}`, messages]))),
+      });
+    }
+    const response = await callJson(credentials, '/create_order/bulk-order/extended', 'POST', {
+      data: requests.map(buildBookingBody),
+    });
+    const rows = responseRows(response, ['data', 'results']);
+    const results: CourierBulkBookingResult[] = [];
+    for (let index = 0; index < requests.length; index += 1) {
+      const request = requests[index]!;
+      const row = rows[index];
+      if (!row) {
+        results.push({ invoice: request.orderCode, success: false, message: 'Steadfast returned no result for this parcel.', responsePayload: response });
+        continue;
+      }
+      const result = bulkRowToResult(row, request);
+      // The extended endpoint promises request-order results. Validate both the
+      // invoice and its position to avoid attaching a parcel to the wrong order.
+      if (result.invoice !== request.orderCode) {
+        result.success = false;
+        result.booking = undefined;
+        result.message = `Response at position ${index + 1} did not match invoice ${request.orderCode}; no order was updated.`;
+      }
+      results.push(result);
+    }
+    return results;
   },
 
   async cancel(credentials, consignment): Promise<CourierCancelResult> {
     if (!consignment.consignmentId) {
-      return { cancelled: false, detail: 'No Steadfast consignment id is stored on this order.', responsePayload: null };
+      return { cancelled: false, detail: 'No Steadfast consignment ID is stored on this order.', responsePayload: null };
     }
+    // Keep the existing cancellation capability for merchants whose Steadfast
+    // account exposes it; the webhook remains the authoritative external result.
     const response = await callJson(credentials, `/cancel_order/${encodeURIComponent(consignment.consignmentId)}`, 'POST', {});
     return {
       cancelled: Boolean(response?.status === 200 || response?.status === 202 || response?.data),
-      detail: asString(response?.message) ?? null,
+      detail: messageFrom(response),
       responsePayload: response,
     };
   },
 
   async track(credentials, consignment): Promise<CourierTrackingSnapshot> {
-    const code = consignment.trackingCode;
-    if (!code) throw new CourierIntegrationError('steadfast', 'This order has no tracking code yet.');
-    const response = await callJson(credentials, `/status_by_trackingcode/${encodeURIComponent(code)}`, 'GET', null);
-    const history = Array.isArray(response?.data) ? (response.data as SteadfastBody[]) : [];
-    const latest = history[0];
-    const status = normalizeProviderStatus(asString(latest?.delivery_status) ?? asString(response?.delivery_status));
+    let current: SteadfastBody | null = null;
+    if (consignment.consignmentId) {
+      current = unwrapObject(asObject(await this.statusWithReturnByConsignmentId(credentials, consignment.consignmentId)));
+    } else if (consignment.invoice) {
+      current = unwrapObject(asObject(await this.statusByInvoice(credentials, consignment.invoice)));
+    } else if (consignment.trackingCode) {
+      current = unwrapObject(asObject(await this.statusByTrackingCode(credentials, consignment.trackingCode)));
+    } else {
+      throw new CourierIntegrationError('steadfast', 'This order has no Steadfast consignment ID, invoice or tracking code yet.');
+    }
+
+    let historyPayload: unknown = current;
+    if (consignment.invoice) {
+      historyPayload = await this.trackingsByInvoice(credentials, consignment.invoice);
+    }
+    const historyBody = asObject(historyPayload);
+    let historyRows = responseRows(historyBody, ['data', 'trackings', 'history', 'events']);
+    if (historyRows.length === 0 && Array.isArray(historyPayload)) historyRows = asRows(historyPayload);
+    const events = historyRows.map(eventFromTrackingRow).sort((a, b) => timestampMillis(a.at) - timestampMillis(b.at));
+    const rawStatus = extractStatus(current) ?? events.at(-1)?.rawStatus ?? 'in_review';
+    const trackingCode = asString(current?.tracking_code) ?? asString(current?.trackingCode) ?? consignment.trackingCode;
     return {
-      trackingCode: code,
-      status,
-      note: asString(latest?.message) ?? null,
-      events: history.map((event) => ({
-        at: asString(event?.created_at) ?? new Date().toISOString(),
-        status: normalizeProviderStatus(asString(event?.delivery_status)),
-        note: asString(event?.message) ?? null,
-      })),
-      responsePayload: response,
+      trackingCode,
+      status: normalizeProviderStatus(rawStatus),
+      rawStatus,
+      returnStatus: extractReturnStatus(current),
+      note: asString(current?.tracking_message) ?? asString(current?.message) ?? events.at(-1)?.note ?? null,
+      events,
+      responsePayload: { status: current, history: historyPayload },
     };
   },
 
-  /**
-   * Steadfast reports settlements as payment batches. The endpoint is
-   * configurable per account because the merchant panel has moved it between
-   * API versions; `DEFAULT_PAYMENT_PATH` is the documented one.
-   *
-   * Payloads are parsed defensively: a batch without a recognisable reference is
-   * dropped rather than guessed at, and the caller reports it as a failure.
-   */
-  async listPayments(credentials: CourierCredentials): Promise<CourierPaymentSummary[]> {
-    const response = await callJson(credentials, paymentPath(credentials), 'GET', null);
-    const rows = Array.isArray(response?.data) ? (response.data as SteadfastBody[]) : Array.isArray(response?.payments) ? (response.payments as SteadfastBody[]) : [];
-    return rows
-      .map((row) => ({
-        paymentId: asString(row?.payment_id) ?? asString(row?.id) ?? '',
-        status: asString(row?.status) ?? 'unknown',
-        paidAt: asString(row?.paid_at) ?? asString(asAlias(row, ['created_at', 'paid_at']) as string) ?? null,
-        amount: Number(row?.amount ?? 0).toFixed(2),
-      }))
-      .filter((row) => row.paymentId.length > 0);
-  },
-
-  async fetchPayment(credentials: CourierCredentials, paymentId: string): Promise<CourierPaymentSnapshot> {
-    const response = await callJson(credentials, `${paymentPath(credentials)}/${encodeURIComponent(paymentId)}`, 'GET', null);
-    const body = (response?.data ?? response) as SteadfastBody;
-    const consignments = Array.isArray(body?.consignments) ? (body.consignments as SteadfastBody[]) : [];
-    return {
-      paymentId,
-      status: asString(body?.status) ?? 'unknown',
-      paidAt: asString(body?.paid_at) ?? null,
-      amount: Number(body?.amount ?? 0).toFixed(2),
-      deliveryCharge: body?.delivery_charge != null ? Number(body.delivery_charge).toFixed(2) : null,
-      codCharge: body?.cod_charge != null ? Number(body.cod_charge).toFixed(2) : null,
-      otherCharge: body?.other_charge != null ? Number(body.other_charge).toFixed(2) : null,
-      returnCharge: body?.return_charge != null ? Number(body.return_charge).toFixed(2) : null,
-      paidBills: Array.isArray(body?.consignments) ? consignments.length : null,
-      consignments: consignments
-        .map((row) => ({
-          reference: asString(row?.consignment_id) ?? asString(row?.invoice) ?? asString(row?.tracking_code) ?? '',
-          trackingCode: asString(row?.tracking_code) ?? null,
-          collectedAmount: row?.collected_amount != null ? Number(row.collected_amount).toFixed(2) : null,
-          deliveryCharge: row?.delivery_charge != null ? Number(row.delivery_charge).toFixed(2) : null,
-          codCharge: row?.cod_charge != null ? Number(row.cod_charge).toFixed(2) : null,
-          otherCharge: row?.other_charge != null ? Number(row.other_charge).toFixed(2) : null,
-          returnCharge: row?.return_charge != null ? Number(row.return_charge).toFixed(2) : null,
-        }))
-        .filter((row) => row.reference.length > 0),
-      responsePayload: response,
-    };
-  },
-
-  verifyWebhook({ headers, credentials }) {
-    // Steadfast webhooks carry a shared secret rather than a body signature. The
-    // merchant panel sends it as the `x-webhook-secret` header; no secret set
-    // means the account was never configured for webhooks, so reject.
-    const expected = credentials.webhookSecret?.trim();
-    const provided = headers.get('x-webhook-secret')?.trim();
-    if (!expected || !provided) return false;
-    const left = Buffer.from(provided);
-    const right = Buffer.from(expected);
-    return left.length === right.length && timingSafeEqual(left, right);
+  verifyWebhook({ headers, rawBody, credentials }) {
+    const token = credentials.webhookSecret?.trim() || process.env.STEADFAST_WEBHOOK_TOKEN?.trim();
+    if (!token) return false;
+    const authorization = headers.get('authorization')?.trim() ?? '';
+    const match = /^Bearer\s+(.+)$/i.exec(authorization);
+    if (!match || !compareText(match[1]!, token)) return false;
+    const signature = headers.get('x-signature')?.trim() ?? '';
+    if (!/^[a-f\d]{64}$/i.test(signature)) return false;
+    const expected = createHmac('sha256', token).update(rawBody, 'utf8').digest('hex');
+    return compareText(signature.toLowerCase(), expected);
   },
 
   parseWebhook(payload): CourierWebhookEvent | null {
-    if (!payload || typeof payload !== 'object') return null;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
     const body = payload as SteadfastBody;
-    const trackingCode = asString(body.tracking_code) ?? asString(body.trackingCode);
-    if (!trackingCode) return null;
+    const eventType = asString(body.notification_type) ?? 'unknown';
+    const trackingCode = asString(body.tracking_code);
+    const consignmentId = asString(body.consignment_id);
+    const invoice = asString(body.invoice);
+    const status = asString(body.status) ?? asString(body.delivery_status);
+    const eventId = asString(body.event_id);
     return {
-      providerEventId: asString(body.event_id) ?? `${trackingCode}:${asString(body.delivery_status) ?? 'unknown'}:${asString(body.created_at) ?? Date.now()}`,
+      providerEventId: eventId ?? safeWebhookKey(JSON.stringify(payload)),
+      eventType,
+      consignmentId,
+      invoice,
       trackingCode,
-      status: normalizeProviderStatus(asString(body.delivery_status) ?? asString(body.status)),
-      note: asString(body.message) ?? asString(body.note) ?? null,
-      occurredAt: asString(body.created_at) ?? new Date().toISOString(),
+      status,
+      note: asString(body.tracking_message) ?? asString(body.message) ?? asString(body.note),
+      occurredAt: asString(body.updated_at) ?? asString(body.created_at),
       payload,
     };
   },
+
+  async listPayments(credentials: CourierCredentials, options: CourierPaymentListOptions = {}): Promise<CourierPaymentSummary[]> {
+    const payments: CourierPaymentSummary[] = [];
+    const requestedPerPage = Number.isInteger(options.perPage) ? options.perPage! : 100;
+    const perPage = Math.min(Math.max(requestedPerPage, 1), 100);
+    const firstPage = Number.isInteger(options.page) && (options.page ?? 0) > 0 ? options.page! : 1;
+    const singlePage = options.page !== undefined;
+    const dateQuery = {
+      ...(options.startDate ? { start_date: options.startDate } : {}),
+      ...(options.endDate ? { end_date: options.endDate } : {}),
+    };
+    for (let page = firstPage; page <= (singlePage ? firstPage : 100); page += 1) {
+      const response = await callJson(credentials, '/payments', 'GET', undefined, {
+        query: { ...dateQuery, page: String(page), per_page: String(perPage), sort: 'desc' },
+      });
+      const rows = responseRows(response, ['data', 'payments', 'results']);
+      for (const row of rows) {
+        const rawPaymentId = asString(row.payment_id) ?? asString(row.id);
+        if (!rawPaymentId) continue;
+        payments.push({
+          paymentId: normalizeSteadfastPaymentId(rawPaymentId),
+          status: asString(row.status) ?? asString(row.status_label) ?? 'unknown',
+          statusLabel: asString(row.status_label),
+          method: asString(row.method),
+          createdAt: asString(row.created_at),
+          readyAt: asString(row.ready_at),
+          paidAt: asString(row.paid_at),
+          amount: moneyString(row.amount) ?? moneyString(row.total),
+          total: moneyString(row.total),
+          dueBills: asFiniteNumber(row.due_bills),
+          paidBills: asFiniteNumber(row.paid_bills),
+          responsePayload: row,
+        });
+      }
+      const pageInfo = asObject(response?.meta) ?? asObject(response?.pagination);
+      const lastPage = asFiniteNumber(pageInfo?.last_page ?? pageInfo?.total_pages);
+      if (rows.length < perPage || (lastPage !== null && page >= lastPage)) break;
+    }
+    return payments;
+  },
+
+  async fetchPayment(credentials: CourierCredentials, paymentId: string): Promise<CourierPaymentSnapshot> {
+    const canonicalId = normalizeSteadfastPaymentId(paymentId);
+    const response = await callJson(credentials, `/payments/${encodeURIComponent(canonicalId)}`, 'GET');
+    const body = unwrapObject(response);
+    if (!body) throw new CourierIntegrationError('steadfast', 'Steadfast returned an empty payment response.');
+    const parcelRows = responseRows(body, ['consignments', 'parcels', 'orders', 'data']);
+    const consignments: CourierPaymentConsignment[] = parcelRows.map((row) => {
+      // Invoice is the documented merchant-order matching key. Other identifiers
+      // are retained only as a fallback reference for manual reconciliation.
+      const invoice = asString(row.invoice);
+      const reference = invoice ?? asString(row.consignment_id) ?? asString(row.tracking_code) ?? '';
+      return {
+        reference,
+        invoice,
+        trackingCode: asString(row.tracking_code),
+        collectedAmount: moneyString(row.collected_amount),
+        deliveryCharge: moneyString(row.delivery_charge),
+        codCharge: moneyString(row.cod_charge),
+        otherCharge: moneyString(row.other_charge),
+        returnCharge: moneyString(row.return_charge),
+        responsePayload: row,
+      };
+    }).filter((row) => row.reference.length > 0);
+
+    const resolvedPaymentId = asString(body.payment_id) ?? canonicalId;
+    const amount = moneyString(body.amount) ?? moneyString(body.total);
+    if (amount === null) throw new CourierIntegrationError('steadfast', 'Steadfast payment detail did not include a documented amount.');
+    return {
+      paymentId: normalizeSteadfastPaymentId(resolvedPaymentId),
+      status: asString(body.status) ?? asString(body.status_label) ?? 'unknown',
+      statusLabel: asString(body.status_label),
+      method: asString(body.method),
+      createdAt: asString(body.created_at),
+      readyAt: asString(body.ready_at),
+      paidAt: asString(body.paid_at),
+      amount,
+      total: moneyString(body.total),
+      dueBills: asFiniteNumber(body.due_bills),
+      paidBills: asFiniteNumber(body.paid_bills) ?? (parcelRows.length > 0 ? parcelRows.length : null),
+      deliveryCharge: moneyString(body.delivery_charge),
+      codCharge: moneyString(body.cod_charge),
+      otherCharge: moneyString(body.other_charge),
+      returnCharge: moneyString(body.return_charge),
+      consignments,
+      responsePayload: response,
+    };
+  },
+
+  async getBalance(credentials) {
+    return callJson(credentials, '/get_balance', 'GET');
+  },
+
+  async getParcelStates(credentials) {
+    return callJson(credentials, '/parcel_states', 'GET');
+  },
+
+  async getParcelsByState(credentials, state, options = {}) {
+    const supported = new Set(['in_review', 'delivery_processing', 'cod_processing', 'return_requests']);
+    if (!supported.has(state)) throw new CourierIntegrationError('steadfast', 'Choose a supported Steadfast parcel state.');
+    return callJson(credentials, `/parcel_states/${encodeURIComponent(state)}`, 'GET', undefined, { query: normalizePageOptions(options) });
+  },
+
+  async getStats(credentials, query = {}) {
+    return callJson(credentials, '/stats', 'GET', undefined, { query });
+  },
+
+  async createPickupRequest(credentials, request) {
+    if (!request.address || !request.contact_number || !request.address_id || !request.police_station_id) {
+      throw new CourierIntegrationError('steadfast', 'Pickup requests need a saved address, police station, address text and contact number.');
+    }
+    if (request.address.length > 490 || request.note && request.note.length > 480 || request.contact_number.length > 40) {
+      throw new CourierIntegrationError('steadfast', 'Check pickup details: the address, note or contact number exceeds Steadfast limits.');
+    }
+    return callJson(credentials, '/create_pickup_request', 'POST', request);
+  },
+
+  async createReturnRequest(credentials, request) {
+    if (!request.consignment_id && !request.invoice && !request.tracking_code) {
+      throw new CourierIntegrationError('steadfast', 'Choose a consignment ID, invoice or tracking code for the return request.');
+    }
+    return callJson(credentials, '/create_return_request', 'POST', request);
+  },
+
+  async getReturnRequests(credentials, options = {}) {
+    return callJson(credentials, '/get_return_requests', 'GET', undefined, { query: normalizePageOptions(options) });
+  },
+
+  async getReturnRequest(credentials, id) {
+    return callJson(credentials, `/get_return_request/${encodeURIComponent(String(id))}`, 'GET');
+  },
+
+  async getPoliceStations(credentials, forceRefresh = false) {
+    const key = baseUrl(credentials);
+    const cached = policeStationCache.get(key);
+    if (!forceRefresh && cached && cached.expiresAt > Date.now()) return cached.payload;
+    const payload = await callJson(credentials, '/police_stations', 'GET');
+    policeStationCache.set(key, { payload, expiresAt: Date.now() + POLICE_STATION_CACHE_MS });
+    return payload;
+  },
+
+  async fraudCheck(credentials, phone) {
+    if (!isValidPhone(phone)) throw new CourierIntegrationError('steadfast', 'Enter a valid Bangladeshi mobile number for the Steadfast fraud check.');
+    return callJson(credentials, `/fraud_check/score/${encodeURIComponent(phone.trim())}`, 'GET');
+  },
+
+  async statusByConsignmentId(credentials, id) {
+    return callJson(credentials, `/status_by_cid/${encodeURIComponent(String(id))}`, 'GET');
+  },
+
+  async statusWithReturnByConsignmentId(credentials, id) {
+    return callJson(credentials, `/status_with_return_status_by_cid/${encodeURIComponent(String(id))}`, 'GET');
+  },
+
+  async statusByInvoice(credentials, invoice) {
+    return callJson(credentials, `/status_by_invoice/${encodeURIComponent(invoice)}`, 'GET');
+  },
+
+  async statusByTrackingCode(credentials, trackingCode) {
+    return callJson(credentials, `/status_by_trackingcode/${encodeURIComponent(trackingCode)}`, 'GET');
+  },
+
+  async trackingsByInvoice(credentials, invoice) {
+    return callJson(credentials, `/trackings_by_invoice/${encodeURIComponent(invoice)}`, 'GET');
+  },
 };
 
-/**
- * The payment endpoint for this account. Staff set it in courier settings; the
- * default matches Steadfast's documented settlements API.
- */
-function paymentPath(credentials: CourierCredentials): string {
-  const configured = credentials.paymentApiPath?.trim();
-  return configured && configured.length > 0 ? (configured.startsWith('/') ? configured : `/${configured}`) : DEFAULT_PAYMENT_PATH;
+/** Strip the common Steadfast display prefix so SFC-88213 and 88213 are one payout. */
+export function normalizeSteadfastPaymentId(value: string): string {
+  const trimmed = value.trim();
+  const match = /^SFC[-_ ]?(\d+)$/i.exec(trimmed);
+  return match?.[1] ?? trimmed;
 }
 
-async function callJson(credentials: CourierCredentials, path: string, method: 'GET' | 'POST', body: unknown) {
-  const base = (credentials.baseUrl?.trim() || DEFAULT_BASE_URL).replace(/\/$/, '');
-  const headers: Record<string, string> = {
-    'content-type': 'application/json',
-    accept: 'application/json',
-    'api-key': credentials.apiKey ?? '',
-    'secret-key': credentials.secretKey ?? '',
+/** Interpret the documented fraud response without turning null ratios into zero. */
+export function parseFraudCheck(payload: unknown): {
+  deliveryRatio: number | null;
+  cancellationRatio: number | null;
+  volumeBand: string | null;
+  volumeRange: string | null;
+  deliveredCount: number | null;
+  cancelledCount: number | null;
+  totalReports: number | null;
+  fraudCategories: unknown;
+  score: null;
+  level: null;
+  reasons: [];
+  scoringDisabled: true;
+  doubtfulReports: number | null;
+  raw: unknown;
+} {
+  const row = unwrapObject(asObject(payload)) ?? {};
+  return {
+    deliveryRatio: asFiniteNumber(row.delivery_ratio),
+    cancellationRatio: asFiniteNumber(row.cancellation_ratio),
+    volumeBand: asString(row.volume_band),
+    volumeRange: asString(row.volume_range),
+    deliveredCount: asFiniteNumber(row.delivered_count),
+    cancelledCount: asFiniteNumber(row.cancelled_count),
+    totalReports: asFiniteNumber(row.total_reports),
+    fraudCategories: row.fraud_categories ?? null,
+    // The merchant-specific service has scoring disabled. Never infer a score.
+    score: null,
+    level: null,
+    reasons: [],
+    scoringDisabled: true,
+    doubtfulReports: asFiniteNumber(row.doubtful_reports),
+    raw: payload,
   };
-  let response: Response;
-  try {
-    response = await fetch(`${base}${path}`, {
-      method,
-      headers,
-      body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
-      cache: 'no-store',
-      signal: AbortSignal.timeout(15_000),
-    });
-  } catch (error) {
-    throw new CourierIntegrationError('steadfast', `Could not reach Steadfast: ${error instanceof Error ? error.message : 'network error'}`);
-  }
-  const text = await response.text();
-  let parsed: SteadfastBody | null = null;
-  try {
-    parsed = text ? (JSON.parse(text) as SteadfastBody) : null;
-  } catch {
-    parsed = { raw: text.slice(0, 2000) };
-  }
-  if (!response.ok) {
-    const message = asString(parsed?.message) ?? `Steadfast returned HTTP ${response.status}`;
-    throw new CourierIntegrationError('steadfast', message, response.status, parsed);
-  }
-  return parsed;
-}
-
-function asString(value: unknown): string | null {
-  return typeof value === 'string' && value.trim().length > 0 ? value : typeof value === 'number' ? String(value) : null;
 }

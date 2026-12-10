@@ -1,5 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
-import { normalizeProviderStatus } from '@/integrations/courier/status-map';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type {
   CourierBookingRequest,
   CourierBookingResult,
@@ -134,14 +133,17 @@ export const demoProvider: CourierProvider = {
     const consignmentId = `DEMO-C-${serial}`;
     return {
       consignmentId,
+      invoice: request.orderCode,
       trackingCode,
       trackingUrl: `/courier/demo/track/${trackingCode}`,
       status: 'booked',
+      rawStatus: 'in_review',
       requestPayload: { ...request, provider: DEMO_PROVIDER_ID },
       responsePayload: {
         trackingCode,
         consignmentId,
-        status: 'booked',
+        invoice: request.orderCode,
+        status: 'in_review',
         deliveryWindowMinutes: demoBookingWindow(trackingCode),
         message: 'Accepted by the demo courier',
       },
@@ -166,7 +168,15 @@ export const demoProvider: CourierProvider = {
   async track(_credentials, consignment): Promise<CourierTrackingSnapshot> {
     const trackingCode = consignment.trackingCode ?? '';
     const snapshot = demoTrackingAt(trackingCode, consignment.bookedAt ?? new Date().toISOString());
-    return { trackingCode, status: snapshot.status, note: snapshot.note, events: snapshot.events, responsePayload: { trackingCode, events: snapshot.events } };
+    return {
+      trackingCode: trackingCode || null,
+      status: snapshot.status,
+      rawStatus: snapshot.status === 'booked' ? 'in_review' : snapshot.status,
+      returnStatus: snapshot.status === 'returned' ? 'cancelled_return_received' : null,
+      note: snapshot.note,
+      events: snapshot.events.map((event) => ({ ...event, rawStatus: event.status === 'booked' ? 'in_review' : event.status })),
+      responsePayload: { trackingCode, events: snapshot.events },
+    };
   },
 
   verifyWebhook({ headers, rawBody }) {
@@ -183,13 +193,16 @@ export const demoProvider: CourierProvider = {
     const body = payload as Record<string, unknown>;
     const trackingCode = typeof body.trackingCode === 'string' ? body.trackingCode : null;
     if (!trackingCode) return null;
-    const status = normalizeProviderStatus(typeof body.status === 'string' ? body.status : null);
+    const rawStatus = typeof body.status === 'string' ? body.status : 'unknown';
     return {
-      providerEventId: typeof body.eventId === 'string' ? body.eventId : `${trackingCode}:${status}:${Date.now()}`,
+      providerEventId: typeof body.eventId === 'string' ? body.eventId : createHash('sha256').update(JSON.stringify(payload)).digest('hex'),
+      eventType: 'delivery_status',
+      consignmentId: typeof body.consignment_id === 'string' ? body.consignment_id : null,
+      invoice: typeof body.invoice === 'string' ? body.invoice : null,
       trackingCode,
-      status,
+      status: rawStatus,
       note: typeof body.note === 'string' ? body.note : null,
-      occurredAt: typeof body.occurredAt === 'string' ? body.occurredAt : new Date().toISOString(),
+      occurredAt: typeof body.occurredAt === 'string' ? body.occurredAt : null,
       payload,
     };
   },
@@ -239,6 +252,7 @@ export function demoPaymentSnapshot(paymentId: string): CourierPaymentSnapshot {
     const invoice = `ORD-${String(900000 + ((hashOf(paymentId) + index * 7) % 9000)).slice(0, 6)}`;
     return {
       reference: index === bills - 1 && hasStray ? `DEMO-UNMATCHED-${index + 1}` : invoice,
+      invoice: index === bills - 1 && hasStray ? null : invoice,
       trackingCode: `DEMO-${String(hashOf(`${paymentId}:${index}`)).padStart(8, '0').slice(0, 8)}`,
       collectedAmount: (900 + (hashOf(`${paymentId}:c:${index}`) % 600)).toFixed(2),
       deliveryCharge: '60.00',

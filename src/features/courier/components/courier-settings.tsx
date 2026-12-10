@@ -29,10 +29,9 @@ type AccountView = {
   baseUrl: string | null;
   webhookUrl: string | null;
   webhookSecret: string | null;
-  paymentApiPath: string | null;
 } | null;
 
-type ProviderState = { provider: ProviderInfo; account: AccountView; configured: boolean; effective: boolean };
+type ProviderState = { provider: ProviderInfo; account: AccountView; configured: boolean; effective: boolean; isActive: boolean; isDefault: boolean; webhookConfigured: boolean };
 
 /**
  * Courier account settings.
@@ -95,13 +94,12 @@ function ProviderCard({ state, demoAllowed, demoWebhookSecret }: { state: Provid
   const { provider, account } = state;
   const isDemo = provider.id === 'demo';
   const disabled = isDemo && !demoAllowed;
-  const [isActive, setIsActive] = React.useState(account?.isActive ?? false);
-  const [isDefault, setIsDefault] = React.useState(account?.isDefault ?? false);
+  const [isActive, setIsActive] = React.useState(state.isActive);
+  const [isDefault, setIsDefault] = React.useState(state.isDefault);
   const [apiKey, setApiKey] = React.useState('');
   const [secretKey, setSecretKey] = React.useState('');
   const [baseUrl, setBaseUrl] = React.useState(account?.baseUrl ?? '');
   const [webhookSecret, setWebhookSecret] = React.useState('');
-  const [paymentApiPath, setPaymentApiPath] = React.useState(account?.paymentApiPath ?? '');
   const [pending, startTransition] = React.useTransition();
 
   const save = (event: React.FormEvent) => {
@@ -116,7 +114,6 @@ function ProviderCard({ state, demoAllowed, demoWebhookSecret }: { state: Provid
         baseUrl,
         webhookUrl: account?.webhookUrl ?? null,
         webhookSecret,
-        paymentApiPath: paymentApiPath.trim() || null,
       });
       if (result.ok) {
         toast.success(`${provider.name} settings saved.`);
@@ -153,6 +150,7 @@ function ProviderCard({ state, demoAllowed, demoWebhookSecret }: { state: Provid
           {state.effective ? <Badge variant="success">In use</Badge> : null}
           {disabled ? <Badge variant="muted">Development only</Badge> : null}
           {account && !state.configured && isActive ? <Badge variant="warning">Incomplete</Badge> : null}
+          {provider.id === 'steadfast' && !state.webhookConfigured ? <Badge variant="warning">Webhook not configured</Badge> : null}
         </CardTitle>
         <CardDescription>{provider.description}</CardDescription>
       </CardHeader>
@@ -204,29 +202,12 @@ function ProviderCard({ state, demoAllowed, demoWebhookSecret }: { state: Provid
             <p className="text-[11px] text-muted-foreground">
               {isDemo
                 ? 'The simulator signs events with this secret. The demo default is shown on the simulation panel below.'
-                : 'Set the same value in the courier panel so webhook calls can be authenticated.'}
+                : 'This is separate from the API key and secret. Configure the same webhook token with Steadfast, or set STEADFAST_WEBHOOK_TOKEN on the server.'}
             </p>
           </div>
 
-          {/* Spec 12.2: where this courier reports settlement payments. */}
-          <div className="space-y-1.5 rounded-md border bg-muted/30 p-2">
-            <Label htmlFor={`${provider.id}-payment-path`} className="text-xs">
-              Courier payment API route
-            </Label>
-            <Input
-              id={`${provider.id}-payment-path`}
-              type="text"
-              value={paymentApiPath}
-              onChange={(event) => setPaymentApiPath(event.target.value)}
-              disabled={disabled || pending}
-              placeholder={isDemo ? '/payments (simulated)' : '/payments'}
-              autoComplete="off"
-            />
-            <p className="text-[11px] text-muted-foreground">
-              {isDemo
-                ? 'The demo courier serves its payment batches from the built-in simulator; any path keeps that behaviour.'
-                : 'Path, relative to the base URL above, that lists payment batches and serves one by id (for example /payments). Leave empty for the documented default.'}
-            </p>
+          <div className="rounded-md border bg-muted/30 p-2 text-[11px] text-muted-foreground">
+            Payment statements use Steadfast&apos;s documented <code>/payments</code> and <code>/payments/&lt;id&gt;</code> endpoints and feed the existing Payments reconciliation workflow.
           </div>
 
           <div className="flex flex-wrap items-center gap-4 pt-1">

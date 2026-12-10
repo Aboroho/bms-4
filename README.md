@@ -97,7 +97,11 @@ does not complete the order, and settlement only moves when money is matched. Th
 **Courier setup.** Settings → Courier stores credentials per provider. The
 effective courier is shown at the top of the screen; with nothing configured, a
 development build uses the demo simulator automatically. In production nothing is
-faked — booking refuses until a real account is active.
+faked — booking refuses until a real account is active. Steadfast can also be
+configured with server-only `STEADFAST_API_KEY`, `STEADFAST_SECRET_KEY`, and
+`STEADFAST_WEBHOOK_TOKEN` environment variables; these override the stored
+values and are never sent to the browser. `STEADFAST_API_BASE_URL` is optional
+(the adapter defaults to Steadfast's production API URL).
 
 **Permissions.** Explicit permission keys (`src/lib/permissions`) are enforced in
 server actions, services, page loads and route handlers. Administrator-only keys

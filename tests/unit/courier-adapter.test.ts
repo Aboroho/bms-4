@@ -1,0 +1,252 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHmac } from 'node:crypto';
+import {
+  CourierIntegrationError,
+  normalizeSteadfastPaymentId,
+  parseFraudCheck,
+  sanitizeSteadfastPayload,
+  steadfastProvider,
+} from '@/integrations/courier/steadfast';
+import type { CourierBookingRequest, CourierCredentials } from '@/integrations/courier/types';
+import { normalizeProviderStatus } from '@/integrations/courier/status-map';
+
+const credentials: CourierCredentials = {
+  apiKey: 'api-secret-123',
+  secretKey: 'secret-key-456',
+  webhookSecret: 'hook-token-789',
+  baseUrl: 'https://steadfast.example/api/v1',
+  paymentApiPath: null,
+};
+
+const booking: CourierBookingRequest = {
+  orderId: 'order-1',
+  orderCode: 'ORD-2026-0001',
+  recipientName: 'Test Receiver',
+  recipientPhone: '01712345678',
+  recipientAddress: '14 Courier Lane, Bogura',
+  codAmount: '1200.50',
+  note: 'Leave at the front desk',
+  alternativePhone: '01812345678',
+  itemDescription: 'Leather bag × 1',
+  totalLot: 1,
+  deliveryType: 0,
+  exchange: false,
+};
+
+const jsonResponse = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+const originalNodeEnv = process.env.NODE_ENV;
+const originalApiBaseUrl = process.env.STEADFAST_API_BASE_URL;
+const mutableEnv = process.env as Record<string, string | undefined>;
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn());
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  if (originalNodeEnv === undefined) delete mutableEnv.NODE_ENV;
+  else mutableEnv.NODE_ENV = originalNodeEnv;
+  if (originalApiBaseUrl === undefined) delete mutableEnv.STEADFAST_API_BASE_URL;
+  else mutableEnv.STEADFAST_API_BASE_URL = originalApiBaseUrl;
+});
+
+describe('Steadfast booking adapter', () => {
+  it('sends the documented payload server-side and preserves the stable invoice', async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      status: 200,
+      consignment: {
+        consignment_id: 88123,
+        tracking_code: 'SF-TRK-88123',
+        invoice: booking.orderCode,
+        delivery_status: 'in_review',
+      },
+    }));
+
+    const result = await steadfastProvider.book(credentials, booking);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://steadfast.example/api/v1/create_order');
+    expect(new Headers(init?.headers).get('Api-Key')).toBe(credentials.apiKey);
+    expect(new Headers(init?.headers).get('Secret-Key')).toBe(credentials.secretKey);
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      invoice: booking.orderCode,
+      recipient_name: booking.recipientName,
+      recipient_phone: booking.recipientPhone,
+      recipient_address: booking.recipientAddress,
+      cod_amount: 1200.5,
+      delivery_type: 0,
+      exchange: false,
+      item_description: booking.itemDescription,
+      total_lot: 1,
+    });
+    expect(result).toMatchObject({
+      invoice: booking.orderCode,
+      consignmentId: '88123',
+      trackingCode: 'SF-TRK-88123',
+      rawStatus: 'in_review',
+      status: 'booked',
+    });
+  });
+
+  it('rejects an invoice mismatch instead of attaching another merchant order', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({
+      consignment: { consignment_id: 3, tracking_code: 'SF-3', invoice: 'ORD-OTHER' },
+    }));
+    await expect(steadfastProvider.book(credentials, booking)).rejects.toMatchObject({
+      name: 'CourierIntegrationError',
+      message: expect.stringContaining('different invoice'),
+    });
+  });
+
+  it('uses stable invoices to recover duplicate remote bookings without creating a second invoice', async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(jsonResponse({ code: 'THIS_INVOICE_ALREADY_EXISTS' }, 422))
+      .mockResolvedValueOnce(jsonResponse({
+        data: { consignment_id: 'existing-3', tracking_code: 'SF-EXISTING', invoice: booking.orderCode, delivery_status: 'in_review' },
+      }));
+    const result = await steadfastProvider.book(credentials, booking);
+    expect(result.trackingCode).toBe('SF-EXISTING');
+    expect(vi.mocked(fetch).mock.calls[1]?.[0]).toBe(`https://steadfast.example/api/v1/status_by_invoice/${booking.orderCode}`);
+  });
+
+  it('sanitizes both secret-like fields and literal short secrets in retained data', () => {
+    const safe = sanitizeSteadfastPayload({
+      token: 'visible-token',
+      note: `payload includes ${credentials.webhookSecret}`,
+      [credentials.apiKey!]: 'sensitive-key-name',
+    }, credentials);
+    expect(JSON.stringify(safe)).not.toContain(credentials.apiKey);
+    expect(JSON.stringify(safe)).not.toContain(credentials.secretKey);
+    expect(JSON.stringify(safe)).not.toContain(credentials.webhookSecret);
+    expect(safe).toMatchObject({ token: '[REDACTED]' });
+  });
+
+  it('redacts provider error details and only exposes recognized provider error codes', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({
+      code: credentials.apiKey,
+      message: credentials.secretKey,
+      errors: { recipient_name: [credentials.webhookSecret] },
+    }, 422));
+    let caught: unknown;
+    try {
+      await steadfastProvider.book(credentials, booking);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(CourierIntegrationError);
+    const error = caught as CourierIntegrationError;
+    expect(error.code).toBeNull();
+    expect(error.message).not.toContain(credentials.apiKey);
+    expect(error.message).not.toContain(credentials.secretKey);
+    expect(JSON.stringify(error.detail)).not.toContain(credentials.apiKey);
+    expect(JSON.stringify(error.detail)).not.toContain(credentials.secretKey);
+    expect(JSON.stringify(error.detail)).not.toContain(credentials.webhookSecret);
+    expect(JSON.stringify(error.fieldErrors)).not.toContain(credentials.webhookSecret);
+  });
+});
+
+describe('Steadfast webhook authentication and parsing', () => {
+  it('requires the shared bearer token and a timing-safe HMAC of the exact body', () => {
+    const rawBody = '{"event_id":"event-1","tracking_code":"SF-1"}';
+    const token = credentials.webhookSecret!;
+    const signature = createHmac('sha256', token).update(rawBody, 'utf8').digest('hex');
+    const headers = new Headers({ authorization: `Bearer ${token}`, 'x-signature': signature });
+    expect(steadfastProvider.verifyWebhook({ headers, rawBody, credentials })).toBe(true);
+    expect(steadfastProvider.verifyWebhook({ headers, rawBody: `${rawBody} `, credentials })).toBe(false);
+    expect(steadfastProvider.verifyWebhook({ headers: new Headers(), rawBody, credentials })).toBe(false);
+  });
+
+  it('parses status, tracking and invoice identifiers and creates a deterministic fallback ID', () => {
+    const payload = { notification_type: 'delivery_status', invoice: 'ORD-8', tracking_code: 'SF-8', status: 'delivered' };
+    const first = steadfastProvider.parseWebhook(payload);
+    const second = steadfastProvider.parseWebhook(payload);
+    expect(first).toMatchObject({
+      eventType: 'delivery_status',
+      invoice: 'ORD-8',
+      trackingCode: 'SF-8',
+      status: 'delivered',
+    });
+    expect(first?.providerEventId).toBe(second?.providerEventId);
+  });
+});
+
+describe('Steadfast payment adapter', () => {
+  it('paginates payment reports and does not fabricate missing amounts', async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(jsonResponse({ data: [{ id: 'SFC-101', status: 'paid', amount: '' }], meta: { last_page: 2 } }))
+      .mockResolvedValueOnce(jsonResponse({ data: [{ payment_id: '102', status: 'pending', amount: '120.00' }], meta: { last_page: 2 } }));
+
+    const result = await steadfastProvider.listPayments(credentials, { startDate: '2026-04-01', endDate: '2026-04-30', perPage: 1 });
+    expect(result).toHaveLength(2);
+    expect(result[0]).toMatchObject({ paymentId: '101', status: 'paid', amount: null });
+    expect(result[1]).toMatchObject({ paymentId: '102', amount: '120.00' });
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
+      'https://steadfast.example/api/v1/payments?start_date=2026-04-01&end_date=2026-04-30&page=1&per_page=1&sort=desc',
+      'https://steadfast.example/api/v1/payments?start_date=2026-04-01&end_date=2026-04-30&page=2&per_page=1&sort=desc',
+    ]);
+  });
+
+  it('normalizes SFC display IDs and rejects a detail with no documented amount', async () => {
+    expect(normalizeSteadfastPaymentId(' SFC-000123 ')).toBe('000123');
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: { payment_id: '123', status: 'paid', consignments: [] } }));
+    await expect(steadfastProvider.fetchPayment(credentials, 'SFC-123')).rejects.toMatchObject({
+      name: 'CourierIntegrationError',
+      message: expect.stringContaining('did not include a documented amount'),
+    });
+  });
+
+  it('sends API credentials only to HTTPS hosts explicitly trusted in production', async () => {
+    mutableEnv.NODE_ENV = 'production';
+    delete mutableEnv.STEADFAST_API_BASE_URL;
+    await expect(steadfastProvider.book({ ...credentials, baseUrl: 'http://api.example.test/api/v1' }, booking)).rejects.toMatchObject({
+      name: 'CourierIntegrationError',
+      message: expect.stringContaining('trusted HTTPS'),
+    });
+    await expect(steadfastProvider.book({ ...credentials, baseUrl: 'https://attacker.example/api/v1' }, booking)).rejects.toMatchObject({
+      name: 'CourierIntegrationError',
+      message: expect.stringContaining('trusted HTTPS'),
+    });
+    expect(fetch).not.toHaveBeenCalled();
+
+    mutableEnv.STEADFAST_API_BASE_URL = 'https://api.partner.example/api/v1';
+    await expect(steadfastProvider.book({ ...credentials, baseUrl: 'https://attacker.example/api/v1' }, booking)).rejects.toMatchObject({
+      name: 'CourierIntegrationError',
+      message: expect.stringContaining('trusted HTTPS'),
+    });
+    expect(fetch).not.toHaveBeenCalled();
+
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({
+      consignment: { consignment_id: 'custom-1', tracking_code: 'PARTNER-1', invoice: booking.orderCode },
+    }));
+    await steadfastProvider.book({ ...credentials, baseUrl: mutableEnv.STEADFAST_API_BASE_URL }, booking);
+    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe('https://api.partner.example/api/v1/create_order');
+    expect(new Headers(vi.mocked(fetch).mock.calls[0]?.[1]?.headers).get('Api-Key')).toBe(credentials.apiKey);
+  });
+});
+
+describe('courier status normalization', () => {
+  it('never turns approval-pending outcomes into completed deliveries', () => {
+    expect(normalizeProviderStatus('delivered_approval_pending')).toBe('unknown');
+    expect(normalizeProviderStatus('partial_delivered_approval_pending')).toBe('unknown');
+    expect(normalizeProviderStatus('cancelled_approval_pending')).toBe('unknown');
+    expect(normalizeProviderStatus('delivery processing')).toBe('in_transit');
+    expect(normalizeProviderStatus('cancelled_return_received')).toBe('returned');
+  });
+});
+
+describe('Steadfast fraud-check response', () => {
+  it('retains documented metrics without inferring a merchant risk score', () => {
+    expect(parseFraudCheck({ data: { delivery_ratio: '0.91', cancellation_ratio: null, delivered_count: 10 } })).toMatchObject({
+      deliveryRatio: 0.91,
+      cancellationRatio: null,
+      deliveredCount: 10,
+      score: null,
+      level: null,
+      reasons: [],
+      scoringDisabled: true,
+    });
+  });
+});

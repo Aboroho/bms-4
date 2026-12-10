@@ -340,7 +340,12 @@ function dmmfColumns(dmmf) {
     const cols = new Map();
     for (const field of model.fields) {
       if (field.kind === 'object') continue;
-      cols.set(field.dbName ?? field.name, sqlType(model, field, dmmf));
+      const isAutoincrementId = field.isId && field.default?.name === 'autoincrement';
+      cols.set(field.dbName ?? field.name, {
+        type: sqlType(model, field, dmmf),
+        nullable: !field.isRequired,
+        defaultSql: isAutoincrementId ? null : defaultToSql(model, field, dmmf),
+      });
     }
     models.push({ table: model.dbName ?? model.name, columns: cols });
   }
@@ -376,11 +381,19 @@ async function applySchema({ url, dmmf, acceptDataLoss }) {
       const table = model.table;
       if (!existing.has(table)) continue;
       const existingCols = existing.get(table);
-      for (const [col, type] of model.columns) {
-        if (!existingCols.has(col)) {
-          const nullable = /NULL/.test(type) ? 'NULL' : 'NOT NULL';
+      for (const [col, definition] of model.columns) {
+        const nullable = definition.nullable ? 'NULL' : 'NOT NULL';
+        const defaultSql = definition.defaultSql ? ` DEFAULT ${definition.defaultSql}` : '';
+        const info = existingCols.get(col);
+        if (!info) {
           warnings.push(`Added column ${table}.${col}`);
-          statements.push(`ALTER TABLE \`${table}\` ADD COLUMN \`${col}\` ${type} ${nullable};`);
+          statements.push(`ALTER TABLE \`${table}\` ADD COLUMN \`${col}\` ${definition.type} ${nullable}${defaultSql};`);
+        } else if (definition.nullable && info.IS_NULLABLE === 'NO') {
+          // The old shim inferred nullability from the SQL type name (e.g.
+          // VARCHAR(80)), accidentally creating optional fields as NOT NULL.
+          // Widening to NULL is data-safe and keeps existing installs in sync.
+          warnings.push(`Made column ${table}.${col} nullable`);
+          statements.push(`ALTER TABLE \`${table}\` MODIFY COLUMN \`${col}\` ${definition.type} NULL${defaultSql};`);
         }
       }
       for (const [col, info] of existingCols) {
