@@ -8,8 +8,14 @@ import { cn } from '@/lib/utils';
 export type StatusTone = 'default' | 'success' | 'warning' | 'destructive' | 'info' | 'muted' | 'secondary';
 
 const TONE_BY_STATUS: Record<string, StatusTone> = {
-  // Internal order statuses
-  PENDING: 'warning',
+  /*
+   * Internal order statuses follow one scheme across the app: bad outcomes
+   * (returned, cancelled, damaged) are red, half-finished ones (partial
+   * delivery, mid-exchange, on hold) are amber, delivered is green, work in
+   * flight is blue and nothing-started is neutral. Pending used to be amber,
+   * which made an ordinary new order look like a problem.
+   */
+  PENDING: 'muted',
   PRE_ORDER: 'info',
   ON_HOLD: 'warning',
   CONFIRMED: 'secondary',
@@ -18,7 +24,7 @@ const TONE_BY_STATUS: Record<string, StatusTone> = {
   DELIVERED: 'success',
   PARTIALLY_DELIVERED: 'warning',
   RETURN_PROCESSING: 'warning',
-  RETURNED: 'muted',
+  RETURNED: 'destructive',
   DAMAGED: 'destructive',
   EXCHANGE_PROCESSING: 'warning',
   PARTIALLY_EXCHANGED: 'warning',
@@ -34,7 +40,7 @@ const TONE_BY_STATUS: Record<string, StatusTone> = {
 
   // Settlement
   NOT_APPLICABLE: 'muted',
-  UNSETTLED: 'warning',
+  UNSETTLED: 'muted',
   IN_PAYMENT: 'info',
   SETTLED: 'success',
 

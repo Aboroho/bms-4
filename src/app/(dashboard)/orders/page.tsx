@@ -1,18 +1,20 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { AlertTriangle, ExternalLink, Plus, ShoppingBag } from 'lucide-react';
+import { AlertTriangle, Plus, ShoppingBag } from 'lucide-react';
 import type { OrderInternalStatus } from '@prisma/client';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
+import { OrderRowActions, type RowActionTarget } from '@/features/orders/components/order-row-actions';
+import { OrderExpandedRow } from '@/features/orders/components/order-expanded-row';
 import { Pagination } from '@/components/shared/pagination';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { listOrders, orderStatusCountsFor, type OrderListRow } from '@/features/orders/service';
 import { INTERNAL_STATUS_LABELS, allowedInternalTransitions } from '@/features/orders/status';
 import { OrderBulkBar } from '@/features/orders/components/order-bulk-bar';
-import { OrderRowAction } from '@/features/orders/components/row-status-button';
 import { OrderFilters } from '@/features/orders/components/order-filters';
+import { STATUS_ORDER } from '@/features/orders/status-rules';
 import { StatusChips } from '@/features/orders/components/status-chips';
 import { courierConfigurationSummary } from '@/integrations/courier';
 import { formatMoney } from '@/lib/money';
@@ -27,11 +29,6 @@ const PAGE_SIZE = 25;
 const CHANNELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other' };
 
 /** Every internal status, in workflow order, for the quick filters and indicators. */
-const STATUS_ORDER: OrderInternalStatus[] = [
-  'PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED', 'DELIVERED',
-  'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING',
-  'PARTIALLY_EXCHANGED', 'EXCHANGED', 'CANCELLED',
-];
 
 /** Toggleable persistent-warning filters (spec 7.1 flag chips). */
 const FLAGS: Array<{ key: string; label: string }> = [
@@ -175,10 +172,13 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     {
       key: 'order',
       header: 'Order number',
+      interactive: true,
       cell: (row) => (
         <div className="min-w-0">
           <p className="flex flex-wrap items-center gap-1.5 font-mono text-sm font-medium">
-            {row.code}
+            <Link href={`/orders/${row.id}`} className="underline-offset-4 hover:underline">
+              {row.code}
+            </Link>
             {row.isExchange && row.originalOrderId ? (
               <Link href={`/orders/${row.originalOrderId}`} className="rounded bg-info/10 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-info hover:underline">
                 Exchange
@@ -234,7 +234,17 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     {
       key: 'actions',
       header: 'Actions',
-      cell: (row) => <RowAction row={row} canEdit={user.isAdministrator || user.permissions.has('orders.edit')} />,
+      interactive: true,
+      cell: (row) => (
+        <OrderRowActions
+          orderId={row.id}
+          code={row.code}
+          status={row.internalStatus}
+          total={row.customerCollectable.toString()}
+          targets={rowTargets(row)}
+          warnings={rowWarnings(row)}
+        />
+      ),
     },
   );
 
@@ -315,6 +325,10 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
             canOverride={canOverride}
           />
         }
+        expandRow={{
+          content: Object.fromEntries(rows.map((row) => [row.id, <OrderExpandedRow key={row.id} order={row} />])),
+          labels: Object.fromEntries(rows.map((row) => [row.id, `Show lines and history for ${row.code}`])),
+        }}
         emptyTitle="No orders here"
         emptyDescription={q || statuses.length > 0 || courier || settlement || flag ? 'Try clearing filters or another status.' : 'Create your first order to start tracking sales.'}
         emptyClearHref={Boolean(q || statuses.length > 0 || courier || settlement || flag) ? '/orders' : null}
@@ -333,31 +347,50 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
 }
 
 /**
- * One contextual primary action by status (spec 7.1).
+ * What each row action actually does, in words staff understand.
  *
- * The button performs the transition instead of opening the order — clicking
- * "Confirm" on a pending row used to navigate, leaving the order untouched.
- * Cancelling a dispatched parcel is a return, not a row action, so it never
- * appears here; the detail page owns the full workflow.
+ * The list used to show bare status names, so "Confirm" gave no hint that it
+ * re-checks stock, or that "Dispatch" is the point of no return for editing.
+ * Cancelling stays off the list: it needs a reason and a decision, so it lives on
+ * the detail page where the whole order is in view.
  */
-function RowAction({ row, canEdit }: { row: OrderListRow; canEdit: boolean }) {
-  const skip = new Set(['RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED']);
-  // Cancellation is excluded: it needs a reason, so it stays on the detail
-  // page (or the bulk dialog) rather than becoming a one-click row action.
-  const targets = allowedInternalTransitions(row.internalStatus).filter((status) => status !== 'CANCELLED');
-  const actionable = targets.length > 0 && !skip.has(row.internalStatus);
+const ACTION_EFFECTS: Partial<Record<OrderInternalStatus, string>> = {
+  CONFIRMED: 'Stock is re-checked and the reservation is kept. The order is now ready to book with a courier.',
+  ON_HOLD: 'The order is paused and its stock reservation is released, so the units can be sold to someone else.',
+  PRE_ORDER: 'The order is flagged as waiting for stock. It cannot be sent to the courier until the units are available.',
+  PENDING: 'The order returns to the start of the queue. Stock is reserved again if any is available.',
+  READY_TO_DISPATCH: 'The order is packed and marked ready. It still has to be booked with a courier, which is a separate step.',
+  DISPATCHED: 'On-hand stock leaves the store now. This cannot be undone without a return, and editing needs extra permission.',
+  DELIVERED: 'The parcel is marked as delivered. The customer is treated as having received everything.',
+  RETURN_PROCESSING: 'The order moves into returns. Nothing is refunded until the goods are inspected.',
+  EXCHANGE_PROCESSING: 'The order moves into exchanges. Replacement units are not committed until goods come back.',
+};
 
-  return (
-    <div className="flex items-center justify-end gap-1">
-      {actionable ? (
-        <OrderRowAction orderId={row.id} code={row.code} targets={targets.slice(0, 2)} />
-      ) : null}
-      <Button asChild size="sm" variant="outline" className="gap-1">
-        <Link href={`/orders/${row.id}`}>
-          <ExternalLink className="size-3.5" /> Open
-        </Link>
-      </Button>
-      {!actionable && !canEdit ? null : null}
-    </div>
-  );
+/** Only the moves worth offering inline; the detail page owns everything else. */
+function rowTargets(row: OrderListRow): RowActionTarget[] {
+  const skip = new Set(['RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED', 'CANCELLED']);
+  if (skip.has(row.internalStatus)) return [];
+  const shortLines = row.lines.filter((line) => line.status === 'ON_HOLD' || line.status === 'PRE_ORDER');
+  return allowedInternalTransitions(row.internalStatus)
+    .map((status) => ({
+      status,
+      effect: ACTION_EFFECTS[status] ?? 'The order moves to this status. Stock rules and the transition matrix still apply.',
+      warnings:
+        status === 'DISPATCHED' && shortLines.length > 0
+          ? [`${shortLines.length} line(s) are still waiting for stock — dispatching now will take on-hand stock negative.`]
+          : status === 'CONFIRMED' && shortLines.length > 0
+            ? [`${shortLines.length} line(s) exceed available stock; confirming may fail unless stock arrives.`]
+            : undefined,
+    }));
+}
+
+/** Row-level alarms, shown in the action dialog so context is not lost. */
+function rowWarnings(row: OrderListRow): string[] {
+  const warnings: string[] = [];
+  if (row.courierSyncStatus === 'REQUIRED') warnings.push('Courier sync required');
+  if (row.courierStatus === 'UNKNOWN') warnings.push('Courier conflict');
+  if (row.lineResolutionNeeded) warnings.push('Line resolution needed');
+  if (row.isExchange && ['DELIVERED', 'PARTIALLY_DELIVERED'].includes(row.internalStatus)) warnings.push('Exchanged goods not received');
+  if (row.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED')) warnings.push('Pending inspection');
+  return warnings;
 }

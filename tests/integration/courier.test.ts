@@ -246,7 +246,9 @@ describe('booking', () => {
 
     const saved = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
     expect(saved.courierStatus).toBe('BOOKED');
-    expect(saved.internalStatus).toBe('CONFIRMED');
+    // Booking a parcel is the act of preparing it for the courier, so the order
+    // moves on from CONFIRMED rather than sitting there with a label on it.
+    expect(saved.internalStatus).toBe('READY_TO_DISPATCH');
     const consignment = await prisma.courierConsignment.findUniqueOrThrow({ where: { orderId: order.id } });
     expect(consignment).toMatchObject({ provider: 'demo', codAmount: expect.anything(), recipientName: 'Test Receiver' });
     expect(consignment.trackingCode).toBe(result.trackingCode);
@@ -334,6 +336,16 @@ describe('webhooks', () => {
     expect(await prisma.courierEvent.count({ where: { provider: 'demo' } })).toBe(1);
   });
 
+  it('collects the payable balance, not the amount the form asked for', async () => {
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED', amountPaid: '400.00' } });
+
+    // A stale form still says the full 1060; the customer has already paid 400.
+    await bookConsignment(admin, bookInput(order.id));
+    const consignment = await prisma.courierConsignment.findFirstOrThrow({ where: { orderId: order.id } });
+    expect(consignment.codAmount.toString()).toBe('660');
+  });
+
   it('rejects a bad signature and stores an unmatched tracking code as unprocessed', async () => {
     const bad = demoWebhookPayload('DEMO-00000000', 'delivered', null, new Date().toISOString());
     const rawBody = JSON.stringify(bad);
@@ -402,7 +414,9 @@ describe('demo simulator and tracking', () => {
     expect(result.status).toBe(expected.status);
     const saved = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
     expect(saved.courierStatus).toBe(toCourierStatus(expected.status));
-    expect(saved.internalStatus).toBe('CONFIRMED');
+    // Booking moved the order to READY_TO_DISPATCH; tracking a parcel is a
+    // courier-dimension event and must not push the internal workflow by itself.
+    expect(saved.internalStatus).toBe('READY_TO_DISPATCH');
     // One event per reached stop (in transit, then the final status) — all through
     // the signed webhook path, never a direct database write.
     expect(await prisma.courierEvent.count({ where: { provider: 'demo', orderId: order.id } })).toBe(demoTrackingAt(trackingCode, bookedAt).events.length - 1);
@@ -423,7 +437,7 @@ describe('demo simulator and tracking', () => {
     const synced = await syncCourierStatus(admin, order.id);
     expect(synced.status).toBe(toCourierStatus(expected.status));
     const afterSync = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
-    expect(afterSync.internalStatus).toBe('CONFIRMED');
+    expect(afterSync.internalStatus).toBe('READY_TO_DISPATCH');
     expect(afterSync.courierStatus).toBe(synced.status);
 
     // The demo route's final outcome is hashed from the tracking code, so any
@@ -436,7 +450,7 @@ describe('demo simulator and tracking', () => {
       // Still moving: the parcel can be pulled back, and that never touches the
       // internal workflow.
       await cancelConsignment(admin, { orderId: order.id, reason: 'Customer asked to keep it' });
-      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).internalStatus).toBe('CONFIRMED');
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).internalStatus).toBe('READY_TO_DISPATCH');
     }
   });
 
@@ -448,7 +462,9 @@ describe('demo simulator and tracking', () => {
     await cancelConsignment(admin, { orderId: order.id, reason: 'Customer changed their mind' });
     const saved = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
     expect(saved.courierStatus).toBe('CANCELLED');
-    expect(saved.internalStatus).toBe('CONFIRMED');
+    // Cancelling the parcel is about the courier, not the sale: the order stays
+    // where booking put it and can be re-booked with someone else.
+    expect(saved.internalStatus).toBe('READY_TO_DISPATCH');
     const consignment = await prisma.courierConsignment.findUniqueOrThrow({ where: { orderId: order.id } });
     expect(consignment.cancelledAt).not.toBeNull();
 

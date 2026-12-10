@@ -11,6 +11,7 @@ import {
   assertOrderEditable,
   changeInternalStatus,
   createOrder,
+  deleteCancelledOrder,
   getOrderDetail,
   listOrders,
   recordCollectedAmount,
@@ -641,6 +642,76 @@ describe('in-store sales (spec 7.4 F)', () => {
     });
     const detail = await getOrderDetail(order.id);
     expect(detail.courierNote).toBeNull();
+  });
+});
+
+describe('cancelling, reinstating and deleting', () => {
+  it('brings every line back when a cancelled order is reinstated', async () => {
+    const order = await createOrder(clerk, baseOrder());
+    await changeInternalStatus(admin, { orderId: order.id, status: 'CANCELLED', reason: 'Customer changed their mind' });
+
+    // Cancelling parks the lines too, so nothing is left promising stock.
+    const cancelled = await getOrderDetail(order.id);
+    expect(cancelled.lines.every((line) => line.status === 'CANCELLED')).toBe(true);
+
+    await changeInternalStatus(admin, { orderId: order.id, status: 'PENDING', reason: 'Customer came back' });
+    const restored = await getOrderDetail(order.id);
+    expect(restored.internalStatus).toBe('PENDING');
+    /*
+     * The bug this covers: the line mirror skipped CANCELLED lines, so a restored
+     * order read as pending while every line under it stayed cancelled — the
+     * packing list showed nothing to send and the order could never progress.
+     */
+    expect(restored.lines.every((line) => line.status !== 'CANCELLED')).toBe(true);
+  });
+
+  it('deletes a cancelled order and leaves the customer record alone', async () => {
+    const order = await createOrder(clerk, { ...baseOrder(), saveCustomer: true });
+    const detail = await getOrderDetail(order.id);
+    expect(detail.customerId).not.toBeNull();
+    await changeInternalStatus(admin, { orderId: order.id, status: 'CANCELLED', reason: 'Entered twice' });
+
+    await deleteCancelledOrder(admin, { orderId: order.id, reason: 'Duplicate entry' });
+    expect(await prisma.order.findUnique({ where: { id: order.id } })).toBeNull();
+    // The person still exists; only the paperwork is gone.
+    expect(await prisma.customer.findUnique({ where: { id: detail.customerId! } })).not.toBeNull();
+  });
+
+  it('refuses to delete a live order or one that has taken money', async () => {
+    const live = await createOrder(clerk, baseOrder());
+    await expect(deleteCancelledOrder(admin, { orderId: live.id, reason: 'Mistake' })).rejects.toMatchObject({ code: 'NOT_CANCELLED' });
+
+    const paid = await createOrder(clerk, { ...baseOrder(), amountPaid: '500.00' });
+    await recordCollectedAmount(admin, paid.id, '100.00', 'Counter payment');
+    await changeInternalStatus(admin, { orderId: paid.id, status: 'CANCELLED', reason: 'No longer wanted' });
+    await expect(deleteCancelledOrder(admin, { orderId: paid.id, reason: 'Tidy up' })).rejects.toMatchObject({ code: 'HAS_MONEY' });
+    expect(await prisma.order.findUnique({ where: { id: paid.id } })).not.toBeNull();
+  });
+});
+
+describe('customer details by channel', () => {
+  it('saves an in-store sale with no customer details at all', async () => {
+    const order = await createOrder(clerk, {
+      ...baseOrder(),
+      channel: 'IN_STORE',
+      customerId: null,
+      customerName: '',
+      customerPhone: '',
+      deliveryAddress: '',
+      deliveryDistrict: '',
+      deliveryUpazila: null,
+      deliveryCharge: null,
+    });
+    const detail = await getOrderDetail(order.id);
+    expect(detail.internalStatus).toBe('DELIVERED');
+    // Nothing to call: a counter sale keeps an empty phone rather than inventing one.
+    expect(detail.customerPhone ?? '').toBe('');
+  });
+
+  it('still demands them for an order that has to be shipped', async () => {
+    await expect(
+      createOrder(clerk, { ...baseOrder(), customerPhone: '', deliveryAddress: '' }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
   });
 });
 

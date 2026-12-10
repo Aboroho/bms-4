@@ -8,6 +8,25 @@
  */
 import type { CourierStatus, OrderInternalStatus, SettlementStatus } from '@prisma/client';
 
+/** Display order of internal statuses: the lifecycle, start to finish. */
+export const STATUS_ORDER: OrderInternalStatus[] = [
+  'PENDING',
+  'PRE_ORDER',
+  'ON_HOLD',
+  'CONFIRMED',
+  'READY_TO_DISPATCH',
+  'DISPATCHED',
+  'DELIVERED',
+  'PARTIALLY_DELIVERED',
+  'RETURN_PROCESSING',
+  'RETURNED',
+  'DAMAGED',
+  'EXCHANGE_PROCESSING',
+  'PARTIALLY_EXCHANGED',
+  'EXCHANGED',
+  'CANCELLED',
+];
+
 export const INTERNAL_STATUS_LABELS: Record<OrderInternalStatus, string> = {
   PENDING: 'Pending',
   PRE_ORDER: 'Pre-order',
@@ -60,7 +79,14 @@ export const INTERNAL_TRANSITIONS: Record<OrderInternalStatus, OrderInternalStat
   EXCHANGE_PROCESSING: ['EXCHANGED', 'PARTIALLY_EXCHANGED', 'RETURNED', 'DELIVERED'],
   PARTIALLY_EXCHANGED: ['EXCHANGED', 'EXCHANGE_PROCESSING'],
   EXCHANGED: ['RETURN_PROCESSING'],
-  CANCELLED: [],
+  /*
+   * A cancelled order can be reinstated. Nothing has physically shipped before
+   * the cancel point, so a mis-click should be undoable — and the service
+   * re-reserves the stock when the order re-enters a holding state. It goes back
+   * to Pending rather than to wherever it was, because the shelf may have moved
+   * on and Pending re-runs the normal confirmation checks.
+   */
+  CANCELLED: ['PENDING'],
 };
 
 /** Allowed courier transitions (driven by Steadfast webhooks or manual sync). */
@@ -95,3 +121,75 @@ export function canTransitionCourier(from: CourierStatus, to: CourierStatus): bo
   if (TERMINAL_COURIER.includes(from)) return false;
   return COURIER_TRANSITIONS[from]?.includes(to) ?? false;
 }
+
+/**
+ * Colour families for statuses.
+ *
+ * Read at a glance on a list of a hundred rows: a returned or cancelled order is
+ * bad news (red), something partially delivered or mid-exchange needs attention
+ * (amber), a delivered order is finished and good (green). Everything in flight
+ * is informational (blue) and not-yet-started is neutral.
+ */
+export type StatusTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger';
+
+export const INTERNAL_STATUS_TONES: Record<OrderInternalStatus, StatusTone> = {
+  PENDING: 'neutral',
+  PRE_ORDER: 'info',
+  ON_HOLD: 'warning',
+  CONFIRMED: 'info',
+  READY_TO_DISPATCH: 'info',
+  DISPATCHED: 'info',
+  DELIVERED: 'success',
+  PARTIALLY_DELIVERED: 'warning',
+  RETURN_PROCESSING: 'warning',
+  RETURNED: 'danger',
+  DAMAGED: 'danger',
+  EXCHANGE_PROCESSING: 'warning',
+  PARTIALLY_EXCHANGED: 'warning',
+  EXCHANGED: 'success',
+  CANCELLED: 'danger',
+};
+
+export const COURIER_STATUS_TONES: Record<CourierStatus, StatusTone> = {
+  NOT_BOOKED: 'neutral',
+  BOOKED: 'info',
+  IN_TRANSIT: 'info',
+  DELIVERED: 'success',
+  PARTIAL_DELIVERED: 'warning',
+  RETURNED: 'danger',
+  CANCELLED: 'danger',
+  UNKNOWN: 'warning',
+};
+
+export const SETTLEMENT_STATUS_TONES: Record<SettlementStatus, StatusTone> = {
+  NOT_APPLICABLE: 'neutral',
+  UNSETTLED: 'neutral',
+  IN_PAYMENT: 'info',
+  SETTLED: 'success',
+};
+
+/** Tailwind classes per tone, shared by badges and chips so they never drift. */
+export const STATUS_TONE_CLASSES: Record<StatusTone, string> = {
+  neutral: 'border-border bg-muted text-muted-foreground',
+  info: 'border-info/30 bg-info/15 text-info',
+  success: 'border-success/30 bg-success/15 text-success',
+  warning: 'border-warning/40 bg-warning/20 text-warning-foreground dark:text-warning',
+  danger: 'border-destructive/30 bg-destructive/15 text-destructive',
+};
+
+/** Looks up the tone for any status string the app renders. */
+export function statusTone(status: string): StatusTone {
+  if (status in INTERNAL_STATUS_TONES) return INTERNAL_STATUS_TONES[status as OrderInternalStatus];
+  if (status in COURIER_STATUS_TONES) return COURIER_STATUS_TONES[status as CourierStatus];
+  if (status in SETTLEMENT_STATUS_TONES) return SETTLEMENT_STATUS_TONES[status as SettlementStatus];
+  return 'neutral';
+}
+
+/** Statuses whose orders can still be edited or cancelled before dispatch. */
+export const PRE_DISPATCH_STATUSES: OrderInternalStatus[] = [
+  'PENDING',
+  'PRE_ORDER',
+  'ON_HOLD',
+  'CONFIRMED',
+  'READY_TO_DISPATCH',
+];

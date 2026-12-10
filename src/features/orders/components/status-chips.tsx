@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import type { OrderInternalStatus } from '@prisma/client';
 import { cn } from '@/lib/utils';
+import { STATUS_ORDER, STATUS_TONE_CLASSES, statusTone } from '@/features/orders/status-rules';
 
 /**
  * Status filter as small coloured chips.
@@ -10,23 +11,14 @@ import { cn } from '@/lib/utils';
  * mostly want "pending" or "in transit", so each status is a compact pill whose
  * colour matches its meaning, with its count inline only when it is non-zero.
  */
-const STATUS_TONE: Record<OrderInternalStatus, string> = {
-  PENDING: 'border-warning/50 bg-warning/10 text-warning-foreground hover:bg-warning/20',
-  PRE_ORDER: 'border-info/50 bg-info/10 text-info hover:bg-info/20',
-  ON_HOLD: 'border-muted-foreground/40 bg-muted text-muted-foreground hover:bg-accent',
-  CONFIRMED: 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15',
-  READY_TO_DISPATCH: 'border-primary/50 bg-primary/15 text-primary hover:bg-primary/20',
-  DISPATCHED: 'border-info/50 bg-info/10 text-info hover:bg-info/20',
-  DELIVERED: 'border-success/50 bg-success/10 text-success hover:bg-success/20',
-  PARTIALLY_DELIVERED: 'border-success/40 bg-success/5 text-success hover:bg-success/15',
-  RETURN_PROCESSING: 'border-warning/50 bg-warning/10 text-warning-foreground hover:bg-warning/20',
-  RETURNED: 'border-destructive/40 bg-destructive/10 text-destructive hover:bg-destructive/15',
-  DAMAGED: 'border-destructive/50 bg-destructive/10 text-destructive hover:bg-destructive/15',
-  EXCHANGE_PROCESSING: 'border-info/50 bg-info/10 text-info hover:bg-info/20',
-  PARTIALLY_EXCHANGED: 'border-info/40 bg-info/5 text-info hover:bg-info/15',
-  EXCHANGED: 'border-success/40 bg-success/5 text-success hover:bg-success/15',
-  CANCELLED: 'border-muted-foreground/40 bg-muted text-muted-foreground hover:bg-accent',
-};
+/*
+ * Chips reuse the shared tone families so a status can never be red on one
+ * screen and grey on another. The hover shade is the only local addition.
+ */
+const STATUS_TONE: Record<OrderInternalStatus, string> = Object.fromEntries(
+  STATUS_ORDER.map((status) => [status, cn(STATUS_TONE_CLASSES[statusTone(status)], 'hover:brightness-95')]),
+) as Record<OrderInternalStatus, string>;
+
 
 export function StatusChips({
   statuses,
@@ -55,8 +47,13 @@ export function StatusChips({
       >
         All orders <span className="tabular-nums opacity-80">{total}</span>
       </Link>
+      {/*
+        Always offer Cancelled, even at zero. Reinstate and delete both start from
+        a cancelled order, and a filter that only appears once something is in it
+        is a filter nobody can find.
+      */}
       {(Object.keys(labels) as OrderInternalStatus[])
-        .filter((status) => counts[status] > 0 || statuses.includes(status))
+        .filter((status) => counts[status] > 0 || statuses.includes(status) || status === 'CANCELLED')
         .map((status) => {
           const active = statuses.includes(status);
           return (

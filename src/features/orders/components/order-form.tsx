@@ -27,6 +27,7 @@ import type { PendingOrderMatch } from '@/features/customers/service';
 import { createExchangeOrderAction } from '@/features/returns/actions';
 import type { CustomerMatch } from '@/features/customers/service';
 import { formatMoney, dec } from '@/lib/money';
+import { payableAfterAdvance } from '@/features/orders/pricing';
 import { toDateInputValue } from '@/lib/dates';
 import { priceOrder } from '@/features/orders/pricing';
 import { canonicalDistrict, isUpazilaOf } from '@/lib/geo/bd-locations';
@@ -55,8 +56,21 @@ export type ExchangeContext = {
   originalOrderCode: string;
   linkIds: string[];
   /** The selected original quantities, shown read-only for reference. */
-  items: Array<{ productTitle: string; variantLabel: string | null; sku: string; quantity: number }>;
-  customer: { id: string | null; name: string; phone: string; altPhone: string; address: string; district: string; upazila: string };
+  items: Array<{
+    productTitle: string;
+    variantLabel: string | null;
+    sku: string;
+    quantity: number;
+  }>;
+  customer: {
+    id: string | null;
+    name: string;
+    phone: string;
+    altPhone: string;
+    address: string;
+    district: string;
+    upazila: string;
+  };
   channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER';
   storeId: string;
 };
@@ -72,7 +86,16 @@ export type OrderFormInitial = {
   orderDiscountValue: string;
   internalNote: string;
   courierNote: string;
-  customer: { id: string | null; name: string; phone: string; altPhone: string; address: string; district: string; upazila: string; note: string };
+  customer: {
+    id: string | null;
+    name: string;
+    phone: string;
+    altPhone: string;
+    address: string;
+    district: string;
+    upazila: string;
+    note: string;
+  };
   lines: OrderDraftLine[];
 };
 
@@ -278,7 +301,11 @@ export function OrderForm({
     // Picking a customer is a fresh start: clear the errors it just resolved.
     setErrors((current) => {
       const { customerName, customerPhone, deliveryAddress, deliveryDistrict, deliveryUpazila, ...rest } = current;
-      void customerName; void customerPhone; void deliveryAddress; void deliveryDistrict; void deliveryUpazila;
+      void customerName;
+      void customerPhone;
+      void deliveryAddress;
+      void deliveryDistrict;
+      void deliveryUpazila;
       return rest;
     });
   };
@@ -287,16 +314,27 @@ export function OrderForm({
     const next: Record<string, string> = {};
     if (lines.length === 0) next.lines = 'Add at least one item.';
     for (const line of lines) {
-      if (!Number.isInteger(Number(line.quantity)) || Number(line.quantity) <= 0) next.lines = 'Every line needs a whole quantity above zero.';
+      if (!Number.isInteger(Number(line.quantity)) || Number(line.quantity) <= 0)
+        next.lines = 'Every line needs a whole quantity above zero.';
       if (!/^\d+(\.\d{1,2})?$/.test(line.unitPrice)) next.lines = 'Enter a valid unit price for every line.';
       if (line.discountValue && !/^\d+(\.\d{1,2})?$/.test(line.discountValue)) next.lines = 'Enter a valid discount amount.';
     }
-    if (customer.name.trim().length < 2) next.customerName = 'Enter the customer name';
-    if (!/^01[3-9]\d{8}$/.test(customer.phone.replace(/[^\d]/g, '').replace(/^880/, '0'))) {
-      next.customerPhone = 'Enter a valid mobile number (01XXXXXXXXX)';
+    /*
+     * Counter sales do not need a customer on file. Everything that ships does:
+     * the courier needs someone to call and somewhere to go.
+     */
+    if (!inStore) {
+      if (customer.name.trim().length < 2) next.customerName = 'Enter the customer name';
+      if (!/^01[3-9]\d{8}$/.test(customer.phone.replace(/[^\d]/g, '').replace(/^880/, '0'))) {
+        next.customerPhone = 'Enter a valid mobile number (01XXXXXXXXX)';
+      }
+      if (customer.address.trim().length < 3) next.deliveryAddress = 'Enter the delivery address';
+      if (customer.district.trim().length < 2) next.deliveryDistrict = 'Enter the district';
+    } else if (customer.phone.trim() && !/^01[3-9]\d{8}$/.test(customer.phone.replace(/[^\d]/g, '').replace(/^880/, '0'))) {
+      // A number that *is* given must still be usable — it is how the sale is
+      // matched to a customer later.
+      next.customerPhone = 'Enter a valid mobile number, or leave it blank';
     }
-    if (customer.address.trim().length < 3) next.deliveryAddress = 'Enter the delivery address';
-    if (customer.district.trim().length < 2) next.deliveryDistrict = 'Enter the district';
     setErrors(next);
     const firstError = Object.keys(next)[0];
     if (firstError) {
@@ -346,7 +384,10 @@ export function OrderForm({
     if (!initial && !exchange) {
       setCheckingPending(true);
       const phoneToCheck = customer.phone.trim();
-      const pending = await pendingOrdersAction({ phone: phoneToCheck, excludeOrderId: undefined });
+      const pending = await pendingOrdersAction({
+        phone: phoneToCheck,
+        excludeOrderId: undefined,
+      });
       setCheckingPending(false);
       const openOrders = pending.ok ? pending.data : [];
       setPendingOrders(openOrders);
@@ -364,27 +405,27 @@ export function OrderForm({
           idempotencyKey: `${idempotencyKey}-edit-${initial.expectedVersion}`,
         })
       : exchange
-      ? await createExchangeOrderAction({
-          ...shared,
-          linkIds: exchange.linkIds,
-          storeId: values.storeId,
-          channel: values.channel,
-          orderDate: values.orderDate,
-          customerId: customer.id,
-          saveCustomer: customer.id ? false : customer.saveCustomer,
-          amountPaid: values.amountPaid || null,
-          idempotencyKey,
-        })
-      : await createOrderAction({
-          ...shared,
-          storeId: values.storeId,
-          channel: values.channel,
-          orderDate: values.orderDate,
-          customerId: customer.id,
-          saveCustomer: customer.id ? false : customer.saveCustomer,
-          amountPaid: values.amountPaid || null,
-          idempotencyKey,
-        });
+        ? await createExchangeOrderAction({
+            ...shared,
+            linkIds: exchange.linkIds,
+            storeId: values.storeId,
+            channel: values.channel,
+            orderDate: values.orderDate,
+            customerId: customer.id,
+            saveCustomer: customer.id ? false : customer.saveCustomer,
+            amountPaid: values.amountPaid || null,
+            idempotencyKey,
+          })
+        : await createOrderAction({
+            ...shared,
+            storeId: values.storeId,
+            channel: values.channel,
+            orderDate: values.orderDate,
+            customerId: customer.id,
+            saveCustomer: customer.id ? false : customer.saveCustomer,
+            amountPaid: values.amountPaid || null,
+            idempotencyKey,
+          });
     setPending(false);
     if (result.ok) {
       if (initial) {
@@ -395,7 +436,10 @@ export function OrderForm({
         if (exchange) {
           // Spec 10.2: show the new order and the way back to the original.
           toast.success(`Exchange order ${created.code} created for ${exchange.originalOrderCode}.`, {
-            action: { label: 'Open original', onClick: () => router.push(`/orders/${exchange.originalOrderId}`) },
+            action: {
+              label: 'Open original',
+              onClick: () => router.push(`/orders/${exchange.originalOrderId}`),
+            },
           });
           router.push(`/orders/${created.id}`);
           router.refresh();
@@ -444,7 +488,17 @@ export function OrderForm({
     });
     setLines([]);
     setSelectedCustomer(null);
-    setCustomer({ id: null, name: '', phone: '', altPhone: '', address: '', district: '', upazila: '', note: '', saveCustomer: true });
+    setCustomer({
+      id: null,
+      name: '',
+      phone: '',
+      altPhone: '',
+      address: '',
+      district: '',
+      upazila: '',
+      note: '',
+      saveCustomer: true,
+    });
     setServerError(null);
     setErrors({});
     setInStoreConfirmed(false);
@@ -472,21 +526,47 @@ export function OrderForm({
   const hasLineError = Boolean(errors.lines) || lines.length === 0;
   const hasCustomerError = Boolean(errors.customerName || errors.customerPhone || errors.deliveryAddress || errors.deliveryDistrict);
   const amountPaidValue = form.watch('amountPaid');
+  const advance = amountPaidValue ? dec(amountPaidValue || '0') : dec(0);
   const hasPaymentError =
-    totals.customerCollectable.lessThan(0) || Boolean(amountPaidValue && dec(amountPaidValue || '0').greaterThan(totals.customerCollectable));
+    totals.customerCollectable.lessThan(0) ||
+    Boolean(amountPaidValue && dec(amountPaidValue || '0').greaterThan(totals.customerCollectable));
   const stages: FormStage[] = [
-    { id: 'stage-setup', label: 'Setup', hint: 'Channel & store', done: Boolean(storeId) },
-    { id: 'stage-customer', label: 'Customer', hint: 'Who receives it', done: Boolean(customer.name && customer.phone), error: hasCustomerError },
-    { id: 'stage-items', label: 'Items', hint: `${lines.length} line${lines.length === 1 ? '' : 's'}`, done: lines.length > 0, error: hasLineError },
-    { id: 'stage-payment', label: 'Payment', hint: formatMoney(totals.customerCollectable), done: !hasPaymentError, error: hasPaymentError },
+    {
+      id: 'stage-setup',
+      label: 'Setup',
+      hint: 'Channel & store',
+      done: Boolean(storeId),
+    },
+    {
+      id: 'stage-customer',
+      label: 'Customer',
+      hint: 'Who receives it',
+      done: Boolean(customer.name && customer.phone),
+      error: hasCustomerError,
+    },
+    {
+      id: 'stage-items',
+      label: 'Items',
+      hint: `${lines.length} line${lines.length === 1 ? '' : 's'}`,
+      done: lines.length > 0,
+      error: hasLineError,
+    },
+    {
+      id: 'stage-payment',
+      label: 'Payment',
+      hint: formatMoney(totals.customerCollectable),
+      done: !hasPaymentError,
+      error: hasPaymentError,
+    },
   ];
+  // In-store sales only need a store and something to sell.
   const missing = [
     !storeId && 'store',
     lines.length === 0 && 'at least one item',
-    !customer.name && 'customer name',
-    !customer.phone && 'mobile number',
-    !customer.address && 'delivery address',
-    !customer.district && 'district',
+    !inStore && !customer.name && 'customer name',
+    !inStore && !customer.phone && 'mobile number',
+    !inStore && !customer.address && 'delivery address',
+    !inStore && !customer.district && 'district',
   ].filter(Boolean) as string[];
 
   return (
@@ -551,6 +631,7 @@ export function OrderForm({
           </CardHeader>
           <CardContent>
             <CustomerPanel
+              detailsOptional={inStore}
               name={customer.name}
               phone={customer.phone}
               altPhone={customer.altPhone}
@@ -569,14 +650,22 @@ export function OrderForm({
                   deliveryUpazila: 'upazila',
                   deliveryNote: 'note',
                 };
-                setCustomer((previous) => ({ ...previous, [map[field] ?? 'note']: value }));
+                setCustomer((previous) => ({
+                  ...previous,
+                  [map[field] ?? 'note']: value,
+                }));
               }}
               onPick={pickCustomer}
               customerId={customer.id}
               selectedCustomer={selectedCustomer}
               onClearCustomer={unlinkCustomer}
               saveCustomer={customer.saveCustomer}
-              onSaveCustomerChange={(value) => setCustomer((previous) => ({ ...previous, saveCustomer: value }))}
+              onSaveCustomerChange={(value) =>
+                setCustomer((previous) => ({
+                  ...previous,
+                  saveCustomer: value,
+                }))
+              }
             />
           </CardContent>
         </Card>
@@ -648,7 +737,10 @@ export function OrderForm({
             ) : null}
             <div className="grid grid-cols-2 gap-2">
               <FormField id="orderDiscountType" label="Order discount">
-                <Select value={form.watch('orderDiscountType')} onValueChange={(value) => form.setValue('orderDiscountType', value as 'FIXED' | 'PERCENT')}>
+                <Select
+                  value={form.watch('orderDiscountType')}
+                  onValueChange={(value) => form.setValue('orderDiscountType', value as 'FIXED' | 'PERCENT')}
+                >
                   <SelectTrigger id="orderDiscountType">
                     <SelectValue />
                   </SelectTrigger>
@@ -659,7 +751,12 @@ export function OrderForm({
                 </Select>
               </FormField>
               <FormField id="orderDiscountValue" label="Amount">
-                <Input id="orderDiscountValue" inputMode="decimal" className="text-right tabular-nums" {...form.register('orderDiscountValue')} />
+                <Input
+                  id="orderDiscountValue"
+                  inputMode="decimal"
+                  className="text-right tabular-nums"
+                  {...form.register('orderDiscountValue')}
+                />
               </FormField>
             </div>
             {totals.orderDiscountAmount.greaterThan(0) ? (
@@ -678,9 +775,33 @@ export function OrderForm({
                 <span className="font-medium tabular-nums">{formatMoney(totals.customerCollectable)}</span>
               </div>
             ) : (
-              <FormField id="amountPaid" label="Advance / already paid (৳)" hint="Cannot exceed the amount payable.">
-                <Input id="amountPaid" inputMode="decimal" className="text-right tabular-nums" {...form.register('amountPaid')} />
-              </FormField>
+              <>
+                <FormField id="amountPaid" label="Advance / already paid (৳)" hint="Cannot exceed the amount payable.">
+                  <Input id="amountPaid" inputMode="decimal" className="text-right tabular-nums" {...form.register('amountPaid')} />
+                </FormField>
+                {advance.greaterThan(0) ? (
+                  // The advance is money already in hand, so it is not collected
+                  // again at the door. Showing both numbers makes the courier's
+                  // COD amount unambiguous.
+                  <div className="space-y-1 rounded-md border border-success/30 bg-success/5 px-2 py-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Advance received now</span>
+                      <span className="font-medium tabular-nums">−{formatMoney(advance)}</span>
+                    </div>
+                    <div className="flex justify-between font-semibold">
+                      <span>Collect on delivery</span>
+                      <span className="tabular-nums">
+                        {formatMoney(
+                          payableAfterAdvance({
+                            customerCollectable: totals.customerCollectable,
+                            amountPaid: advance,
+                          }),
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                ) : null}
+              </>
             )}
             <FormField id="internalNote" label="Internal note" hint="Visible to staff only.">
               <Textarea id="internalNote" rows={2} {...form.register('internalNote')} />
@@ -694,8 +815,8 @@ export function OrderForm({
         </Card>
         {shortLines.length > 0 ? (
           <div className="rounded-md border border-info/40 bg-info/5 p-2 text-xs">
-            {shortLines.length} {shortLines.length === 1 ? 'line exceeds' : 'lines exceed'} available stock. The order will be created as Pre-order
-            and cannot be confirmed until stock is available.
+            {shortLines.length} {shortLines.length === 1 ? 'line exceeds' : 'lines exceed'} available stock. The order will be created as
+            Pre-order and cannot be confirmed until stock is available.
           </div>
         ) : null}
         {missing.length > 0 ? (
@@ -705,10 +826,25 @@ export function OrderForm({
         ) : null}
         <div className="flex flex-col gap-2">
           <Button type="submit" loading={(pending || checkingPending) && submitIntent === 'save'}>
-            {!pending && !checkingPending ? <ShoppingBag className="size-4" /> : null} {isEdit ? 'Save changes' : 'Create order'}
+            {!pending && !checkingPending ? <ShoppingBag className="size-4" /> : null}{' '}
+            {pending || checkingPending
+              ? checkingPending
+                ? 'Checking open orders…'
+                : isEdit
+                  ? 'Saving…'
+                  : 'Creating order…'
+              : isEdit
+                ? 'Save changes'
+                : 'Create order'}
           </Button>
           {!isEdit ? (
-            <Button type="submit" variant="secondary" loading={pending && submitIntent === 'another'} onClick={() => setSubmitIntent('another')}>
+            <Button
+              type="submit"
+              variant="secondary"
+              loading={pending && submitIntent === 'another'}
+              onClick={() => setSubmitIntent('another')}
+              disabled={pending || checkingPending}
+            >
               Save &amp; Create Another
             </Button>
           ) : null}
@@ -731,8 +867,8 @@ export function OrderForm({
               {pendingOrders?.length === 1
                 ? 'One order on this phone is still in progress.'
                 : `${pendingOrders?.length ?? 0} orders on this phone are still in progress.`}{' '}
-              Taking another may send two parcels or reserve the stock twice. Open the existing order to add to it, or
-              create this one anyway.
+              Taking another may send two parcels or reserve the stock twice. Open the existing order to add to it, or create this one
+              anyway.
             </DialogDescription>
           </DialogHeader>
           <ul className="space-y-1.5">
@@ -776,7 +912,8 @@ export function OrderForm({
           <DialogHeader>
             <DialogTitle>Mark this sale as delivered now?</DialogTitle>
             <DialogDescription>
-              This order will be marked Delivered and stock will be deducted from {stores.find((store) => store.id === storeId)?.name ?? 'this store'} now.
+              This order will be marked Delivered and stock will be deducted from{' '}
+              {stores.find((store) => store.id === storeId)?.name ?? 'this store'} now.
             </DialogDescription>
           </DialogHeader>
           <div className="max-h-40 space-y-1 overflow-y-auto rounded-md border p-2 text-xs">

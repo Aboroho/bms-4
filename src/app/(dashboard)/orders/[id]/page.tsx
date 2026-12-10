@@ -23,7 +23,12 @@ import { getReturnContext, exchangeCoverage, returnsAndExchanges } from '@/featu
 import { CancelExchangeOrderButton } from '@/features/returns/components/cancel-exchange-order-button';
 import { getOrderDetail } from '@/features/orders/service';
 import { DomainError } from '@/lib/errors';
-import { formatMoney } from '@/lib/money';
+import { formatMoney, dec, money } from '@/lib/money';
+import { OrderLineEditor } from '@/features/orders/components/order-line-editor';
+import { OrderCustomerEditor } from '@/features/orders/components/order-customer-editor';
+import { OrderLifecycleActions } from '@/features/orders/components/order-lifecycle-actions';
+import { getCatalogueOptions } from '@/features/catalogue/queries';
+import { payableAfterAdvance } from '@/features/orders/pricing';
 import { formatDateTime } from '@/lib/dates';
 import { formatPhone } from '@/lib/validation/phone';
 import { INTERNAL_STATUS_LABELS, COURIER_STATUS_LABELS, SETTLEMENT_STATUS_LABELS } from '@/features/orders/status';
@@ -63,6 +68,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     user.isAdministrator ||
     (can('orders.edit') &&
       (EDITABLE_STATUSES.includes(order.internalStatus) || can('orders.edit_after_dispatch')));
+  // The line editor's picker needs the same options the create form uses; only
+  // fetch them when the order can actually be edited.
+  const catalogueOptions = canEditOrder ? await getCatalogueOptions() : { categories: [], brands: [] };
   const returns = await getReturnContext(order.id);
   // Spec 9.5 / 10.5: the tab tables and the exchange coverage on an exchange order.
   const returnsView = returnsAndExchanges(returns);
@@ -76,7 +84,15 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     ? (await courierConfigurationSummary()).find((entry) => entry.provider.id === order.consignment!.provider)?.provider.name ?? order.consignment.provider
     : '';
   const defaultRecipientAddress = [order.deliveryAddress, order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ');
-  const netCollected = (order.collectedAmount ?? order.amountPaid ?? (order.courierStatus === 'DELIVERED' ? order.customerCollectable : 0)) ?? 0;
+  /*
+   * Money actually kept. Collected is whatever has come in — the advance at
+   * booking, or the full amount when the courier reports delivery — minus every
+   * refund paid back out. It used to ignore refunds entirely, so an order that
+   * had been partly refunded still read as fully collected.
+   */
+  const collectedGross = order.collectedAmount ?? order.amountPaid ?? (order.courierStatus === 'DELIVERED' ? order.customerCollectable : 0);
+  const netCollected = money(dec(collectedGross ?? 0)).minus(dec(order.refundedAmount ?? 0));
+  const codDue = payableAfterAdvance({ customerCollectable: order.customerCollectable, amountPaid: order.amountPaid });
 
   // The same alarms the list surfaces, spelled out for the detail view.
   const warnings: string[] = [];
@@ -113,6 +129,14 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         breadcrumbs={[{ label: 'Orders', href: '/orders' }, { label: order.code }]}
         actions={
           <>
+            <OrderLifecycleActions
+              orderId={order.id}
+              code={order.code}
+              status={order.internalStatus}
+              canCancel={can('orders.cancel')}
+              canRestore={can('orders.cancel')}
+              canDelete={can('orders.delete')}
+            />
             {canEditOrder ? (
               <Button asChild variant="outline">
                 <Link href={`/orders/${order.id}/edit`}>
@@ -161,9 +185,47 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
         <div className="space-y-4">
           <Card>
-            <CardHeader className="flex-row items-center justify-between space-y-0">
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
               <CardTitle className="text-base">Items</CardTitle>
-              <span className="text-xs text-muted-foreground">Placed {formatDateTime(order.createdAt)}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-muted-foreground">Placed {formatDateTime(order.createdAt)}</span>
+                <OrderLineEditor
+                  orderId={order.id}
+                  version={order.version}
+                  canEdit={canEditOrder}
+                  storeId={order.storeId}
+                  inStore={order.channel === 'IN_STORE'}
+                  deliveryCharge={order.deliveryCharge.toString()}
+                  orderDiscountType={(order.orderDiscountType as 'FIXED' | 'PERCENT' | null) ?? null}
+                  orderDiscountValue={order.orderDiscountValue?.toString() ?? null}
+                  amountPaid={order.amountPaid?.toString() ?? null}
+                  lines={order.lines.map((line) => ({
+                    id: line.id,
+                    stockItemId: line.stockItemId,
+                    sku: line.sku,
+                    productTitle: line.productTitle,
+                    variantLabel: line.variantLabel,
+                    imageUrl: line.imageUrl ?? null,
+                    quantity: line.quantity,
+                    unitPrice: line.unitPrice.toString(),
+                    listPrice: line.listPrice?.toString() ?? line.unitPrice.toString(),
+                    discountType: (line.discountType as 'FIXED' | 'PERCENT' | null) ?? null,
+                    discountValue: line.discountValue?.toString() ?? null,
+                  }))}
+                  categories={catalogueOptions.categories}
+                  brands={catalogueOptions.brands}
+                  customer={{
+                    name: order.customerName,
+                    phone: order.customerPhone ?? '',
+                    altPhone: order.customerAltPhone ?? null,
+                    address: order.deliveryAddress ?? '',
+                    district: order.deliveryDistrict ?? '',
+                    upazila: order.deliveryUpazila ?? null,
+                    note: order.deliveryNote ?? null,
+                  }}
+                  notes={{ internal: order.internalNote ?? null, courier: order.courierNote ?? null }}
+                />
+              </div>
             </CardHeader>
             <CardContent className="p-0">
               <div className="overflow-x-auto">
@@ -252,7 +314,34 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             <TabsContent value="customer" className="mt-3">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-2 rounded-lg border bg-card p-3 text-sm">
-                  <p className="text-xs font-medium uppercase text-muted-foreground">Customer</p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-medium uppercase text-muted-foreground">Customer</p>
+                    <OrderCustomerEditor
+                      orderId={order.id}
+                      version={order.version}
+                      canEdit={canEditOrder}
+                      customer={{
+                        name: order.customerName,
+                        phone: order.customerPhone ?? '',
+                        altPhone: order.customerAltPhone ?? '',
+                        address: order.deliveryAddress ?? '',
+                        district: order.deliveryDistrict ?? '',
+                        upazila: order.deliveryUpazila ?? '',
+                        note: order.deliveryNote ?? '',
+                      }}
+                      notes={{ internal: order.internalNote ?? null, courier: order.courierNote ?? null }}
+                      deliveryCharge={order.deliveryCharge.toString()}
+                      orderDiscountType={(order.orderDiscountType as 'FIXED' | 'PERCENT' | null) ?? null}
+                      orderDiscountValue={order.orderDiscountValue?.toString() ?? null}
+                      lines={order.lines.map((line) => ({
+                        stockItemId: line.stockItemId,
+                        quantity: line.quantity,
+                        unitPrice: line.unitPrice.toString(),
+                        discountType: (line.discountType as 'FIXED' | 'PERCENT' | null) ?? null,
+                        discountValue: line.discountValue?.toString() ?? null,
+                      }))}
+                    />
+                  </div>
                   <p className="font-medium">{order.customerName}</p>
                   <p className="flex items-center gap-1.5 text-muted-foreground">
                     <Phone className="size-3.5" /> {formatPhone(order.customerPhone)}
@@ -282,20 +371,71 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             </TabsContent>
 
             <TabsContent value="financial" className="mt-3">
+              {/*
+                Why each number is what it is. The old list was a flat run of
+                labels: correct, but it made people re-derive the arithmetic to
+                answer the only question that matters — how much is still owed.
+              */}
               <div className="space-y-1.5 rounded-lg border bg-card p-3 text-sm">
                 {[
-                  ['Gross product amount', formatMoney(order.grossAmount)],
-                  ['Line discounts', `-${formatMoney(order.lineDiscountTotal)}`],
-                  ['Order discount', `-${formatMoney(order.orderDiscountAmount)}`],
-                  ['Net product amount', formatMoney(order.grossAmount.minus(order.lineDiscountTotal).minus(order.orderDiscountAmount))],
-                  ['Delivery charge', `+${formatMoney(order.deliveryCharge)}`],
-                  ['Collectable from customer', formatMoney(order.customerCollectable)],
+                  ['Goods at list price', formatMoney(order.grossAmount)],
+                  ['Line discounts', `−${formatMoney(order.lineDiscountTotal)}`],
+                  ['Order discount', `−${formatMoney(order.orderDiscountAmount)}`],
+                  ['Delivery', `+${formatMoney(order.deliveryCharge)}`],
                 ].map(([label, value]) => (
                   <div key={label} className="flex justify-between gap-3">
                     <span className="text-muted-foreground">{label}</span>
                     <span className="tabular-nums">{value}</span>
                   </div>
                 ))}
+                <div className="flex justify-between gap-3 border-t pt-1.5 font-semibold">
+                  <span>Customer pays</span>
+                  <span className="tabular-nums">{formatMoney(order.customerCollectable)}</span>
+                </div>
+                <div className="flex justify-between gap-3 text-muted-foreground">
+                  <span>Paid so far</span>
+                  <span className="tabular-nums">−{formatMoney(collectedGross)}</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted-foreground">Still to collect</span>
+                  <span className="tabular-nums font-medium">{formatMoney(order.customerCollectable.minus(collectedGross))}</span>
+                </div>
+                {dec(order.refundedAmount ?? 0).greaterThan(0) ? (
+                  <div className="flex justify-between gap-3 text-warning-foreground dark:text-warning">
+                    <span>Refunded to customer</span>
+                    <span className="tabular-nums">{formatMoney(order.refundedAmount)}</span>
+                  </div>
+                ) : null}
+                <div className="flex justify-between gap-3 border-t pt-1.5 font-semibold">
+                  <span>Net collected</span>
+                  <span className="tabular-nums">{formatMoney(netCollected)}</span>
+                  <span className="sr-only">
+                    Customer paid {formatMoney(collectedGross)}, refunded {formatMoney(order.refundedAmount)}, so the business kept{' '}
+                    {formatMoney(netCollected)}.
+                  </span>
+                </div>
+                {/*
+                  These two are the fields that actually change the money, so they
+                  live together with a one-line statement of what changing them does.
+                */}
+                <div className="mt-2 grid gap-1.5 rounded-md bg-muted/40 p-2 text-xs">
+                  <div className="flex justify-between gap-3">
+                    <span className="text-muted-foreground">Delivery charge</span>
+                    <span className="tabular-nums">{formatMoney(order.deliveryCharge)}</span>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <span className="text-muted-foreground">Order discount</span>
+                    <span className="tabular-nums">
+                      {order.orderDiscountType === 'PERCENT'
+                        ? `${order.orderDiscountValue?.toString() ?? '0'}% · ${formatMoney(order.orderDiscountAmount)}`
+                        : formatMoney(order.orderDiscountAmount)}
+                    </span>
+                  </div>
+                  <p className="text-muted-foreground">
+                    Change either one through <span className="font-medium">Edit items</span> — the totals above are recalculated on save, so
+                    nothing here is edited directly.
+                  </p>
+                </div>
               </div>
             </TabsContent>
 
@@ -466,7 +606,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 recipientName: order.customerName,
                 recipientPhone: order.customerPhone ?? '',
                 recipientAddress: defaultRecipientAddress,
-                codAmount: order.customerCollectable.toFixed(2),
+                codAmount: codDue.toFixed(2),
               }}
               providerOptions={courierOptions}
               demoAllowed={isCourierDemoAllowed()}

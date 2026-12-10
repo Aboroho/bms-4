@@ -74,7 +74,7 @@ export function CourierPanel({
   const [recipientName, setRecipientName] = React.useState(defaults.recipientName);
   const [recipientPhone, setRecipientPhone] = React.useState(defaults.recipientPhone);
   const [recipientAddress, setRecipientAddress] = React.useState(defaults.recipientAddress);
-  const [codAmount, setCodAmount] = React.useState(defaults.codAmount);
+  const [codAmount] = React.useState(defaults.codAmount);
   const [note, setNote] = React.useState('');
   const [trackingCode, setTrackingCode] = React.useState('');
   const [consignmentId, setConsignmentId] = React.useState('');
@@ -278,7 +278,14 @@ export function CourierPanel({
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="cod">Cash on delivery</Label>
-                <Input id="cod" value={codAmount} onChange={(event) => setCodAmount(event.target.value)} inputMode="decimal" required />
+                {/*
+                  Read-only on purpose. The courier is instructed to collect a
+                  figure the business computed from the order — an editable box
+                  here is just a way to hand over a parcel with the wrong amount
+                  printed on it. Any advance already taken is excluded.
+                */}
+                <Input id="cod" value={codAmount} readOnly disabled className="tabular-nums" />
+                <p className="text-[11px] text-muted-foreground">Calculated from the order, less any advance already paid.</p>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="courier-note">Courier note (optional)</Label>

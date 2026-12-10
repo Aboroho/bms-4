@@ -1,0 +1,377 @@
+'use client';
+
+import * as React from 'react';
+import { useRouter } from 'next/navigation';
+import { toast } from 'sonner';
+import { AlertTriangle, Check, PackageSearch, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Badge } from '@/components/ui/badge';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
+import { OrderProductPicker, type PickedOrderLine } from '@/features/orders/components/order-product-picker';
+import { updateOrderAction } from '@/features/orders/actions';
+import { payableAfterAdvance, priceOrder } from '@/features/orders/pricing';
+import { formatMoney } from '@/lib/money';
+
+export type EditableLine = {
+  id: string;
+  stockItemId: string;
+  sku: string;
+  productTitle: string;
+  variantLabel: string | null;
+  imageUrl: string | null;
+  quantity: number;
+  unitPrice: string;
+  listPrice: string;
+  discountType: 'FIXED' | 'PERCENT' | null;
+  discountValue: string | null;
+};
+
+/**
+ * Change what is on an order without reopening the whole order form.
+ *
+ * Adding one line used to mean leaving the order, loading the full edit form and
+ * re-entering everything — a long trip for a customer who just wants one more
+ * pair added. This drawer works on the lines only, then saves through the same
+ * update path, so stock reservations and pricing are reconciled exactly as the
+ * big form would.
+ */
+export function OrderLineEditor({
+  orderId,
+  version,
+  lines: initialLines,
+  inStore,
+  deliveryCharge,
+  orderDiscountType,
+  orderDiscountValue,
+  amountPaid,
+  canEdit,
+  categories,
+  brands,
+  storeId,
+  customer,
+  notes,
+}: {
+  orderId: string;
+  version: number;
+  lines: EditableLine[];
+  inStore: boolean;
+  deliveryCharge: string;
+  orderDiscountType: 'FIXED' | 'PERCENT' | null;
+  orderDiscountValue: string | null;
+  amountPaid: string | null;
+  canEdit: boolean;
+  categories: Array<{ id: string; name: string }>;
+  brands: Array<{ id: string; name: string }>;
+  storeId: string;
+  /*
+   * The update path rewrites the whole order, so the untouched parts have to be
+   * sent back exactly as they are. Sending blanks here would silently erase the
+   * customer's name, phone and address — the opposite of a focused line edit.
+   */
+  customer: { name: string; phone: string; altPhone: string | null; address: string; district: string; upazila: string | null; note: string | null };
+  notes: { internal: string | null; courier: string | null };
+}) {
+  const router = useRouter();
+  const [open, setOpen] = React.useState(false);
+  const [pickerOpen, setPickerOpen] = React.useState(false);
+  const [lines, setLines] = React.useState<PickedOrderLine[]>(() => initialLines.map(toPicked));
+  // Delivery and discount are the two levers that change the total without
+  // touching what is in the box, so they belong in the same "what does this cost"
+  // panel rather than a separate screen.
+  const [delivery, setDelivery] = React.useState(deliveryCharge);
+  const [discountType, setDiscountType] = React.useState<'FIXED' | 'PERCENT'>(orderDiscountType ?? 'FIXED');
+  const [discountValue, setDiscountValue] = React.useState(orderDiscountValue ?? '');
+  const [pending, setPending] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  if (!canEdit) return null;
+
+  const openEditor = () => {
+    setLines(initialLines.map(toPicked));
+    setDelivery(deliveryCharge);
+    setDiscountType(orderDiscountType ?? 'FIXED');
+    setDiscountValue(orderDiscountValue ?? '');
+    setError(null);
+    setOpen(true);
+  };
+
+  const totals = priceOrder({
+    lines: lines.map((line) => ({
+      quantity: line.quantity,
+      unitPrice: line.unitPrice,
+      discountType: line.discountType,
+      discountValue: line.discountValue,
+    })),
+    deliveryCharge: delivery || '0',
+    orderDiscountType: discountValue ? discountType : null,
+    orderDiscountValue: discountValue || null,
+  });
+  const due = payableAfterAdvance({ customerCollectable: totals.customerCollectable, amountPaid });
+
+  const save = async () => {
+    if (lines.length === 0) {
+      setError('An order needs at least one line. Cancel the order instead.');
+      return;
+    }
+    setPending(true);
+    setError(null);
+    const result = await updateOrderAction({
+      orderId,
+      expectedVersion: version,
+      customerName: customer.name,
+      customerPhone: customer.phone,
+      customerAltPhone: customer.altPhone,
+      deliveryAddress: customer.address,
+      deliveryDistrict: customer.district,
+      deliveryUpazila: customer.upazila,
+      deliveryNote: customer.note,
+      internalNote: notes.internal,
+      courierNote: notes.courier ?? undefined,
+      lines: lines.map((line) => ({
+        stockItemId: line.stockItemId,
+        quantity: line.quantity,
+        unitPrice: line.unitPrice,
+        discountType: line.discountType,
+        discountValue: line.discountValue,
+      })),
+      deliveryCharge: inStore ? '0' : delivery || '0',
+      orderDiscountType: discountValue ? discountType : null,
+      orderDiscountValue: discountValue || null,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    setPending(false);
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    toast.success('Items updated.');
+    setOpen(false);
+    router.refresh();
+  };
+
+  return (
+    <>
+      <Button type="button" size="sm" variant="soft" className="gap-1" onClick={openEditor}>
+        <Pencil className="size-3.5" /> Edit items
+      </Button>
+
+      <ResponsiveDialog
+        open={open}
+        onOpenChange={setOpen}
+        title="Edit items"
+        description="Add, remove or change the quantity. Saving re-prices the order and reconciles stock reservations."
+        maxWidth="max-w-2xl"
+        className="flex flex-col"
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
+              Close
+            </Button>
+            <Button type="button" onClick={() => void save()} loading={pending} disabled={pending || lines.length === 0}>
+              <Check className="size-4" /> Save items
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <p className="text-xs text-muted-foreground">
+              {lines.length} {lines.length === 1 ? 'line' : 'lines'} · {lines.reduce((total, line) => total + line.quantity, 0)} units
+            </p>
+            <Button type="button" size="sm" variant="secondary" onClick={() => setPickerOpen(true)}>
+              <Plus className="size-4" /> Add item
+            </Button>
+          </div>
+
+          {error ? (
+            <p className="rounded-md border border-destructive/40 bg-destructive/5 px-2.5 py-2 text-xs text-destructive" role="alert">
+              {error}
+            </p>
+          ) : null}
+
+          <ul className="divide-y rounded-lg border">
+            {lines.map((line) => (
+              <li key={line.variantId} className="space-y-2 p-2.5">
+                <div className="flex items-center gap-2.5">
+                  {line.imageUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={line.imageUrl} alt="" className="size-10 shrink-0 rounded border object-cover" />
+                  ) : (
+                    <span className="flex size-10 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
+                      <PackageSearch className="size-4" aria-hidden />
+                    </span>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium">
+                      {line.productTitle}
+                      {line.variantLabel ? <span className="text-muted-foreground"> · {line.variantLabel}</span> : null}
+                    </p>
+                    <p className="flex flex-wrap items-center gap-1">
+                      <span className="font-mono text-[11px] text-muted-foreground">{line.sku}</span>
+                      {line.chips.map((chip) => (
+                        <Badge key={chip} variant="secondary" className="text-[10px]">
+                          {chip}
+                        </Badge>
+                      ))}
+                    </p>
+                  </div>
+                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatMoney(line.unitPrice)}</span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Input
+                      value={line.quantity}
+                      onChange={(event) =>
+                        setLines((current) =>
+                          current.map((entry) =>
+                            entry.variantId === line.variantId
+                              ? { ...entry, quantity: Math.max(1, Number(event.target.value.replace(/[^\d]/g, '')) || 1) }
+                              : entry,
+                          ),
+                        )
+                      }
+                      inputMode="numeric"
+                      className="h-8 w-14 text-right tabular-nums"
+                      aria-label={`Quantity for ${line.sku}`}
+                    />
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      className="text-muted-foreground hover:text-destructive"
+                      onClick={() => setLines((current) => current.filter((entry) => entry.variantId !== line.variantId))}
+                      aria-label={`Remove ${line.sku}`}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pl-12 text-xs">
+                  <label className="flex items-center gap-1 text-muted-foreground">
+                    Line discount
+                    <Input
+                      value={line.discountValue ?? ''}
+                      onChange={(event) =>
+                        setLines((current) =>
+                          current.map((entry) =>
+                            entry.variantId === line.variantId
+                              ? { ...entry, discountValue: event.target.value.replace(/[^\d.]/g, '') || null }
+                              : entry,
+                          ),
+                        )
+                      }
+                      inputMode="decimal"
+                      placeholder="0.00"
+                      className="h-8 w-20 text-right tabular-nums"
+                      aria-label={`Discount for ${line.sku}`}
+                    />
+                  </label>
+                  <span className="ml-auto font-medium tabular-nums">
+                    {formatMoney(priceOrder({ lines: [{ ...line, quantity: line.quantity }] }).lines[0]?.lineTotal ?? '0')}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+
+          <div className="grid gap-2 sm:grid-cols-2">
+            {!inStore ? (
+              <label className="space-y-1 text-xs">
+                <span className="font-medium">Delivery charge (৳)</span>
+                <Input
+                  value={delivery}
+                  inputMode="decimal"
+                  onChange={(event) => setDelivery(event.target.value.replace(/[^\d.]/g, ''))}
+                  placeholder="0.00"
+                  className="h-8 text-right tabular-nums"
+                />
+              </label>
+            ) : null}
+            <label className="space-y-1 text-xs">
+              <span className="font-medium">Order discount</span>
+              <div className="flex gap-1">
+                <Input
+                  value={discountValue}
+                  inputMode="decimal"
+                  onChange={(event) => setDiscountValue(event.target.value.replace(/[^\d.]/g, ''))}
+                  placeholder="0.00"
+                  className="h-8 flex-1 text-right tabular-nums"
+                />
+                <select
+                  value={discountType}
+                  onChange={(event) => setDiscountType(event.target.value as 'FIXED' | 'PERCENT')}
+                  className="h-8 rounded-md border bg-background px-1.5 text-xs"
+                  aria-label="Discount type"
+                >
+                  <option value="FIXED">৳</option>
+                  <option value="PERCENT">%</option>
+                </select>
+              </div>
+            </label>
+          </div>
+
+          <div className="space-y-1 rounded-lg border bg-muted/30 p-2.5 text-xs">
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Items</span>
+              <span className="tabular-nums">{formatMoney(totals.grossAmount.minus(totals.lineDiscountTotal))}</span>
+            </div>
+            {totals.orderDiscountAmount.greaterThan(0) ? (
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Order discount</span>
+                <span className="tabular-nums">−{formatMoney(totals.orderDiscountAmount)}</span>
+              </div>
+            ) : null}
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Delivery</span>
+              <span className="tabular-nums">{formatMoney(totals.deliveryCharge)}</span>
+            </div>
+            <div className="flex justify-between border-t pt-1 font-semibold">
+              <span>Customer pays</span>
+              <span className="tabular-nums">{formatMoney(totals.customerCollectable)}</span>
+            </div>
+            {due.lessThan(totals.customerCollectable) ? (
+              <div className="flex justify-between text-muted-foreground">
+                <span>Collect after advance</span>
+                <span className="tabular-nums">{formatMoney(due)}</span>
+              </div>
+            ) : null}
+          </div>
+
+          {!inStore ? (
+            <p className="flex items-start gap-1.5 text-[11px] text-muted-foreground">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
+              Lines added beyond available stock become pre-orders; the order stays on hold until the units arrive.
+            </p>
+          ) : null}
+        </div>
+      </ResponsiveDialog>
+
+      <OrderProductPicker
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        storeId={storeId}
+        channel={inStore ? 'IN_STORE' : 'FACEBOOK'}
+        lines={lines}
+        onLinesChange={setLines}
+        categories={categories}
+        brands={brands}
+      />
+    </>
+  );
+}
+
+function toPicked(line: EditableLine): PickedOrderLine {
+  return {
+    variantId: line.id,
+    stockItemId: line.stockItemId,
+    sku: line.sku,
+    productTitle: line.productTitle,
+    variantLabel: line.variantLabel,
+    imageUrl: line.imageUrl,
+    chips: [],
+    unitPrice: line.unitPrice,
+    listPrice: line.listPrice,
+    quantity: line.quantity,
+    discountType: line.discountType,
+    discountValue: line.discountValue,
+  };
+}

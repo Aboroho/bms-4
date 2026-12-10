@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { SidebarNav } from "@/components/layout/sidebar";
+import { NavigationProgress } from "@/components/shared/navigation-progress";
 import { Topbar } from "@/components/layout/topbar";
 import type { NavGroup } from "@/features/auth/navigation";
 
@@ -71,6 +72,7 @@ export function AppShell({
       >
         Skip to content
       </a>
+      <NavigationProgress />
       <div className="flex min-h-dvh bg-background">
         {/* Desktop sidebar */}
         <aside

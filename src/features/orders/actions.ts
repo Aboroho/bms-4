@@ -16,6 +16,7 @@ import {
   assertOrderEditable,
   changeInternalStatus,
   createOrder,
+  deleteCancelledOrder,
   recordCollectedAmount,
   setLineStatus,
   stockShortagesFor,
@@ -23,6 +24,7 @@ import {
 } from '@/features/orders/service';
 import { bulkBookCourier, bulkChangeStatus, overridePreview, previewBulkStatus } from '@/features/orders/bulk';
 import { permissionForTransition } from '@/features/orders/status';
+import { reasonField } from '@/lib/validation/primitives';
 import { z } from 'zod';
 
 export const createOrderAction = guardedAction(
@@ -84,6 +86,22 @@ export const cancelOrderAction = guardedAction(
     revalidatePath(`/orders/${input.orderId}`);
     revalidatePath('/overview');
     revalidatePath('/inventory');
+    return { id: input.orderId };
+  },
+);
+
+/**
+ * Permanent removal of a cancelled order. Separate permission from cancelling:
+ * cancelling is a business decision staff make daily, deleting is housekeeping
+ * that removes the paperwork.
+ */
+export const deleteOrderAction = guardedAction(
+  { permissions: ['orders.delete'], schema: z.object({ orderId: z.string().min(1), reason: reasonField }), module: 'orders', action: 'DELETE', entityType: 'Order' },
+  async ({ input, user }) => {
+    await deleteCancelledOrder(user, { orderId: input.orderId, reason: input.reason });
+    revalidatePath('/orders');
+    revalidatePath('/overview');
+    revalidatePath('/activity');
     return { id: input.orderId };
   },
 );

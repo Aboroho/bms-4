@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertCollectedWithinCollectable, lineShare, priceOrder, priceOrderLine } from '@/features/orders/pricing';
+import { assertCollectedWithinCollectable, lineShare, payableAfterAdvance, priceOrder, priceOrderLine } from '@/features/orders/pricing';
 
 describe('order pricing', () => {
   it('prices lines with quantity and line discounts', () => {
@@ -55,5 +55,21 @@ describe('order pricing', () => {
   it('handles an empty order safely', () => {
     const totals = priceOrder({ lines: [], deliveryCharge: '60' });
     expect(totals.customerCollectable.toString()).toBe('60');
+  });
+});
+
+describe('payable after an advance', () => {
+  it('deducts the advance from what the courier collects', () => {
+    // The shop already holds 500 of a 2,060 order, so 1,560 is due on delivery.
+    expect(payableAfterAdvance({ customerCollectable: '2060.00', amountPaid: '500.00' }).toString()).toBe('1560');
+  });
+
+  it('leaves the collectable untouched without an advance', () => {
+    expect(payableAfterAdvance({ customerCollectable: '2060.00' }).toString()).toBe('2060');
+    expect(payableAfterAdvance({ customerCollectable: '2060.00', amountPaid: '' }).toString()).toBe('2060');
+  });
+
+  it('never reports a negative amount due', () => {
+    expect(payableAfterAdvance({ customerCollectable: '300.00', amountPaid: '500.00' }).toString()).toBe('0');
   });
 });

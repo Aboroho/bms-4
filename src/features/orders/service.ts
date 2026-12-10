@@ -5,7 +5,7 @@ import { runExchangeCompletion } from '@/features/orders/exchange-hooks';
 import type { OrderInternalStatus, OrderLineStatus, PrismaClient } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
-import { DomainError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
+import { DomainError, ForbiddenError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { nextDocumentNumber } from '@/lib/documents';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
@@ -21,7 +21,7 @@ import {
   deriveOrderStatusFromLines,
   statusHoldsReservation,
 } from '@/features/orders/status';
-import type { SessionUser } from '@/lib/auth/session';
+import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import type { CreateOrderInput, UpdateOrderInput } from '@/features/orders/schemas';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas';
 
@@ -63,14 +63,30 @@ const ORDER_LIST_SELECT = {
   store: { select: { id: true, name: true } },
   lines: {
     select: {
+      id: true,
+      sku: true,
+      productTitle: true,
+      variantLabel: true,
       quantity: true,
+      unitPrice: true,
+      lineTotal: true,
       status: true,
       returnedQuantity: true,
       exchangedQuantity: true,
       inspectionStatus: true,
       pendingInspectionQuantity: true,
+      // Photos make an expanded row readable without opening the order.
+      stockItem: { select: { imageUrl: true, product: { select: { primaryImage: true } } } },
     },
   },
+  /*
+   * Enough history for the expanded row: the two most recent status moves and
+   * the current consignment. The full audit trail stays on the detail page —
+   * pulling every event for every row would make the list do the detail page's
+   * job.
+   */
+  statusHistory: { orderBy: { createdAt: 'desc' }, take: 2, select: { id: true, fromStatus: true, toStatus: true, scope: true, createdAt: true, actorName: true } },
+  deliveries: { orderBy: { createdAt: 'desc' }, take: 2, select: { id: true, event: true, detail: true, createdAt: true, actorName: true } },
 } satisfies Prisma.OrderSelect;
 
 export type OrderListRow = Prisma.OrderGetPayload<{ select: typeof ORDER_LIST_SELECT }>;
@@ -170,7 +186,26 @@ async function syncCustomerAddress(
 }
 
 /** Creates the order, resolves/creates the customer, reserves stock. */
+/**
+ * What a channel genuinely needs before an order can be saved.
+ *
+ * An in-store sale is a handover at the counter: staff may not have a name, and
+ * asking for a phone number holds up the queue. Everything that ships needs a
+ * recipient, a number to call and an address the courier can find. This is
+ * enforced here rather than in the schema because it depends on the channel.
+ */
+function requireChannelDetails(input: { channel: string; customerName: string; customerPhone: string; deliveryAddress: string; deliveryDistrict: string }) {
+  if (input.channel === 'IN_STORE') return;
+  const missing: Record<string, string[]> = {};
+  if (input.customerName.trim().length < 2) missing.customerName = ['Enter the customer name'];
+  if (!input.customerPhone.trim()) missing.customerPhone = ['Enter the mobile number'];
+  if (input.deliveryAddress.trim().length < 3) missing.deliveryAddress = ['Enter the delivery address'];
+  if (input.deliveryDistrict.trim().length < 2) missing.deliveryDistrict = ['Choose the district'];
+  if (Object.keys(missing).length > 0) throw new ValidationError('Add the customer and delivery details for this channel.', missing);
+}
+
 export async function createOrder(user: SessionUser, rawInput: CreateOrderInput): Promise<{ id: string; code: string }> {
+  requireChannelDetails(rawInput);
   // Official district spelling, and an upazila only when it belongs to it.
   const input = normalizeDeliveryLocation(rawInput);
   return withTransaction(async (tx) => {
@@ -765,6 +800,20 @@ export async function changeInternalStatus(
 
     // Re-entering a reservation-holding state from a cancelled order re-reserves.
     if (!wasHolding && willHold) {
+      /*
+       * Cancelling marks every line CANCELLED. Bringing the order back has to
+       * undo that first, otherwise the order reads as pending while every one of
+       * its lines is still cancelled — the line mirror below skips CANCELLED, so
+       * it would silently stay that way and the picker/packing list would see
+       * nothing to ship.
+       *
+       * Only lines that were cancelled are revived; a line that was already
+       * returned or exchanged keeps that history.
+       */
+      await tx.orderLine.updateMany({
+        where: { orderId: order.id, status: 'CANCELLED' },
+        data: { status: 'PENDING' },
+      });
       const resumable = order.lines.filter((line) => line.status !== 'DISPATCHED' && line.status !== 'DELIVERED');
       if (resumable.length > 0) {
         await applyStockMovements(
@@ -1450,4 +1499,69 @@ export { rowTotalUnits };
 
 function rowTotalUnits(row: OrderListRow): number {
   return row.lines.reduce((total, line) => total + line.quantity, 0);
+}
+
+/**
+ * Permanently removes a cancelled order.
+ *
+ * Two guards, both deliberate. The order must already be cancelled — a live order
+ * has stock reserved against it, so deleting it would leak a reservation. And the
+ * customer record is never touched: an order is a document about a sale, not the
+ * person who bought.
+ *
+ * Nothing else is assumed: payment, refund and return history make the order part
+ * of the books, so an order with any of those stays put and is archived by its
+ * status instead.
+ */
+export async function deleteCancelledOrder(user: SessionUser, input: { orderId: string; reason: string }): Promise<void> {
+  await withTransaction(async (tx) => {
+    const order = await tx.order.findUnique({
+      where: { id: input.orderId },
+      select: {
+        id: true,
+        code: true,
+        storeId: true,
+        internalStatus: true,
+        customerId: true,
+        customerName: true,
+        customerCollectable: true,
+        collectedAmount: true,
+        consignment: { select: { id: true } },
+        _count: { select: { refunds: true, returnEntries: true, paymentAssociations: true } },
+      },
+    });
+    if (!order) throw new NotFoundError('Order');
+    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to this order’s store.');
+    if (order.internalStatus !== 'CANCELLED') {
+      throw new DomainError('Only a cancelled order can be deleted. Cancel it first.', 'NOT_CANCELLED');
+    }
+    const collected = dec(order.collectedAmount ?? 0);
+    if (collected.greaterThan(0) || order._count.refunds > 0) {
+      throw new DomainError('This order has payments or refunds recorded, so it cannot be deleted. Keep it cancelled instead.', 'HAS_MONEY');
+    }
+    if (order._count.returnEntries > 0) {
+      throw new DomainError('This order has return records, so it cannot be deleted. Keep it cancelled instead.', 'HAS_RETURNS');
+    }
+    if (order.consignment) {
+      throw new DomainError('This order has a courier consignment, so it cannot be deleted. Keep it cancelled instead.', 'HAS_CONSIGNMENT');
+    }
+
+    // The stock reservation was already released when the order was cancelled.
+    await tx.order.delete({ where: { id: order.id } });
+    await recordActivity(tx, user, {
+      module: 'orders',
+      action: 'ORDER_DELETED',
+      entityType: 'Order',
+      entityId: order.id,
+      entityRef: order.code,
+      storeId: order.storeId,
+      reason: input.reason,
+      beforeData: {
+        code: order.code,
+        customer: order.customerName,
+        customerId: order.customerId,
+        collectable: order.customerCollectable.toString(),
+      },
+    });
+  });
 }

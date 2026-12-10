@@ -5,7 +5,8 @@ import { prisma, type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
 import { DomainError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
-import { dec, money } from '@/lib/money';
+import { money } from '@/lib/money';
+import { payableAfterAdvance } from '@/features/orders/pricing';
 import { setCourierStatusFromProvider } from '@/features/orders/service';
 import { canTransitionCourier } from '@/features/orders/status';
 import { courierConfigurationSummary, getProvider, providerCredentials, resolveCourierForOrder, type ResolvedCourier } from '@/integrations/courier';
@@ -181,6 +182,8 @@ export async function bookConsignment(
       storeId: true,
       internalStatus: true,
       courierStatus: true,
+      customerCollectable: true,
+      amountPaid: true,
       consignment: { select: { id: true } },
     },
   });
@@ -202,6 +205,15 @@ export async function bookConsignment(
     throw new DomainError('The demo courier only runs in development builds.', 'DEMO_FORBIDDEN');
   }
 
+  /*
+   * The amount the courier should collect, computed here rather than trusted
+   * from the client. `codAmount` arrives from a form, and if that form were ever
+   * out of date — or the order's advance changed after it was rendered — the
+   * parcel would be handed over with the wrong figure printed on it. An advance
+   * is money already in hand, so it must not be collected a second time.
+   */
+  const codAmount = payableAfterAdvance({ customerCollectable: order.customerCollectable, amountPaid: order.amountPaid });
+
   let result;
   try {
     result = await provider.book(credentials, {
@@ -210,7 +222,7 @@ export async function bookConsignment(
       recipientName: input.recipientName,
       recipientPhone: input.recipientPhone,
       recipientAddress: input.recipientAddress,
-      codAmount: input.codAmount,
+      codAmount: codAmount.toFixed(2),
       note: input.note ?? null,
     });
   } catch (error) {
@@ -232,13 +244,42 @@ export async function bookConsignment(
         recipientName: input.recipientName,
         recipientPhone: input.recipientPhone,
         recipientAddress: input.recipientAddress,
-        codAmount: dec(input.codAmount),
+        codAmount,
         note: input.note ?? null,
         requestPayload: result.requestPayload as Prisma.InputJsonValue,
         responsePayload: result.responsePayload as Prisma.InputJsonValue,
         submittedById: user.id,
       },
     });
+    /*
+     * A booked parcel is, by definition, ready to leave the shop. Before this,
+     * booking set only the courier status and left the order sitting in
+     * "Confirmed", so the dispatch queue was empty even though every parcel was
+     * on its way. The move is made through the normal path so it is recorded in
+     * the status history like any other transition.
+     */
+    if (order.internalStatus === 'CONFIRMED') {
+      await tx.order.update({
+        where: { id: order.id },
+        data: { internalStatus: 'READY_TO_DISPATCH', version: { increment: 1 } },
+      });
+      await tx.orderLine.updateMany({
+        where: { orderId: order.id, status: { in: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED'] } },
+        data: { status: 'READY_TO_DISPATCH' },
+      });
+      await tx.orderStatusHistory.create({
+        data: {
+          orderId: order.id,
+          fromStatus: 'CONFIRMED',
+          toStatus: 'READY_TO_DISPATCH',
+          scope: 'ORDER',
+          reason: `Booked with ${provider.info.name}`,
+          actorId: user.id,
+          actorName: user.name,
+          isSystem: false,
+        },
+      });
+    }
     // Pin the provider on the order so later syncs/cancels talk to the same
     // courier even if the default account changes.
     const current = await tx.order.findUnique({ where: { id: order.id }, select: { metadata: true } });
@@ -307,6 +348,7 @@ export async function recordManualConsignment(
       deliveryAddress: true,
       deliveryDistrict: true,
       customerCollectable: true,
+      amountPaid: true,
       consignment: { select: { id: true } },
     },
   });
@@ -329,7 +371,9 @@ export async function recordManualConsignment(
         recipientName: order.customerName,
         recipientPhone: order.customerPhone ?? '',
         recipientAddress: [order.deliveryAddress, order.deliveryDistrict].filter(Boolean).join(', '),
-        codAmount: money(order.customerCollectable),
+        // Collect only what is still owed: an advance already paid is not the
+        // courier's to collect.
+        codAmount: payableAfterAdvance({ customerCollectable: order.customerCollectable, amountPaid: order.amountPaid }),
         note: input.note,
         submittedById: user.id,
       },

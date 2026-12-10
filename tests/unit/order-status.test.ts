@@ -16,11 +16,18 @@ describe('order internal status matrix', () => {
     expect(canTransitionInternal('DISPATCHED', 'DELIVERED')).toBe(true);
   });
 
-  it('blocks skipping dispatch or un-cancelling', () => {
+  it('blocks skipping dispatch', () => {
     expect(canTransitionInternal('PENDING', 'DISPATCHED')).toBe(false);
     expect(canTransitionInternal('PENDING', 'DELIVERED')).toBe(false);
-    expect(canTransitionInternal('CANCELLED', 'PENDING')).toBe(false);
-    expect(allowedInternalTransitions('CANCELLED')).toEqual([]);
+  });
+
+  it('lets a cancelled order be reinstated as pending', () => {
+    // A mis-clicked cancel must be undoable before anything has shipped. It can
+    // only come back as Pending, so the normal confirmation checks re-run.
+    expect(canTransitionInternal('CANCELLED', 'PENDING')).toBe(true);
+    expect(allowedInternalTransitions('CANCELLED')).toEqual(['PENDING']);
+    expect(canTransitionInternal('CANCELLED', 'CONFIRMED')).toBe(false);
+    expect(canTransitionInternal('CANCELLED', 'DISPATCHED')).toBe(false);
   });
 
   it('keeps terminal delivery states from re-entering pre-dispatch states', () => {

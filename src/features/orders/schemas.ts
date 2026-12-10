@@ -35,13 +35,33 @@ export function normalizeDeliveryLocation<T extends { deliveryDistrict: string; 
   };
 }
 
-export const createOrderSchema = orderAddressSchema.extend({
+/**
+ * Address fields for an order. Blank is allowed on the way in so an in-store
+ * sale can be saved with no delivery details; `requireDeliveryDetails` (service)
+ * is what rejects a blank address on a channel that actually ships.
+ */
+export const createOrderAddressSchema = z.object({
+  deliveryAddress: z.string().trim().max(500).default(''),
+  deliveryDistrict: z.string().trim().max(100).default(''),
+  deliveryUpazila: optionalText(100),
+  deliveryNote: optionalText(500),
+});
+
+export const createOrderSchema = createOrderAddressSchema.extend({
   storeId: z.string().min(1, 'Choose a store'),
   channel: z.enum(['FACEBOOK', 'IN_STORE', 'OTHER']),
   orderDate: dateInput,
   customerId: z.string().optional().nullable(),
-  customerName: z.string().trim().min(2, 'Enter the customer name').max(150),
-  customerPhone: phoneField,
+  /*
+   * Customer details are optional for an in-store sale: it is a cash handover at
+   * the counter, not a parcel that needs a name, phone and address. The rule is
+   * *relaxed* here and then enforced per channel in the service, because the
+   * schema alone does not know the channel when it validates a single field.
+   */
+  customerName: z.string().trim().max(150).default(''),
+  // Blank is allowed only for a counter sale; when a number is given it still has
+  // to be a real one, or the profile it creates is unusable.
+  customerPhone: z.union([z.literal(''), phoneField]).default(''),
   customerAltPhone: optionalPhoneField,
   saveCustomer: z.boolean().default(true),
   internalNote: optionalText(1000),
@@ -58,8 +78,13 @@ export const createOrderSchema = orderAddressSchema.extend({
 export const updateOrderSchema = orderAddressSchema.extend({
   orderId: z.string().min(1),
   expectedVersion: z.coerce.number().int().min(0),
-  customerName: z.string().trim().min(2).max(150),
-  customerPhone: phoneField,
+  /*
+   * Editing may also target an in-store order, which legitimately has no
+   * customer details. The shape is still checked when a value is supplied, and
+   * the service refuses a blank name or phone on a channel that ships.
+   */
+  customerName: z.union([z.literal(''), z.string().trim().min(2).max(150)]),
+  customerPhone: z.union([z.literal(''), phoneField]),
   customerAltPhone: optionalPhoneField,
   internalNote: optionalText(1000),
   courierNote: optionalText(500).optional(),

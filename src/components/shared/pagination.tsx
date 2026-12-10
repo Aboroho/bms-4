@@ -1,7 +1,8 @@
 import Link from 'next/link';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, MoreHorizontal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { pageWindow } from '@/lib/pagination-pages';
 
 /**
  * Server-friendly pagination. `makeHref` rebuilds the current URL with a new
@@ -30,36 +31,69 @@ export function Pagination({
   const firstHref = makeHref(1);
   const [jumpPath, jumpQuery = ''] = firstHref.split('?');
   const preserved = [...new URLSearchParams(jumpQuery).entries()].filter(([key]) => key !== 'page');
+  const numbers = pageWindow(current, pages);
+
   return (
-    <div className={cn('flex flex-col items-center justify-between gap-2 sm:flex-row', className)}>
+    <div className={cn('flex flex-col items-center justify-between gap-3 sm:flex-row', className)}>
       <p className="text-xs text-muted-foreground">
         Showing <span className="font-medium text-foreground">{from}</span>–<span className="font-medium text-foreground">{to}</span> of{' '}
         <span className="font-medium text-foreground">{total}</span>
       </p>
-      <div className="flex items-center gap-1.5">
-        <Button variant="outline" size="sm" asChild={current > 1} disabled={current <= 1} aria-disabled={current <= 1}>
+      <nav aria-label="Pagination" className="flex items-center gap-1">
+        <Button variant="outline" size="icon-sm" asChild={current > 1} disabled={current <= 1} aria-disabled={current <= 1}>
           {current > 1 ? (
-            <Link href={makeHref(current - 1)} rel="prev">
-              <ChevronLeft className="size-4" /> Previous
+            <Link href={makeHref(current - 1)} rel="prev" aria-label="Previous page">
+              <ChevronLeft className="size-4" />
             </Link>
           ) : (
-            <span>
-              <ChevronLeft className="size-4" /> Previous
+            <span aria-label="Previous page">
+              <ChevronLeft className="size-4" />
             </span>
           )}
         </Button>
-        {/* Direct page jump: 20 rows a page through 60 pages of orders is not a
-            realistic way to reach a specific week. */}
-        <form method="get" action={jumpPath || undefined} className="flex items-center gap-1">
+
+        {numbers.map((entry, index) =>
+          entry === 'gap' ? (
+            <span key={`gap-${index}`} className="flex size-8 items-center justify-center text-muted-foreground" aria-hidden>
+              <MoreHorizontal className="size-4" />
+            </span>
+          ) : (
+            <Button
+              key={entry}
+              variant={entry === current ? 'default' : 'outline'}
+              size="icon-sm"
+              asChild={entry !== current}
+              aria-current={entry === current ? 'page' : undefined}
+            >
+              {entry === current ? <span className="tabular-nums">{entry}</span> : <Link href={makeHref(entry)} className="tabular-nums">{entry}</Link>}
+            </Button>
+          ),
+        )}
+
+        <Button variant="outline" size="icon-sm" asChild={current < pages} disabled={current >= pages} aria-disabled={current >= pages}>
+          {current < pages ? (
+            <Link href={makeHref(current + 1)} rel="next" aria-label="Next page">
+              <ChevronRight className="size-4" />
+            </Link>
+          ) : (
+            <span aria-label="Next page">
+              <ChevronRight className="size-4" />
+            </span>
+          )}
+        </Button>
+
+        {/* Direct jump: 20 rows a page through 60 pages of orders is not a
+            realistic way to reach a specific week even with numbers. */}
+        <form method="get" action={jumpPath || undefined} className="ml-1 flex items-center gap-1">
           {preserved.map(([key, value]) => (
             <input key={`${key}:${value}`} type="hidden" name={key} value={value} />
           ))}
-          <label htmlFor={`page-jump-${makeHref(1).length}`} className="sr-only">
+          <label htmlFor="page-jump" className="sr-only">
             Jump to page
           </label>
           <input
             key={current}
-            id={`page-jump-${makeHref(1).length}`}
+            id="page-jump"
             name="page"
             type="number"
             min={1}
@@ -68,23 +102,11 @@ export function Pagination({
             className="h-8 w-14 rounded-md border bg-transparent px-2 text-center text-xs tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
             aria-label={`Jump to page, 1 to ${pages}`}
           />
-          <span className="text-xs text-muted-foreground">of {pages}</span>
-          <Button type="submit" variant="ghost" size="sm" className="h-8 px-2 text-xs">
+          <Button type="submit" variant="secondary" size="sm" className="h-8 px-2 text-xs">
             Go
           </Button>
         </form>
-        <Button variant="outline" size="sm" asChild={current < pages} disabled={current >= pages} aria-disabled={current >= pages}>
-          {current < pages ? (
-            <Link href={makeHref(current + 1)} rel="next">
-              Next <ChevronRight className="size-4" />
-            </Link>
-          ) : (
-            <span>
-              Next <ChevronRight className="size-4" />
-            </span>
-          )}
-        </Button>
-      </div>
+      </nav>
     </div>
   );
 }

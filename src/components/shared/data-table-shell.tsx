@@ -1,5 +1,7 @@
+import * as React from 'react';
 import Link from 'next/link';
 import { cn } from '@/lib/utils';
+import { ExpandableRowPair } from '@/components/shared/expandable-row-pair';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -37,6 +39,24 @@ export type Column<T> = {
 };
 
 /**
+ * A row that opens in place to show detail without leaving the list.
+ *
+ * Rendering is passed as pre-built nodes keyed by row id, not as a function.
+ * The shell owns the open/closed state (so it has to be a client component), and
+ * a function cannot cross the server-to-client boundary from a server page.
+ * Passing the nodes themselves keeps every page server-rendered.
+ *
+ * The expander gets its own leading cell so it can never be mistaken for the
+ * row's navigation link or its selection checkbox.
+ */
+export type ExpandRow = {
+  /** Markup for each row, keyed by the value `getRowKey` returns for it. */
+  content: Record<string, React.ReactNode>;
+  /** Toggle label per row id, for screen readers. */
+  labels?: Record<string, string>;
+};
+
+/**
  * Numeric columns get right alignment and tabular figures, so digits line up
  * in a column instead of drifting with the width of each glyph.
  */
@@ -62,6 +82,7 @@ export function DataTable<T>({
   footer,
   bulkBar,
   emptyClearHref,
+  expandRow,
 }: {
   columns: Column<T>[];
   rows: T[];
@@ -82,6 +103,8 @@ export function DataTable<T>({
    * on a genuinely empty list.
    */
   emptyClearHref?: string | null;
+  /** Render a row that expands in place (order lines, history, and so on). */
+  expandRow?: ExpandRow;
 }) {
   if (rows.length === 0) {
     const action =
@@ -97,11 +120,13 @@ export function DataTable<T>({
   return (
     <div className={cn('overflow-hidden rounded-xl border bg-card', className)}>
       {bulkBar ? <div className="border-b bg-muted/20 px-4 py-2">{bulkBar}</div> : null}
-      {/* Desktop table */}
-      <div className="scrollbar-thin hidden overflow-x-auto md:block">
+      {/* Desktop table — sticky header, always-visible horizontal scrollbar */}
+      <div className="scrollbar-table hidden max-h-[calc(100dvh-22rem)] overflow-y-auto md:block">
         <Table>
-          <TableHeader>
-            <TableRow className="bg-muted/40 hover:bg-muted/40">
+          <TableHeader className="sticky top-0 z-10 bg-card [&_tr]:bg-muted/80 [&_tr]:backdrop-blur">
+            <TableRow className="bg-muted/80 hover:bg-muted/80">
+              {/* Keep the header aligned with the body's expander cell. */}
+              {expandRow ? <TableHead className="w-9 pr-0" aria-label="Expand" /> : null}
               {columns.map((column) => (
                 <TableHead key={column.key} className={cn(HEAD_ALIGN[column.align ?? 'left'], column.className)}>
                   {column.header}
@@ -117,8 +142,9 @@ export function DataTable<T>({
               // plain cursor, so the pointer never promises a navigation that
               // does not happen.
               const rowNavigates = Boolean(href) && !columns.some((column) => column.interactive);
-              return (
-                <TableRow key={getRowKey(row)} className={cn(rowNavigates && 'cursor-pointer')}>
+              const rowKey = getRowKey(row);
+              const cells = (
+                <>
                   {columns.map((column, index) => (
                     <TableCell key={column.key} className={cn(CELL_ALIGN[column.align ?? 'left'], column.className)}>
                       {index === 0 && href && !column.interactive ? (
@@ -130,6 +156,28 @@ export function DataTable<T>({
                       )}
                     </TableCell>
                   ))}
+                </>
+              );
+              /*
+               * Expanding is the only part of the table that needs state, so it
+               * lives in a small client component. The cells are rendered here,
+               * on the server: `Column.cell` is a function, and functions cannot
+               * cross into a client component.
+               */
+              if (expandRow) {
+                return (
+                  <ExpandableRowPair
+                    key={rowKey}
+                    cells={cells}
+                    detail={expandRow.content[rowKey]}
+                    label={expandRow.labels?.[rowKey] ?? 'row'}
+                    columnCount={columns.length + 1}
+                  />
+                );
+              }
+              return (
+                <TableRow key={rowKey} className={cn(rowNavigates && 'cursor-pointer')}>
+                  {cells}
                 </TableRow>
               );
             })}

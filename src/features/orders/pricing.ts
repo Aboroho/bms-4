@@ -70,6 +70,22 @@ export function priceOrder(input: {
 }
 
 /**
+ * What the customer still owes on delivery, after any advance already taken.
+ *
+ * The advance is money the shop holds, so it reduces what the courier collects
+ * at the door. In-store sales are paid in full at the counter and never carry an
+ * advance, so their payable equals the collectable.
+ */
+export function payableAfterAdvance(input: { customerCollectable: DecimalValue; amountPaid?: DecimalValue | null }): Prisma.Decimal {
+  const collectable = money(dec(input.customerCollectable));
+  const advance = dec(input.amountPaid ?? 0);
+  if (advance.lessThanOrEqualTo(0)) return collectable;
+  const payable = collectable.minus(advance);
+  // An advance larger than the order is a refund problem, not a negative bill.
+  return payable.lessThan(0) ? money(dec(0)) : money(payable);
+}
+
+/**
  * Validates collected amounts. Collection can never exceed what the customer
  * must pay (refunds are separate records capped at the collected amount).
  */

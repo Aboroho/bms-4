@@ -56,6 +56,7 @@ export function CustomerPanel({
   saveCustomer,
   onSaveCustomerChange,
   canSearch = true,
+  detailsOptional = false,
 }: {
   name: string;
   phone: string;
@@ -76,6 +77,11 @@ export function CustomerPanel({
   saveCustomer: boolean;
   onSaveCustomerChange: (value: boolean) => void;
   canSearch?: boolean;
+  /**
+   * True for an in-store sale: the customer is standing at the counter, so name,
+   * phone and address are conveniences rather than requirements.
+   */
+  detailsOptional?: boolean;
 }) {
   const [matches, setMatches] = React.useState<CustomerMatch[] | null>(null);
   const [looking, setLooking] = React.useState(false);
@@ -164,7 +170,8 @@ export function CustomerPanel({
         <FormField
           id="customerPhone"
           label="Customer phone"
-          required
+          required={!detailsOptional}
+          optionalLabel={detailsOptional ? '(optional)' : undefined}
           error={errors.customerPhone}
           hint={looking ? 'Looking for this number…' : 'A saved customer is found automatically.'}
         >
@@ -183,7 +190,7 @@ export function CustomerPanel({
             {!looking && profile ? <CheckCircle2 className="absolute right-2 top-1/2 size-4 -translate-y-1/2 text-success" /> : null}
           </div>
         </FormField>
-        <FormField id="customerName" label="Customer name" required error={errors.customerName}>
+        <FormField id="customerName" label="Customer name" required={!detailsOptional} optionalLabel={detailsOptional ? '(optional)' : undefined} error={errors.customerName}>
           <Input id="customerName" autoComplete="name" value={name} onChange={(event) => onChange('customerName', event.target.value)} />
         </FormField>
       </div>
@@ -337,8 +344,9 @@ export function CustomerPanel({
         </FormField>
         <FormField
           id="deliveryAddress"
-          label="Delivery address"
-          required
+          label={detailsOptional ? 'Address (optional)' : 'Delivery address'}
+          required={!detailsOptional}
+          optionalLabel={detailsOptional ? '(optional)' : undefined}
           error={errors.deliveryAddress}
           hint={addressChoices.length > 0 ? 'Pick a saved address above, or type a new one.' : 'House, road, area.'}
         >
@@ -353,7 +361,8 @@ export function CustomerPanel({
         <FormField
           id="deliveryDistrict"
           label="District"
-          required
+          required={!detailsOptional}
+          optionalLabel={detailsOptional ? '(optional)' : undefined}
           error={errors.deliveryDistrict}
           hint={
             errors.deliveryDistrict

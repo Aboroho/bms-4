@@ -224,6 +224,34 @@ async function main() {
   const paged = await html('/orders?q=0', { jar: 'admin' });
   check('pagination offers a page jump', paged.includes('Jump to page'));
 
+  console.log('\nOrder list and detail actions');
+  // Expanding a row is server-rendered markup driven by a small client toggle:
+  // if the cell ever comes back without an aria-expanded button, the table has
+  // silently gone back to being a server component holding state.
+  check('order rows expand in place', (ordersList.match(/aria-expanded="false"/g) ?? []).length > 0);
+  check('cancelled orders stay reachable from the chips', ordersList.includes('status=CANCELLED'));
+
+  // A pending order still shows the controls that act on its existence.
+  const pendingList = await html('/orders?status=PENDING', { jar: 'admin' });
+  const pendingHref = (pendingList.match(/href="\/orders\/[a-z0-9]{20,}"/) ?? [])[0];
+  if (pendingHref) {
+    const pendingDetail = await html(pendingHref.replace(/^href="/, '').replace(/"$/, ''), { jar: 'admin' });
+    check('a pre-dispatch order offers cancellation', pendingDetail.includes('Cancel order'));
+    check('a pre-dispatch order can have its items edited', pendingDetail.includes('Edit items'));
+    check('a pre-dispatch order can have its customer edited', pendingDetail.includes('Edit customer'));
+    check('the financial tab explains what is still owed', pendingDetail.includes('Still to collect'));
+    check('net collected is stated separately from gross', pendingDetail.includes('Net collected'));
+  }
+
+  console.log('\nCreate form: counter sales');
+  /*
+   * The per-channel requirements rule lives in the service and is covered by the
+   * integration suite; the channel picker itself is a Radix select, so its options
+   * are not in the server HTML. What the HTML can prove is that the form names the
+   * payment consequences of an advance, which used to be invisible.
+   */
+  check('the create form names the collect-on-delivery consequence', orderForm.includes('Advance / already paid'));
+
   console.log('\nLocation reference data');
   // The dataset ships inside a shared client chunk; its name is content-hashed,
   // so find the chunk from the build output rather than hard-coding a hash.

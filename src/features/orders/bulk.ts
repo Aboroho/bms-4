@@ -7,6 +7,7 @@ import { changeInternalStatus } from '@/features/orders/service';
 import { allowedInternalTransitions, statusHoldsReservation, INTERNAL_STATUS_LABELS } from '@/features/orders/status';
 import { canAccessStore } from '@/lib/auth/session';
 import { NotFoundError } from '@/lib/errors';
+import { payableAfterAdvance } from '@/features/orders/pricing';
 
 /**
  * Bulk order operations (spec 7.2).
@@ -282,6 +283,7 @@ export async function bulkBookCourier(
       deliveryAddress: true,
       deliveryDistrict: true,
       customerCollectable: true,
+      amountPaid: true,
       consignment: { select: { id: true } },
     },
   });
@@ -319,7 +321,8 @@ export async function bulkBookCourier(
         recipientName: order.customerName,
         recipientPhone: order.customerPhone ?? '',
         recipientAddress: `${order.deliveryAddress}${order.deliveryDistrict ? `, ${order.deliveryDistrict}` : ''}`,
-        codAmount: order.customerCollectable.toString(),
+        // An advance already paid is not collected again at the door.
+        codAmount: payableAfterAdvance({ customerCollectable: order.customerCollectable, amountPaid: order.amountPaid }).toString(),
       });
       updated.push({ orderId: order.id, code: order.code });
     } catch (error) {

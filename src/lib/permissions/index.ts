@@ -39,6 +39,7 @@ export type PermissionKey =
   | 'orders.confirm'
   | 'orders.hold'
   | 'orders.cancel'
+  | 'orders.delete'
   | 'orders.courier'
   | 'orders.dispatch'
   | 'orders.line_status'
@@ -117,6 +118,8 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'orders.confirm', label: 'Confirm orders', group: 'Orders', adminOnly: false },
   { key: 'orders.hold', label: 'Put orders on hold', group: 'Orders', adminOnly: false },
   { key: 'orders.cancel', label: 'Cancel orders', group: 'Orders', adminOnly: false },
+  // Permanent removal of a cancelled order. Deliberately separate from cancel.
+  { key: 'orders.delete', label: 'Permanently delete cancelled orders', group: 'Orders', adminOnly: false },
   { key: 'orders.courier', label: 'Send orders to courier', group: 'Orders', adminOnly: false },
   { key: 'orders.dispatch', label: 'Mark orders dispatched', group: 'Orders', adminOnly: false },
   { key: 'orders.line_status', label: 'Resolve line statuses', group: 'Orders', adminOnly: false },
