@@ -123,8 +123,15 @@ export function DataTable<T>({
       {/* Desktop table — sticky header, always-visible horizontal scrollbar */}
       <div className="scrollbar-table hidden max-h-[calc(100dvh-22rem)] overflow-y-auto md:block">
         <Table>
-          <TableHeader className="sticky top-0 z-10 bg-card [&_tr]:bg-muted/80 [&_tr]:backdrop-blur">
-            <TableRow className="bg-muted/80 hover:bg-muted/80">
+          <TableHeader
+            /*
+             * Sticky at the top of the scroll container with a solid backdrop and a
+             * shadow line: without the shadow the header and the rows underneath it
+             * merge as content scrolls behind.
+             */
+            className="sticky top-0 z-10 bg-muted shadow-[inset_0_-1px_0_0_var(--color-border)] [&_tr]:border-b-0"
+          >
+            <TableRow className="bg-muted hover:bg-muted">
               {/* Keep the header aligned with the body's expander cell. */}
               {expandRow ? <TableHead className="w-9 pr-0" aria-label="Expand" /> : null}
               {columns.map((column) => (

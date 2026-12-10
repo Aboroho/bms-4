@@ -2,7 +2,7 @@ import 'server-only';
 
 import { randomUUID } from 'node:crypto';
 
-import type { Prisma } from '@prisma/client';
+import type { OrderInternalStatus, Prisma } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
 import { ConflictError, DomainError, NotFoundError, ValidationError } from '@/lib/errors';
@@ -39,7 +39,19 @@ import type { CreateReturnInput, InspectReturnInput, LinkExchangeInput, RecordRe
  * job, and returns here are a back-office process.
  */
 
-const RECEIVABLE_ORDER_STATUSES = ['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'DISPATCHED'];
+/*
+ * House rule (reviewer, 2026-12): only an order that has physically left the
+ * building can come back. Dispatch and everything downstream of it is
+ * returnable; anything still in the shop (pending, pre-order, on hold,
+ * confirmed, ready to dispatch) is not. This used to also list DELIVERED-only
+ * states, which silently blocked a return on an order the courier already had.
+ */
+const RETURN_HOME_STATUSES: OrderInternalStatus[] = ['DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED'];
+/*
+ * An exchange is a swap for goods the customer actually received, so the order
+ * must be delivered (fully or partly) or already in the exchange/return loop.
+ */
+const EXCHANGEABLE_ORDER_STATUSES: OrderInternalStatus[] = ['DELIVERED', 'PARTIALLY_DELIVERED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'RETURN_PROCESSING', 'RETURNED'];
 const REFUNDABLE_ORDER_STATUSES = ['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGED', 'PARTIALLY_EXCHANGED'];
 
 type TxLike = Tx;
@@ -100,7 +112,7 @@ export async function createReturn(user: SessionUser, input: CreateReturnInput):
       },
     });
     if (!order) throw new NotFoundError('Order');
-    if (['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CANCELLED'].includes(order.internalStatus)) {
+    if (!RETURN_HOME_STATUSES.includes(order.internalStatus)) {
       throw new DomainError('A return can only be recorded once the order has been dispatched.', 'ORDER_NOT_DELIVERED');
     }
 
@@ -782,11 +794,7 @@ export async function linkExchange(user: SessionUser, input: LinkExchangeInput):
     if (!order) throw new NotFoundError('Order');
     // A second exchange on the same order is normal (spec 10.4): the first one
     // leaves it Partially Exchanged while the remaining units stay delivered.
-    if (
-      !['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED'].includes(
-        order.internalStatus,
-      )
-    ) {
+    if (!EXCHANGEABLE_ORDER_STATUSES.includes(order.internalStatus)) {
       throw new DomainError('An exchange can only start from a delivered order.', 'ORDER_NOT_DELIVERED');
     }
 
@@ -1391,9 +1399,9 @@ export async function getReturnContext(orderId: string) {
     paid,
     openReturns,
     pendingInspection,
-    canStartReturn: RECEIVABLE_ORDER_STATUSES.includes(order.internalStatus) && units.some((line) => line.returnable > 0),
+    canStartReturn: RETURN_HOME_STATUSES.includes(order.internalStatus) && units.some((line) => line.returnable > 0),
     canRefund: REFUNDABLE_ORDER_STATUSES.includes(order.internalStatus),
-    canExchange: ['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'EXCHANGE_PROCESSING'].includes(order.internalStatus),
+    canExchange: EXCHANGEABLE_ORDER_STATUSES.includes(order.internalStatus),
   };
 }
 

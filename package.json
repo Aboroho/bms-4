@@ -17,7 +17,8 @@
     "test:integration": "node scripts/test-db.mjs && vitest run tests/integration",
     "typecheck": "tsc --noEmit",
     "db:test:setup": "node scripts/test-db.mjs",
-    "test:e2e": "node scripts/e2e.mjs"
+    "test:e2e": "node scripts/e2e.mjs",
+    "test:ui": "vitest run --config vitest.ui.config.mts"
   },
   "dependencies": {
     "@date-fns/tz": "^1.5.0",
@@ -74,6 +75,7 @@
     "@types/node": "^22.20.7",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^6.3.1",
     "bangladesh-geojson": "^1.0.0",
     "dotenv": "^18.0.10",
     "eslint": "^9",

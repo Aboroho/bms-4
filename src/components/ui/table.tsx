@@ -26,7 +26,22 @@ function TableRow({ className, ...props }: React.ComponentProps<'tr'>) {
 }
 
 function TableHead({ className, ...props }: React.ComponentProps<'th'>) {
-  return <th data-slot="table-head" className={cn('h-10 px-3 text-left align-middle font-medium text-muted-foreground whitespace-nowrap', className)} {...props} />;
+  return (
+    <th
+      data-slot="table-head"
+      /*
+       * Headers are the map of the table. They used to be medium-weight grey text,
+       * which on a dense list of grey numbers made the boundary between header and
+       * data almost invisible. Now they are heavier, darker and tracked so a column
+       * reads as a label rather than as another value.
+       */
+      className={cn(
+        'h-10 px-3 text-left align-middle text-[11px] font-semibold uppercase tracking-wide text-foreground/70 whitespace-nowrap',
+        className,
+      )}
+      {...props}
+    />
+  );
 }
 
 function TableCell({ className, ...props }: React.ComponentProps<'td'>) {

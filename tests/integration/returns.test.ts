@@ -142,6 +142,68 @@ describe('createReturn', () => {
     ).rejects.toMatchObject({ code: 'ORDER_NOT_DELIVERED' });
   });
 
+  /*
+   * House rule (reviewer, 2026-12): a return belongs to goods that have left the
+   * building. Dispatch and everything downstream qualify — an order the courier
+   * is carrying can be refused at the door — while an order still being prepared
+   * cannot be "returned" at all.
+   */
+  describe('return eligibility by order status', () => {
+    it('allows a return once the order is dispatched but not yet delivered', async () => {
+      // makeOrder leaves the order DISPATCHED.
+      const order = await makeOrder(2);
+      const context = await getReturnContext(order.id);
+      expect(context.canStartReturn).toBe(true);
+
+      // And the service actually accepts it, rather than only the UI offering it.
+      await expect(
+        createReturn(admin, {
+          orderId: order.id,
+          lines: [{ orderLineId: order.lineId, quantity: 1, damagedQuantity: 0 }],
+          reasonKind: 'OTHER',
+          note: 'Refused at the door',
+          receiveNow: true,
+        }),
+      ).resolves.toBeTruthy();
+    });
+
+    it('offers no return on an order that has not been dispatched', async () => {
+      const created = await createOrder(admin, {
+        storeId,
+        channel: 'FACEBOOK',
+        orderDate: '',
+        customerId: null,
+        customerName: unique('Undispatched Buyer'),
+        customerPhone: '01712345678',
+        customerAltPhone: null,
+        saveCustomer: false,
+        internalNote: null,
+        deliveryAddress: '9 Return Road',
+        deliveryDistrict: 'Bogura',
+        deliveryUpazila: 'Sadar',
+        deliveryNote: null,
+        lines: [{ stockItemId, quantity: 1, unitPrice: '1000.00', discountType: null, discountValue: null }],
+        deliveryCharge: '60.00',
+        orderDiscountType: null,
+        orderDiscountValue: null,
+        amountPaid: null,
+        idempotencyKey: unique('undispatched-order'),
+      });
+      const context = await getReturnContext(created.id);
+      expect(context.canStartReturn).toBe(false);
+    });
+
+    it('allows an exchange only on a delivered order', async () => {
+      // Dispatched but not delivered: the customer has not seen the goods, so
+      // there is nothing to swap yet.
+      const inTransit = await makeOrder(2);
+      expect((await getReturnContext(inTransit.id)).canExchange).toBe(false);
+
+      await deliver(inTransit.id);
+      expect((await getReturnContext(inTransit.id)).canExchange).toBe(true);
+    });
+  });
+
   it('receives returned goods into quarantine, not straight onto the shelf', async () => {
     const order = await makeOrder(2);
     await deliver(order.id);

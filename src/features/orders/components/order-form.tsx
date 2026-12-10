@@ -173,6 +173,17 @@ export function OrderForm({
   const [serverError, setServerError] = React.useState<string | null>(null);
   const [pending, setPending] = React.useState(false);
   const [submitIntent, setSubmitIntent] = React.useState<'save' | 'another'>('save');
+  /*
+   * The intent is read after an await, when the closure may still hold the value
+   * from the render that started the submit. A ref is updated synchronously by
+   * the click, so "Save & Create New" cannot be mistaken for "Create" and
+   * navigate away from the form it was supposed to clear.
+   */
+  const intentRef = React.useRef<'save' | 'another'>('save');
+  const chooseIntent = (next: 'save' | 'another') => {
+    intentRef.current = next;
+    setSubmitIntent(next);
+  };
   /** Set only after staff have seen the open-order warning and chosen to proceed. */
   const [forceCreate, setForceCreate] = React.useState(false);
   const [idempotencyKey] = React.useState(() => (typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date.now())));
@@ -338,12 +349,18 @@ export function OrderForm({
     setErrors(next);
     const firstError = Object.keys(next)[0];
     if (firstError) {
-      // Jump to the section that owns the problem before focusing its input.
+      /*
+       * Say what is wrong, out loud. This used to toast only for a missing item
+       * and silently scroll for everything else — so pressing Create with no
+       * district did nothing visible and read as "the order won't save". The
+       * messages are the field's own, so the toast and the inline error agree.
+       */
       const anchor = firstError === 'lines' ? 'stage-items' : 'stage-customer';
       document.getElementById(anchor)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       const target = firstError === 'lines' ? null : firstError;
       if (target) window.setTimeout(() => focusField(target), 260);
-      if (firstError === 'lines') toast.error(next.lines ?? 'Add at least one item.');
+      const summary = Object.values(next).filter(Boolean).join(' ');
+      toast.error(summary || 'Check the highlighted fields.');
     }
     return Object.keys(next).length === 0;
   };
@@ -441,7 +458,7 @@ export function OrderForm({
           router.refresh();
           return;
         }
-        if (submitIntent === 'another') {
+        if (intentRef.current === 'another') {
           // Keep trading: channel, store and date survive; the customer, basket
           // and notes do not. The toast proves the save happened before the
           // form clears, so an empty form is never mistaken for a failed save.
@@ -538,7 +555,7 @@ export function OrderForm({
     setServerError(null);
     setErrors({});
     setInStoreConfirmed(false);
-    setSubmitIntent('save');
+    chooseIntent('save');
     setPending(false);
     setForceCreate(false);
     setPendingOrders(null);
@@ -874,7 +891,7 @@ export function OrderForm({
           </div>
         ) : null}
         <div className="flex flex-col gap-2">
-          <Button type="submit" loading={(pending || checkingPending) && submitIntent === 'save'}>
+          <Button type="submit" loading={(pending || checkingPending) && submitIntent === 'save'} onClick={() => chooseIntent('save')}>
             {!pending && !checkingPending ? <ShoppingBag className="size-4" /> : null}{' '}
             {pending || checkingPending
               ? checkingPending
@@ -891,7 +908,7 @@ export function OrderForm({
               type="submit"
               variant="secondary"
               loading={pending && submitIntent === 'another'}
-              onClick={() => setSubmitIntent('another')}
+              onClick={() => chooseIntent('another')}
               disabled={pending || checkingPending}
             >
               {pending && submitIntent === 'another' ? 'Saving…' : 'Save & Create New'}

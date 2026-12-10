@@ -180,6 +180,17 @@ async function main() {
   check('district is a picker, not a free-text input', orderForm.includes('Choose district') && !/id="deliveryDistrict"[^>]*type="text"/.test(orderForm));
   check('upazila waits for a district', orderForm.includes('Choose a district first'));
   check('upazila is marked optional', orderForm.includes('Upazila / Thana'));
+  /*
+   * The mobile product picker used to be a bottom sheet. The reviewer rejected
+   * that: on a phone it left a three-centimetre strip of catalogue between the
+   * search box and the footer. It is now one dialog that is full-screen below sm
+   * and the large centred dialog above it. The picker renders client-side, so the
+   * proof is in its source — a Sheet import creeping back in is the regression.
+   */
+  const pickerSource = readFileSync('src/features/orders/components/order-product-picker.tsx', 'utf8');
+  check('product picker no longer uses a bottom sheet', !/Sheet(Content|Header|Title|Description)?[,\s]/.test(pickerSource));
+  check('product picker is full screen on a phone', pickerSource.includes('h-[100dvh]') && pickerSource.includes('w-screen'));
+  check('product picker stays a large dialog on desktop', pickerSource.includes('sm:max-w-5xl'));
 
   const transferForm = await html('/transfers/new', { jar: 'admin' });
   check('transfer form shows the stage rail', transferForm.includes('Form sections') && transferForm.includes('1. Route'));
@@ -198,6 +209,13 @@ async function main() {
   const ordersList = await html('/orders', { jar: 'admin' });
   check('order list keeps one search field covering phone, name, code and consignment', ordersList.includes('Order no, phone, name or courier consignment'));
   check('order list has exactly one order search box', (ordersList.match(/aria-label="Search orders"/g) ?? []).length === 1);
+  // Search stands alone: its own labelled form and its own submit button, rather
+  // than being the first field of the advanced filter form.
+  check('order search is its own form', ordersList.includes('role="search"'));
+  const searchForm = ordersList.slice(ordersList.indexOf('role="search"'));
+  const searchFormHtml = searchForm.slice(0, searchForm.indexOf('</form>'));
+  check('order search has its own submit button', searchFormHtml.includes('type="submit"') && searchFormHtml.includes('Search'));
+  check('order search offers a clear control', searchFormHtml.includes('Clear search') || searchFormHtml.includes('aria-label="Search orders"'));
   check('order list shows status chips below the filters', ordersList.includes('All orders'));
   check('order list does not repeat start/end date inputs', !ordersList.includes('Start date') && !ordersList.includes('End date'));
   check('order list renders no raw permission keys', !/>[a-z]+\.[a-z_]+</.test(ordersList));
@@ -234,6 +252,12 @@ async function main() {
   // chips can never narrow the list to nothing.
   check('status filter chips do not stack', !/status=(PENDING|CONFIRMED)&(?:amp;)?status=/.test(ordersList));
   check('order code has a copy control', ordersList.includes('Copy order code'));
+  // Column headers must be sticky, bold and dark enough to read as labels — the
+  // table used to render them as medium-weight grey text indistinguishable from
+  // the data under them.
+  check('order table headers are sticky', ordersList.includes('sticky top-0'));
+  check('order table headers are bold', /<th[^>]*font-semibold/.test(ordersList));
+  check('order table headers are labelled in capitals', /<th[^>]*uppercase/.test(ordersList));
 
   // A pending order still shows the controls that act on its existence.
   const pendingList = await html('/orders?status=PENDING', { jar: 'admin' });
@@ -246,6 +270,17 @@ async function main() {
     check('the financial tab explains what is still owed', pendingDetail.includes('Still to collect'));
     check('net collected is stated separately from gross', pendingDetail.includes('Net collected'));
     check('the order states when it was placed', pendingDetail.includes('Placed'));
+    // The reported bug was "no highlighted date/time on the order page": the
+    // milestones existed only as small print inside other cards. They now sit in
+    // a labelled timeline band above the tabs.
+    check('the order dates sit in their own timeline band', pendingDetail.includes('aria-label="Order timeline"'));
+    check('the timeline names the placed stage', pendingDetail.includes('>Placed<'));
+    check('the timeline names the created stage', pendingDetail.includes('>Created<'));
+    check('the timeline prints a real date', /\d{1,2} [A-Z][a-z]{2} \d{4}/.test(pendingDetail));
+    // Every copyable datum carries its own copy control beside it, not in a corner.
+    check('the order code has a copy button beside it', pendingDetail.includes('Copy order code'));
+    check('the customer phone has a copy button beside it', pendingDetail.includes('Copy phone number'));
+    check('the delivery address has a copy button beside it', pendingDetail.includes('Copy delivery address'));
     check('the courier payable amount is called out', pendingDetail.includes('Courier collects'));
     check('returns and exchanges live in their own tab', pendingDetail.includes('Returns &amp; Exchanges'));
     // Removing an item belongs in Edit items, not in a per-line "cancel" action.

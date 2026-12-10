@@ -255,10 +255,22 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
        */
       cell: (row) => (
         <div className="space-y-0.5">
-          {row.consignment?.consignmentId || row.consignment?.trackingCode ? (
+          {/*
+            The consignment ID and the tracking code are different strings, and
+            both get asked for. When only one is present it is shown with its own
+            copy button; when both are present each gets one, so the value that
+            lands on the clipboard is always the value that was clicked.
+          */}
+          {row.consignment?.consignmentId ? (
             <p className="flex items-center gap-0.5 font-mono text-xs">
-              {row.consignment.consignmentId ?? row.consignment.trackingCode}
-              <CopyButton value={row.consignment.consignmentId ?? row.consignment.trackingCode} label="Consignment ID" />
+              {row.consignment.consignmentId}
+              <CopyButton value={row.consignment.consignmentId} label="Consignment ID" />
+            </p>
+          ) : null}
+          {row.consignment?.trackingCode ? (
+            <p className="flex items-center gap-0.5 font-mono text-xs text-muted-foreground">
+              {row.consignment.trackingCode}
+              <CopyButton value={row.consignment.trackingCode} label="Tracking code" />
             </p>
           ) : null}
           {row.courierStatus === 'NOT_BOOKED' ? (

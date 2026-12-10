@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { AlertTriangle, MapPin, Pencil, Phone, ShoppingBag, Truck, Wallet } from 'lucide-react';
+import { AlertTriangle, BadgeCheck, Ban, Clock, MapPin, PackageCheck, Pencil, Phone, ShoppingBag, Truck, Wallet } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
@@ -33,6 +33,7 @@ import { formatDateTime } from '@/lib/dates';
 import { CopyButton } from '@/components/shared/copy-button';
 import { formatPhone } from '@/lib/validation/phone';
 import { INTERNAL_STATUS_LABELS, COURIER_STATUS_LABELS, SETTLEMENT_STATUS_LABELS } from '@/features/orders/status';
+import type { OrderInternalStatus } from '@prisma/client';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
@@ -109,7 +110,16 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   return (
     <div className="space-y-5">
       <PageHeader
-        title={order.code}
+        title={
+          /*
+           * The order code sits beside its own copy button: staff read it down the
+           * phone, and it is the key everything else on this page is about.
+           */
+          <span className="flex items-center gap-1">
+            {order.code}
+            <CopyButton value={order.code} label="Order code" srLabel={`Copy order code ${order.code}`} />
+          </span>
+        }
         description={
           <span className="flex flex-wrap items-center gap-2 text-sm">
             <StatusBadge status={order.internalStatus} />
@@ -190,6 +200,46 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           </span>
         </div>
       ) : null}
+
+      {/*
+        The order's dates, promoted to their own band above the tabs. They were
+        only ever rendered as small print inside other cards, which is why the
+        reported bug was "no date/time showing" — the values were on the page but
+        nowhere a reader would look for them. Placed and Created always show;
+        each milestone appears only once it happened.
+      */}
+      <div className="rounded-lg border bg-muted/40 px-3 py-2.5" aria-label="Order timeline">
+        <dl className="flex flex-wrap items-start gap-x-6 gap-y-2 text-sm">
+          {[
+            { label: 'Placed', value: order.orderDate, icon: ShoppingBag },
+            { label: 'Created', value: order.createdAt, icon: Clock },
+            { label: 'Confirmed', value: order.confirmedAt, icon: BadgeCheck },
+            { label: 'Dispatched', value: order.dispatchedAt, icon: Truck },
+            { label: 'Delivered', value: order.deliveredAt, icon: PackageCheck },
+            { label: 'Cancelled', value: order.cancelledAt, icon: Ban },
+          ]
+            .filter((entry) => entry.value)
+            .map((entry) => {
+              const Icon = entry.icon;
+              // The most recent milestone is the one that says where the order is
+              // now, so it carries the highlight rather than all six competing.
+              const isLatest = entry.label === LATEST_STAGE[order.internalStatus];
+              return (
+                <div key={entry.label} className="flex min-w-0 items-start gap-1.5">
+                  <Icon className={isLatest ? 'mt-0.5 size-3.5 shrink-0 text-primary' : 'mt-0.5 size-3.5 shrink-0 text-muted-foreground'} />
+                  <div className="min-w-0">
+                    <dt className={isLatest ? 'text-[11px] font-semibold uppercase tracking-wide text-primary' : 'text-[11px] uppercase tracking-wide text-muted-foreground'}>
+                      {entry.label}
+                    </dt>
+                    <dd className={isLatest ? 'whitespace-nowrap font-semibold text-foreground' : 'whitespace-nowrap text-foreground/80'}>
+                      {formatDateTime(entry.value)}
+                    </dd>
+                  </div>
+                </div>
+              );
+            })}
+        </dl>
+      </div>
 
       <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
         <div className="space-y-4">
@@ -686,8 +736,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                     <span className="font-medium">{order.consignment.provider}</span>
                     <StatusBadge status={order.consignment.status} />
                   </p>
-                  <p className="flex items-center gap-1 font-mono text-xs text-muted-foreground">
-                    {order.consignment.consignmentId ?? 'no id'} · {order.consignment.trackingCode ?? 'no tracking code'}
+                  {/* Each identifier carries its own copy control so neither has to
+                      be picked out of the middle of a combined string. */}
+                  <p className="flex flex-wrap items-center gap-1 font-mono text-xs text-muted-foreground">
+                    <span>{order.consignment.consignmentId ?? 'no id'}</span>
+                    <CopyButton value={order.consignment.consignmentId} label="Consignment ID" />
+                    <span>·</span>
+                    <span>{order.consignment.trackingCode ?? 'no tracking code'}</span>
                     <CopyButton value={order.consignment.trackingCode} label="Tracking code" />
                   </p>
                   <p className="flex justify-between">
@@ -877,9 +932,12 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   {order.paymentAssociations.map((association) => (
                     <div key={association.id} className="text-[11px]">
                       <p className="flex items-center justify-between gap-2">
-                        <Link href={`/payments/${association.courierPayment.id}`} className="font-mono underline-offset-2 hover:underline">
-                          {association.courierPayment.paymentId}
-                        </Link>
+                        <span className="flex items-center gap-1">
+                          <Link href={`/payments/${association.courierPayment.id}`} className="font-mono underline-offset-2 hover:underline">
+                            {association.courierPayment.paymentId}
+                          </Link>
+                          <CopyButton value={association.courierPayment.paymentId} label="Courier payment ID" />
+                        </span>
                         <span className="tabular-nums">{formatMoney(association.amount)}</span>
                       </p>
                       <p className="text-muted-foreground">
@@ -910,12 +968,21 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                     {order.customerName}
                   </Link>
                 ) : (
-                  order.customerName
+                  <span className="flex items-center gap-1">
+                    {order.customerName}
+                    <CopyButton value={order.customerName} label="Customer name" />
+                  </span>
                 )}
               </p>
-              <p className="flex items-center gap-1.5 tabular-nums text-muted-foreground">
+              <p className="flex flex-wrap items-center gap-1.5 tabular-nums text-muted-foreground">
                 <Phone className="size-3.5" /> {formatPhone(order.customerPhone)}
-                {order.customerAltPhone ? <span>· {formatPhone(order.customerAltPhone)}</span> : null}
+                <CopyButton value={formatPhone(order.customerPhone)} label="Phone number" />
+                {order.customerAltPhone ? (
+                  <>
+                    <span>· {formatPhone(order.customerAltPhone)}</span>
+                    <CopyButton value={formatPhone(order.customerAltPhone)} label="Alternate phone" />
+                  </>
+                ) : null}
               </p>
               <p className="flex items-start gap-1.5 text-muted-foreground">
                 <MapPin className="mt-0.5 size-3.5 shrink-0" />
@@ -923,6 +990,10 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   {order.deliveryAddress}
                   {order.deliveryUpazila ? `, ${order.deliveryUpazila}` : ''}, {order.deliveryDistrict}
                 </span>
+                <CopyButton
+                  value={[order.deliveryAddress, order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ')}
+                  label="Delivery address"
+                />
               </p>
               {order.deliveryNote ? <p className="rounded bg-muted/40 p-2 text-xs">{order.deliveryNote}</p> : null}
               {order.internalNote ? (
@@ -984,6 +1055,29 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     </div>
   );
 }
+
+/**
+ * Which milestone the order's status says is the current one. Used only to pick
+ * a single date to highlight in the timeline band — a list where every entry is
+ * emphasised is the same as a list where none is.
+ */
+const LATEST_STAGE: Partial<Record<OrderInternalStatus, string>> = {
+  PENDING: 'Placed',
+  PRE_ORDER: 'Placed',
+  ON_HOLD: 'Placed',
+  CONFIRMED: 'Confirmed',
+  READY_TO_DISPATCH: 'Confirmed',
+  DISPATCHED: 'Dispatched',
+  DELIVERED: 'Delivered',
+  PARTIALLY_DELIVERED: 'Delivered',
+  RETURN_PROCESSING: 'Delivered',
+  RETURNED: 'Dispatched',
+  DAMAGED: 'Dispatched',
+  EXCHANGED: 'Delivered',
+  PARTIALLY_EXCHANGED: 'Delivered',
+  EXCHANGE_PROCESSING: 'Delivered',
+  CANCELLED: 'Cancelled',
+};
 
 function humanize(status: string) {
   return status

@@ -1,0 +1,233 @@
+import * as React from 'react';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { afterEach } from 'vitest';
+import userEvent from '@testing-library/user-event';
+
+/*
+ * The create path is where "it doesn't work" keeps landing, and every server-side
+ * test passes — so this drives the actual form the way a person does: fill the
+ * customer, add a line, press the button, and assert on what the component sends
+ * and what it does next.
+ */
+
+const { push, refresh, toastSuccess, toastError, createOrderAction, updateOrderAction } = vi.hoisted(() => ({
+  push: vi.fn(),
+  refresh: vi.fn(),
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
+  createOrderAction: vi.fn(),
+  updateOrderAction: vi.fn(),
+}));
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push, refresh, back: vi.fn() }),
+  usePathname: () => '/orders/new',
+}));
+
+vi.mock('sonner', () => ({
+  toast: Object.assign(vi.fn(), { success: toastSuccess, error: toastError, warning: vi.fn(), message: vi.fn() }),
+}));
+
+vi.mock('@/features/orders/actions', () => ({
+  createOrderAction: (...args: unknown[]) => createOrderAction(...args),
+  updateOrderAction: (...args: unknown[]) => updateOrderAction(...args),
+}));
+
+vi.mock('@/features/customers/actions', () => ({
+  pendingOrdersAction: async () => ({ ok: true, data: [] }),
+  lookupCustomersAction: async () => ({ ok: true, data: [] }),
+  searchCustomersAction: async () => ({ ok: true, data: [] }),
+}));
+
+vi.mock('@/features/returns/actions', () => ({
+  createExchangeOrderAction: vi.fn(),
+}));
+
+/*
+ * The picker is a whole screen of its own, with its own search and pagination.
+ * Replacing it with a single button keeps this test about the submit path —
+ * everything from the customer fields to the server call is the real component.
+ */
+vi.mock('@/features/orders/components/order-product-picker', () => ({
+  OrderProductPicker: ({ onLinesChange, lines }: { onLinesChange: (lines: unknown[]) => void; lines: unknown[] }) => (
+    <button
+      type="button"
+      onClick={() =>
+        onLinesChange([
+          ...lines,
+          {
+            variantId: 'v1',
+            stockItemId: 'item-1',
+            sku: 'SKU-1',
+            productTitle: 'Test Shoe',
+            variantLabel: null,
+            imageUrl: null,
+            chips: [],
+            unitPrice: '1000.00',
+            listPrice: '1000.00',
+            quantity: 1,
+          },
+        ])
+      }
+    >
+      stub-add-item
+    </button>
+  ),
+}));
+
+import { OrderForm } from '@/features/orders/components/order-form';
+
+const stores = [{ id: 'store-1', name: 'Main Store' }];
+
+// Each test drives the same form component; leaving one mounted lets its state
+// and timers bleed into the next.
+afterEach(() => {
+  cleanup();
+});
+
+beforeEach(() => {
+  push.mockClear();
+  refresh.mockClear();
+  toastSuccess.mockClear();
+  toastError.mockClear();
+  createOrderAction.mockReset();
+  updateOrderAction.mockReset();
+});
+
+/**
+ * Fill the minimum a Facebook order genuinely needs.
+ *
+ * The form renders a desktop and a mobile presentation of the same fields, so
+ * every query is scoped to the first match rather than asserting on a singleton.
+ */
+async function fillCustomer(user: ReturnType<typeof userEvent.setup>) {
+  const [phone] = screen.getAllByLabelText(/customer phone/i);
+  await user.type(phone, '01712345678');
+  const [name] = screen.getAllByLabelText(/customer name/i);
+  await user.type(name, 'Test Buyer');
+  const [address] = screen.getAllByLabelText(/delivery address/i);
+  await user.type(address, '12 Test Road');
+  // District is a searchable combobox, not a text input: open it and pick.
+  const [district] = screen.getAllByRole('combobox', { name: /district/i });
+  await user.click(district);
+  const option = await screen.findByRole('option', { name: /bogura/i });
+  await user.click(option);
+}
+
+/** The buttons exist once per layout; press the first one. */
+const press = async (user: ReturnType<typeof userEvent.setup>, name: RegExp) => {
+  const [button] = screen.getAllByRole('button', { name });
+  await user.click(button);
+  return button;
+};
+
+describe('create order', () => {
+  it('creates the order and goes to its detail page', async () => {
+    createOrderAction.mockResolvedValue({ ok: true, data: { id: 'order-42', code: 'ORD-000042' } });
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+
+    await fillCustomer(user);
+    await user.click(screen.getAllByText('stub-add-item')[0]);
+    await press(user, /^create order$/i);
+
+    await waitFor(() => expect(createOrderAction).toHaveBeenCalledTimes(1));
+    const payload = createOrderAction.mock.calls[0][0] as Record<string, unknown>;
+    expect(payload).toMatchObject({
+      storeId: 'store-1',
+      channel: 'FACEBOOK',
+      customerName: 'Test Buyer',
+      customerPhone: '01712345678',
+      deliveryAddress: '12 Test Road',
+    });
+    expect(payload.lines).toHaveLength(1);
+
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/orders/order-42'));
+  });
+
+  it('Save & Create New clears the form and stays on the page', async () => {
+    createOrderAction.mockResolvedValue({ ok: true, data: { id: 'order-43', code: 'ORD-000043' } });
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+
+    await fillCustomer(user);
+    await user.click(screen.getAllByText('stub-add-item')[0]);
+    await press(user, /save & create new/i);
+
+    await waitFor(() => expect(createOrderAction).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith(expect.stringContaining('ORD-000043')));
+    expect(push).not.toHaveBeenCalled();
+    // The basket is cleared, so the next sale starts empty.
+    await waitFor(() => expect(screen.queryByText('Test Shoe')).not.toBeInTheDocument());
+  });
+
+  it('reports a rejected save instead of appearing to do nothing', async () => {
+    createOrderAction.mockResolvedValue({ ok: false, error: 'Not enough available stock.', code: 'DOMAIN' });
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+
+    await fillCustomer(user);
+    await user.click(screen.getAllByText('stub-add-item')[0]);
+    await press(user, /^create order$/i);
+
+    await waitFor(() => expect(screen.getAllByText(/not enough available stock/i).length).toBeGreaterThan(0));
+    expect(toastError).toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('reports a thrown action instead of a dead button', async () => {
+    createOrderAction.mockRejectedValue(new Error('Failed to fetch'));
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+
+    await fillCustomer(user);
+    await user.click(screen.getAllByText('stub-add-item')[0]);
+    await press(user, /^create order$/i);
+
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getAllByText(/connection dropped|failed to fetch/i).length).toBeGreaterThan(0));
+  });
+
+  /*
+   * The bug the reviewer reported: pressing Create Order did nothing at all.
+   * The cause was a validation failure on a field OTHER than the basket — an
+   * empty district — which set an inline message and scrolled, but never
+   * surfaced a toast. On a form this tall the user simply never saw it. Every
+   * failing field must now be named in one visible message.
+   */
+  it('says which field is missing instead of failing silently', async () => {
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+
+    // Fill everything except the district — the exact state that used to look
+    // like a dead button.
+    const [phone] = screen.getAllByLabelText(/customer phone/i);
+    await user.type(phone, '01712345678');
+    const [name] = screen.getAllByLabelText(/customer name/i);
+    await user.type(name, 'Test Buyer');
+    const [address] = screen.getAllByLabelText(/delivery address/i);
+    await user.type(address, '12 Test Road');
+    await user.click(screen.getAllByText('stub-add-item')[0]);
+    await press(user, /^create order$/i);
+
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    const message = String(toastError.mock.calls[0][0]);
+    expect(message).toMatch(/district/i);
+    // Nothing was sent to the server: the form stopped itself, visibly.
+    expect(createOrderAction).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('blocks submission locally when the basket is empty', async () => {
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+
+    await fillCustomer(user);
+    await press(user, /^create order$/i);
+
+    // Nothing is sent, and the reason is stated rather than silently refusing.
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringContaining('item')));
+    expect(createOrderAction).not.toHaveBeenCalled();
+  });
+});
