@@ -102,9 +102,9 @@ export function OrderLineTable({
                   </span>
                 )}
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium">{line.title}</p>
+                  <p className="break-words text-sm font-medium">{line.title}</p>
                   <p className="flex flex-wrap items-center gap-1">
-                    <span className="font-mono text-[11px] text-muted-foreground">{line.sku}</span>
+                    <span className="break-all font-mono text-[11px] text-muted-foreground">{line.sku}</span>
                     {line.chips.length > 0
                       ? line.chips.map((chip) => (
                           <Badge key={chip} variant="secondary" className="text-[10px]">

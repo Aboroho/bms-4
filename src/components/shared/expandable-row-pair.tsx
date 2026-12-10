@@ -86,7 +86,7 @@ export function MobileDisclosure({ detail, label, children }: { detail: React.Re
         <ChevronDown className={cn('size-3.5 transition-transform', open && 'rotate-180')} aria-hidden />
         {open ? 'Hide details' : label}
       </button>
-      {open ? <div className="border-t bg-muted/20 px-4 py-3">{detail}</div> : null}
+      {open ? <div className="mobile-data-card border-t bg-muted/20 px-4 py-3">{detail}</div> : null}
     </div>
   );
 }

@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -64,6 +64,7 @@ export function StartReturnDialog({
   const [reasonKind, setReasonKind] = React.useState<string>('CUSTOMER_REJECTED');
   const [note, setNote] = React.useState('');
   const [errors, setErrors] = React.useState<Record<string, string>>({});
+  const formId = React.useId();
 
   const openDialog = () => {
     const initialChecked: Record<string, boolean> = {};
@@ -134,18 +135,26 @@ export function StartReturnDialog({
       <span onClick={openDialog} className="contents">
         {trigger}
       </span>
-      <Dialog open={open} onOpenChange={(next) => { if (!next) setOpen(false); }}>
-        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
-        <DialogContent className="sm:max-w-xl">
-          <form onSubmit={submit}>
-            <DialogHeader>
-              <DialogTitle>Start a return from {orderCode}</DialogTitle>
-              <DialogDescription>
-                Pick what is coming back. Returned units move to Return Processing; the parcel is marked returned when it physically arrives.
-              </DialogDescription>
-            </DialogHeader>
+      <ResponsiveDialog
+        open={open}
+        onOpenChange={setOpen}
+        title={`Start a return from ${orderCode}`}
+        description="Pick what is coming back. Returned units move to Return Processing; the parcel is marked returned when it physically arrives."
+        maxWidth="max-w-xl"
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
+              Cancel
+            </Button>
+            <Button form={formId} type="submit" loading={pending} disabled={units === 0 || needsNote}>
+              <RotateCcw className="size-4" /> Start return
+            </Button>
+          </>
+        }
+      >
+        <form id={formId} onSubmit={submit} className="space-y-3">
 
-            <div className="max-h-[55vh] space-y-3 overflow-y-auto py-4">
+          <div className="space-y-3">
               {eligible.length === 0 ? (
                 <p className="rounded-md border p-3 text-center text-xs text-muted-foreground">
                   No line is dispatched or delivered, so nothing can be returned yet.
@@ -157,24 +166,24 @@ export function StartReturnDialog({
                     const maxed = quantity >= line.returnable && line.returnable < line.quantity;
                     return (
                       <div key={line.id} className="rounded-md border p-2">
-                        <div className="flex items-center gap-2">
+                        <div className="grid min-w-0 grid-cols-[1rem_minmax(0,1fr)] items-start gap-x-2 gap-y-2 sm:grid-cols-[1rem_minmax(0,1fr)_auto]">
                           <input
                             type="checkbox"
                             aria-label={`Return ${line.productTitle}`}
-                            className="size-4 accent-primary"
+                            className="mt-1 size-4 accent-primary"
                             checked={Boolean(checked[line.id])}
                             onChange={(event) => setChecked((current) => ({ ...current, [line.id]: event.target.checked }))}
                           />
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-medium">
+                          <div className="min-w-0">
+                            <p className="break-words text-sm font-medium">
                               {line.productTitle}
                               {line.variantLabel ? <span className="text-muted-foreground"> · {line.variantLabel}</span> : null}
                             </p>
-                            <p className="text-[11px] text-muted-foreground">
-                              <span className="font-mono">{line.sku}</span> · available {line.returnable} of {line.quantity}
+                            <p className="break-words text-[11px] text-muted-foreground">
+                              <span className="break-all font-mono">{line.sku}</span> · available {line.returnable} of {line.quantity}
                             </p>
                           </div>
-                          <div className="flex items-center gap-1">
+                          <div className="col-start-2 flex items-center justify-end gap-1 sm:col-start-3 sm:row-start-1">
                             <Button
                               type="button"
                               size="icon"
@@ -260,17 +269,8 @@ export function StartReturnDialog({
               <p className="text-[11px] text-muted-foreground">{units} unit(s) selected.</p>
             </div>
 
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
-                Cancel
-              </Button>
-              <Button type="submit" loading={pending} disabled={units === 0 || needsNote}>
-                <RotateCcw className="size-4" /> Start return
-              </Button>
-            </DialogFooter>
           </form>
-        </DialogContent>
-      </Dialog>
+        </ResponsiveDialog>
     </>
   );
 }

@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { ArrowLeftRight, PackageCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { linkExchangeAction, receiveExchangeGoodsAction } from '@/features/returns/actions';
@@ -47,6 +47,7 @@ export function SelectExchangeDialog({
   const [pending, startTransition] = React.useTransition();
   const [checked, setChecked] = React.useState<Record<string, boolean>>({});
   const [quantities, setQuantities] = React.useState<Record<string, number>>({});
+  const formId = React.useId();
 
   const openDialog = () => {
     const initialChecked: Record<string, boolean> = {};
@@ -87,75 +88,70 @@ export function SelectExchangeDialog({
       <span onClick={openDialog} className="contents">
         {trigger}
       </span>
-      <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) setOpen(false); }}>
-        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
-        <DialogContent className="sm:max-w-xl">
-          <form onSubmit={next}>
-            <DialogHeader>
-              <DialogTitle>Exchange items from {orderCode}</DialogTitle>
-              <DialogDescription>
-                Choose what the customer is sending back. Only delivered units that are not already being exchanged can be picked.
-              </DialogDescription>
-            </DialogHeader>
-
-            <div className="max-h-[55vh] space-y-1.5 overflow-y-auto py-4">
-              {eligible.length === 0 ? (
-                <p className="rounded-md border p-3 text-center text-xs text-muted-foreground">No delivered line still has units eligible for exchange.</p>
-              ) : (
-                eligible.map((line) => {
-                  const quantity = quantities[line.id] ?? 1;
-                  return (
-                    <div key={line.id} className="rounded-md border p-2">
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          aria-label={`Exchange ${line.productTitle}`}
-                          className="size-4 accent-primary"
-                          checked={Boolean(checked[line.id])}
-                          onChange={(event) => setChecked((current) => ({ ...current, [line.id]: event.target.checked }))}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-medium">
-                            {line.productTitle}
-                            {line.variantLabel ? <span className="text-muted-foreground"> · {line.variantLabel}</span> : null}
-                          </p>
-                          <p className="text-[11px] text-muted-foreground">
-                            <span className="font-mono">{line.sku}</span> · {line.eligible} still eligible
-                          </p>
-                        </div>
-                        <Input
-                          aria-label={`Exchange quantity of ${line.productTitle}`}
-                          type="number"
-                          min={0}
-                          max={line.eligible}
-                          value={quantity}
-                          onChange={(event) =>
-                            setQuantities((current) => ({
-                              ...current,
-                              [line.id]: Math.max(0, Math.min(line.eligible, Number(event.target.value) || 0)),
-                            }))
-                          }
-                          className="w-20"
-                        />
-                      </div>
+      <ResponsiveDialog
+        open={open}
+        onOpenChange={setOpen}
+        title={`Exchange items from ${orderCode}`}
+        description="Choose what the customer is sending back. Only delivered units that are not already being exchanged can be picked."
+        maxWidth="max-w-xl"
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
+              Cancel
+            </Button>
+            <Button form={formId} type="submit" loading={pending} disabled={units === 0}>
+              <ArrowLeftRight className="size-4" /> Next
+            </Button>
+          </>
+        }
+      >
+        <form id={formId} onSubmit={next} className="space-y-1.5">
+          {eligible.length === 0 ? (
+            <p className="rounded-md border p-3 text-center text-xs text-muted-foreground">No delivered line still has units eligible for exchange.</p>
+          ) : (
+            eligible.map((line) => {
+              const quantity = quantities[line.id] ?? 1;
+              return (
+                <div key={line.id} className="rounded-md border p-2">
+                  <div className="grid min-w-0 grid-cols-[1rem_minmax(0,1fr)_5rem] items-start gap-2">
+                    <input
+                      type="checkbox"
+                      aria-label={`Exchange ${line.productTitle}`}
+                      className="mt-1 size-4 accent-primary"
+                      checked={Boolean(checked[line.id])}
+                      onChange={(event) => setChecked((current) => ({ ...current, [line.id]: event.target.checked }))}
+                    />
+                    <div className="min-w-0">
+                      <p className="break-words text-sm font-medium">
+                        {line.productTitle}
+                        {line.variantLabel ? <span className="text-muted-foreground"> · {line.variantLabel}</span> : null}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        <span className="break-all font-mono">{line.sku}</span> · {line.eligible} still eligible
+                      </p>
                     </div>
-                  );
-                })
-              )}
-              <p className="text-[11px] text-muted-foreground">{units} unit(s) selected. The new order is created on the next screen.</p>
-            </div>
-
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
-                Cancel
-              </Button>
-              <Button type="submit" loading={pending} disabled={units === 0}>
-                <ArrowLeftRight className="size-4" /> Next
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+                    <Input
+                      aria-label={`Exchange quantity of ${line.productTitle}`}
+                      type="number"
+                      min={0}
+                      max={line.eligible}
+                      value={quantity}
+                      onChange={(event) =>
+                        setQuantities((current) => ({
+                          ...current,
+                          [line.id]: Math.max(0, Math.min(line.eligible, Number(event.target.value) || 0)),
+                        }))
+                      }
+                      className="w-full"
+                    />
+                  </div>
+                </div>
+              );
+            })
+          )}
+          <p className="text-[11px] text-muted-foreground">{units} unit(s) selected. The new order is created on the next screen.</p>
+        </form>
+      </ResponsiveDialog>
     </>
   );
 }
@@ -181,6 +177,7 @@ export function ReceiveExchangeGoodsDialog({
   const [pending, startTransition] = React.useTransition();
   const [selected, setSelected] = React.useState<Record<string, boolean>>({});
   const [receivedDate, setReceivedDate] = React.useState(toDateInputValue(new Date()));
+  const formId = React.useId();
   const openLinks = links.filter((link) => !link.received);
 
   const openDialog = () => {
@@ -214,58 +211,55 @@ export function ReceiveExchangeGoodsDialog({
       <span onClick={openDialog} className="contents">
         {trigger}
       </span>
-      <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) setOpen(false); }}>
-        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
-        <DialogContent className="sm:max-w-lg">
-          <form onSubmit={submit}>
-            <DialogHeader>
-              <DialogTitle>Receive exchanged goods</DialogTitle>
-              <DialogDescription>The customer sent the original item back for this exchange.</DialogDescription>
-            </DialogHeader>
-
-            <div className="space-y-3 py-4">
-              {openLinks.length === 0 ? (
-                <p className="rounded-md border p-3 text-center text-xs text-muted-foreground">Every exchanged item has already been received.</p>
-              ) : (
-                <div className="space-y-1.5">
-                  {openLinks.map((link) => (
-                    <label key={link.id} className="flex items-center gap-2 rounded-md border p-2 text-sm">
-                      <input
-                        type="checkbox"
-                        className="size-4 accent-primary"
-                        checked={Boolean(selected[link.id])}
-                        onChange={(event) => setSelected((current) => ({ ...current, [link.id]: event.target.checked }))}
-                      />
-                      <span className="min-w-0 flex-1 truncate">{link.productTitle}</span>
-                      <span className="font-mono text-[11px] text-muted-foreground">{link.sku}</span>
-                      <span className="tabular-nums">×{link.quantity}</span>
-                    </label>
-                  ))}
-                </div>
-              )}
-
-              <div className="space-y-1.5">
-                <Label htmlFor="exchange-received-date">Received date</Label>
-                <Input id="exchange-received-date" type="date" value={receivedDate} onChange={(event) => setReceivedDate(event.target.value)} />
-              </div>
-
-              <p className="rounded-md border border-warning/40 bg-warning/10 p-2.5 text-xs">
-                {units} unit{units === 1 ? '' : 's'} will be added to Pending Inspection at {storeName}. They are not available for sale until
-                inspected.
-              </p>
+      <ResponsiveDialog
+        open={open}
+        onOpenChange={setOpen}
+        title="Receive exchanged goods"
+        description="The customer sent the original item back for this exchange."
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
+              Cancel
+            </Button>
+            <Button form={formId} type="submit" loading={pending} disabled={units === 0}>
+              <PackageCheck className="size-4" /> Receive goods
+            </Button>
+          </>
+        }
+      >
+        <form id={formId} onSubmit={submit} className="space-y-3">
+          {openLinks.length === 0 ? (
+            <p className="rounded-md border p-3 text-center text-xs text-muted-foreground">Every exchanged item has already been received.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {openLinks.map((link) => (
+                <label key={link.id} className="flex min-w-0 items-start gap-2 rounded-md border p-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 size-4 shrink-0 accent-primary"
+                    checked={Boolean(selected[link.id])}
+                    onChange={(event) => setSelected((current) => ({ ...current, [link.id]: event.target.checked }))}
+                  />
+                  <span className="min-w-0 flex-1 break-words">
+                    <span className="block">{link.productTitle}</span>
+                    <span className="block break-all font-mono text-[11px] text-muted-foreground">{link.sku}</span>
+                  </span>
+                  <span className="shrink-0 tabular-nums">×{link.quantity}</span>
+                </label>
+              ))}
             </div>
+          )}
 
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
-                Cancel
-              </Button>
-              <Button type="submit" loading={pending} disabled={units === 0}>
-                <PackageCheck className="size-4" /> Receive goods
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+          <div className="space-y-1.5">
+            <Label htmlFor="exchange-received-date">Received date</Label>
+            <Input id="exchange-received-date" type="date" value={receivedDate} onChange={(event) => setReceivedDate(event.target.value)} />
+          </div>
+
+          <p className="rounded-md border border-warning/40 bg-warning/10 p-2.5 text-xs">
+            {units} unit{units === 1 ? '' : 's'} will be added to Pending Inspection at {storeName}. They are not available for sale until inspected.
+          </p>
+        </form>
+      </ResponsiveDialog>
     </>
   );
 }

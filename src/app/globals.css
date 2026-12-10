@@ -197,6 +197,30 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Mobile data cards wrap long values instead of silently ellipsizing them. */
+@layer utilities {
+  .mobile-data-card,
+  .mobile-data-card :where(*) {
+    overflow-wrap: anywhere;
+  }
+
+  .mobile-data-card .truncate {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
+  .mobile-data-card .line-clamp-2 {
+    display: block;
+    overflow: visible;
+    -webkit-line-clamp: unset;
+  }
+
+  .mobile-data-card .whitespace-nowrap {
+    white-space: normal;
+  }
+}
+
 /* Indeterminate bar shown under the top bar while a route transition is in flight. */
 @keyframes route-progress {
   0% {

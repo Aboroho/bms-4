@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { PackageCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { markReturnedAction } from '@/features/returns/actions';
@@ -33,6 +33,7 @@ export function MarkReturnedDialog({
   const [pending, startTransition] = React.useTransition();
   const [selected, setSelected] = React.useState<Record<string, boolean>>({});
   const [receivedDate, setReceivedDate] = React.useState(toDateInputValue(new Date()));
+  const formId = React.useId();
 
   const openDialog = () => {
     const initial: Record<string, boolean> = {};
@@ -65,58 +66,53 @@ export function MarkReturnedDialog({
       <span onClick={openDialog} className="contents">
         {trigger}
       </span>
-      <Dialog open={open} onOpenChange={(next) => { if (!next) setOpen(false); }}>
-        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
-        <DialogContent className="sm:max-w-lg">
-          <form onSubmit={submit}>
-            <DialogHeader>
-              <DialogTitle>Mark returned</DialogTitle>
-              <DialogDescription>The parcel is physically back from the courier or the customer.</DialogDescription>
-            </DialogHeader>
-
-            <div className="space-y-3 py-4">
-              {entries.length === 0 ? (
-                <p className="rounded-md border p-3 text-center text-xs text-muted-foreground">Nothing is on its way back.</p>
-              ) : (
-                <div className="space-y-1.5">
-                  {entries.map((entry) => (
-                    <label key={entry.id} className="flex items-center gap-2 rounded-md border p-2 text-sm">
-                      <input
-                        type="checkbox"
-                        className="size-4 accent-primary"
-                        checked={Boolean(selected[entry.id])}
-                        onChange={(event) => setSelected((current) => ({ ...current, [entry.id]: event.target.checked }))}
-                      />
-                      <span className="min-w-0 flex-1 truncate">{entry.productTitle}</span>
-                      <span className="font-mono text-[11px] text-muted-foreground">{entry.code}</span>
-                      <span className="tabular-nums">×{entry.quantity}</span>
-                    </label>
-                  ))}
-                </div>
-              )}
-
-              <div className="space-y-1.5">
-                <Label htmlFor="received-date">Received date</Label>
-                <Input id="received-date" type="date" value={receivedDate} onChange={(event) => setReceivedDate(event.target.value)} />
-              </div>
-
-              <p className="rounded-md border border-warning/40 bg-warning/10 p-2.5 text-xs">
-                {units} unit{units === 1 ? '' : 's'} will be added to Pending Inspection at {storeName}. They are not available for sale until
-                inspected.
-              </p>
+      <ResponsiveDialog
+        open={open}
+        onOpenChange={setOpen}
+        title="Mark returned"
+        description="The parcel is physically back from the courier or the customer."
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
+              Cancel
+            </Button>
+            <Button form={formId} type="submit" loading={pending} disabled={units === 0}>
+              <PackageCheck className="size-4" /> Mark returned
+            </Button>
+          </>
+        }
+      >
+        <form id={formId} onSubmit={submit} className="space-y-3">
+          {entries.length === 0 ? (
+            <p className="rounded-md border p-3 text-center text-xs text-muted-foreground">Nothing is on its way back.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {entries.map((entry) => (
+                <label key={entry.id} className="flex min-w-0 items-start gap-2 rounded-md border p-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 size-4 shrink-0 accent-primary"
+                    checked={Boolean(selected[entry.id])}
+                    onChange={(event) => setSelected((current) => ({ ...current, [entry.id]: event.target.checked }))}
+                  />
+                  <span className="min-w-0 flex-1 break-words">{entry.productTitle}</span>
+                  <span className="max-w-[35%] shrink-0 break-all font-mono text-[11px] text-muted-foreground">{entry.code}</span>
+                  <span className="shrink-0 tabular-nums">×{entry.quantity}</span>
+                </label>
+              ))}
             </div>
+          )}
 
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
-                Cancel
-              </Button>
-              <Button type="submit" loading={pending} disabled={units === 0}>
-                <PackageCheck className="size-4" /> Mark returned
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+          <div className="space-y-1.5">
+            <Label htmlFor="received-date">Received date</Label>
+            <Input id="received-date" type="date" value={receivedDate} onChange={(event) => setReceivedDate(event.target.value)} />
+          </div>
+
+          <p className="rounded-md border border-warning/40 bg-warning/10 p-2.5 text-xs">
+            {units} unit{units === 1 ? '' : 's'} will be added to Pending Inspection at {storeName}. They are not available for sale until inspected.
+          </p>
+        </form>
+      </ResponsiveDialog>
     </>
   );
 }

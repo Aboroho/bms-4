@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { KeyRound, Pencil, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -91,19 +90,15 @@ export function UserDialog({
 
   return (
     <>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogTrigger asChild>
-          {mode === 'create' ? (
-            <Button>
-              <Plus className="size-4" /> Add staff
-            </Button>
-          ) : (
-            <Button size="sm" variant="ghost">
-              <Pencil className="size-3.5" /> Edit
-            </Button>
-          )}
-        </DialogTrigger>
-      </Dialog>
+      {mode === 'create' ? (
+        <Button onClick={() => setOpen(true)}>
+          <Plus className="size-4" /> Add staff
+        </Button>
+      ) : (
+        <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
+          <Pencil className="size-3.5" /> Edit
+        </Button>
+      )}
       {/*
        * A full account form: name, email, username, phone, role, per-store
        * access and a password. On a phone that is the bottom drawer, not a
@@ -218,6 +213,7 @@ export function ResetPasswordDialog({ userId, name }: { userId: string; name: st
   const [password, setPassword] = React.useState('');
   const [mustChange, setMustChange] = React.useState(true);
   const [pending, startTransition] = React.useTransition();
+  const formId = React.useId();
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -235,40 +231,39 @@ export function ResetPasswordDialog({ userId, name }: { userId: string; name: st
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button size="sm" variant="ghost">
-          <KeyRound className="size-3.5" /> Password
-        </Button>
-      </DialogTrigger>
-      {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
-      <DialogContent className="sm:max-w-md">
-        <form onSubmit={submit}>
-          <DialogHeader>
-            <DialogTitle>Reset the password for {name}</DialogTitle>
-            <DialogDescription>Their existing sessions are signed out immediately — that is the point of a reset.</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3 py-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="new-password">New password</Label>
-              <Input id="new-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} required />
-              <p className="text-[11px] text-muted-foreground">At least 8 characters, mixing letters and numbers.</p>
-            </div>
-            <label className="flex items-center gap-2 text-xs">
-              <Checkbox checked={mustChange} onCheckedChange={(checked) => setMustChange(checked === true)} />
-              Force a change at their next sign-in
-            </label>
-          </div>
-          <DialogFooter>
+    <>
+      <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
+        <KeyRound className="size-3.5" /> Password
+      </Button>
+      <ResponsiveDialog
+        open={open}
+        onOpenChange={setOpen}
+        title={`Reset the password for ${name}`}
+        description="Their existing sessions are signed out immediately — that is the point of a reset."
+        maxWidth="max-w-md"
+        footer={
+          <>
             <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
               Cancel
             </Button>
-            <Button type="submit" loading={pending}>
+            <Button form={formId} type="submit" loading={pending}>
               Reset password
             </Button>
-          </DialogFooter>
+          </>
+        }
+      >
+        <form id={formId} onSubmit={submit} className="space-y-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="new-password">New password</Label>
+            <Input id="new-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} required />
+            <p className="text-[11px] text-muted-foreground">At least 8 characters, mixing letters and numbers.</p>
+          </div>
+          <label className="flex items-center gap-2 text-xs">
+            <Checkbox checked={mustChange} onCheckedChange={(checked) => setMustChange(checked === true)} />
+            Force a change at their next sign-in
+          </label>
         </form>
-      </DialogContent>
-    </Dialog>
+      </ResponsiveDialog>
+    </>
   );
 }

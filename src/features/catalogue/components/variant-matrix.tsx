@@ -470,7 +470,7 @@ export function VariantMatrix({
                     ) : null}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium">{row.label || DEFAULT_VARIANT_LABEL}</p>
+                    <p className="break-words text-sm font-medium">{row.label || DEFAULT_VARIANT_LABEL}</p>
                     <label className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
                       <input
                         type="checkbox"

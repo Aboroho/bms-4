@@ -262,10 +262,10 @@ export function ReturnsPanel({
             <div key={line.id} className="rounded-lg border bg-muted/20 p-2.5 text-xs">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="truncate font-medium text-foreground">{line.productTitle}</p>
-                  <p className="text-muted-foreground">
+                  <p className="break-words font-medium text-foreground">{line.productTitle}</p>
+                  <p className="break-words text-muted-foreground">
                     {line.variantLabel ? `${line.variantLabel} · ` : ''}
-                    <span className="font-mono">{line.sku}</span>
+                    <span className="break-all font-mono">{line.sku}</span>
                   </p>
                 </div>
                 {canManageReturns && line.returnable > 0 ? (
@@ -333,13 +333,13 @@ export function ReturnsPanel({
                       {!entry.receivedAt ? <Badge variant="warning">in transit back</Badge> : null}
                       {line?.splitFromPosition ? <Badge variant="muted">split line</Badge> : null}
                     </p>
-                    <p className="truncate text-muted-foreground">
+                    <p className="break-words text-muted-foreground">
                       {humanize(entry.reasonKind)} · {line?.productTitle ?? 'item'} · qty {entry.quantity}
                       {entry.actorName ? ` · started by ${entry.actorName}` : ''}
                       {entry.receivedAt ? ` · received ${formatDateTime(entry.receivedAt)}` : ''}
                       {entry.receivedAt && remaining > 0 ? ` · ${remaining} to inspect` : ''}
                     </p>
-                    {entry.note ? <p className="truncate text-[11px] text-muted-foreground">Note: {entry.note}</p> : null}
+                    {entry.note ? <p className="break-words text-[11px] text-muted-foreground">Note: {entry.note}</p> : null}
                   </div>
                   {!entry.receivedAt && canManageReturns ? (
                     <MarkReturnedDialog

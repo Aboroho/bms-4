@@ -8,7 +8,7 @@ import { ArrowLeftRight, PackageCheck, Plus, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Input } from '@/components/ui/input';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { cancelExchangeAction } from '@/features/returns/actions';
@@ -60,6 +60,7 @@ export function ExchangePanel({
   const [pending, startTransition] = React.useTransition();
   const [cancelTarget, setCancelTarget] = React.useState<LinkRow | null>(null);
   const [cancelReason, setCancelReason] = React.useState('');
+  const formId = React.useId();
 
   const openLinks = links.filter((link) => !link.goodsReceivedAt && link.exchangeOrder && link.status !== 'CANCELLED');
   const canStart = canExchange && lines.some((line) => line.eligible > 0);
@@ -160,39 +161,37 @@ export function ExchangePanel({
         )}
       </CardContent>
 
-      <Dialog open={Boolean(cancelTarget)} onOpenChange={(open) => { if (!open) setCancelTarget(null); }}>
-        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
-        <DialogContent className="sm:max-w-md">
-          <form onSubmit={cancel}>
-            <DialogHeader>
-              <DialogTitle>Cancel this exchange?</DialogTitle>
-              <DialogDescription>The selected units go back to Delivered. This cannot be undone.</DialogDescription>
-            </DialogHeader>
-            <div className="space-y-1.5 py-4">
-              <label htmlFor="cancel-exchange-reason" className="text-xs font-medium">
-                Reason
-              </label>
-              <Input
-                id="cancel-exchange-reason"
-                value={cancelReason}
-                onChange={(event) => setCancelReason(event.target.value)}
-                minLength={5}
-                maxLength={500}
-                required
-                placeholder="Why is the exchange being cancelled?"
-              />
-            </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setCancelTarget(null)} disabled={pending}>
-                Keep it
-              </Button>
-              <Button type="submit" variant="destructive" loading={pending} disabled={cancelReason.trim().length < 5}>
-                Cancel exchange
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+      <ResponsiveDialog
+        open={Boolean(cancelTarget)}
+        onOpenChange={(open) => { if (!open) setCancelTarget(null); }}
+        title="Cancel this exchange?"
+        description="The selected units go back to Delivered. This cannot be undone."
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setCancelTarget(null)} disabled={pending}>
+              Keep it
+            </Button>
+            <Button form={formId} type="submit" variant="destructive" loading={pending} disabled={cancelReason.trim().length < 5}>
+              Cancel exchange
+            </Button>
+          </>
+        }
+      >
+        <form id={formId} onSubmit={cancel} className="space-y-1.5">
+          <label htmlFor="cancel-exchange-reason" className="text-xs font-medium">
+            Reason
+          </label>
+          <Input
+            id="cancel-exchange-reason"
+            value={cancelReason}
+            onChange={(event) => setCancelReason(event.target.value)}
+            minLength={5}
+            maxLength={500}
+            required
+            placeholder="Why is the exchange being cancelled?"
+          />
+        </form>
+      </ResponsiveDialog>
     </Card>
   );
 }

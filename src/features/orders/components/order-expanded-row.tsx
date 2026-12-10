@@ -46,7 +46,7 @@ export function OrderExpandedRow({ order }: { order: OrderListRow }) {
           </p>
           <ul className="divide-y rounded-lg border bg-background">
             {order.lines.map((line) => (
-              <li key={line.id} className="flex items-center gap-2.5 px-2.5 py-2">
+              <li key={line.id} className="flex flex-wrap items-center gap-2.5 px-2.5 py-2">
                 {line.stockItem?.imageUrl || line.stockItem?.product.primaryImage ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
@@ -60,11 +60,11 @@ export function OrderExpandedRow({ order }: { order: OrderListRow }) {
                   </span>
                 )}
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium">
+                  <p className="break-words text-sm font-medium">
                     {line.productTitle}
                     {line.variantLabel ? <span className="text-muted-foreground"> · {line.variantLabel}</span> : null}
                   </p>
-                  <p className="font-mono text-[11px] text-muted-foreground">{line.sku}</p>
+                  <p className="break-all font-mono text-[11px] text-muted-foreground">{line.sku}</p>
                 </div>
                 <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                   {line.quantity} × {formatMoney(line.unitPrice)}
@@ -86,8 +86,8 @@ export function OrderExpandedRow({ order }: { order: OrderListRow }) {
               <StatusBadge status={order.settlementStatus} />
             </div>
             {order.consignment ? (
-              <p className="mt-1.5 font-mono text-[11px] text-muted-foreground">
-                {order.consignment.provider} · {order.consignment.trackingCode}
+              <p className="mt-1.5 break-words font-mono text-[11px] text-muted-foreground">
+                {order.consignment.provider} · <span className="break-all">{order.consignment.trackingCode}</span>
               </p>
             ) : (
               <p className="mt-1.5 text-[11px] text-muted-foreground">Not booked with a courier yet.</p>

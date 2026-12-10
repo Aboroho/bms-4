@@ -189,12 +189,12 @@ export function InspectDialog({
                   <div key={line.id} className={`rounded-md border p-2.5 ${bad ? 'border-destructive/50' : ''}`}>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-medium">
+                        <p className="break-words text-sm font-medium">
                           {line.productTitle}
                           {line.variantLabel ? <span className="text-muted-foreground"> · {line.variantLabel}</span> : null}
                         </p>
                         <p className="text-[11px] text-muted-foreground">
-                          <span className="font-mono">{line.sku}</span> · {line.pending} {line.pending === 1 ? 'unit' : 'units'} to check
+                          <span className="break-all font-mono">{line.sku}</span> · {line.pending} {line.pending === 1 ? 'unit' : 'units'} to check
                         </p>
                         <div className="mt-1 flex flex-wrap gap-1">
                           {/* The two answers that cover most returns, one tap each. */}

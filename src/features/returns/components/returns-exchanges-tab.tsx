@@ -113,7 +113,7 @@ export function ReturnsExchangesTab({ returns, exchanges }: { returns: ReturnRow
                       </TableCell>
                       <TableCell className="text-right tabular-nums">{entry.quantity}</TableCell>
                       <TableCell className="text-xs">{REASON_LABELS[entry.reasonKind] ?? humanize(entry.reasonKind)}</TableCell>
-                      <TableCell className="max-w-[220px] truncate text-xs text-muted-foreground" title={entry.note ?? undefined}>
+                      <TableCell className="max-w-[220px] whitespace-normal break-words text-xs text-muted-foreground">
                         {entry.note ?? '—'}
                       </TableCell>
                       <TableCell className="text-xs">

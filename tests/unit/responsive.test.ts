@@ -137,6 +137,17 @@ describe('responsive layout', () => {
     }
   });
 
+  it('uses a responsive drawer or full-screen dialog for every modal form', () => {
+    const offenders: string[] = [];
+    for (const file of files.filter((entry) => entry.endsWith('.tsx') && !entry.includes('/ui/'))) {
+      const source = read(file);
+      for (const match of source.matchAll(/<DialogContent\b[^>]*>[\s\S]*?<\/DialogContent>/g)) {
+        if (/<form\b/i.test(match[0])) offenders.push(`${file}:${source.slice(0, match.index).split('\n').length}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
   it('offers the expandable detail on a phone as well as the desktop table', () => {
     // The orders list expands a row to show lines and history. The mobile card
     // used to drop that entirely, leaving the detail unreachable on a phone.
@@ -147,6 +158,22 @@ describe('responsive layout', () => {
     expect(shell).not.toContain('useState');
     expect(disclosure.trimStart()).toMatch(/^['"]use client['"]/);
     expect(disclosure).toContain('export function MobileDisclosure');
+  });
+
+  it('wraps full cell values in mobile data cards instead of ellipsizing them', () => {
+    const shell = read('src/components/shared/data-table-shell.tsx');
+    const styles = read('src/app/globals.css');
+    expect(shell).toContain('mobile-data-card');
+    expect(styles).toContain('.mobile-data-card .truncate');
+    expect(styles).toContain('overflow-wrap: anywhere');
+    expect(styles).toContain('.mobile-data-card .line-clamp-2');
+    expect(styles).toContain('text-overflow: clip');
+  });
+
+  it('wraps full return notes instead of truncating them in the order history', () => {
+    const returns = read('src/features/returns/components/returns-exchanges-tab.tsx');
+    expect(returns).toContain('max-w-[220px] whitespace-normal break-words');
+    expect(returns).not.toContain('max-w-[220px] truncate');
   });
 
   it('keeps the identity column on the mobile card when a table starts with a checkbox', () => {

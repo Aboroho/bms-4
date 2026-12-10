@@ -311,16 +311,16 @@ function MobileRow({
     return (
       <MobileDisclosure detail={detail} label={detailLabel ?? 'Show details'}>
         {href ? (
-          <Link href={href} className="block space-y-1.5">
+          <Link href={href} className="mobile-data-card block space-y-1.5">
             {children}
           </Link>
         ) : (
-          <div className="space-y-1.5">{children}</div>
+          <div className="mobile-data-card space-y-1.5">{children}</div>
         )}
       </MobileDisclosure>
     );
   }
-  const className = 'block space-y-1.5 p-4';
+  const className = 'mobile-data-card block space-y-1.5 p-4';
   if (!href) return <div className={className}>{children}</div>;
   return (
     <Link href={href} className={className}>

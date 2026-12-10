@@ -432,8 +432,8 @@ function MobileProductCard({
           </span>
         )}
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium">{row.title}</p>
-          <p className="truncate font-mono text-xs text-muted-foreground">{row.baseSku}</p>
+          <p className="break-words text-sm font-medium">{row.title}</p>
+          <p className="break-all font-mono text-xs text-muted-foreground">{row.baseSku}</p>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             <StockIndicator status={row.status} compact />
             <span className={cn('text-xs font-medium tabular-nums', availableClass(row.available))}>
@@ -472,7 +472,7 @@ function MobileProductCard({
                 <div key={variant.stockItemId} className="rounded-lg border bg-card p-2">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="truncate font-mono text-xs">{variant.sku}</p>
+                      <p className="break-all font-mono text-xs">{variant.sku}</p>
                       {variant.attributes.length > 0 ? (
                         <p className="mt-0.5 flex flex-wrap gap-1">
                           {variant.attributes.map((attribute) => (

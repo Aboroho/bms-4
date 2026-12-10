@@ -188,6 +188,15 @@ for (const file of files.filter((entry) => entry.endsWith('.tsx'))) {
     if (/@mobile-ok/.test(text) || (source.split('\n')[index - 1] ?? '').includes('@mobile-ok')) return;
     add(file, index + 1, 'dialog-not-responsive', 'DialogContent should be ResponsiveDialog/FullScreenDialog, or marked @mobile-ok');
   });
+
+  // A form is never permitted inside a plain DialogContent, even if someone
+  // annotates it as mobile-safe: these forms need a pinned action area and a
+  // full-height scrollable drawer when the phone keyboard is open.
+  for (const match of source.matchAll(/<DialogContent\b[^>]*>[\s\S]*?<\/DialogContent>/g)) {
+    if (!/<form\b/i.test(match[0])) continue;
+    const line = source.slice(0, match.index).split('\n').length;
+    add(file, line, 'form-in-modal', 'Form inside DialogContent must use ResponsiveDialog or FullScreenDialog');
+  }
 }
 
 const byRule = new Map();
