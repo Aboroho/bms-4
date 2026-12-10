@@ -657,6 +657,13 @@ describe('stock shortage on confirm (spec 7.6)', () => {
     expect(shortages[0]).toMatchObject({ required: 2, available: 1, shortBy: 1 });
   });
 
+  it('does not disclose another store’s shortage figures', async () => {
+    const order = await createOrder(clerk, baseOrder());
+    const otherStore = await createStore(prisma);
+    const outsider = await createUserContext(prisma, { permissions: ['orders.view'], storeIds: [otherStore.id] });
+    await expect(stockShortagesFor(order.id, outsider)).rejects.toThrow(/access to that order/i);
+  });
+
   it('refuses to confirm a short order and allows it with a stock override', async () => {
     const order = await createOrder(clerk, baseOrder());
     await withTransaction(async (tx) => {
@@ -683,6 +690,52 @@ describe('stock shortage on confirm (spec 7.6)', () => {
     await changeInternalStatus(clerk, { orderId: order.id, status: 'CONFIRMED' });
     const after = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { internalStatus: true } });
     expect(after.internalStatus).toBe('CONFIRMED');
+  });
+});
+
+describe('pre-order status progression', () => {
+  it('blocks order and line advancement until every active line is stocked, then waits for staff', async () => {
+    const line = baseOrder().lines[0];
+    const order = await createOrder(admin, {
+      ...baseOrder(),
+      lines: [
+        { ...line, quantity: 50 },
+        { ...line, stockItemId: secondStockItemId, quantity: 20 },
+      ],
+    });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { internalStatus: true } })).internalStatus).toBe('PRE_ORDER');
+
+    const shortages = await stockShortagesFor(order.id);
+    expect(shortages).toHaveLength(2);
+    expect(shortages.map(({ required, available, shortBy }) => ({ required, available, shortBy }))).toEqual([
+      { required: 50, available: 10, shortBy: 40 },
+      { required: 20, available: 10, shortBy: 10 },
+    ]);
+
+    await expect(changeInternalStatus(admin, { orderId: order.id, status: 'PENDING', allowStockOverride: true })).rejects.toThrow(/every active line/i);
+    await expect(changeInternalStatus(admin, { orderId: order.id, status: 'CONFIRMED', allowStockOverride: true })).rejects.toThrow(/required 50.*short by 40/i);
+    const firstLine = await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id }, select: { id: true } });
+    await expect(setLineStatus(admin, { orderId: order.id, lineId: firstLine.id, status: 'PENDING', reason: 'stock not here' })).rejects.toThrow(/every active line/i);
+
+    const preview = await previewBulkStatus(admin, { orderIds: [order.id], target: 'PENDING' });
+    expect(preview.eligible).toHaveLength(0);
+    expect(preview.blocked[0]?.reason).toMatch(/short by 40/);
+
+    // Receiving the missing units only changes inventory; no status is promoted.
+    await stockIn(40, stockItemId);
+    await stockIn(10, secondStockItemId);
+    expect(await stockShortagesFor(order.id)).toHaveLength(0);
+    const afterReceipt = await prisma.order.findUniqueOrThrow({
+      where: { id: order.id },
+      select: { internalStatus: true, lines: { select: { status: true } } },
+    });
+    expect(afterReceipt.internalStatus).toBe('PRE_ORDER');
+    expect(afterReceipt.lines.every((entry) => entry.status === 'PRE_ORDER')).toBe(true);
+
+    // Stock is now sufficient, but only the staff status action advances it.
+    await changeInternalStatus(admin, { orderId: order.id, status: 'PENDING' });
+    await changeInternalStatus(admin, { orderId: order.id, status: 'CONFIRMED' });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { internalStatus: true } })).internalStatus).toBe('CONFIRMED');
   });
 });
 

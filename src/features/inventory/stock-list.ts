@@ -1,18 +1,28 @@
 import 'server-only';
 
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { dec } from '@/lib/money';
+import { PRODUCT_ATTRIBUTE_IMAGE_SELECT, attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
 
 /**
  * Inventory list read model (spec 4.1).
  *
- * The list is grouped by base product, because a product only means something to
- * staff as a whole ("3 variants, 12 on hand") and the spec's Stock status column
- * is explicitly "the worst variant". A null `storeId` means the consolidated
- * All-stores view, which sums every store and additionally reports units that
- * are In Transit (deducted at the source by a sent transfer, not yet received).
+ * Stock items are the root of this read model rather than balance rows: a new
+ * product has a sellable SKU before it has any balance rows, and still needs to
+ * appear as zero / out of stock. Per-store balances are zero-filled for every
+ * visible store, while the main quantity columns follow the selected store (or
+ * the consolidated all-stores scope).
  */
 export type StockStatus = 'NEGATIVE' | 'OUT' | 'LOW' | 'NORMAL';
+
+export type StoreStock = {
+  storeId: string;
+  storeName: string;
+  onHand: number;
+  reserved: number;
+  available: number;
+};
 
 export type VariantStock = {
   stockItemId: string;
@@ -26,12 +36,15 @@ export type VariantStock = {
   damaged: number;
   threshold: number | null;
   status: StockStatus;
-  /** Variant photo, falling back to the product photo. */
+  /** Variant -> attribute value -> product image. */
   imageUrl: string | null;
-  /** What this variant's sellable units are worth on hand, at cost. */
+  /** Average-cost value of on-hand, pending-inspection, and visible in-transit units. */
   stockValue: number;
-  /** Per-store split, used by the "Stock by store" mini-table. */
-  byStore: Array<{ storeId: string; storeName: string; onHand: number; reserved: number; available: number }>;
+  /** Every visible store, including stores with no balance row. */
+  byStore: StoreStock[];
+  /** Sum of the visible-store split, independent of the selected-store filter. */
+  byStoreTotal: Omit<StoreStock, 'storeId' | 'storeName'>;
+  byStoreTotalLabel: string;
 };
 
 export type ProductStockRow = {
@@ -47,7 +60,7 @@ export type ProductStockRow = {
   inTransit: number;
   status: StockStatus;
   statusCounts: Record<StockStatus, number>;
-  /** On-hand value of the whole product at cost, damaged units excluded. */
+  /** Average-cost value of the whole product, damaged units excluded. */
   stockValue: number;
   variants: VariantStock[];
 };
@@ -83,11 +96,14 @@ function worstStatus(statuses: StockStatus[]): StockStatus {
 }
 
 /** Units sitting between stores: deducted at the source, not yet received. */
-async function inTransitByStockItem(stockItemIds: string[]): Promise<Map<string, number>> {
+async function inTransitByStockItem(stockItemIds: string[], storeIds: string[]): Promise<Map<string, number>> {
   const result = new Map<string, number>();
-  if (stockItemIds.length === 0) return result;
+  if (stockItemIds.length === 0 || storeIds.length === 0) return result;
   const lines = await prisma.transferLine.findMany({
-    where: { stockItemId: { in: stockItemIds }, transfer: { status: 'IN_TRANSIT' } },
+    where: {
+      stockItemId: { in: stockItemIds },
+      transfer: { status: 'IN_TRANSIT', fromStoreId: { in: storeIds } },
+    },
     select: { stockItemId: true, quantity: true },
   });
   for (const line of lines) result.set(line.stockItemId, (result.get(line.stockItemId) ?? 0) + line.quantity);
@@ -95,8 +111,12 @@ async function inTransitByStockItem(stockItemIds: string[]): Promise<Map<string,
 }
 
 export async function getInventoryOverview(params: {
-  /** null = consolidated across every store the user may see. */
+  /** null = consolidated across the stores supplied below. */
   storeId: string | null;
+  /** Stores the signed-in user may see; used to zero-fill the breakdown. */
+  stores: Array<{ id: string; name: string }>;
+  /** Label for the sum of those stores (business-wide for administrators). */
+  storeTotalLabel?: string;
   q?: string;
   categoryId?: string;
   brandId?: string;
@@ -107,125 +127,159 @@ export async function getInventoryOverview(params: {
   /** Whether unit costs may be shown at all (costs.view). */
   includeValue: boolean;
 }): Promise<{ rows: ProductStockRow[]; total: number; summary: InventorySummary }> {
-  const balanceWhere = {
-    ...(params.storeId ? { storeId: params.storeId } : {}),
-    stockItem: {
-      is: {
-        isActive: true,
-        ...(params.q ? { OR: [{ sku: { contains: params.q } }, { title: { contains: params.q } }] } : {}),
-        ...(params.categoryId || params.brandId
-          ? {
-              variant: {
-                is: {
-                  product: {
-                    ...(params.categoryId ? { categoryId: params.categoryId } : {}),
-                    ...(params.brandId ? { brandId: params.brandId } : {}),
-                  },
-                },
-              },
-            }
-          : {}),
+  const itemFilters: Prisma.StockItemWhereInput[] = [];
+  if (params.q) {
+    itemFilters.push({
+      OR: [
+        { sku: { contains: params.q } },
+        { title: { contains: params.q } },
+        { product: { is: { title: { contains: params.q } } } },
+        { product: { is: { baseSku: { contains: params.q } } } },
+      ],
+    });
+  }
+  if (params.categoryId || params.brandId) {
+    itemFilters.push({
+      product: {
+        is: {
+          ...(params.categoryId ? { categoryId: params.categoryId } : {}),
+          ...(params.brandId ? { brandId: params.brandId } : {}),
+        },
       },
-    },
-  };
+    });
+  }
 
-  const balances = await prisma.inventoryStockBalance.findMany({
-    where: balanceWhere,
+  const stores = params.stores;
+  const storeIds = stores.map((store) => store.id);
+  const stockItems = await prisma.stockItem.findMany({
+    where: { isActive: true, ...(itemFilters.length ? { AND: itemFilters } : {}) },
     select: {
-      stockItemId: true,
-      storeId: true,
-      onHand: true,
-      reserved: true,
-      pendingInspection: true,
-      damaged: true,
-      store: { select: { id: true, name: true } },
-      stockItem: {
+      id: true,
+      sku: true,
+      title: true,
+      variantLabel: true,
+      imageUrl: true,
+      lowStockThreshold: true,
+      product: {
         select: {
           id: true,
-          sku: true,
           title: true,
-          variantLabel: true,
-          imageUrl: true,
+          baseSku: true,
+          primaryImage: true,
           lowStockThreshold: true,
-          product: {
-            select: { id: true, title: true, baseSku: true, primaryImage: true, lowStockThreshold: true, purchaseCost: true, categoryId: true, brandId: true },
-          },
-          variant: {
-            select: {
-              productId: true,
-              imageUrl: true,
-              purchaseCost: true,
-              attributes: { select: { attributeValue: { select: { value: true } } } },
-              product: {
-                select: {
-                  id: true,
-                  title: true,
-                  baseSku: true,
-                  primaryImage: true,
-                  lowStockThreshold: true,
-                  purchaseCost: true,
-                  categoryId: true,
-                  brandId: true,
-                },
-              },
-            },
+          attributes: {
+            orderBy: { attribute: { position: 'asc' } },
+            select: PRODUCT_ATTRIBUTE_IMAGE_SELECT,
           },
         },
+      },
+      variant: {
+        select: {
+          id: true,
+          label: true,
+          imageUrl: true,
+          attributes: {
+            orderBy: { attributeValue: { attribute: { position: 'asc' } } },
+            select: { attributeValueId: true, attributeValue: { select: { value: true } } },
+          },
+        },
+      },
+      stockBalances: {
+        where: { storeId: { in: storeIds } },
+        select: { storeId: true, onHand: true, reserved: true, pendingInspection: true, damaged: true },
       },
     },
   });
 
-  const stockItemIds = balances.map((balance) => balance.stockItemId);
-  const transit = params.storeId ? new Map<string, number>() : await inTransitByStockItem(stockItemIds);
+  const stockItemIds = stockItems.map((item) => item.id);
+  const averageCostByStockItem = new Map<string, number>();
+  if (params.includeValue && stockItemIds.length > 0) {
+    const costs = await prisma.stockItem.findMany({
+      where: { id: { in: stockItemIds } },
+      select: { id: true, averageCost: true },
+    });
+    for (const stock of costs) {
+      if (stock.averageCost !== null) averageCostByStockItem.set(stock.id, dec(stock.averageCost).toNumber());
+    }
+  }
+  const transit = params.storeId ? new Map<string, number>() : await inTransitByStockItem(stockItemIds, storeIds);
 
-  // Group balances into one row per base product.
+  // Group stock items (including those without balance rows) into base products.
   const products = new Map<string, ProductStockRow>();
   const variants = new Map<string, VariantStock & { productId: string }>();
-  for (const balance of balances) {
-    // Stock items without a variant row (regular products) still belong to a product.
-    const variantRow = balance.stockItem.variant;
-    const product = variantRow ? variantRow.product : balance.stockItem.product;
-    const threshold = balance.stockItem.lowStockThreshold ?? product.lowStockThreshold ?? null;
-    const available = balance.onHand - balance.reserved;
-    const status = statusOf(available, threshold);
-    // Cost comes from the variant, then the product, so a red "low value" chip is
-    // never an accident of which row got read first.
-    const unitCost = dec(balance.stockItem.variant?.purchaseCost ?? product.purchaseCost ?? 0).toNumber();
+  const attributeImagesByProduct = new Map<string, Map<string, string | null>>();
 
-    let variant = variants.get(balance.stockItemId);
-    if (!variant) {
-      variant = {
-        stockItemId: balance.stockItemId,
-        sku: balance.stockItem.sku,
-        variantLabel: balance.stockItem.variantLabel,
-        attributes: variantRow ? variantRow.attributes.map((attribute) => attribute.attributeValue.value) : [],
-        onHand: 0,
-        reserved: 0,
-        available: 0,
-        pendingInspection: 0,
-        damaged: 0,
-        threshold,
-        status,
-        imageUrl: balance.stockItem.imageUrl ?? (variantRow ? variantRow.imageUrl : null) ?? product.primaryImage,
-        stockValue: 0,
-        byStore: [],
-        productId: product.id,
-      };
-      variants.set(balance.stockItemId, variant);
-    }
-    variant.onHand += balance.onHand;
-    variant.reserved += balance.reserved;
-    variant.pendingInspection += balance.pendingInspection;
-    variant.damaged += balance.damaged;
-    // Damaged stock is not sellable, so it is not part of the value shown.
-    variant.stockValue += (balance.onHand + balance.pendingInspection) * unitCost;
-    variant.byStore.push({
-      storeId: balance.storeId,
-      storeName: balance.store.name,
-      onHand: balance.onHand,
-      reserved: balance.reserved,
-      available: balance.onHand - balance.reserved,
+  for (const item of stockItems) {
+    const product = item.product;
+    const variantRow = item.variant;
+    const threshold = item.lowStockThreshold ?? product.lowStockThreshold ?? null;
+    const unitCost = averageCostByStockItem.get(item.id) ?? 0;
+    const storedBalances = new Map(item.stockBalances.map((balance) => [balance.storeId, balance]));
+    const byStore: StoreStock[] = stores.map((store) => {
+      const balance = storedBalances.get(store.id);
+      const onHand = balance?.onHand ?? 0;
+      const reserved = balance?.reserved ?? 0;
+      return { storeId: store.id, storeName: store.name, onHand, reserved, available: onHand - reserved };
     });
+    const byStoreTotal = byStore.reduce(
+      (total, store) => ({
+        onHand: total.onHand + store.onHand,
+        reserved: total.reserved + store.reserved,
+        available: total.available + store.available,
+      }),
+      { onHand: 0, reserved: 0, available: 0 },
+    );
+    const inScope = params.storeId
+      ? item.stockBalances.filter((balance) => balance.storeId === params.storeId)
+      : item.stockBalances;
+    const onHand = inScope.reduce((total, balance) => total + balance.onHand, 0);
+    const reserved = inScope.reduce((total, balance) => total + balance.reserved, 0);
+    const pendingInspection = inScope.reduce((total, balance) => total + balance.pendingInspection, 0);
+    const damaged = inScope.reduce((total, balance) => total + balance.damaged, 0);
+    const available = onHand - reserved;
+    const status = statusOf(available, threshold);
+    const inTransit = transit.get(item.id) ?? 0;
+    const stockValue = params.includeValue
+      ? (onHand + pendingInspection + inTransit) * unitCost
+      : 0;
+
+    let attributeImages = attributeImagesByProduct.get(product.id);
+    if (!attributeImages) {
+      attributeImages = attributeImageMap(product.attributes);
+      attributeImagesByProduct.set(product.id, attributeImages);
+    }
+    const imageUrl = resolveStockItemImage({
+      stockItemImage: item.imageUrl,
+      variant: variantRow
+        ? {
+            imageUrl: variantRow.imageUrl,
+            attributeValueIds: variantRow.attributes.map((attribute) => attribute.attributeValueId),
+          }
+        : null,
+      attributeImages,
+      productImage: product.primaryImage,
+    });
+
+    const variant: VariantStock & { productId: string } = {
+      stockItemId: item.id,
+      sku: item.sku,
+      variantLabel: variantRow?.label ?? item.variantLabel,
+      attributes: variantRow?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
+      onHand,
+      reserved,
+      available,
+      pendingInspection,
+      damaged,
+      threshold,
+      status,
+      imageUrl,
+      stockValue,
+      byStore,
+      byStoreTotal,
+      byStoreTotalLabel: params.storeTotalLabel ?? 'Visible-store total',
+      productId: product.id,
+    };
+    variants.set(item.id, variant);
 
     let row = products.get(product.id);
     if (!row) {
@@ -233,7 +287,7 @@ export async function getInventoryOverview(params: {
         productId: product.id,
         title: product.title,
         baseSku: product.baseSku,
-        imageUrl: product.primaryImage ?? balance.stockItem.imageUrl,
+        imageUrl: product.primaryImage ?? imageUrl,
         onHand: 0,
         reserved: 0,
         available: 0,
@@ -246,20 +300,17 @@ export async function getInventoryOverview(params: {
         variants: [],
       };
       products.set(product.id, row);
+    } else if (!row.imageUrl && imageUrl) {
+      row.imageUrl = imageUrl;
     }
-    row.onHand += balance.onHand;
-    row.reserved += balance.reserved;
-    row.pendingInspection += balance.pendingInspection;
-    row.damaged += balance.damaged;
-    row.stockValue += (balance.onHand + balance.pendingInspection) * unitCost;
+    row.onHand += onHand;
+    row.reserved += reserved;
+    row.pendingInspection += pendingInspection;
+    row.damaged += damaged;
+    row.stockValue += stockValue;
   }
 
-  // Recompute each variant's availability now that its stores are summed, then
-  // roll the variants up into their product.
   for (const variant of variants.values()) {
-    variant.available = variant.onHand - variant.reserved;
-    variant.status = statusOf(variant.available, variant.threshold);
-    variant.byStore.sort((a, b) => a.storeName.localeCompare(b.storeName));
     const product = products.get(variant.productId);
     if (!product) continue;
     product.variants.push(variant);
@@ -269,11 +320,12 @@ export async function getInventoryOverview(params: {
     product.available = product.onHand - product.reserved;
     product.inTransit = product.variants.reduce((total, variant) => total + (transit.get(variant.stockItemId) ?? 0), 0);
     product.status = worstStatus(product.variants.map((variant) => variant.status));
+    product.variants.sort((a, b) => a.sku.localeCompare(b.sku));
   }
 
   const all = [...products.values()].sort((a, b) => a.title.localeCompare(b.title));
 
-  // Summary covers everything the current search/filters match, not just the page.
+  // Summary covers all products matching the search/category filters, not just the page.
   const summary: InventorySummary = {
     onHand: 0,
     reserved: 0,
@@ -288,6 +340,7 @@ export async function getInventoryOverview(params: {
   for (const variant of variants.values()) {
     summary.lowStockVariants += variant.status === 'LOW' ? 1 : 0;
     summary.outOfStockVariants += variant.status === 'OUT' || variant.status === 'NEGATIVE' ? 1 : 0;
+    summary.inventoryValue += variant.stockValue;
   }
   for (const product of all) {
     summary.onHand += product.onHand;
@@ -298,20 +351,6 @@ export async function getInventoryOverview(params: {
     summary.inTransit += product.inTransit;
   }
 
-  if (params.includeValue) {
-    // Average Cost x (On-hand + Pending Inspection + In Transit); damaged excluded.
-    const stocks = await prisma.stockItem.findMany({
-      where: { id: { in: stockItemIds } },
-      select: { id: true, averageCost: true },
-    });
-    const cost = new Map(stocks.map((stock) => [stock.id, stock.averageCost]));
-    for (const variant of variants.values()) {
-      const unitCost = cost.get(variant.stockItemId);
-      if (!unitCost) continue;
-      const units = variant.onHand + variant.pendingInspection + (transit.get(variant.stockItemId) ?? 0);
-      summary.inventoryValue += units * dec(unitCost).toNumber();
-    }
-  }
 
   const filtered =
     params.stockStatus && params.stockStatus !== 'ALL'

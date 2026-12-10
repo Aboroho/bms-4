@@ -27,23 +27,20 @@ import type {
 } from "@/features/inventory/stock-list";
 
 const STATUS_LABEL: Record<StockStatus, string> = {
-  NEGATIVE: "Negative",
+  NEGATIVE: "Negative stock",
   OUT: "Out of stock",
-  LOW: "Low",
-  NORMAL: "Normal",
+  LOW: "Low stock",
+  NORMAL: "Available",
 };
 
-const STATUS_VARIANT: Record<
-  StockStatus,
-  "destructive" | "warning" | "info" | "muted"
-> = {
+const STATUS_VARIANT: Record<StockStatus, "destructive" | "warning" | "success"> = {
   NEGATIVE: "destructive",
-  OUT: "warning",
-  LOW: "info",
-  NORMAL: "muted",
+  OUT: "destructive",
+  LOW: "warning",
+  NORMAL: "success",
 };
 
-/** 1.9-style stock indicator: a dot plus label, coloured by severity. */
+/** Same readable status chip on desktop and mobile. */
 function StockIndicator({
   status,
   compact = false,
@@ -51,33 +48,26 @@ function StockIndicator({
   status: StockStatus;
   compact?: boolean;
 }) {
-  if (status === "NEGATIVE") {
-    return (
-      <Badge variant="destructive" className="gap-1">
-        <TriangleAlert className="size-3" />{" "}
-        {compact ? "Negative" : STATUS_LABEL.NEGATIVE}
-      </Badge>
-    );
-  }
-  if (status === "NORMAL") {
-    return compact ? (
-      <span className="text-xs text-muted-foreground">Normal</span>
-    ) : (
-      <Badge variant="muted">Normal</Badge>
-    );
-  }
-  return <Badge variant={STATUS_VARIANT[status]}>{STATUS_LABEL[status]}</Badge>;
+  return (
+    <Badge
+      variant={STATUS_VARIANT[status]}
+      className={cn(compact && "px-1.5 py-0 text-[10px]")}
+    >
+      {status === "NEGATIVE" ? <TriangleAlert className="size-3" /> : null}
+      {STATUS_LABEL[status]}
+    </Badge>
+  );
 }
 
 /** Colours available stock the same way the indicator reads. */
 function availableClass(available: number) {
   if (available < 0) return "text-destructive font-semibold";
   if (available === 0) return "text-warning-foreground font-medium";
-  return "text-foreground";
+  return "text-success font-medium";
 }
 
 function StockByStore({ variant }: { variant: VariantStock }) {
-  if (variant.byStore.length <= 1) return null;
+  if (variant.byStore.length === 0) return null;
   return (
     <div className="mt-2 overflow-hidden rounded-md border">
       <table className="w-full text-xs">
@@ -93,22 +83,21 @@ function StockByStore({ variant }: { variant: VariantStock }) {
           {variant.byStore.map((store) => (
             <tr key={store.storeId} className="border-t">
               <td className="px-2 py-1">{store.storeName}</td>
-              <td className="px-2 py-1 text-right tabular-nums">
-                {store.onHand}
-              </td>
-              <td className="px-2 py-1 text-right tabular-nums">
-                {store.reserved}
-              </td>
-              <td
-                className={cn(
-                  "px-2 py-1 text-right tabular-nums",
-                  availableClass(store.available),
-                )}
-              >
+              <td className="px-2 py-1 text-right tabular-nums">{store.onHand}</td>
+              <td className="px-2 py-1 text-right tabular-nums">{store.reserved}</td>
+              <td className={cn("px-2 py-1 text-right tabular-nums", availableClass(store.available))}>
                 {store.available}
               </td>
             </tr>
           ))}
+          <tr className="border-t bg-muted/30 font-semibold">
+            <td className="px-2 py-1">{variant.byStoreTotalLabel}</td>
+            <td className="px-2 py-1 text-right tabular-nums">{variant.byStoreTotal.onHand}</td>
+            <td className="px-2 py-1 text-right tabular-nums">{variant.byStoreTotal.reserved}</td>
+            <td className={cn("px-2 py-1 text-right tabular-nums", availableClass(variant.byStoreTotal.available))}>
+              {variant.byStoreTotal.available}
+            </td>
+          </tr>
         </tbody>
       </table>
     </div>
@@ -153,6 +142,7 @@ export function InventoryTable({
           <MobileProductCard
             key={row.productId}
             row={row}
+            showCosts={showCosts}
             showInTransit={showInTransit}
             canAdjust={canAdjust}
             canTransfer={canTransfer}
@@ -178,7 +168,7 @@ export function InventoryTable({
               <TableHead className="text-right">In Transit</TableHead>
             ) : null}
             <TableHead>Stock status</TableHead>
-            <TableHead className="text-right">Stock value</TableHead>
+            {showCosts ? <TableHead className="text-right">Stock value</TableHead> : null}
             <TableHead className="text-right">Actions</TableHead>
           </TableRow>
         </TableHeader>
@@ -248,17 +238,16 @@ export function InventoryTable({
                   ) : null}
                   <TableCell>
                     <span
-                      title={`${row.statusCounts.NEGATIVE} negative · ${row.statusCounts.OUT} out of stock · ${row.statusCounts.LOW} low · ${row.statusCounts.NORMAL} normal`}
+                      title={`${row.statusCounts.NEGATIVE} negative · ${row.statusCounts.OUT} out of stock · ${row.statusCounts.LOW} low stock · ${row.statusCounts.NORMAL} available`}
                     >
                       <StockIndicator status={row.status} />
                     </span>
                   </TableCell>
-                  <TableCell className="text-right">
-                    <StockValueChip
-                      value={row.stockValue}
-                      available={row.available}
-                    />
-                  </TableCell>
+                  {showCosts ? (
+                    <TableCell className="text-right">
+                      <StockValueChip value={row.stockValue} available={row.available} />
+                    </TableCell>
+                  ) : null}
                   <TableCell className="text-right">
                     <div className="flex items-center justify-end gap-1">
                       {canAdjust ? (
@@ -361,13 +350,11 @@ export function InventoryTable({
                         <TableCell>
                           <StockIndicator status={variant.status} compact />
                         </TableCell>
-                        <TableCell className="text-right">
-                          <StockValueChip
-                            value={variant.stockValue}
-                            available={variant.available}
-                            compact
-                          />
-                        </TableCell>
+                        {showCosts ? (
+                          <TableCell className="text-right">
+                            <StockValueChip value={variant.stockValue} available={variant.available} compact />
+                          </TableCell>
+                        ) : null}
                         <TableCell className="text-right">
                           <div className="flex items-center justify-end gap-1">
                             {canAdjust ? (
@@ -421,11 +408,13 @@ export function InventoryTable({
  */
 function MobileProductCard({
   row,
+  showCosts,
   showInTransit,
   canAdjust,
   canTransfer,
 }: {
   row: ProductStockRow;
+  showCosts: boolean;
   showInTransit: boolean;
   canAdjust: boolean;
   canTransfer: boolean;
@@ -452,7 +441,7 @@ function MobileProductCard({
             </span>
           </div>
         </div>
-        <StockValueChip value={row.stockValue} available={row.available} compact />
+        {showCosts ? <StockValueChip value={row.stockValue} available={row.available} compact /> : null}
       </div>
 
       <button
@@ -494,9 +483,12 @@ function MobileProductCard({
                         </p>
                       ) : null}
                     </div>
-                    <span className={cn('shrink-0 text-xs font-medium tabular-nums', availableClass(variant.available))}>
-                      {variant.available}
-                    </span>
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                      <StockIndicator status={variant.status} compact />
+                      <span className={cn('text-xs font-medium tabular-nums', availableClass(variant.available))}>
+                        {variant.available} available
+                      </span>
+                    </div>
                   </div>
                   <StockByStore variant={variant} />
                   <div className="mt-2 flex flex-wrap gap-1.5">
@@ -550,7 +542,7 @@ function StockFigure({ label, value, highlight }: { label: string; value: number
 }
 
 /**
- * What the shelf is worth, at cost, inside a colour-coded chip: green when it is
+ * Average-cost value for a product, inside a colour-coded chip: green when it is
  * healthy stock, amber when the units are running out, red when there is
  * nothing sellable left to count. A plain number in a cell made it look like
  * just another quantity column.
@@ -572,7 +564,7 @@ function StockValueChip({
         : "border-success/40 bg-success/15 text-success";
   return (
     <span
-      title={`${formatMoney(value)} on hand at cost`}
+      title={`${formatMoney(value)} inventory value at Average Cost`}
       className={cn(
         "inline-flex items-center rounded-full border font-medium tabular-nums",
         compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-xs",

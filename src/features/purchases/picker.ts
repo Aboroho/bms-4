@@ -2,6 +2,7 @@ import 'server-only';
 
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
+import { PRODUCT_ATTRIBUTE_IMAGE_SELECT, attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
 
 /**
  * Base-product catalogue used by the purchase picker (spec 5, "Add Products").
@@ -38,6 +39,29 @@ export type PurchasePickerProduct = {
 /** Purchases only ever hold sellable stock items, so a product needs at least one. */
 const HAS_STOCK_ITEM: Prisma.ProductWhereInput = { stockItems: { some: { isActive: true } } };
 
+type PurchaseStockItemImage = {
+  imageUrl: string | null;
+  variant: { imageUrl: string | null; attributes: Array<{ attributeValueId: string }> } | null;
+};
+
+function effectiveImageForStockItem(
+  item: PurchaseStockItemImage,
+  productImage: string | null,
+  attributeImages: ReadonlyMap<string, string | null>,
+): string | null {
+  return resolveStockItemImage({
+    stockItemImage: item.imageUrl,
+    variant: item.variant
+      ? {
+          imageUrl: item.variant.imageUrl,
+          attributeValueIds: item.variant.attributes.map((attribute) => attribute.attributeValueId),
+        }
+      : null,
+    attributeImages,
+    productImage,
+  });
+}
+
 export async function listPurchasePickerProducts(params: {
   q?: string;
   categoryId?: string;
@@ -68,6 +92,10 @@ export async function listPurchasePickerProducts(params: {
         baseSku: true,
         primaryImage: true,
         purchaseCost: true,
+        attributes: {
+          orderBy: { attribute: { position: 'asc' } },
+          select: PRODUCT_ATTRIBUTE_IMAGE_SELECT,
+        },
         category: { select: { name: true } },
         brand: { select: { name: true } },
         stockItems: {
@@ -83,7 +111,13 @@ export async function listPurchasePickerProducts(params: {
                 label: true,
                 purchaseCost: true,
                 imageUrl: true,
-                attributes: { select: { attributeValue: { select: { value: true } } } },
+                attributes: {
+                  orderBy: { attributeValue: { attribute: { position: 'asc' } } },
+                  select: {
+                    attributeValueId: true,
+                    attributeValue: { select: { value: true } },
+                  },
+                },
               },
             },
           },
@@ -97,23 +131,26 @@ export async function listPurchasePickerProducts(params: {
     page: Math.max(params.page, 1),
     pageCount: Math.max(1, Math.ceil(total / pageSize)),
     total,
-    rows: products.map((product) => ({
-      id: product.id,
-      title: product.title,
-      baseSku: product.baseSku,
-      imageUrl: product.primaryImage,
-      categoryName: product.category.name,
-      brandName: product.brand?.name ?? null,
-      variants: product.stockItems.map((item) => ({
-        stockItemId: item.id,
-        sku: item.sku,
-        label: item.variant?.label ?? item.variantLabel ?? 'Default',
-        chips: item.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
-        imageUrl: item.variant?.imageUrl ?? item.imageUrl ?? product.primaryImage ?? null,
-        defaultUnitCost:
-          item.variant?.purchaseCost?.toString() ?? product.purchaseCost?.toString() ?? null,
-      })),
-    })),
+    rows: products.map((product) => {
+      const attributeImages = attributeImageMap(product.attributes);
+      return {
+        id: product.id,
+        title: product.title,
+        baseSku: product.baseSku,
+        imageUrl: product.primaryImage,
+        categoryName: product.category.name,
+        brandName: product.brand?.name ?? null,
+        variants: product.stockItems.map((item) => ({
+          stockItemId: item.id,
+          sku: item.sku,
+          label: item.variant?.label ?? item.variantLabel ?? 'Default',
+          chips: item.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
+          imageUrl: effectiveImageForStockItem(item, product.primaryImage, attributeImages),
+          defaultUnitCost:
+            item.variant?.purchaseCost?.toString() ?? product.purchaseCost?.toString() ?? null,
+        })),
+      };
+    }),
   };
 }
 
@@ -130,6 +167,10 @@ export async function purchasePickerProduct(productId: string): Promise<Purchase
       baseSku: true,
       primaryImage: true,
       purchaseCost: true,
+      attributes: {
+        orderBy: { attribute: { position: 'asc' } },
+        select: PRODUCT_ATTRIBUTE_IMAGE_SELECT,
+      },
       category: { select: { name: true } },
       brand: { select: { name: true } },
       stockItems: {
@@ -145,7 +186,13 @@ export async function purchasePickerProduct(productId: string): Promise<Purchase
               label: true,
               purchaseCost: true,
               imageUrl: true,
-              attributes: { select: { attributeValue: { select: { value: true } } } },
+              attributes: {
+                orderBy: { attributeValue: { attribute: { position: 'asc' } } },
+                select: {
+                  attributeValueId: true,
+                  attributeValue: { select: { value: true } },
+                },
+              },
             },
           },
         },
@@ -153,6 +200,7 @@ export async function purchasePickerProduct(productId: string): Promise<Purchase
     },
   });
   if (!product) return null;
+  const attributeImages = attributeImageMap(product.attributes);
   return {
     id: product.id,
     title: product.title,
@@ -165,7 +213,7 @@ export async function purchasePickerProduct(productId: string): Promise<Purchase
       sku: item.sku,
       label: item.variant?.label ?? item.variantLabel ?? 'Default',
       chips: item.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
-      imageUrl: item.variant?.imageUrl ?? item.imageUrl ?? product.primaryImage ?? null,
+      imageUrl: effectiveImageForStockItem(item, product.primaryImage, attributeImages),
       defaultUnitCost: item.variant?.purchaseCost?.toString() ?? product.purchaseCost?.toString() ?? null,
     })),
   };

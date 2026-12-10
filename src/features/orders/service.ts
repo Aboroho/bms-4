@@ -4,7 +4,7 @@ import { Prisma } from '@prisma/client';
 import { runExchangeCompletion } from '@/features/orders/exchange-hooks';
 import type { OrderInternalStatus, OrderLineStatus, PrismaClient } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
-import { withTransaction } from '@/lib/db-utils';
+import { availableOf, lockStockBalances, withTransaction } from '@/lib/db-utils';
 import { DomainError, ForbiddenError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { nextDocumentNumber } from '@/lib/documents';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
@@ -98,6 +98,7 @@ const ORDER_LIST_SELECT = {
 export type OrderListRow = Prisma.OrderGetPayload<{ select: typeof ORDER_LIST_SELECT }>;
 
 const LINE_STATUSES: OrderLineStatus[] = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED', 'CANCELLED'];
+const STOCK_ACTIVE_LINE_STATUSES: OrderLineStatus[] = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'];
 
 function lineMirrorStatus(status: OrderInternalStatus): OrderLineStatus {
   return LINE_STATUSES.includes(status as OrderLineStatus) ? (status as OrderLineStatus) : 'PENDING';
@@ -760,36 +761,86 @@ export async function updateOrder(canEditAfterDispatch: boolean, user: SessionUs
  * order's own reservation is already counted inside `reserved`, so the
  * shrinkable shortfall is `required - (onHand - (reserved - required))`.
  */
-export async function stockShortagesFor(orderId: string): Promise<
-  Array<{ lineId: string; sku: string; productTitle: string; required: number; available: number; shortBy: number }>
-> {
-  const order = await prisma.order.findUnique({
-    where: { id: orderId },
-    select: {
-      storeId: true,
-      lines: { where: { status: { notIn: ['CANCELLED', 'DISPATCHED', 'DELIVERED'] } }, select: { id: true, stockItemId: true, sku: true, productTitle: true, quantity: true } },
-    },
-  });
-  if (!order) throw new NotFoundError('Order');
-  const availability = await getAvailability(order.storeId, order.lines.map((line) => line.stockItemId));
-  const shortages: Array<{ lineId: string; sku: string; productTitle: string; required: number; available: number; shortBy: number }> = [];
-  for (const line of order.lines) {
+type StockShortageLine = {
+  id: string;
+  stockItemId: string;
+  sku: string;
+  productTitle: string;
+  quantity: number;
+};
+
+type StockShortage = {
+  lineId: string;
+  sku: string;
+  productTitle: string;
+  required: number;
+  available: number;
+  shortBy: number;
+};
+
+function shortagesFromAvailability(
+  lines: StockShortageLine[],
+  availability: Map<string, { available: number }>,
+): StockShortage[] {
+  const shortages: StockShortage[] = [];
+  for (const line of lines) {
     const balance = availability.get(line.stockItemId);
-    // Available already excludes every reservation, this order's included, so
-    // the reachable total is available + what this line itself holds.
+    // Available excludes every reservation, this order's included; add back
+    // only this line's reservation to determine what the order can actually use.
     const reachable = (balance?.available ?? 0) + line.quantity;
     if (reachable < line.quantity) {
+      const available = Math.max(0, reachable);
       shortages.push({
         lineId: line.id,
         sku: line.sku,
         productTitle: line.productTitle,
         required: line.quantity,
-        available: Math.max(0, reachable),
-        shortBy: line.quantity - Math.max(0, reachable),
+        available,
+        shortBy: line.quantity - available,
       });
     }
   }
   return shortages;
+}
+
+function describeShortages(shortages: StockShortage[]): string {
+  return shortages
+    .map((line) => `${line.productTitle} (${line.sku}): required ${line.required}, available ${line.available}, short by ${line.shortBy}`)
+    .join('; ');
+}
+
+async function lockedStockShortages(
+  tx: Tx,
+  storeId: string,
+  lines: StockShortageLine[],
+): Promise<StockShortage[]> {
+  if (lines.length === 0) return [];
+  const locked = await lockStockBalances(
+    tx,
+    lines.map((line) => ({ stockItemId: line.stockItemId, storeId })),
+  );
+  const availability = new Map<string, { available: number }>();
+  for (const balance of locked.values()) {
+    availability.set(balance.stockItemId, { available: availableOf(balance) });
+  }
+  return shortagesFromAvailability(lines, availability);
+}
+
+export async function stockShortagesFor(orderId: string, user?: SessionUser): Promise<StockShortage[]> {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: {
+      storeId: true,
+      lines: {
+        where: { status: { in: STOCK_ACTIVE_LINE_STATUSES } },
+        select: { id: true, stockItemId: true, sku: true, productTitle: true, quantity: true },
+      },
+    },
+  });
+  if (!order) throw new NotFoundError('Order');
+  if (user && !canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  const availability = await getAvailability(order.storeId, order.lines.map((line) => line.stockItemId));
+  return shortagesFromAvailability(order.lines, availability);
 }
 
 export async function changeInternalStatus(
@@ -805,19 +856,40 @@ export async function changeInternalStatus(
         storeId: true,
         version: true,
         internalStatus: true,
-        lines: { select: { id: true, stockItemId: true, quantity: true, status: true, returnedQuantity: true, exchangedQuantity: true, damagedQuantity: true } },
+        lines: { select: { id: true, stockItemId: true, sku: true, productTitle: true, quantity: true, status: true, returnedQuantity: true, exchangedQuantity: true, damagedQuantity: true } },
       },
     });
     if (!order) throw new NotFoundError('Order');
+    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
     const from = order.internalStatus;
     if (from === input.status) return { status: from };
-    // Spec 7.6: confirm is a promise that the goods exist. Check before moving.
-    if (input.status === 'CONFIRMED' && from !== 'CONFIRMED') {
-      const shortages = await stockShortagesFor(input.orderId);
-      if (shortages.length > 0 && !input.allowStockOverride) {
-        throw new ValidationError('Stock is too short to confirm this order.', {
-          stock: [shortages.map((entry) => `${entry.sku}: short by ${entry.shortBy}`).join(', ')],
+    // A pre-order may not leave that state for a fulfillment or holding status
+    // until every active line is covered. This rule is not bypassed by an
+    // administrator stock override; only cancellation remains available while
+    // the order is short. Normal Pending -> Confirmed keeps its existing override.
+    const advancingPreOrder = from === 'PRE_ORDER' && !['PRE_ORDER', 'CANCELLED'].includes(input.status);
+    const confirming = input.status === 'CONFIRMED' && from !== 'CONFIRMED';
+    if (advancingPreOrder || confirming) {
+      const stockLines = order.lines
+        .filter((line) => STOCK_ACTIVE_LINE_STATUSES.includes(line.status))
+        .map((line) => ({
+          id: line.id,
+          stockItemId: line.stockItemId,
+          sku: line.sku,
+          productTitle: line.productTitle,
+          quantity: line.quantity,
+        }));
+      const shortages = await lockedStockShortages(tx, order.storeId, stockLines);
+      if (advancingPreOrder && shortages.length > 0) {
+        const target = input.status.replaceAll('_', ' ').toLowerCase();
+        const details = describeShortages(shortages);
+        throw new ValidationError(`This pre-order cannot move to ${target} until every active line has enough available stock. ${details}`, {
+          stock: [details],
         });
+      }
+      if (confirming && shortages.length > 0 && !input.allowStockOverride) {
+        const details = describeShortages(shortages);
+        throw new ValidationError(`Stock is too short to confirm this order. ${details}`, { stock: [details] });
       }
     }
     const allowed = canTransitionInternal(from, input.status);
@@ -965,6 +1037,7 @@ export async function setLineStatus(
       select: { id: true, status: true, quantity: true, returnedQuantity: true, order: { select: { id: true, code: true, storeId: true, internalStatus: true } } },
     });
     if (!line) throw new NotFoundError('Order line');
+    if (!canAccessStore(user, line.order.storeId)) throw new ForbiddenError('You do not have access to that order.');
     const next = input.status as OrderLineStatus;
     // Spec 7.5: a line's outcome is physical, so only the transitions its
     // current state can actually reach are allowed. Anything else is a bug or
@@ -974,6 +1047,19 @@ export async function setLineStatus(
         `${line.status.replaceAll('_', ' ').toLowerCase()} lines cannot become ${next.replaceAll('_', ' ').toLowerCase()}.`,
         'INVALID_TRANSITION',
       );
+    }
+    if (line.order.internalStatus === 'PRE_ORDER' && !['PRE_ORDER', 'CANCELLED'].includes(next)) {
+      const activeLines = await tx.orderLine.findMany({
+        where: { orderId: line.order.id, status: { in: STOCK_ACTIVE_LINE_STATUSES } },
+        select: { id: true, stockItemId: true, sku: true, productTitle: true, quantity: true },
+      });
+      const shortages = await lockedStockShortages(tx, line.order.storeId, activeLines);
+      if (shortages.length > 0) {
+        const details = describeShortages(shortages);
+        throw new ValidationError(`This pre-order line cannot move to ${next.replaceAll('_', ' ').toLowerCase()} until every active line has enough available stock. ${details}`, {
+          stock: [details],
+        });
+      }
     }
     await tx.orderLine.update({ where: { id: line.id }, data: { status: next } });
 

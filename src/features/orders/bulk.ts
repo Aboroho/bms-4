@@ -3,7 +3,7 @@ import 'server-only';
 import type { OrderInternalStatus, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import type { SessionUser } from '@/lib/auth/session';
-import { changeInternalStatus } from '@/features/orders/service';
+import { changeInternalStatus, stockShortagesFor } from '@/features/orders/service';
 import { allowedInternalTransitions, statusHoldsReservation, INTERNAL_STATUS_LABELS } from '@/features/orders/status';
 import { canAccessStore } from '@/lib/auth/session';
 import { NotFoundError } from '@/lib/errors';
@@ -64,28 +64,19 @@ async function blockReasonFor(
   if (target === 'CANCELLED' && ['DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURNED', 'RETURN_PROCESSING'].includes(from)) {
     return `${order.code} is ${STATUS_FLOW_LABEL(from)}; cancellation is not allowed after dispatch.`;
   }
-  if (target === 'CONFIRMED' || target === 'PRE_ORDER') {
-    // Confirmation promises the stock; pre-order classification is a stock claim too.
-    const lines = await prisma.orderLine.findMany({
-      where: { orderId: order.id, status: { in: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'] } },
-      select: { stockItemId: true, quantity: true },
-    });
-    const balances = await prisma.inventoryStockBalance.findMany({
-      where: { storeId: order.storeId, stockItemId: { in: lines.map((line) => line.stockItemId) } },
-      select: { stockItemId: true, onHand: true, reserved: true },
-    });
-    const availableByItem = new Map(
-      balances.map((balance) => [balance.stockItemId, Number(balance.onHand) - Number(balance.reserved)]),
-    );
-    const currentOrder = from === target;
-    const shortages = lines.filter((line) => {
-      const available = availableByItem.get(line.stockItemId) ?? 0;
-      // Stock already reserved for THIS order counts as usable on re-confirm.
-      const held = statusHoldsReservation(from) ? line.quantity : 0;
-      return !currentOrder && available + held < line.quantity;
-    });
-    if (shortages.length > 0 && !allowStockOverride) {
-      return `${order.code} has insufficient stock for ${shortages.length} ${shortages.length === 1 ? 'variant' : 'variants'}.`;
+  const advancingPreOrder = from === 'PRE_ORDER' && !['PRE_ORDER', 'CANCELLED'].includes(target);
+  if (advancingPreOrder || target === 'CONFIRMED' || target === 'PRE_ORDER') {
+    const shortages = await stockShortagesFor(order.id);
+    if (advancingPreOrder && shortages.length > 0) {
+      const details = shortages
+        .map((line) => `${line.productTitle} (${line.sku}): required ${line.required}, available ${line.available}, short by ${line.shortBy}`)
+        .join('; ');
+      return `${order.code} cannot leave Pre-order until every active line has enough available stock. ${details}`;
+    }
+    if (shortages.length > 0 && !allowStockOverride && target !== from) {
+      return `${order.code} has insufficient available stock: ${shortages
+        .map((line) => `${line.sku} short by ${line.shortBy}`)
+        .join('; ')}.`;
     }
   }
   return null;

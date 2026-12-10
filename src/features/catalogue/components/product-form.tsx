@@ -6,8 +6,8 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { toast } from 'sonner';
-import { ImagePlus, Loader2, Save, Trash2 } from 'lucide-react';
-import { ImagePicker, uploadImages } from '@/components/shared/image-picker';
+import { Save, Trash2 } from 'lucide-react';
+import { ImagePicker } from '@/components/shared/image-picker';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -24,6 +24,7 @@ import { createProductAction, updateProductAction } from '@/features/catalogue/a
 import type { AttributeOption, VariantRow } from '@/features/catalogue/components/variant-matrix';
 import { VariantMatrix } from '@/features/catalogue/components/variant-matrix';
 import { DEFAULT_VARIANT_LABEL } from '@/features/catalogue/constants';
+import { slugifyProductTitle } from '@/features/catalogue/slug';
 
 const formSchema = z.object({
   title: z.string().trim().min(2, 'Enter a product title'),
@@ -100,7 +101,6 @@ export function ProductForm({
   const [attributeImages, setAttributeImages] = React.useState<Record<string, string>>(initial.attributeImages ?? {});
   const [variants, setVariants] = React.useState<VariantRow[]>(initial.variants);
   const [images, setImages] = React.useState(initial.images);
-  const [uploading, setUploading] = React.useState(false);
   const [variantError, setVariantError] = React.useState<string | undefined>();
   const [idempotencyKey] = React.useState(() => initial.id ?? (typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date.now())));
 
@@ -124,28 +124,25 @@ export function ProductForm({
     },
   });
 
+  const title = form.watch('title');
   const productType = form.watch('productType');
   const selectedAxes = attributes.filter((attribute) => attributeIds.includes(attribute.id));
+  const [slugManuallyEdited, setSlugManuallyEdited] = React.useState(false);
+  const previousTitle = React.useRef(initial.title);
+
+  React.useEffect(() => {
+    if (previousTitle.current === title) return;
+    previousTitle.current = title;
+    if (!slugManuallyEdited) {
+      form.setValue('slug', slugifyProductTitle(title), { shouldDirty: true, shouldValidate: true });
+    }
+  }, [form, slugManuallyEdited, title]);
 
   const toggleAxis = (attributeId: string) => {
     setAttributeIds((previous) => (previous.includes(attributeId) ? previous.filter((id) => id !== attributeId) : [...previous, attributeId]));
   };
 
-  /**
-   * Uploads — or, via "Add by URL", links — more images. Both routes converge on
-   * a URL, so the rest of the form never needs to know which was used.
-   */
-  const uploadImage = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    setUploading(true);
-    try {
-      const urls = await uploadImages(files, { current: images.length, limit: 8 });
-      if (urls.length > 0) setImages((previous) => [...previous, ...urls.map((url) => ({ url }))]);
-    } finally {
-      setUploading(false);
-    }
-  };
-
+  /** Both uploads and pasted URLs become one product gallery image. */
   const addImageUrl = (url: string | null) => {
     if (!url) return;
     if (images.some((image) => image.url === url)) {
@@ -287,12 +284,23 @@ export function ProductForm({
                 error={form.formState.errors.slug?.message}
                 className="sm:col-span-2"
                 hint={
-                  isEdit
-                    ? 'The address of the product page. Changing it does not break existing links to the product in this app.'
-                    : 'Leave blank to build it from the title. Used in product links and exports.'
+                  slugManuallyEdited
+                    ? 'Used in product links and exports. Your manual value is kept when the title changes.'
+                    : isEdit
+                      ? 'Used in product links and exports. Follows title changes until you edit it manually.'
+                      : 'Generated from the title. You can edit it manually at any time.'
                 }
               >
-                <Input id="slug" placeholder="auto-from-title" className="font-mono text-xs" {...form.register('slug')} />
+                <Input
+                  id="slug"
+                  placeholder="auto-from-title"
+                  className="font-mono text-xs"
+                  {...form.register('slug')}
+                  onChange={(event) => {
+                    setSlugManuallyEdited(true);
+                    void form.setValue('slug', event.target.value, { shouldDirty: true, shouldValidate: true });
+                  }}
+                />
               </FormField>
               <FormField id="productType" label="Product type" required description={isEdit ? 'Type cannot be changed after creation.' : 'Regular: one SKU. Variant: one SKU per variant.'}>
                 <Select
@@ -344,6 +352,51 @@ export function ProductForm({
               <FormField id="description" label="Description" className="sm:col-span-2">
                 <Textarea id="description" rows={4} {...form.register('description')} />
               </FormField>
+              <div className="space-y-3 border-t pt-4 sm:col-span-2">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium">Product images</p>
+                    <p className="text-xs text-muted-foreground">The first image is the base photo inherited by variants.</p>
+                  </div>
+                  {images.length < 8 ? (
+                    <ImagePicker
+                      value={null}
+                      onChange={addImageUrl}
+                      label="product"
+                      size="sm"
+                      className="shrink-0"
+                    />
+                  ) : null}
+                </div>
+                {images.length > 0 ? (
+                  <div className="flex flex-wrap gap-2">
+                    {images.map((image, index) => (
+                      <div key={`${image.url}-${index}`} className="group relative size-20 overflow-hidden rounded-lg border bg-muted">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={image.url} alt={image.alt ?? ''} className="size-full object-cover" />
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="destructive"
+                          className="absolute right-0.5 top-0.5 size-6 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
+                          onClick={() => setImages((previous) => previous.filter((_, i) => i !== index))}
+                          aria-label={`Remove product image ${index + 1}`}
+                        >
+                          <Trash2 className="size-3" />
+                        </Button>
+                        {index === 0 ? (
+                          <Badge variant="secondary" className="absolute bottom-0.5 left-0.5 px-1 py-0 text-[9px]">
+                            Primary
+                          </Badge>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground">No product images selected.</p>
+                )}
+                <p className="text-[11px] text-muted-foreground">JPEG, PNG, WEBP, GIF or AVIF up to 5 MB. Upload a file or paste an image URL.</p>
+              </div>
             </CardContent>
           </Card>
 
@@ -392,110 +445,46 @@ export function ProductForm({
                     Without attributes the product is saved with a single “{DEFAULT_VARIANT_LABEL}” variant using the base SKU.
                   </p>
                 ) : null}
-              </CardContent>
-            </Card>
-          ) : null}
-
-          {/*
-            Attribute photos. Setting the picture of "Red" once covers every Red
-            variant, and a variant that has its own photo still wins — so these
-            are the middle rung of the inheritance ladder, not a replacement for
-            per-variant images.
-          */}
-          {productType === 'VARIANT' && selectedAxes.length > 0 ? (
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-base">Attribute images</CardTitle>
-                <p className="text-xs text-muted-foreground">
-                  Optional. A variant without its own photo uses the photo of its attribute value, then the product image.
-                </p>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                {selectedAxes.map((axis) => (
-                  <div key={axis.id} className="space-y-2">
-                    <p className="text-sm font-medium">{axis.name}</p>
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      {axis.values.map((value) => (
-                        <div key={value.id} className="flex items-center justify-between gap-2 rounded-md border p-2">
-                          <span className="min-w-0 truncate text-sm">{value.value}</span>
-                          <ImagePicker
-                            value={attributeImages[value.id]}
-                            onChange={(url) =>
-                              setAttributeImages((previous) => {
-                                const next = { ...previous };
-                                if (url) next[value.id] = url;
-                                else delete next[value.id];
-                                return next;
-                              })
-                            }
-                            label={`${axis.name} ${value.value}`}
-                            size="sm"
-                          />
+                {selectedAxes.length > 0 ? (
+                  <div className="space-y-3 border-t pt-4">
+                    <div>
+                      <p className="text-sm font-medium">Attribute images</p>
+                      <p className="text-xs text-muted-foreground">
+                        Product-specific photos assigned to each value. A variant photo wins, then its attribute photo, then the base product image.
+                      </p>
+                    </div>
+                    {selectedAxes.map((axis) => (
+                      <div key={axis.id} className="space-y-2">
+                        <p className="text-xs font-medium text-muted-foreground">{axis.name}</p>
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          {axis.values.map((value) => (
+                            <div key={value.id} className="flex items-center justify-between gap-2 rounded-md border p-2">
+                              <span className="min-w-0 truncate text-sm">{value.value}</span>
+                              <ImagePicker
+                                value={attributeImages[value.id]}
+                                onChange={(url) =>
+                                  setAttributeImages((previous) => {
+                                    const next = { ...previous };
+                                    if (url) next[value.id] = url;
+                                    else delete next[value.id];
+                                    return next;
+                                  })
+                                }
+                                label={`${axis.name} ${value.value}`}
+                                size="sm"
+                                className="shrink-0"
+                              />
+                            </div>
+                          ))}
                         </div>
-                      ))}
-                    </div>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                ) : null}
               </CardContent>
             </Card>
           ) : null}
 
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Images</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <div className="flex flex-wrap gap-2">
-                {images.map((image, index) => (
-                  <div key={`${image.url}-${index}`} className="group relative size-20 overflow-hidden rounded-lg border bg-muted">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={image.url} alt={image.alt ?? ''} className="size-full object-cover" />
-                    <Button
-                      type="button"
-                      size="icon-sm"
-                      variant="destructive"
-                      className="absolute right-0.5 top-0.5 size-6 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
-                      onClick={() => setImages((previous) => previous.filter((_, i) => i !== index))}
-                      aria-label="Remove image"
-                    >
-                      <Trash2 className="size-3" />
-                    </Button>
-                    {index === 0 ? (
-                      <Badge variant="secondary" className="absolute bottom-0.5 left-0.5 px-1 py-0 text-[9px]">
-                        Primary
-                      </Badge>
-                    ) : null}
-                  </div>
-                ))}
-                {images.length < 8 ? (
-                  <>
-                    <label className="flex size-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-dashed text-xs text-muted-foreground hover:bg-accent">
-                      {uploading ? <Loader2 className="size-4 animate-spin" /> : <ImagePlus className="size-4" />}
-                      <span>Upload</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="sr-only"
-                        onChange={(event) => uploadImage(event.target.files)}
-                        disabled={uploading}
-                      />
-                    </label>
-                    {/* Same two routes as every other image slot in the app. */}
-                    <div className="[&_button]:size-20 [&_button]:flex-col [&_button]:gap-1 [&_button]:text-xs">
-                      <ImagePicker
-                        value={null}
-                        onChange={addImageUrl}
-                        label="Product image"
-                        urlLabel="Add by URL"
-                        disabled={uploading}
-                      />
-                    </div>
-                  </>
-                ) : null}
-              </div>
-              <p className="text-xs text-muted-foreground">JPEG, PNG, WEBP, GIF or AVIF up to 5 MB each, or link an image by URL. First image is the primary image.</p>
-            </CardContent>
-          </Card>
         </div>
 
         <div className="space-y-5">

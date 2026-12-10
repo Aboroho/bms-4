@@ -3,6 +3,7 @@ import 'server-only';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import type { ProductType, RecordStatus } from '@prisma/client';
+import { PRODUCT_ATTRIBUTE_IMAGE_SELECT, attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
 
 export type ProductListFilters = {
   q?: string;
@@ -161,20 +162,52 @@ export async function searchStockItems(query: string, storeId: string | null, li
       listPrice: true,
       imageUrl: true,
       productId: true,
-      product: { select: { productType: true } },
+      product: {
+        select: {
+          productType: true,
+          primaryImage: true,
+          attributes: {
+            orderBy: { attribute: { position: 'asc' } },
+            select: PRODUCT_ATTRIBUTE_IMAGE_SELECT,
+          },
+        },
+      },
+      variant: {
+        select: {
+          imageUrl: true,
+          attributes: {
+            orderBy: { attributeValue: { attribute: { position: 'asc' } } },
+            select: { attributeValueId: true },
+          },
+        },
+      },
       stockBalances: { where: storeId ? { storeId } : undefined, select: { storeId: true, onHand: true, reserved: true } },
     },
   });
-  return items.map((item) => ({
-    id: item.id,
-    sku: item.sku,
-    title: item.title,
-    variantLabel: item.variantLabel,
-    price: item.discountPrice ?? item.sellingPrice,
-    listPrice: item.listPrice,
-    imageUrl: item.imageUrl,
-    productType: item.product.productType,
-    productId: item.productId,
-    available: item.stockBalances.reduce((sum, balance) => sum + balance.onHand - balance.reserved, 0),
-  }));
+  return items.map((item) => {
+    const attributeImages = attributeImageMap(item.product.attributes);
+    const imageUrl = resolveStockItemImage({
+      stockItemImage: item.imageUrl,
+      variant: item.variant
+        ? {
+            imageUrl: item.variant.imageUrl,
+            attributeValueIds: item.variant.attributes.map((attribute) => attribute.attributeValueId),
+          }
+        : null,
+      attributeImages,
+      productImage: item.product.primaryImage,
+    });
+    return {
+      id: item.id,
+      sku: item.sku,
+      title: item.title,
+      variantLabel: item.variantLabel,
+      price: item.discountPrice ?? item.sellingPrice,
+      listPrice: item.listPrice,
+      imageUrl,
+      productType: item.product.productType,
+      productId: item.productId,
+      available: item.stockBalances.reduce((sum, balance) => sum + balance.onHand - balance.reserved, 0),
+    };
+  });
 }

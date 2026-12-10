@@ -39,9 +39,20 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   const storeId = first('store');
   const page = Math.max(1, Number(first('page') || 1));
 
-  // All stores is the default and the consolidated view (spec 4.1). A blank or
-  // "all" store filter means every store the user can see.
-  const scopedStoreId = storeId && storeId !== 'all' ? storeId : null;
+  // Administrators may select the consolidated view. Other staff are always
+  // scoped to one permitted store, even if a URL is edited to request "all".
+  const requestedStoreId = storeId && storeId !== 'all' ? storeId : null;
+  const requestedStoreIsVisible = requestedStoreId && context.stores.some((store) => store.id === requestedStoreId);
+  const scopedStoreId = requestedStoreIsVisible
+    ? requestedStoreId
+    : context.isAllStores
+      ? null
+      : context.activeStoreId || null;
+  const storeFilterValue = scopedStoreId ?? 'all';
+  // Keep every store the user is authorized to see in the variant breakdown,
+  // even when the headline totals are filtered to one store. This exposes
+  // zeros consistently without revealing stores outside the user's access.
+  const inventoryStores = context.stores;
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
   const canAdjust = user.isAdministrator || user.permissions.has('inventory.adjust');
   const canTransfer = user.isAdministrator || user.permissions.has('transfers.create');
@@ -55,6 +66,8 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   const stockStatus = tab === 'PENDING' ? 'ALL' : tab === 'ALL' ? filterStatus || 'ALL' : tab;
   const { rows, total, summary } = await getInventoryOverview({
     storeId: scopedStoreId,
+    stores: inventoryStores.map(({ id, name }) => ({ id, name })),
+    storeTotalLabel: user.isAdministrator ? 'Business-wide total' : 'Visible-store total',
     q,
     categoryId,
     brandId,
@@ -69,7 +82,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
 
   const makeHref = (nextPage: number) => {
     const search = new URLSearchParams();
-    for (const [key, value] of Object.entries({ q, tab, stockStatus: filterStatus, categoryId, brandId, store: storeId })) {
+    for (const [key, value] of Object.entries({ q, tab, stockStatus: filterStatus, categoryId, brandId, store: storeFilterValue })) {
       if (value && value !== 'ALL' && value !== 'all') search.set(key, value);
     }
     search.set('page', String(nextPage));
@@ -135,7 +148,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
         {QUICK_FILTERS.map((filter) => {
           const active = tab === filter.value;
           const search = new URLSearchParams();
-          for (const [key, value] of Object.entries({ q, stockStatus: filterStatus, categoryId, brandId, store: storeId })) {
+          for (const [key, value] of Object.entries({ q, stockStatus: filterStatus, categoryId, brandId, store: storeFilterValue })) {
             if (value && value !== 'ALL' && value !== 'all') search.set(key, value);
           }
           if (filter.value !== 'ALL') search.set('tab', filter.value);
@@ -160,8 +173,8 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
             <label htmlFor="store" className="text-xs font-medium text-muted-foreground">
               Store
             </label>
-            <select id="store" name="store" defaultValue={storeId || 'all'} className={filterInputClass()}>
-              <option value="all">All stores</option>
+            <select id="store" name="store" defaultValue={storeFilterValue} className={filterInputClass()}>
+              {context.isAllStores ? <option value="all">All stores</option> : null}
               {context.stores
                 .filter((store) => user.isAdministrator || user.storeIds.includes(store.id))
                 .map((store) => (
@@ -203,7 +216,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
             </label>
             <select id="stockStatus" name="stockStatus" defaultValue={filterStatus || 'ALL'} className={filterInputClass()}>
               <option value="ALL">All</option>
-              <option value="NORMAL">Normal</option>
+              <option value="NORMAL">Available</option>
               <option value="LOW">Low</option>
               <option value="OUT">Out of stock</option>
               <option value="NEGATIVE">Negative</option>
@@ -218,10 +231,10 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
       {visibleRows.length === 0 ? (
         <EmptyState
           icon={Boxes}
-          title={total === 0 ? 'No stock records' : 'Nothing matches these filters'}
+          title={total === 0 ? 'No inventory items' : 'Nothing matches these filters'}
           description={
             total === 0
-              ? 'Stock balances appear after a purchase is received, a transfer arrives, or an adjustment is made.'
+              ? 'Active products appear here with zero stock and update as purchases, transfers and adjustments are recorded.'
               : 'Try a different store, category or stock status.'
           }
           action={

@@ -6,6 +6,7 @@ import { PurchaseForm, type PurchaseFormInitial } from '@/features/purchases/com
 import { getPurchaseDetail } from '@/features/purchases/service';
 import { activeSupplierOptions } from '@/features/suppliers/service';
 import { dec } from '@/lib/money';
+import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
 import { toDateInputValue } from '@/lib/dates';
 
 export const metadata: Metadata = { title: 'Edit purchase' };
@@ -16,7 +17,7 @@ const inputAmount = (value: unknown) => (value === null || value === undefined ?
 type PurchaseLine = Awaited<ReturnType<typeof getPurchaseDetail>>['lines'][number];
 
 /** Rebuilds the picker's product grouping from saved purchase lines. */
-function groupLinesByProduct(lines: PurchaseLine[]): PurchaseFormInitial['products'] {
+function groupLinesByProduct(lines: PurchaseLine[], showCosts: boolean): PurchaseFormInitial['products'] {
   const byProduct = new Map<string, PurchaseFormInitial['products'][number]>();
   for (const line of lines) {
     const product = line.stockItem.product;
@@ -38,10 +39,22 @@ function groupLinesByProduct(lines: PurchaseLine[]): PurchaseFormInitial['produc
       sku: line.snapshotSku,
       label: line.snapshotVariantLabel ?? 'Default',
       chips: line.stockItem.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
-      imageUrl: line.stockItem.variant?.imageUrl ?? line.stockItem.imageUrl ?? product.primaryImage,
-      defaultUnitCost: line.stockItem.variant?.purchaseCost?.toString() ?? product.purchaseCost?.toString() ?? null,
+      imageUrl: resolveStockItemImage({
+        stockItemImage: line.stockItem.imageUrl,
+        variant: line.stockItem.variant
+          ? {
+              imageUrl: line.stockItem.variant.imageUrl,
+              attributeValueIds: line.stockItem.variant.attributes.map((attribute) => attribute.attributeValueId),
+            }
+          : null,
+        attributeImages: attributeImageMap(product.attributes),
+        productImage: product.primaryImage,
+      }),
+      defaultUnitCost: showCosts
+        ? line.stockItem.variant?.purchaseCost?.toString() ?? product.purchaseCost?.toString() ?? null
+        : null,
       quantity: String(line.quantity),
-      unitCost: inputAmount(line.plannedUnitCost),
+      unitCost: showCosts ? inputAmount(line.plannedUnitCost) : '',
     });
   }
   return [...byProduct.values()];
@@ -58,6 +71,7 @@ export default async function EditPurchasePage({ params }: { params: Promise<{ i
   if (purchase.status === 'RECEIVED' || purchase.status === 'CANCELLED') notFound();
 
   const stores = context.stores.filter((store) => user.isAdministrator || user.storeIds.includes(store.id));
+  const showCosts = user.isAdministrator || user.permissions.has('costs.view');
   const canSeeSuppliers = user.isAdministrator || user.permissions.has('suppliers.view');
   const suppliers = canSeeSuppliers ? await activeSupplierOptions() : [];
   // Keep the purchase's own supplier selectable even after it was archived.
@@ -80,12 +94,12 @@ export default async function EditPurchasePage({ params }: { params: Promise<{ i
     supplierEmail: purchase.supplierEmail ?? '',
     supplierAddress: purchase.supplierAddress ?? '',
     supplierInvoiceNo: purchase.supplierInvoiceNo ?? '',
-    declaredTotal: inputAmount(purchase.declaredTotal),
-    extraCharge: inputAmount(purchase.extraCharge),
+    declaredTotal: showCosts ? inputAmount(purchase.declaredTotal) : '',
+    extraCharge: showCosts ? inputAmount(purchase.extraCharge) : '',
     note: purchase.note ?? '',
     // Lines are stored flat but edited per product: regroup them so the form
     // shows the same expandable rows it used when the purchase was created.
-    products: groupLinesByProduct(purchase.lines),
+    products: groupLinesByProduct(purchase.lines, showCosts),
   };
 
   return (
@@ -102,7 +116,7 @@ export default async function EditPurchasePage({ params }: { params: Promise<{ i
       <PurchaseForm
         stores={stores.map((store) => ({ id: store.id, name: store.name }))}
         activeStoreId={purchase.storeId}
-        showCosts={user.isAdministrator || user.permissions.has('costs.view')}
+        showCosts={showCosts}
         suppliers={supplierOptions}
         initial={initial}
       />

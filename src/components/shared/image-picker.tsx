@@ -2,23 +2,19 @@
 
 import * as React from 'react';
 import { toast } from 'sonner';
-import { ImagePlus, Link2, Loader2, Trash2 } from 'lucide-react';
+import { ImagePlus, Loader2 } from 'lucide-react';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
 
 /**
- * One image, chosen either by uploading a file or by pasting a URL.
+ * One image control, one icon, one responsive picker.
  *
- * Both routes end up as the same thing — a string in `value` — because that is
- * all the database stores. Product images, per-image slots, attribute images and
- * variant images all use this so the two methods behave identically wherever an
- * image can be set, rather than each screen growing its own upload-only control.
- *
- * Uploads go through /api/uploads, which validates permission, size and the file
- * signature; a URL is validated as an absolute http(s) address before it is
- * accepted, since anything else would render as a broken image forever.
+ * Uploads and pasted URLs both become the same string value, so product,
+ * attribute and variant images all share the same preview and validation rules.
+ * The responsive dialog is centred on desktop and a full-screen bottom drawer
+ * on phones, keeping long picker interactions usable beside the mobile keyboard.
  */
 
 export function isValidImageUrl(value: string): boolean {
@@ -68,8 +64,8 @@ export function ImagePicker({
   value,
   onChange,
   label,
-  uploadLabel = 'Upload',
-  urlLabel = 'Paste URL',
+  uploadLabel = 'Upload image',
+  urlLabel = 'Paste image URL',
   hint,
   size = 'md',
   className,
@@ -86,88 +82,119 @@ export function ImagePicker({
   className?: string;
   disabled?: boolean;
 }) {
+  const [open, setOpen] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
-  const [urlOpen, setUrlOpen] = React.useState(false);
-  const [urlDraft, setUrlDraft] = React.useState('');
+  const [urlDraft, setUrlDraft] = React.useState(value ?? '');
+  const inputId = React.useId();
+
+  const setOpenAndDraft = (next: boolean) => {
+    if (next) setUrlDraft(value ?? '');
+    setOpen(next);
+  };
 
   const pick = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+    const file = files?.[0];
+    if (!file) return;
     setUploading(true);
-    const url = await uploadFile(files[0]!);
-    setUploading(false);
-    if (url) onChange(url);
+    try {
+      const url = await uploadFile(file);
+      if (url) setUrlDraft(url);
+    } catch {
+      toast.error('Upload failed. Please try again.');
+    } finally {
+      setUploading(false);
+    }
   };
 
   const applyUrl = () => {
-    if (!isValidImageUrl(urlDraft)) {
-      toast.error('Enter a full image URL starting with http:// or https://');
+    const url = urlDraft.trim();
+    if (!isValidImageUrl(url)) {
+      toast.error('Enter an image URL starting with http://, https://, or /');
       return;
     }
-    onChange(urlDraft.trim());
-    setUrlDraft('');
-    setUrlOpen(false);
+    onChange(url);
+    setOpen(false);
   };
 
-  const box = size === 'sm' ? 'size-9' : 'size-20';
+  const removeImage = () => {
+    onChange(null);
+    setUrlDraft('');
+    setOpen(false);
+  };
+
+  const previewSize = size === 'sm' ? 'size-9' : 'size-10';
 
   return (
-    <div className={cn('flex items-start gap-2', className)}>
+    <div className={cn('flex items-center gap-2', className)}>
       {value ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={value} alt="" className={cn('shrink-0 rounded border object-cover', box)} />
+        <img src={value} alt={`Selected ${label.toLowerCase()}`} className={cn('shrink-0 rounded border object-cover', previewSize)} />
       ) : null}
+      <Button
+        type="button"
+        variant="outline"
+        size="icon-sm"
+        className={cn(previewSize, 'border-dashed')}
+        aria-label={`${value ? 'Change' : 'Choose'} ${label.toLowerCase()} image`}
+        title={`${value ? 'Change' : 'Choose'} ${label.toLowerCase()} image`}
+        onClick={() => setOpenAndDraft(true)}
+        disabled={disabled}
+      >
+        <ImagePlus className="size-4" />
+      </Button>
+      {hint ? <p className="text-[11px] text-muted-foreground">{hint}</p> : null}
 
-      <div className="flex flex-wrap items-center gap-1">
-        <label
-          className={cn(
-            'flex cursor-pointer items-center justify-center gap-1 rounded border border-dashed text-muted-foreground hover:bg-accent',
-            size === 'sm' ? 'size-9' : 'h-9 px-3 text-xs',
-            disabled || uploading ? 'pointer-events-none opacity-60' : '',
-          )}
-          title={`Upload ${label.toLowerCase()}`}
-        >
-          {uploading ? <Loader2 className="size-3.5 animate-spin" /> : <ImagePlus className="size-3.5" />}
-          {size === 'md' ? <span>{uploadLabel}</span> : null}
-          <span className="sr-only">
-            {uploadLabel} for {label}
-          </span>
-          <input
-            type="file"
-            accept="image/*"
-            className="sr-only"
-            onChange={(event) => {
-              void pick(event.target.files);
-              // Allow choosing the same file again after removing it.
-              event.target.value = '';
-            }}
-            disabled={disabled || uploading}
-          />
-        </label>
-
-        <Popover
-          open={urlOpen}
-          onOpenChange={(next) => {
-            setUrlOpen(next);
-            if (!next) setUrlDraft('');
-          }}
-        >
-          <PopoverTrigger asChild>
-            <Button
-              type="button"
-              variant="outline"
-              size={size === 'sm' ? 'icon-sm' : 'sm'}
-              className={size === 'sm' ? 'size-9' : 'h-9 text-xs'}
-              disabled={disabled}
-              aria-label={`${urlLabel} for ${label}`}
-              title={urlLabel}
-            >
-              <Link2 className="size-3.5" />
-              {size === 'md' ? <span>{urlLabel}</span> : null}
+      <ResponsiveDialog
+        open={open}
+        onOpenChange={setOpenAndDraft}
+        title={`Choose ${label.toLowerCase()} image`}
+        description="Upload a file or paste a URL. Preview the image before applying it."
+        maxWidth="max-w-xl"
+        contentClassName="space-y-4"
+        footer={
+          <>
+            {value ? (
+              <Button type="button" variant="destructive" size="sm" onClick={removeImage} className="mr-auto">
+                Remove image
+              </Button>
+            ) : null}
+            <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>
+              Cancel
             </Button>
-          </PopoverTrigger>
-          <PopoverContent align="start" className="w-80 space-y-2 p-3">
-            <p className="text-xs font-medium text-muted-foreground">{urlLabel}</p>
+            <Button type="button" size="sm" onClick={applyUrl} disabled={!isValidImageUrl(urlDraft) || uploading}>
+              Use image
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <label
+            htmlFor={inputId}
+            className={cn(
+              'flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed p-4 text-sm font-medium transition-colors hover:bg-accent',
+              uploading && 'pointer-events-none opacity-60',
+            )}
+          >
+            {uploading ? <Loader2 className="size-4 animate-spin" /> : <ImagePlus className="size-4" />}
+            {uploading ? 'Uploading…' : uploadLabel}
+            <input
+              id={inputId}
+              type="file"
+              accept="image/*"
+              className="sr-only"
+              disabled={disabled || uploading}
+              onChange={(event) => {
+                void pick(event.currentTarget.files);
+                // Permit selecting the same file again after cancelling.
+                event.currentTarget.value = '';
+              }}
+            />
+          </label>
+
+          <div className="space-y-2">
+            <label htmlFor={`${inputId}-url`} className="text-sm font-medium">{urlLabel}</label>
             <Input
+              id={`${inputId}-url`}
               value={urlDraft}
               onChange={(event) => setUrlDraft(event.target.value)}
               placeholder="https://example.com/photo.jpg"
@@ -181,41 +208,20 @@ export function ImagePicker({
               }}
             />
             {urlDraft.trim() && !isValidImageUrl(urlDraft) ? (
-              <p className="text-[11px] text-destructive">That does not look like an image URL.</p>
+              <p className="text-xs text-destructive">Enter a valid http(s) URL or an app-relative image path.</p>
             ) : null}
-            {urlDraft.trim() && isValidImageUrl(urlDraft) ? (
-              // Show it before committing: a URL that 404s is otherwise only
-              // discovered after saving the product.
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={urlDraft.trim()} alt="" className="h-24 w-full rounded border object-contain" />
-            ) : null}
-            <div className="flex justify-end gap-1.5">
-              <Button type="button" variant="ghost" size="sm" onClick={() => setUrlOpen(false)}>
-                Cancel
-              </Button>
-              <Button type="button" size="sm" onClick={applyUrl} disabled={!isValidImageUrl(urlDraft)}>
-                Use image
-              </Button>
+          </div>
+
+          {urlDraft.trim() && isValidImageUrl(urlDraft) ? (
+            <div className="rounded-lg border bg-muted/20 p-2">
+              <p className="mb-2 text-xs font-medium text-muted-foreground">Preview</p>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={urlDraft.trim()} alt={`Preview ${label.toLowerCase()}`} className="mx-auto max-h-64 max-w-full rounded object-contain" />
             </div>
-          </PopoverContent>
-        </Popover>
-
-        {value ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            className="size-9"
-            onClick={() => onChange(null)}
-            aria-label={`Remove ${label.toLowerCase()}`}
-            disabled={disabled}
-          >
-            <Trash2 className="size-3.5" />
-          </Button>
-        ) : null}
-      </div>
-
-      {hint ? <p className="w-full text-[11px] text-muted-foreground">{hint}</p> : null}
+          ) : null}
+          {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
+        </div>
+      </ResponsiveDialog>
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { PackageCheck, Pencil, Truck } from 'lucide-react';
+import { Package, PackageCheck, Pencil, Truck } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
@@ -12,6 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { EmptyState } from '@/components/ui/empty-state';
 import { PurchaseActions } from '@/features/purchases/components/purchase-actions';
 import { getPurchaseDetail, receivedValueOf } from '@/features/purchases/service';
+import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
 import { formatMoney } from '@/lib/money';
 import { formatDate, formatDateTime } from '@/lib/dates';
 import { loadOr404 } from '@/lib/not-found';
@@ -102,25 +103,48 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {purchase.lines.map((line) => (
-                    <TableRow key={line.id}>
-                      <TableCell className="pl-6">
-                        <Link href={`/products/${line.stockItem.productId}`} className="hover:underline">
-                          <p className="text-sm font-medium">{line.snapshotTitle}</p>
-                          <p className="font-mono text-xs text-muted-foreground">
-                            {line.snapshotSku}
-                            {line.snapshotVariantLabel ? ` · ${line.snapshotVariantLabel}` : ''}
-                          </p>
-                        </Link>
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">{line.quantity}</TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {line.receivedQuantity}
-                        {line.receivedQuantity < line.quantity ? <Badge variant="warning" className="ml-1">{line.quantity - line.receivedQuantity} left</Badge> : null}
-                      </TableCell>
-                      {showCosts ? <TableCell className="text-right tabular-nums">{formatMoney(line.plannedUnitCost)}</TableCell> : null}
-                    </TableRow>
-                  ))}
+                  {purchase.lines.map((line) => {
+                    const imageUrl = resolveStockItemImage({
+                      stockItemImage: line.stockItem.imageUrl,
+                      variant: line.stockItem.variant
+                        ? {
+                            imageUrl: line.stockItem.variant.imageUrl,
+                            attributeValueIds: line.stockItem.variant.attributes.map((attribute) => attribute.attributeValueId),
+                          }
+                        : null,
+                      attributeImages: attributeImageMap(line.stockItem.product.attributes),
+                      productImage: line.stockItem.product.primaryImage,
+                    });
+                    return (
+                      <TableRow key={line.id}>
+                        <TableCell className="pl-6">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            {imageUrl ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img src={imageUrl} alt="" className="size-10 shrink-0 rounded border object-cover" />
+                            ) : (
+                              <span className="flex size-10 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
+                                <Package className="size-4" aria-hidden />
+                              </span>
+                            )}
+                            <Link href={`/products/${line.stockItem.productId}`} className="min-w-0 hover:underline">
+                              <p className="text-sm font-medium">{line.snapshotTitle}</p>
+                              <p className="font-mono text-xs text-muted-foreground">
+                                {line.snapshotSku}
+                                {line.snapshotVariantLabel ? ` · ${line.snapshotVariantLabel}` : ''}
+                              </p>
+                            </Link>
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">{line.quantity}</TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {line.receivedQuantity}
+                          {line.receivedQuantity < line.quantity ? <Badge variant="warning" className="ml-1">{line.quantity - line.receivedQuantity} left</Badge> : null}
+                        </TableCell>
+                        {showCosts ? <TableCell className="text-right tabular-nums">{formatMoney(line.plannedUnitCost)}</TableCell> : null}
+                      </TableRow>
+                    );
+                  })}
                 </TableBody>
               </Table>
             </CardContent>

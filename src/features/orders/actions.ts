@@ -112,7 +112,7 @@ export const deleteOrderAction = guardedAction(
  */
 export const stockShortagesAction = guardedAction(
   { permissions: ['orders.view'], schema: z.object({ orderId: z.string().min(1) }), module: 'orders', action: 'STOCK_CHECK', entityType: 'Order' },
-  async ({ input }) => ({ shortages: await stockShortagesFor(input.orderId) }),
+  async ({ input, user }) => ({ shortages: await stockShortagesFor(input.orderId, user) }),
 );
 
 export const setLineStatusAction = guardedAction(
