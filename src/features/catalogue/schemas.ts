@@ -28,6 +28,18 @@ export const variantInputSchema = z.object({
   isActive: z.boolean().default(true),
 });
 
+/**
+ * A per-attribute-value photo (the picture of "Red"). Sent alongside the chosen
+ * attribute ids so one form submission carries the axes and their images
+ * together — there is no separate "save attributes" step to get out of step with.
+ */
+export const attributeImageInputSchema = z.object({
+  attributeId: z.string().min(1),
+  attributeValueId: z.string().min(1),
+  /** null clears an attribute photo that was set before. */
+  imageUrl: z.string().trim().max(1000).nullable().optional(),
+});
+
 export const productBaseSchema = z.object({
   title: z.string().trim().min(2, 'Enter a product title').max(MAX_TITLE_LENGTH),
   /** Optional: left blank, the title is used. Kept as typed when provided. */
@@ -66,6 +78,11 @@ export const createProductSchema = productBaseSchema
   .extend({
     /** Attribute ids that form the variant axes (VARIANT products only). */
     attributeIds: z.array(z.string()).max(5).default([]),
+    /**
+     * Photos attached to individual attribute values. Optional so existing
+     * callers that only deal in axes and variants keep working unchanged.
+     */
+    attributeImages: z.array(attributeImageInputSchema).max(500).optional(),
     variants: z.array(variantInputSchema).max(MAX_VARIANTS_PER_PRODUCT, `A product may not have more than ${MAX_VARIANTS_PER_PRODUCT} variants`).default([]),
     idempotencyKey: z.string().min(8).max(120).optional(),
   })
@@ -103,6 +120,7 @@ export const updateProductSchema = productBaseSchema
     expectedVersion: z.coerce.number().int().min(0),
     variants: z.array(variantInputSchema).max(MAX_VARIANTS_PER_PRODUCT).default([]),
     attributeIds: z.array(z.string()).max(5).default([]),
+    attributeImages: z.array(attributeImageInputSchema).max(500).optional(),
   })
   .superRefine((value, ctx) => {
     if (value.discountPrice !== null && value.discountPrice !== undefined && Number(value.discountPrice) >= Number(value.sellingPrice)) {

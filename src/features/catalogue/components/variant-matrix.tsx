@@ -1,15 +1,11 @@
 "use client";
 
 import * as React from "react";
-import {
-  ImagePlus,
-  Loader2,
-  RefreshCw,
-  Square,
-  SquareCheck,
-  Trash2,
-} from "lucide-react";
+import { RefreshCw, Square, SquareCheck, Trash2 } from "lucide-react";
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
+import { ImagePicker } from "@/components/shared/image-picker";
+import { resolveVariantImage } from "@/features/catalogue/image-inheritance";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
@@ -84,6 +80,8 @@ export function VariantMatrix({
   initialRows,
   onChange,
   error,
+  attributeImages = {},
+  productImage = null,
 }: {
   axes: AttributeOption[];
   baseSku: string;
@@ -92,6 +90,10 @@ export function VariantMatrix({
   initialRows: VariantRow[];
   onChange: (rows: VariantRow[]) => void;
   error?: string;
+  /** attributeValueId -> photo, so a row can preview what it will inherit. */
+  attributeImages?: Record<string, string>;
+  /** The product's primary image, the last rung of the ladder. */
+  productImage?: string | null;
 }) {
   const [selected, setSelected] = React.useState<Record<string, string[]>>(
     () => {
@@ -113,9 +115,15 @@ export function VariantMatrix({
   const [customSkus, setCustomSkus] = React.useState<Set<string>>(
     () => new Set(initialRows.filter((row) => row.id).map((row) => row.key)),
   );
-  const [uploadingKey, setUploadingKey] = React.useState<string | null>(null);
   const [bulkPrice, setBulkPrice] = React.useState("");
   const [bulkQuantity, setBulkQuantity] = React.useState("");
+  /*
+   * Multi-select for the bulk image action. Kept as a Set of row keys so a
+   * selection survives rows being re-ordered, and cleared whenever the rows
+   * themselves are rebuilt (the keys are new then, so a stale selection would
+   * point at variants that no longer exist).
+   */
+  const [selectedRows, setSelectedRows] = React.useState<Set<string>>(new Set());
 
   const publish = (next: VariantRow[]) => {
     setRows(next);
@@ -151,6 +159,8 @@ export function VariantMatrix({
   };
 
   const generate = () => {
+    // Regenerated rows get fresh keys, so any prior selection is meaningless.
+    setSelectedRows(new Set());
     const combinations = cartesian(axes, selected);
     if (combinations.length > MAX_VARIANT_COMBINATIONS) {
       publish([]);
@@ -200,26 +210,42 @@ export function VariantMatrix({
   const removeRow = (key: string) =>
     publish(rows.filter((row) => row.key !== key));
 
-  const uploadRowImage = async (key: string, files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    setUploadingKey(key);
-    try {
-      const body = new FormData();
-      body.append("file", files[0]!);
-      const response = await fetch("/api/uploads", { method: "POST", body });
-      const payload = (await response.json()) as {
-        url?: string;
-        error?: string;
-      };
-      if (!response.ok || !payload.url) {
-        toast.error(payload.error ?? "Upload failed.");
-        return;
-      }
-      updateRow(key, { imageUrl: payload.url });
-    } finally {
-      setUploadingKey(null);
-    }
+  /**
+   * What this row will render when it has no photo of its own: its attribute
+   * values' photos first, then the product image. Same ladder the server uses,
+   * so the preview cannot disagree with what gets saved.
+   */
+  const inheritedImageFor = (row: VariantRow) =>
+    resolveVariantImage({
+      attributeValueIds: Object.values(row.attributeValueIds),
+      attributeImages,
+      productImage,
+    });
+
+  /** Applies one image to every selected variant and nothing else about them. */
+  const applyImageToSelected = (url: string | null) => {
+    // Clearing is deliberately not offered here: a bulk action that blanks
+    // images is far easier to trigger by accident than one that sets them.
+    if (!url || selectedRows.size === 0) return;
+    publish(
+      rows.map((row) =>
+        selectedRows.has(row.key) ? { ...row, imageUrl: url } : row,
+      ),
+    );
+    toast.success(
+      `Image applied to ${selectedRows.size} variant${selectedRows.size === 1 ? "" : "s"}.`,
+    );
   };
+
+  const toggleRow = (key: string) =>
+    setSelectedRows((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+
+  const allSelected = rows.length > 0 && selectedRows.size === rows.length;
 
   const applyAllPrice = (value: string) => {
     if (value === "") return;
@@ -368,6 +394,24 @@ export function VariantMatrix({
                 </Button>
               </>
             ) : null}
+            {/*
+              Bulk image: pick the variants you mean on the left, then choose one
+              image for all of them. Only imageUrl is touched, so prices, SKUs and
+              active flags on those rows are left exactly as they were.
+            */}
+            <div className="flex items-center gap-1 text-xs text-muted-foreground">
+              Image for{" "}
+              <span className="font-medium text-foreground">
+                {selectedRows.size === 0 ? "selected" : `${selectedRows.size} selected`}
+              </span>
+              <ImagePicker
+                value={null}
+                onChange={applyImageToSelected}
+                label="selected variants"
+                size="sm"
+                disabled={selectedRows.size === 0}
+              />
+            </div>
             <div className="ml-auto flex items-center gap-1">
               <Button
                 type="button"
@@ -394,6 +438,19 @@ export function VariantMatrix({
             <table className="w-full min-w-[760px] text-sm">
               <thead className="bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
                 <tr>
+                  <th className="w-10 px-3 py-2">
+                    <Checkbox
+                      checked={allSelected}
+                      onCheckedChange={(checked) =>
+                        setSelectedRows(
+                          checked === true ? new Set(rows.map((row) => row.key)) : new Set(),
+                        )
+                      }
+                      aria-label={
+                        allSelected ? "Deselect all variants" : "Select all variants"
+                      }
+                    />
+                  </th>
                   <th className="px-3 py-2">Image</th>
                   <th className="px-3 py-2">Variant</th>
                   <th className="px-3 py-2">SKU</th>
@@ -411,52 +468,43 @@ export function VariantMatrix({
                 {rows.map((row) => (
                   <tr key={row.key}>
                     <td className="px-3 py-2">
+                      <Checkbox
+                        checked={selectedRows.has(row.key)}
+                        onCheckedChange={() => toggleRow(row.key)}
+                        aria-label={`Select ${row.label || DEFAULT_VARIANT_LABEL}`}
+                      />
+                    </td>
+                    <td className="px-3 py-2">
+                      {/*
+                        One picker for upload and URL, shared with every other
+                        image slot. When the row has no photo of its own the
+                        inherited one is shown greyed, so the row still shows what
+                        it will actually display without pretending to own it.
+                      */}
                       <div className="flex items-center gap-1">
-                        {row.imageUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={row.imageUrl}
-                            alt=""
-                            className="size-9 rounded border object-cover"
-                          />
-                        ) : null}
-                        <label
-                          className="flex size-9 cursor-pointer items-center justify-center rounded border border-dashed text-muted-foreground hover:bg-accent"
-                          title={
-                            row.imageUrl
-                              ? "Replace image"
-                              : "Add an image for this variant"
+                        <ImagePicker
+                          value={row.imageUrl}
+                          onChange={(url) =>
+                            updateRow(row.key, { imageUrl: url ?? undefined })
                           }
-                        >
-                          {uploadingKey === row.key ? (
-                            <Loader2 className="size-3.5 animate-spin" />
-                          ) : (
-                            <ImagePlus className="size-3.5" />
-                          )}
-                          <span className="sr-only">Image for {row.label}</span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            className="sr-only"
-                            onChange={(event) =>
-                              void uploadRowImage(row.key, event.target.files)
-                            }
-                            disabled={uploadingKey === row.key}
-                          />
-                        </label>
-                        {row.imageUrl ? (
-                          <Button
-                            type="button"
-                            size="icon-sm"
-                            variant="ghost"
-                            className="size-7"
-                            onClick={() =>
-                              updateRow(row.key, { imageUrl: undefined })
-                            }
-                            aria-label={`Remove image for ${row.label}`}
+                          label={`variant ${row.label || DEFAULT_VARIANT_LABEL}`}
+                          size="sm"
+                        />
+                        {!row.imageUrl && inheritedImageFor(row) ? (
+                          <span
+                            className="relative"
+                            title="Inherited from the attribute or product image"
                           >
-                            <Trash2 className="size-3" />
-                          </Button>
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={inheritedImageFor(row)!}
+                              alt=""
+                              className="size-9 rounded border object-cover opacity-40"
+                            />
+                            <span className="absolute inset-0 flex items-center justify-center text-[9px] font-medium uppercase tracking-wide text-foreground/70">
+                              auto
+                            </span>
+                          </span>
                         ) : null}
                       </div>
                     </td>

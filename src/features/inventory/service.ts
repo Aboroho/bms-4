@@ -66,7 +66,20 @@ export async function applyStockMovements(
     if (isReservation) {
       const reserved = balance.reserved + movement.quantity;
       if (reserved < 0) throw new DomainError('Reservation release exceeds reserved quantity.', 'INVALID_RESERVATION');
-      if (reserved > balance.onHand) throw new DomainError('Cannot reserve more than on-hand stock.', 'INVALID_RESERVATION');
+      /*
+       * Reserving more than is on the shelf is allowed when the caller says so.
+       * A pre-order is precisely that promise: the customer has ordered goods
+       * that have not arrived, and the reservation records how many are owed.
+       * Without this, creating an under-stocked order failed outright — which
+       * made the automatic pre-order unreachable and left the availability
+       * figure negative (on hand minus reserved) for everything else.
+       *
+       * The order-level consequences are unchanged: an over-reserved order cannot
+       * be confirmed until the stock actually exists (stockShortagesFor).
+       */
+      if (reserved > balance.onHand && !movement.allowNegative) {
+        throw new DomainError('Cannot reserve more than on-hand stock.', 'INVALID_RESERVATION');
+      }
       await tx.inventoryStockBalance.update({
         where: { id: balance.id },
         data: { reserved, version: { increment: 1 } },

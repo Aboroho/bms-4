@@ -18,7 +18,12 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
   ]);
   const productAttributes = await prisma.productAttribute.findMany({
     where: { productId: id },
-    select: { attributeId: true, attribute: { select: { id: true, name: true, values: { where: { isActive: true }, select: { id: true, value: true } } } } },
+    select: {
+      attributeId: true,
+      // The per-value photo is part of what the edit form restores.
+      values: { select: { attributeValueId: true, imageUrl: true } },
+      attribute: { select: { id: true, name: true, values: { where: { isActive: true }, select: { id: true, value: true } } } },
+    },
   });
 
   return (
@@ -47,6 +52,12 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
           seoTitle: product.seoTitle ?? '',
           seoDescription: product.seoDescription ?? '',
           attributeIds: productAttributes.map((row) => row.attributeId),
+          attributeImages: Object.fromEntries(
+            productAttributes
+              .flatMap((row) => row.values)
+              .filter((value) => value.imageUrl)
+              .map((value) => [value.attributeValueId, value.imageUrl as string]),
+          ),
           variants: product.variants.map((variant) => ({
             key: variant.id,
             id: variant.id,

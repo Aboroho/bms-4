@@ -26,6 +26,12 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     include: ['tests/ui/**/*.test.tsx'],
+    /*
+     * Testing Library unmounts what it rendered between tests by hooking the
+     * globals. Without this every render stays in the document and the next
+     * test's queries find the previous test's markup instead of its own.
+     */
+    globals: true,
     setupFiles: ['tests/ui/setup.ts'],
     testTimeout: 20_000,
   },

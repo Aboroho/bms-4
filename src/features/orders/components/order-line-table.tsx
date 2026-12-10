@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { Minus, Plus, Trash2 } from 'lucide-react';
+import { Minus, PackageSearch, Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -99,10 +99,19 @@ export function OrderLineTable({
               <TableRow key={line.key}>
                 <TableCell>
                   <div className="flex items-start gap-2">
+                    {/*
+                      The variant's picture, as resolved by the catalogue
+                      (variant -> attribute -> product image). The placeholder
+                      keeps titles aligned across a mixed basket.
+                    */}
                     {line.imageUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img src={line.imageUrl} alt="" className="mt-0.5 size-9 shrink-0 rounded border object-cover" />
-                    ) : null}
+                    ) : (
+                      <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
+                        <PackageSearch className="size-3.5" aria-hidden />
+                      </span>
+                    )}
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium">{line.title}</p>
                       <p className="flex flex-wrap items-center gap-1">

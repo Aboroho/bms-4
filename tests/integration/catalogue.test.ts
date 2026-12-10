@@ -3,6 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createAttribute, createCategory, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct, getProductDetail, setPurchaseCost, updateProduct } from '@/features/catalogue/service';
+import { orderPickerProduct } from '@/features/orders/picker';
 import type { CreateProductInput } from '@/features/catalogue/schemas';
 
 let prisma: PrismaClient;
@@ -107,6 +108,183 @@ describe('variant products', () => {
     expect(product.stockItems).toHaveLength(3);
     expect(product.stockItems.every((item) => item.variantId !== null)).toBe(true);
     expect(product.variants.map((variant) => variant.label).sort()).toEqual(['Black / 40', 'Black / 41', 'Navy / 40']);
+  });
+
+  /*
+   * Attribute photos are the middle rung of the image ladder: they beat the
+   * product image and lose to the variant's own. They are stored per attribute
+   * value, so one photo of "Black" covers every Black variant.
+   */
+  describe('attribute and variant images', () => {
+    const build = async () => {
+      const category = await createCategory(prisma);
+      const colour = await createAttribute(prisma, 'Colour', ['Black', 'Navy']);
+      const size = await createAttribute(prisma, 'Size', ['40', '41']);
+      const variants = [
+        { sku: `${unique('V')}-B40`, attributeValueIds: { [colour.id]: colour.values[0]!.id, [size.id]: size.values[0]!.id }, sellingPrice: '1200.00', purchaseCost: null, isActive: true },
+        { sku: `${unique('V')}-N40`, attributeValueIds: { [colour.id]: colour.values[1]!.id, [size.id]: size.values[0]!.id }, sellingPrice: '1200.00', purchaseCost: null, isActive: true },
+      ];
+      return { category, colour, size, variants };
+    };
+
+    it('inherits the attribute photo when a variant has none', async () => {
+      const { category, colour, size, variants } = await build();
+      const { id } = await createProduct(
+        user,
+        baseInput({
+          categoryId: category.id,
+          productType: 'VARIANT',
+          primaryImage: 'https://cdn/product.jpg',
+          attributeIds: [colour.id, size.id],
+          attributeImages: [{ attributeId: colour.id, attributeValueId: colour.values[0]!.id, imageUrl: 'https://cdn/black.jpg' }],
+          variants,
+        }),
+      );
+      const product = await prisma.product.findUniqueOrThrow({
+        where: { id },
+        select: { stockItems: { select: { sku: true, imageUrl: true } }, variants: { select: { sku: true, imageUrl: true } } },
+      });
+      // Black inherits its attribute photo...
+      expect(product.stockItems.find((item) => item.sku.endsWith('B40'))?.imageUrl).toBe('https://cdn/black.jpg');
+      // ...Navy has no attribute photo, so it falls back to the product image.
+      expect(product.stockItems.find((item) => item.sku.endsWith('N40'))?.imageUrl).toBe('https://cdn/product.jpg');
+      // The variant's own column stays empty: it owns nothing, it inherits.
+      expect(product.variants.every((variant) => variant.imageUrl === null)).toBe(true);
+    });
+
+    it('lets a variant photo override the attribute photo', async () => {
+      const { category, colour, size, variants } = await build();
+      const { id } = await createProduct(
+        user,
+        baseInput({
+          categoryId: category.id,
+          productType: 'VARIANT',
+          primaryImage: 'https://cdn/product.jpg',
+          attributeIds: [colour.id, size.id],
+          attributeImages: [{ attributeId: colour.id, attributeValueId: colour.values[0]!.id, imageUrl: 'https://cdn/black.jpg' }],
+          variants: [{ ...variants[0]!, imageUrl: 'https://cdn/own-black.jpg' }, variants[1]!],
+        }),
+      );
+      const product = await prisma.product.findUniqueOrThrow({
+        where: { id },
+        select: { stockItems: { select: { sku: true, imageUrl: true } } },
+      });
+      expect(product.stockItems.find((item) => item.sku.endsWith('B40'))?.imageUrl).toBe('https://cdn/own-black.jpg');
+    });
+
+    it('re-derives inherited images when an attribute photo changes on edit', async () => {
+      const { category, colour, size, variants } = await build();
+      const created = await createProduct(
+        user,
+        baseInput({
+          categoryId: category.id,
+          productType: 'VARIANT',
+          primaryImage: 'https://cdn/product.jpg',
+          attributeIds: [colour.id, size.id],
+          variants,
+        }),
+      );
+      const before = await prisma.stockItem.findFirstOrThrow({ where: { productId: created.id, sku: { endsWith: 'B40' } }, select: { imageUrl: true } });
+      expect(before.imageUrl).toBe('https://cdn/product.jpg');
+
+      await updateProduct(user, {
+        ...baseInput({ categoryId: category.id }),
+        productId: created.id,
+        expectedVersion: 0,
+        productType: 'VARIANT',
+        primaryImage: 'https://cdn/product.jpg',
+        attributeIds: [colour.id, size.id],
+        attributeImages: [{ attributeId: colour.id, attributeValueId: colour.values[0]!.id, imageUrl: 'https://cdn/black.jpg' }],
+        variants: (await prisma.productVariant.findMany({ where: { productId: created.id }, select: { id: true, sku: true, attributes: { select: { attributeId: true, attributeValueId: true } } } })).map((variant) => ({
+          id: variant.id,
+          sku: variant.sku,
+          label: null,
+          attributeValueIds: Object.fromEntries(variant.attributes.map((row) => [row.attributeId, row.attributeValueId])),
+          sellingPrice: '1200.00',
+          purchaseCost: null,
+          imageUrl: null,
+          isActive: true,
+        })),
+      });
+
+      const after = await prisma.stockItem.findFirstOrThrow({ where: { productId: created.id, sku: { endsWith: 'B40' } }, select: { imageUrl: true } });
+      expect(after.imageUrl).toBe('https://cdn/black.jpg');
+    });
+
+    /*
+     * The order picker is what fills an order line's picture, so the ladder has
+     * to hold there too — a product page showing the right photo while the order
+     * screen shows none would be worse than no inheritance at all.
+     */
+    it('serves the inherited image to the order picker', async () => {
+      const { category, colour, size, variants } = await build();
+      const created = await createProduct(
+        user,
+        baseInput({
+          categoryId: category.id,
+          productType: 'VARIANT',
+          primaryImage: 'https://cdn/product.jpg',
+          attributeIds: [colour.id, size.id],
+          attributeImages: [{ attributeId: colour.id, attributeValueId: colour.values[0]!.id, imageUrl: 'https://cdn/black.jpg' }],
+          variants: [{ ...variants[0]!, imageUrl: 'https://cdn/own.jpg' }, variants[1]!],
+        }),
+      );
+      const picked = await orderPickerProduct(created.id);
+      const bySku = new Map(picked!.variants.map((variant) => [variant.sku, variant.imageUrl]));
+      // Own photo wins, attribute photo next, product photo last.
+      expect(bySku.get(variants[0]!.sku)).toBe('https://cdn/own.jpg');
+      expect(bySku.get(variants[1]!.sku)).toBe('https://cdn/product.jpg');
+    });
+
+    it('applies one image to many variants without touching their other data', async () => {
+      const { category, colour, size } = await build();
+      // Four genuinely distinct combinations: 2 colours x 2 sizes.
+      const variants = [0, 1, 2, 3].map((index) => ({
+        sku: `${unique('V')}-${index}`,
+        attributeValueIds: {
+          [colour.id]: colour.values[Math.floor(index / 2)]!.id,
+          [size.id]: size.values[index % 2]!.id,
+        },
+        sellingPrice: `${1000 + index * 100}.00`,
+        purchaseCost: null,
+        isActive: index !== 3,
+      }));
+      const created = await createProduct(
+        user,
+        baseInput({ categoryId: category.id, productType: 'VARIANT', attributeIds: [colour.id, size.id], variants }),
+      );
+      const rows = await prisma.productVariant.findMany({ where: { productId: created.id }, orderBy: { position: 'asc' }, select: { id: true, sku: true, sellingPrice: true, isActive: true } });
+
+      // What the bulk action produces: the same payload, one shared imageUrl.
+      const shared = 'https://cdn/bulk.jpg';
+      await updateProduct(user, {
+        ...baseInput({ categoryId: category.id }),
+        productId: created.id,
+        expectedVersion: 0,
+        productType: 'VARIANT',
+        attributeIds: [colour.id, size.id],
+        variants: rows.map((row) => ({
+          id: row.id,
+          sku: row.sku,
+          label: null,
+          attributeValueIds: Object.fromEntries((variants.find((variant) => variant.sku === row.sku)?.attributeValueIds
+            ? Object.entries(variants.find((variant) => variant.sku === row.sku)!.attributeValueIds)
+            : [])),
+          sellingPrice: (row.sellingPrice ?? '0').toString(),
+          purchaseCost: null,
+          imageUrl: shared,
+          isActive: row.isActive,
+        })),
+      });
+
+      const after = await prisma.productVariant.findMany({ where: { productId: created.id }, orderBy: { position: 'asc' }, select: { imageUrl: true, sellingPrice: true, isActive: true, sku: true } });
+      // Every targeted variant has the image...
+      expect(after.every((row) => row.imageUrl === shared)).toBe(true);
+      // ...and nothing else moved.
+      expect(after.map((row) => (row.sellingPrice ?? '0').toString())).toEqual(rows.map((row) => (row.sellingPrice ?? '0').toString()));
+      expect(after.map((row) => row.isActive)).toEqual(rows.map((row) => row.isActive));
+      expect(after.map((row) => row.sku)).toEqual(rows.map((row) => row.sku));
+    });
   });
 
   it('falls back to a single Default variant when no attributes are chosen', async () => {

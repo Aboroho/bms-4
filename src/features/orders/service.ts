@@ -210,6 +210,28 @@ function requireChannelDetails(input: { channel: string; customerName: string; c
   if (Object.keys(missing).length > 0) throw new ValidationError('Add the customer and delivery details for this channel.', missing);
 }
 
+
+/**
+ * Which lines of a create request ask for more than the store actually has.
+ *
+ * Used at creation only, to decide whether the order is a pre-order. It reads the
+ * balances without taking them, because the authoritative reservation happens
+ * moments later inside the same transaction.
+ */
+async function stockShortForCreate(
+  tx: Tx,
+  storeId: string,
+  lines: Array<{ stockItemId: string; quantity: number }>,
+): Promise<number> {
+  if (lines.length === 0) return 0;
+  const balances = await tx.inventoryStockBalance.findMany({
+    where: { storeId, stockItemId: { in: lines.map((line) => line.stockItemId) } },
+    select: { stockItemId: true, onHand: true, reserved: true },
+  });
+  const availableByItem = new Map(balances.map((row) => [row.stockItemId, Number(row.onHand) - Number(row.reserved)]));
+  return lines.filter((line) => line.quantity > (availableByItem.get(line.stockItemId) ?? 0)).length;
+}
+
 export async function createOrder(user: SessionUser, rawInput: CreateOrderInput): Promise<{ id: string; code: string }> {
   requireChannelDetails(rawInput);
   // Official district spelling, and an upazila only when it belongs to it.
@@ -295,13 +317,41 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput)
       customerId = created.id;
     }
 
+    /*
+     * What status the order opens in.
+     *
+     * Staff may choose On hold or Pre-order for an order that ships — the two
+     * reasons an order legitimately sits before anyone promises a delivery date.
+     * A counter sale cannot: the goods leave with the customer, so there is
+     * nothing to hold and nothing to await (it starts DELIVERED below).
+     *
+     * An order that is already short of stock is a pre-order whether or not that
+     * was chosen, and it says so rather than quietly pretending otherwise.
+     * Choosing PENDING keeps the old behaviour of auto-detecting that.
+     */
+    // Checked before it is nulled out: a client must not be able to slip a hold
+    // onto a counter sale by sending a status the UI would never offer.
+    if (input.channel === 'IN_STORE' && (input.initialStatus === 'PRE_ORDER' || input.initialStatus === 'ON_HOLD')) {
+      throw new ValidationError('A counter sale cannot be a pre-order or on hold — the goods leave with the customer.', {
+        initialStatus: ['Not available for an in-store sale'],
+      });
+    }
+    const chosenStatus = input.channel === 'IN_STORE' ? null : (input.initialStatus ?? null);
+    const shortOfStock = await stockShortForCreate(tx, input.storeId, input.lines);
+    const resolvedStatus: OrderInternalStatus =
+      chosenStatus === 'ON_HOLD' || chosenStatus === 'PRE_ORDER'
+        ? chosenStatus
+        : shortOfStock
+          ? 'PRE_ORDER'
+          : 'PENDING';
+
     const order = await tx.order.create({
       data: {
         code,
         channel: input.channel,
         storeId: input.storeId,
         orderDate: input.orderDate ? parseBusinessDate(input.orderDate) : new Date(),
-        internalStatus: 'PENDING',
+        internalStatus: resolvedStatus,
         courierStatus: 'NOT_BOOKED',
         settlementStatus: 'UNSETTLED',
         customerId,
@@ -350,7 +400,14 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput)
               discountValue: line.discountValue ? dec(line.discountValue) : null,
               lineDiscount: priced.lineDiscount,
               lineTotal: priced.lineTotal,
-              status: 'PENDING',
+              /*
+               * Lines mirror the header at creation, so nothing shows a line
+               * pending underneath an order that is already a pre-order. A
+               * counter sale is the exception: it is delivered a few lines
+               * later, and saying PENDING in between would be a lie even if it
+               * is only visible to the history.
+               */
+              status: input.channel === 'IN_STORE' ? 'DELIVERED' : resolvedStatus,
               productCostSnapshot: item.variant?.purchaseCost ?? item.product.purchaseCost ?? null,
               costSnapshotAt: new Date(),
             };
@@ -397,10 +454,35 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput)
     } else {
       await applyStockMovements(
         tx,
-        reservationMovements(input.lines, input.storeId, 1, order),
+        /*
+         * A reservation may exceed what is on the shelf: that is what a pre-order
+         * is, and the order is already flagged PRE_ORDER above. Confirming is
+         * still refused until the goods exist, so nothing is silently oversold.
+         */
+        reservationMovements(input.lines, input.storeId, 1, order).map((movement) => ({ ...movement, allowNegative: true })),
         { actorId: user.id, actorName: user.name, referenceLabel: order.code },
       );
-      await writeStatusHistory(tx, { orderId: order.id, from: null, to: 'PENDING', scope: 'ORDER', user });
+      if (resolvedStatus === 'PRE_ORDER' && chosenStatus !== 'PRE_ORDER') {
+        await writeStatusHistory(tx, {
+          orderId: order.id,
+          from: null,
+          to: 'PRE_ORDER',
+          scope: 'ORDER',
+          user,
+          reason: `Opened as a pre-order: ${shortOfStock} line(s) exceed available stock`,
+        });
+      } else if (resolvedStatus !== 'PENDING') {
+        await writeStatusHistory(tx, {
+          orderId: order.id,
+          from: null,
+          to: resolvedStatus,
+          scope: 'ORDER',
+          user,
+          reason: chosenStatus === 'ON_HOLD' ? 'Created on hold' : 'Created as a pre-order',
+        });
+      } else {
+        await writeStatusHistory(tx, { orderId: order.id, from: null, to: 'PENDING', scope: 'ORDER', user });
+      }
     }
     if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: order.id } });
     await recordActivity(tx, user, {

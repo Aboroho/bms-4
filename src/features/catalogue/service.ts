@@ -2,6 +2,7 @@ import 'server-only';
 
 import { Prisma } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
+import { resolveVariantImage } from '@/features/catalogue/image-inheritance';
 import { withTransaction, isUniqueConstraintError } from '@/lib/db-utils';
 import { ConflictError, DomainError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
@@ -180,7 +181,19 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
       for (const attribute of attributes) {
         const row = await tx.productAttribute.create({ data: { productId: product.id, attributeId: attribute.id }, select: { id: true } });
         productAttributeRows.set(attribute.id, row.id);
+        /*
+         * The axis' allowed values become rows on the product attribute. They
+         * are what an attribute-level photo hangs off, so creating them here
+         * means a newly added axis can carry a picture immediately.
+         */
+        if (attribute.values.length > 0) {
+          await tx.productAttributeValue.createMany({
+            data: attribute.values.map((value) => ({ productAttributeId: row.id, attributeValueId: value.id })),
+          });
+        }
       }
+      // Axis photos are stored on those rows, so they are inherited from now on.
+      await applyAttributeImages(tx, product.id, input.attributeImages ?? []);
 
       if (input.productType === 'REGULAR') {
         await tx.stockItem.create({
@@ -230,6 +243,19 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
               data: { variantId: variant.id, attributeId: row.attributeId, attributeValueId: row.attributeValueId },
             });
           }
+          /*
+           * The variant's own photo wins; only when it has none do we look at the
+           * attribute and product images. Passing it through the resolver rather
+           * than `variantInput.imageUrl || inherited` keeps that priority in the
+           * one place that defines it.
+           */
+          const inheritedImage = await inheritedVariantImage(
+            tx,
+            product.id,
+            resolved.rows.map((row) => row.attributeValueId),
+            input.primaryImage || input.images[0]?.url || null,
+            variantInput.imageUrl,
+          );
           await tx.stockItem.create({
             data: {
               sku: variantInput.sku,
@@ -240,7 +266,9 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
               listPrice: new Prisma.Decimal(input.sellingPrice),
               sellingPrice: new Prisma.Decimal(variantInput.sellingPrice ?? String(input.sellingPrice)),
               discountPrice: decOrNull(input.discountPrice),
-              imageUrl: variantInput.imageUrl || input.primaryImage || input.images[0]?.url || null,
+              // The stock item carries the picture a document would print, so it
+              // follows the same variant -> attribute -> product order as the UI.
+              imageUrl: inheritedImage,
               lowStockThreshold: input.lowStockThreshold ?? null,
             },
           });
@@ -285,6 +313,118 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
   } catch (error) {
     throw translateProductError(error, input.baseSku);
   }
+}
+
+
+/**
+ * Stores the per-attribute-value photos the form sent.
+ *
+ * The payload is a flat list of (attribute, value, imageUrl) — including entries
+ * whose image was cleared, which must write null rather than being skipped, or a
+ * removed photo would silently come back on the next save.
+ */
+async function applyAttributeImages(
+  tx: Tx,
+  productId: string,
+  images: NonNullable<CreateProductInput['attributeImages']>,
+): Promise<void> {
+  if (images.length === 0) return;
+  const rows = await tx.productAttributeValue.findMany({
+    where: { productAttribute: { productId } },
+    select: { id: true, attributeValueId: true },
+  });
+  const rowByValue = new Map(rows.map((row) => [row.attributeValueId, row.id]));
+  for (const entry of images) {
+    const rowId = rowByValue.get(entry.attributeValueId);
+    // A value that is not part of this product cannot carry one of its images.
+    if (!rowId) continue;
+    const url = entry.imageUrl?.trim() || null;
+    await tx.productAttributeValue.update({ where: { id: rowId }, data: { imageUrl: url } });
+  }
+}
+
+
+/**
+ * Brings a product's attribute axes in line with the form: adds newly selected
+ * attributes (with their allowed values), removes deselected ones, and stores
+ * every attribute photo that was sent.
+ *
+ * Removing an axis cascades to its value rows and any photo hanging off them,
+ * which is correct — an attribute the product no longer varies by cannot affect
+ * a variant image.
+ */
+async function syncProductAttributes(
+  tx: Tx,
+  productId: string,
+  attributeIds: string[],
+  attributeImages: NonNullable<UpdateProductInput['attributeImages']>,
+): Promise<void> {
+  const existing = await tx.productAttribute.findMany({
+    where: { productId },
+    select: { id: true, attributeId: true },
+  });
+  const keep = new Set(attributeIds);
+  const toRemove = existing.filter((row) => !keep.has(row.attributeId));
+  if (toRemove.length > 0) {
+    await tx.productAttribute.deleteMany({ where: { id: { in: toRemove.map((row) => row.id) } } });
+  }
+  const already = new Set(existing.map((row) => row.attributeId));
+  const toAdd = attributeIds.filter((id) => !already.has(id));
+  if (toAdd.length > 0) {
+    const definitions = await tx.attribute.findMany({
+      where: { id: { in: toAdd }, isActive: true },
+      select: { id: true, values: { where: { isActive: true }, select: { id: true } } },
+    });
+    for (const definition of definitions) {
+      const row = await tx.productAttribute.create({
+        data: { productId, attributeId: definition.id },
+        select: { id: true },
+      });
+      if (definition.values.length > 0) {
+        await tx.productAttributeValue.createMany({
+          data: definition.values.map((value) => ({ productAttributeId: row.id, attributeValueId: value.id })),
+        });
+      }
+    }
+  }
+  await applyAttributeImages(tx, productId, attributeImages);
+}
+
+
+/** attributeValueId -> stored photo, for the values a variant is made of. */
+async function attributeImageLookup(
+  tx: Tx,
+  productId: string,
+  rows: ReadonlyArray<{ attributeValueId: string }>,
+): Promise<Map<string, string | null>> {
+  if (rows.length === 0) return new Map();
+  const stored = await tx.productAttributeValue.findMany({
+    where: { productAttribute: { productId }, attributeValueId: { in: rows.map((row) => row.attributeValueId) } },
+    select: { attributeValueId: true, imageUrl: true },
+  });
+  return new Map(stored.map((row) => [row.attributeValueId, row.imageUrl]));
+}
+
+/**
+ * The image a variant falls back to when it has none of its own: the first of
+ * its attribute values that carries a photo, else the product image.
+ */
+async function inheritedVariantImage(
+  tx: Tx,
+  productId: string,
+  attributeValueIds: readonly string[],
+  productImage: string | null,
+  variantImage?: string | null,
+): Promise<string | null> {
+  const attributeImages =
+    attributeValueIds.length > 0
+      ? await tx.productAttributeValue.findMany({
+          where: { productAttribute: { productId }, attributeValueId: { in: [...attributeValueIds] } },
+          select: { attributeValueId: true, imageUrl: true },
+        })
+      : [];
+  const lookup = new Map(attributeImages.map((row) => [row.attributeValueId, row.imageUrl]));
+  return resolveVariantImage({ variantImage, attributeValueIds, attributeImages: lookup, productImage });
 }
 
 async function resolveVariantValues(
@@ -360,6 +500,15 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
         await tx.productImage.createMany({
           data: input.images.map((image, index) => ({ productId: current.id, url: image.url, alt: image.alt ?? null, position: index })),
         });
+      }
+
+      /*
+       * Attribute axes are synced before the variants, because a variant is only
+       * valid if its attribute rows exist. Creating them here (and dropping axes
+       * that were removed) also gives attribute-level photos somewhere to live.
+       */
+      if (input.productType === 'VARIANT') {
+        await syncProductAttributes(tx, current.id, input.attributeIds, input.attributeImages ?? []);
       }
 
       if (current.productType === 'REGULAR') {
@@ -469,6 +618,14 @@ async function syncVariants(
       for (const row of resolvedRows) {
         await tx.productVariantAttribute.create({ data: { variantId: current.id, attributeId: row.attributeId, attributeValueId: row.attributeValueId } });
       }
+      // Re-derive the image on every save so that changing an attribute photo
+      // updates the variants that inherit it, without touching their own photos.
+      const resolvedImage = resolveVariantImage({
+        variantImage: inputVariant.imageUrl,
+        attributeValueIds: resolvedRows.map((row) => row.attributeValueId),
+        attributeImages: await attributeImageLookup(tx, productId, resolvedRows),
+        productImage: product.primaryImage,
+      });
       if (current.stockItem) {
         await tx.stockItem.update({
           where: { id: current.stockItem.id },
@@ -478,7 +635,7 @@ async function syncVariants(
             variantLabel: label === DEFAULT_VARIANT_LABEL ? null : label,
             listPrice: product.sellingPrice,
             sellingPrice: decOrNull(inputVariant.sellingPrice) ?? product.sellingPrice,
-            imageUrl: inputVariant.imageUrl || product.primaryImage,
+            imageUrl: resolvedImage,
           },
         });
         if (showCosts) {
@@ -502,7 +659,7 @@ async function syncVariants(
             variantLabel: label === DEFAULT_VARIANT_LABEL ? null : label,
             listPrice: product.sellingPrice,
             sellingPrice: decOrNull(inputVariant.sellingPrice) ?? product.sellingPrice,
-            imageUrl: inputVariant.imageUrl || product.primaryImage,
+            imageUrl: resolvedImage,
           },
           select: { id: true },
         });
@@ -547,7 +704,12 @@ async function syncVariants(
           variantLabel: label === DEFAULT_VARIANT_LABEL ? null : label,
           listPrice: product.sellingPrice,
           sellingPrice: decOrNull(inputVariant.sellingPrice) ?? product.sellingPrice,
-          imageUrl: inputVariant.imageUrl || product.primaryImage,
+          imageUrl: resolveVariantImage({
+            variantImage: inputVariant.imageUrl,
+            attributeValueIds: resolvedRows.map((row) => row.attributeValueId),
+            attributeImages: await attributeImageLookup(tx, productId, resolvedRows),
+            productImage: product.primaryImage,
+          }),
         },
       });
     }

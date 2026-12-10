@@ -177,6 +177,13 @@ async function main() {
     orderForm.includes('A saved customer is found automatically') && orderForm.includes('Search by name'),
   );
   check('order form keeps a search fallback for phoneless customers', orderForm.includes('Customer has no phone? Search by name'));
+  /*
+   * Status on creation. Pre-order and On hold are for orders that ship; the
+   * picker is a Radix select, so its options are client-rendered — what the HTML
+   * can prove is that the choice exists and is labelled.
+   */
+  check('order form offers a starting status for shipping orders', orderForm.includes('Start as'));
+  check('the starting status explains itself', orderForm.includes('Pre-order and On hold let you save now and promise later.'));
   check('district is a picker, not a free-text input', orderForm.includes('Choose district') && !/id="deliveryDistrict"[^>]*type="text"/.test(orderForm));
   check('upazila waits for a district', orderForm.includes('Choose a district first'));
   check('upazila is marked optional', orderForm.includes('Upazila / Thana'));
@@ -227,6 +234,23 @@ async function main() {
   const productForm = await html('/products/new', { jar: 'admin' });
   check('product form has a slug field', productForm.includes('id="slug"'));
   check('product form explains the slug', productForm.includes('auto-from-title'));
+  /*
+   * Image work is client-side, so the proof is in the components' source:
+   * attribute photos + the inheritance ladder + a shared picker that takes both
+   * an upload and a URL.
+   */
+  const productFormSource = readFileSync('src/features/catalogue/components/product-form.tsx', 'utf8');
+  const matrixSource = readFileSync('src/features/catalogue/components/variant-matrix.tsx', 'utf8');
+  const inheritSource = readFileSync('src/features/catalogue/image-inheritance.ts', 'utf8');
+  const imagePickerSource = readFileSync('src/components/shared/image-picker.tsx', 'utf8');
+  check('product form can attach a photo to an attribute', productFormSource.includes('Attribute images'));
+  check('attribute photos are sent with the product', productFormSource.includes('attributeImages'));
+  check('image picker supports a URL as well as an upload', imagePickerSource.includes('/api/uploads') && imagePickerSource.includes('isValidImageUrl'));
+  check('product images can also be linked by URL', productFormSource.includes('addImageUrl'));
+  check('inheritance is variant -> attribute -> product', /variantImage[\s\S]*attributeValueIds[\s\S]*productImage/.test(inheritSource));
+  check('variant rows preview the photo they inherit', matrixSource.includes('inheritedImageFor'));
+  check('variants can be selected for a bulk image', matrixSource.includes('applyImageToSelected') && matrixSource.includes('Select all variants'));
+  check('the bulk image action touches only the image', /applyImageToSelected[\s\S]{0,400}imageUrl: url/.test(matrixSource));
 
   console.log('\nNew-spec surfaces');
   const ordersList = await html('/orders', { jar: 'admin' });

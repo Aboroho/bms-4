@@ -6,7 +6,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { toast } from 'sonner';
-import { PackagePlus, ShoppingBag } from 'lucide-react';
+import { AlertTriangle, PackagePlus, ShoppingBag } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -142,12 +142,35 @@ export function OrderForm({
       quantity: Number(line.quantity) || 1,
     })),
   );
-  const [available] = React.useState<Record<string, number>>({});
-  const [pickerOpen, setPickerOpen] = React.useState(false);
-  const syncAvailability = React.useCallback((stockItemId: string, quantity: number) => {
-    setLines((current) => current.map((line) => (line.stockItemId === stockItemId ? { ...line, available: quantity } : line)));
+  /*
+   * Real per-store availability, reported by the picker as it fetches. It used to
+   * be a state variable that was never written to, so `available[x] ?? 0` said
+   * every line had no stock: every line rendered "Pre-order, short by N" and the
+   * order looked like a pre-order no matter what was on the shelf.
+   */
+  const [available, setAvailable] = React.useState<Record<string, number>>({});
+  const applyAvailability = React.useCallback((reported: Record<string, number>) => {
+    setAvailable((current) => ({ ...current, ...reported }));
   }, []);
-  void syncAvailability;
+  const [pickerOpen, setPickerOpen] = React.useState(false);
+  /*
+   * Lines carry the availability they were added with, which is a snapshot. Once
+   * the picker reports the real figure, or the chosen store changes, every line
+   * tracking that stock item is brought up to date — otherwise a line added
+   * before the number loaded would keep claiming to be short.
+   */
+  React.useEffect(() => {
+    setLines((current) => {
+      let changed = false;
+      const next = current.map((line) => {
+        const figure = available[line.stockItemId];
+        if (figure === undefined || figure === line.available) return line;
+        changed = true;
+        return { ...line, available: figure };
+      });
+      return changed ? next : current;
+    });
+  }, [available]);
   const [inStoreConfirmed, setInStoreConfirmed] = React.useState(false);
   const [showInStoreDialog, setShowInStoreDialog] = React.useState(false);
   // A second order on the same phone is usually a mistake, occasionally a
@@ -203,6 +226,13 @@ export function OrderForm({
     intentRef.current = next;
     setSubmitIntent(next);
   };
+  /*
+   * The status a new order opens in. Only On hold and Pre-order need choosing —
+   * everything else starts Pending (or Delivered for a counter sale) — and the
+   * choice is deliberately not offered on an in-store sale, where the goods leave
+   * the shop and there is nothing to hold or await.
+   */
+  const [initialStatus, setInitialStatus] = React.useState<'PENDING' | 'PRE_ORDER' | 'ON_HOLD'>('PENDING');
   /** Set only after staff have seen the open-order warning and chosen to proceed. */
   const [forceCreate, setForceCreate] = React.useState(false);
   const [idempotencyKey] = React.useState(() => (typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date.now())));
@@ -536,6 +566,8 @@ export function OrderForm({
             customerId: customer.id,
             saveCustomer: customer.id ? false : customer.saveCustomer,
             amountPaid: values.amountPaid || null,
+            // Ignored by the service for a counter sale, which cannot be held.
+            initialStatus: inStore ? undefined : initialStatus,
             idempotencyKey,
           });
 
@@ -574,6 +606,8 @@ export function OrderForm({
     setServerError(null);
     setErrors({});
     setInStoreConfirmed(false);
+    // The next sale starts from the default rather than inheriting this choice.
+    setInitialStatus('PENDING');
     chooseIntent('save');
     setPending(false);
     setForceCreate(false);
@@ -717,6 +751,30 @@ export function OrderForm({
             <FormField id="orderDate" label="Order date" required>
               <Input id="orderDate" type="date" {...form.register('orderDate')} />
             </FormField>
+            {/*
+              Status on creation, for orders that ship only. A counter sale hands
+              the goods over there and then, so holding it or pre-ordering it are
+              not things that can happen; the service refuses both regardless of
+              what a client sends.
+            */}
+            {!inStore && !isEdit && !exchange ? (
+              <FormField
+                id="initialStatus"
+                label="Start as"
+                description="Pre-order and On hold let you save now and promise later."
+              >
+                <Select value={initialStatus} onValueChange={(value) => setInitialStatus(value as typeof initialStatus)}>
+                  <SelectTrigger id="initialStatus">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="PENDING">Pending (default)</SelectItem>
+                    <SelectItem value="PRE_ORDER">Pre-order</SelectItem>
+                    <SelectItem value="ON_HOLD">On hold</SelectItem>
+                  </SelectContent>
+                </Select>
+              </FormField>
+            ) : null}
           </CardContent>
           {inStore ? (
             <div className="mx-6 mb-4 rounded-md border border-info/40 bg-info/5 p-2 text-xs">
@@ -777,7 +835,24 @@ export function OrderForm({
               <PackagePlus className="size-4" /> Add products
             </Button>
           </CardHeader>
-          <CardContent className="space-y-2">
+          <CardContent className="space-y-2" id="stage-items">
+            {/*
+              The pre-order consequence, stated at the top of the section that
+              caused it. The count is derived from the lines every render, so it
+              always describes the basket in front of you.
+            */}
+            {shortLines.length > 0 ? (
+              <div className="flex items-start gap-2 rounded-md border border-info/40 bg-info/10 px-3 py-2 text-xs" role="status">
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-info" aria-hidden />
+                <p>
+                  <span className="font-semibold">
+                    {shortLines.length} line item{shortLines.length === 1 ? '' : 's'} exceed available stock.
+                  </span>{' '}
+                  The order will be created as <span className="font-medium">Pre-order</span> and cannot be confirmed until sufficient
+                  stock is available.
+                </p>
+              </div>
+            ) : null}
             {lines.length === 0 ? (
               <div className="rounded-lg border border-dashed p-8 text-center">
                 <p className="text-sm font-medium">No items yet</p>
@@ -812,6 +887,7 @@ export function OrderForm({
         channel={channel}
         lines={picked}
         onLinesChange={applyPicked}
+        onAvailabilityChange={applyAvailability}
         categories={categories}
         brands={brands}
       />
@@ -913,12 +989,6 @@ export function OrderForm({
             ) : null}
           </CardContent>
         </Card>
-        {shortLines.length > 0 ? (
-          <div className="rounded-md border border-info/40 bg-info/5 p-2 text-xs">
-            {shortLines.length} {shortLines.length === 1 ? 'line exceeds' : 'lines exceed'} available stock. The order will be created as
-            Pre-order and cannot be confirmed until stock is available.
-          </div>
-        ) : null}
         {missing.length > 0 ? (
           <div className="rounded-lg border border-info/40 bg-info/5 px-3 py-2 text-xs text-muted-foreground">
             <span className="font-medium text-foreground">Still needed:</span> {missing.join(', ')}.

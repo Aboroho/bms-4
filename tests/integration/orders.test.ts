@@ -167,6 +167,81 @@ describe('createOrder', () => {
   });
 });
 
+describe('status chosen at creation', () => {
+  it('opens a shipping order On hold when asked', async () => {
+    const created = await createOrder(admin, { ...baseOrder(), initialStatus: 'ON_HOLD' });
+    const order = await prisma.order.findUniqueOrThrow({ where: { id: created.id }, select: { internalStatus: true, lines: { select: { status: true } } } });
+    expect(order.internalStatus).toBe('ON_HOLD');
+    // The lines say the same thing, so nothing reads as pending underneath.
+    expect(order.lines.every((line) => line.status === 'ON_HOLD')).toBe(true);
+    // On hold still holds the reservation: the stock is kept for this order.
+    expect(await balanceOf()).toMatchObject({ reserved: 2 });
+  });
+
+  it('opens a shipping order as a Pre-order when asked', async () => {
+    const created = await createOrder(admin, { ...baseOrder(), initialStatus: 'PRE_ORDER' });
+    const order = await prisma.order.findUniqueOrThrow({ where: { id: created.id }, select: { internalStatus: true } });
+    expect(order.internalStatus).toBe('PRE_ORDER');
+  });
+
+  it('refuses On hold and Pre-order on a counter sale', async () => {
+    await expect(createOrder(admin, { ...baseOrder(), channel: 'IN_STORE', initialStatus: 'ON_HOLD' })).rejects.toMatchObject({
+      code: 'VALIDATION',
+    });
+    await expect(createOrder(admin, { ...baseOrder(), channel: 'IN_STORE', initialStatus: 'PRE_ORDER' })).rejects.toMatchObject({
+      code: 'VALIDATION',
+    });
+  });
+
+  it('records a counter sale as handed over, never as pending', async () => {
+    const created = await createOrder(admin, { ...baseOrder(), channel: 'IN_STORE' });
+    const order = await prisma.order.findUniqueOrThrow({
+      where: { id: created.id },
+      select: { internalStatus: true, statusHistory: { select: { toStatus: true } }, lines: { select: { status: true } } },
+    });
+    expect(order.internalStatus).toBe('DELIVERED');
+    expect(order.lines.every((line) => line.status === 'DELIVERED')).toBe(true);
+    // The history must not contain a step the sale never took.
+    expect(order.statusHistory.map((row) => row.toStatus)).not.toContain('PENDING');
+  });
+
+  it('still opens Pending by default when there is enough stock', async () => {
+    const created = await createOrder(admin, baseOrder());
+    const order = await prisma.order.findUniqueOrThrow({ where: { id: created.id }, select: { internalStatus: true } });
+    expect(order.internalStatus).toBe('PENDING');
+  });
+
+  /*
+   * The automatic rule that predates the choice: an order asking for more than
+   * the store holds becomes a pre-order of its own accord, and the history says
+   * why. It must keep working now that a status can also be chosen.
+   */
+  it('makes an under-stocked order a Pre-order automatically, with a reason', async () => {
+    const created = await createOrder(admin, {
+      ...baseOrder(),
+      lines: [{ stockItemId, quantity: 50, unitPrice: '1000.00', discountType: null, discountValue: null }],
+    });
+    const order = await prisma.order.findUniqueOrThrow({
+      where: { id: created.id },
+      select: { internalStatus: true, statusHistory: { select: { toStatus: true, reason: true } } },
+    });
+    expect(order.internalStatus).toBe('PRE_ORDER');
+    const entry = order.statusHistory.find((row) => row.toStatus === 'PRE_ORDER');
+    expect(entry?.reason ?? '').toMatch(/pre-order/i);
+  });
+
+  it('respects an explicit choice even when the stock is short', async () => {
+    // On hold outranks the automatic pre-order: staff said what they wanted.
+    const created = await createOrder(admin, {
+      ...baseOrder(),
+      initialStatus: 'ON_HOLD',
+      lines: [{ stockItemId, quantity: 50, unitPrice: '1000.00', discountType: null, discountValue: null }],
+    });
+    const order = await prisma.order.findUniqueOrThrow({ where: { id: created.id }, select: { internalStatus: true } });
+    expect(order.internalStatus).toBe('ON_HOLD');
+  });
+});
+
 describe('changeInternalStatus', () => {
   it('dispatches a confirmed order exactly once even when two requests race', async () => {
     const { id } = await createOrder(clerk, baseOrder());

@@ -68,6 +68,13 @@ export const createOrderSchema = createOrderAddressSchema.extend({
   // Spec 7.4 D: the courier sees this note, so it is hidden for in-store sales.
   courierNote: optionalText(500).optional(),
   lines: z.array(orderLineSchema).min(1, 'Add at least one item').max(50, 'Too many lines for one order'),
+  /*
+   * The status the order opens in. Only the three an order can legitimately be
+   * *created* in are offered; everything else is reached by transition. The
+   * channel rule (no pre-order or hold for a counter sale) is enforced in the
+   * service, where the channel is known.
+   */
+  initialStatus: z.enum(['PENDING', 'PRE_ORDER', 'ON_HOLD']).optional(),
   deliveryCharge: optionalMoney,
   orderDiscountType: z.enum(['FIXED', 'PERCENT']).nullable().optional(),
   orderDiscountValue: optionalMoney,

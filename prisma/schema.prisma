@@ -510,6 +510,10 @@ model ProductAttributeValue {
   productAttribute    ProductAttribute  @relation(fields: [productAttributeId], references: [id], onDelete: Cascade)
   attributeValueId    String
   attributeValue      AttributeValue    @relation(fields: [attributeValueId], references: [id])
+  /// Optional photo for this attribute value (e.g. the photo for "Red").
+  /// Variants inherit it when they have no image of their own, in the order
+  /// variant image -> attribute image -> product image.
+  imageUrl            String?           @db.VarChar(1000)
 
   @@unique([productAttributeId, attributeValueId])
 }

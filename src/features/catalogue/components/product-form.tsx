@@ -7,6 +7,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { toast } from 'sonner';
 import { ImagePlus, Loader2, Save, Trash2 } from 'lucide-react';
+import { ImagePicker, uploadImages } from '@/components/shared/image-picker';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -59,6 +60,8 @@ export type ProductFormInitial = {
   seoTitle: string;
   seoDescription: string;
   attributeIds: string[];
+  /** attributeValueId -> photo, restored when editing an existing product. */
+  attributeImages?: Record<string, string>;
   variants: VariantRow[];
   images: Array<{ url: string; alt?: string }>;
   canEditCost: boolean;
@@ -81,6 +84,12 @@ export function ProductForm({
   const [serverError, setServerError] = React.useState<string | null>(null);
   const [pending, setPending] = React.useState(false);
   const [attributeIds, setAttributeIds] = React.useState<string[]>(initial.attributeIds);
+  /*
+   * Photos attached to individual attribute values, keyed by attributeValueId.
+   * Held as its own map so that regenerating variants (which rebuilds every row)
+   * never loses them: the photos belong to the axis values, not to the rows.
+   */
+  const [attributeImages, setAttributeImages] = React.useState<Record<string, string>>(initial.attributeImages ?? {});
   const [variants, setVariants] = React.useState<VariantRow[]>(initial.variants);
   const [images, setImages] = React.useState(initial.images);
   const [uploading, setUploading] = React.useState(false);
@@ -114,28 +123,32 @@ export function ProductForm({
     setAttributeIds((previous) => (previous.includes(attributeId) ? previous.filter((id) => id !== attributeId) : [...previous, attributeId]));
   };
 
+  /**
+   * Uploads — or, via "Add by URL", links — more images. Both routes converge on
+   * a URL, so the rest of the form never needs to know which was used.
+   */
   const uploadImage = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     setUploading(true);
     try {
-      for (const file of Array.from(files)) {
-        if (images.length >= 8) {
-          toast.error('You can attach up to 8 images.');
-          break;
-        }
-        const body = new FormData();
-        body.append('file', file);
-        const response = await fetch('/api/uploads', { method: 'POST', body });
-        const payload = (await response.json()) as { url?: string; error?: string };
-        if (!response.ok || !payload.url) {
-          toast.error(payload.error ?? 'Upload failed.');
-          continue;
-        }
-        setImages((previous) => [...previous, { url: payload.url as string }]);
-      }
+      const urls = await uploadImages(files, { current: images.length, limit: 8 });
+      if (urls.length > 0) setImages((previous) => [...previous, ...urls.map((url) => ({ url }))]);
     } finally {
       setUploading(false);
     }
+  };
+
+  const addImageUrl = (url: string | null) => {
+    if (!url) return;
+    if (images.some((image) => image.url === url)) {
+      toast.error('That image is already attached.');
+      return;
+    }
+    if (images.length >= 8) {
+      toast.error('You can attach up to 8 images.');
+      return;
+    }
+    setImages((previous) => [...previous, { url }]);
   };
 
   const onSubmit = form.handleSubmit(async (values) => {
@@ -190,6 +203,17 @@ export function ProductForm({
       seoTitle: values.seoTitle || null,
       seoDescription: values.seoDescription || null,
       attributeIds,
+      /*
+       * A flat list, including values whose photo was cleared (sent as null) so
+       * the server can tell "remove this photo" apart from "said nothing".
+       */
+      attributeImages: selectedAxes.flatMap((axis) =>
+        axis.values.map((value) => ({
+          attributeId: axis.id,
+          attributeValueId: value.id,
+          imageUrl: attributeImages[value.id] ?? null,
+        })),
+      ),
       variants: variantPayload,
       ...(isEdit ? {} : { idempotencyKey }),
     };
@@ -345,6 +369,9 @@ export function ProductForm({
                   baseSku={form.watch('baseSku')}
                   defaultPrice={form.watch('sellingPrice')}
                   showCosts={initial.canEditCost}
+                  /* Lets each row preview the photo it would inherit. */
+                  attributeImages={attributeImages}
+                  productImage={images[0]?.url ?? null}
                   initialRows={variants}
                   onChange={(rows) => {
                     setVariants(rows);
@@ -357,6 +384,50 @@ export function ProductForm({
                     Without attributes the product is saved with a single “{DEFAULT_VARIANT_LABEL}” variant using the base SKU.
                   </p>
                 ) : null}
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {/*
+            Attribute photos. Setting the picture of "Red" once covers every Red
+            variant, and a variant that has its own photo still wins — so these
+            are the middle rung of the inheritance ladder, not a replacement for
+            per-variant images.
+          */}
+          {productType === 'VARIANT' && selectedAxes.length > 0 ? (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-base">Attribute images</CardTitle>
+                <p className="text-xs text-muted-foreground">
+                  Optional. A variant without its own photo uses the photo of its attribute value, then the product image.
+                </p>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {selectedAxes.map((axis) => (
+                  <div key={axis.id} className="space-y-2">
+                    <p className="text-sm font-medium">{axis.name}</p>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {axis.values.map((value) => (
+                        <div key={value.id} className="flex items-center justify-between gap-2 rounded-md border p-2">
+                          <span className="min-w-0 truncate text-sm">{value.value}</span>
+                          <ImagePicker
+                            value={attributeImages[value.id]}
+                            onChange={(url) =>
+                              setAttributeImages((previous) => {
+                                const next = { ...previous };
+                                if (url) next[value.id] = url;
+                                else delete next[value.id];
+                                return next;
+                              })
+                            }
+                            label={`${axis.name} ${value.value}`}
+                            size="sm"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
               </CardContent>
             </Card>
           ) : null}
@@ -389,14 +460,32 @@ export function ProductForm({
                   </div>
                 ))}
                 {images.length < 8 ? (
-                  <label className="flex size-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-dashed text-xs text-muted-foreground hover:bg-accent">
-                    {uploading ? <Loader2 className="size-4 animate-spin" /> : <ImagePlus className="size-4" />}
-                    <span>Upload</span>
-                    <input type="file" accept="image/*" className="sr-only" onChange={(event) => uploadImage(event.target.files)} disabled={uploading} />
-                  </label>
+                  <>
+                    <label className="flex size-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-dashed text-xs text-muted-foreground hover:bg-accent">
+                      {uploading ? <Loader2 className="size-4 animate-spin" /> : <ImagePlus className="size-4" />}
+                      <span>Upload</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="sr-only"
+                        onChange={(event) => uploadImage(event.target.files)}
+                        disabled={uploading}
+                      />
+                    </label>
+                    {/* Same two routes as every other image slot in the app. */}
+                    <div className="[&_button]:size-20 [&_button]:flex-col [&_button]:gap-1 [&_button]:text-xs">
+                      <ImagePicker
+                        value={null}
+                        onChange={addImageUrl}
+                        label="Product image"
+                        urlLabel="Add by URL"
+                        disabled={uploading}
+                      />
+                    </div>
+                  </>
                 ) : null}
               </div>
-              <p className="text-xs text-muted-foreground">JPEG, PNG, WEBP, GIF or AVIF up to 5 MB each. First image is the primary image.</p>
+              <p className="text-xs text-muted-foreground">JPEG, PNG, WEBP, GIF or AVIF up to 5 MB each, or link an image by URL. First image is the primary image.</p>
             </CardContent>
           </Card>
         </div>

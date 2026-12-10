@@ -458,9 +458,15 @@ describe('exchanges', () => {
     await deliver(order.id);
     const linked = await linkExchange(admin, { orderId: order.id, lines: [{ orderLineId: order.lineId, quantity: 1 }], note: null, idempotencyKey: undefined });
 
-    // No stock for the replacement, so order creation is refused.
+    /*
+     * The replacement asks for an item that does not exist, so creating it fails
+     * inside the same transaction. Short stock is deliberately NOT used here any
+     * more: a replacement that exceeds availability is a pre-order and is allowed
+     * (see the order-creation tests), so it would no longer exercise the rollback
+     * this test is about.
+     */
     await expect(
-      createExchangeOrder(admin, exchangeOrderInput(linked.linkIds, { lines: [{ stockItemId: replacementItemId, quantity: 99, unitPrice: '1000.00', discountType: null, discountValue: null }] })),
+      createExchangeOrder(admin, exchangeOrderInput(linked.linkIds, { lines: [{ stockItemId: 'does-not-exist', quantity: 1, unitPrice: '1000.00', discountType: null, discountValue: null }] })),
     ).rejects.toBeTruthy();
 
     const line = await prisma.orderLine.findUniqueOrThrow({ where: { id: order.lineId } });

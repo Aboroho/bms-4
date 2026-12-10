@@ -66,7 +66,7 @@ export function OrderProductPicker({
   onLinesChange,
   categories,
   brands,
-  onProductsLoaded,
+  onAvailabilityChange,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -76,8 +76,12 @@ export function OrderProductPicker({
   onLinesChange: (lines: PickedOrderLine[]) => void;
   categories: Array<{ id: string; name: string }>;
   brands: Array<{ id: string; name: string }>;
-  /** Lets the form cache resolved variants so reopened pickers keep working. */
-  onProductsLoaded?: (products: PickerProduct[]) => void;
+  /**
+   * Reports the availability the picker has just fetched. The form keeps this so
+   * that a line's "short by X" is based on real stock rather than on a number
+   * that was never loaded — which is what made every line look like a pre-order.
+   */
+  onAvailabilityChange?: (availability: Record<string, number>) => void;
 }) {
   const inStore = channel === 'IN_STORE';
 
@@ -125,7 +129,6 @@ export function OrderProductPicker({
       if (result.ok) {
         setRows(result.data.rows);
         setPageCount(result.data.pageCount);
-        onProductsLoaded?.(result.data.rows);
         return;
       }
       setError(result.error);
@@ -134,7 +137,7 @@ export function OrderProductPicker({
     return () => {
       cancelled = true;
     };
-  }, [open, debounced, categoryId, brandId, availability, storeId, page, onProductsLoaded]);
+  }, [open, debounced, categoryId, brandId, availability, storeId, page]);
 
   // Selected lines decide which stock items need availability figures.
   React.useEffect(() => {
@@ -142,9 +145,12 @@ export function OrderProductPicker({
     const ids = lines.map((line) => line.stockItemId);
     if (ids.length === 0) return;
     void orderPickerAvailabilityAction({ stockItemIds: ids, storeId }).then((result) => {
-      if (result.ok) setAvailable((current) => ({ ...current, ...result.data }));
+      if (result.ok) {
+        setAvailable((current) => ({ ...current, ...result.data }));
+        onAvailabilityChange?.(result.data);
+      }
     });
-  }, [open, lines, storeId]);
+  }, [open, lines, storeId, onAvailabilityChange]);
 
   // Reopening clears transient UI but keeps the caller's selection intact.
   React.useEffect(() => {
@@ -168,7 +174,10 @@ export function OrderProductPicker({
     const ids = product.variants.map((variant) => variant.stockItemId).filter((id): id is string => Boolean(id));
     if (ids.length > 0) {
       void orderPickerAvailabilityAction({ stockItemIds: ids, storeId }).then((result) => {
-        if (result.ok) setAvailable((current) => ({ ...current, ...result.data }));
+        if (result.ok) {
+          setAvailable((current) => ({ ...current, ...result.data }));
+          onAvailabilityChange?.(result.data);
+        }
       });
     }
     void orderProductDetailAction(product.id).then((result) => {
@@ -223,12 +232,15 @@ export function OrderProductPicker({
       toast.error(`Only ${onHand} of ${variant.sku} in stock at this store.`);
       return;
     }
-    if (nextQuantity > onHand) {
+    // `available[id] === undefined` means the figure has not arrived; reserving
+    // happens on the server, which is authoritative, so no claim is made here.
+    if (available[variant.stockItemId] !== undefined && nextQuantity > onHand) {
       // Online: allowed, but the whole order sits on hold until the units land.
       // Say so once per line rather than once per click.
       if (!existing) {
+        const shortBy = nextQuantity - Math.max(onHand, 0);
         toast.warning(
-          `${variant.sku} is out of stock — the whole order will wait on hold until ${nextQuantity > 1 ? 'these units arrive' : 'this unit arrives'}.`,
+          `${variant.sku}: ${onHand <= 0 ? 'no stock at this store' : `only ${onHand} available`} — short by ${shortBy}. The whole order will wait until ${shortBy === 1 ? 'it arrives' : 'they arrive'}.`,
         );
       }
     }
@@ -264,8 +276,14 @@ export function OrderProductPicker({
   };
 
   const totalUnits = lines.reduce((total, line) => total + line.quantity, 0);
-  // Lines that exceed what is on the shelf at this store.
-  const shortLineCount = lines.filter((line) => line.quantity > (available[line.stockItemId] ?? 0)).length;
+  /*
+   * Lines that exceed what is on the shelf at this store. A line whose stock has
+   * not been reported yet is not counted: it is unknown, not short, and treating
+   * unknown as zero is what made the whole order look like a pre-order.
+   */
+  const shortLineCount = lines.filter(
+    (line) => available[line.stockItemId] !== undefined && line.quantity > available[line.stockItemId],
+  ).length;
 
   /*
    * Phone: a drawer rising from the bottom, which is where a thumb already is and
@@ -328,9 +346,14 @@ export function OrderProductPicker({
                             {chip}
                           </Badge>
                         ))}
-                        {(available[line.stockItemId] ?? 0) < line.quantity ? (
+                        {/*
+                          Only once the figure has arrived AND it falls short.
+                          An unanswered availability call used to paint every
+                          selected line as a pre-order.
+                        */}
+                        {available[line.stockItemId] !== undefined && available[line.stockItemId] < line.quantity ? (
                           <Badge variant="info" className="text-[10px]">
-                            Pre-order +{line.quantity - Math.max(available[line.stockItemId] ?? 0, 0)}
+                            Pre-order, short by {line.quantity - Math.max(available[line.stockItemId] ?? 0, 0)}
                           </Badge>
                         ) : null}
                       </p>
@@ -446,7 +469,8 @@ export function OrderProductPicker({
                 const product$ = detail[product.id] ?? product;
                 const picked = choices[product.id] ?? {};
                 const resolved = resolveVariant(product$, picked);
-                const resolvedAvailable = resolved?.stockItemId ? (available[resolved.stockItemId] ?? 0) : 0;
+                // undefined, not 0: "not loaded yet" must not read as "none left".
+                const resolvedAvailable = resolved?.stockItemId ? available[resolved.stockItemId] : undefined;
                 const singleVariant = product$.axes.length === 0 ? product$.variants[0] : null;
                 return (
                   <li key={product.id} className="rounded-lg border">
@@ -485,9 +509,16 @@ export function OrderProductPicker({
                             <div className="text-xs text-muted-foreground">
                               <span className="font-mono">{singleVariant.sku}</span>
                               <span className="ml-2 font-medium text-foreground">{formatMoney(singleVariant.unitPrice)}</span>
-                              {available[singleVariant.stockItemId ?? ''] !== undefined ? (
-                                <StockHint inStore={inStore} available={available[singleVariant.stockItemId ?? ''] ?? 0} />
-                              ) : null}
+                              {/*
+                                Always rendered: the badge itself distinguishes
+                                "still checking" from "not enough stock", which the
+                                caller used to have to guess at.
+                              */}
+                              <StockHint
+                                inStore={inStore}
+                                available={available[singleVariant.stockItemId ?? '']}
+                                requested={(lines.find((line) => line.variantId === singleVariant.id)?.quantity ?? 0) + 1}
+                              />
                             </div>
                             <Button type="button" size="sm" onClick={() => addVariant(product$, singleVariant)}>
                               <Plus className="size-4" /> Add
@@ -565,7 +596,13 @@ export function OrderProductPicker({
                                     {resolved.discountPrice ? (
                                       <span className="ml-1 text-muted-foreground line-through">{formatMoney(resolved.sellingPrice)}</span>
                                     ) : null}
-                                    <StockHint inStore={inStore} available={resolvedAvailable} />
+                                    <StockHint
+                                      inStore={inStore}
+                                      available={resolvedAvailable}
+                                      requested={
+                                        (lines.find((line) => line.variantId === resolved.id)?.quantity ?? 0) + 1
+                                      }
+                                    />
                                   </span>
                                 </div>
                               ) : (
@@ -667,15 +704,39 @@ export function OrderProductPicker({
   );
 }
 
-function StockHint({ available, inStore }: { available: number; inStore: boolean }) {
-  if (available <= 0) {
-    return inStore ? (
-      <Badge variant="destructive" className="ml-2 text-[10px]">
-        Out of stock
+/**
+ * Stock badge for one variant.
+ *
+ * "Pre-order" is a statement about THIS order: the units being asked for are more
+ * than the shelf holds. It used to be a statement about the item instead — shown
+ * whenever availability was zero, which lit up every product that simply had no
+ * stock on that store yet, including ones the customer was only browsing. The
+ * requested quantity now decides, so adding one unit to a shelf that holds three
+ * says "In stock", and asking for five says "Pre-order, short by 2".
+ *
+ * `available === undefined` means the figure has not arrived yet. That is not the
+ * same as zero, and it is never rendered as a pre-order.
+ */
+export function StockHint({ available, inStore, requested = 1 }: { available: number | undefined; inStore: boolean; requested?: number }) {
+  if (available === undefined) {
+    return (
+      <Badge variant="muted" className="ml-2 text-[10px]">
+        Checking…
       </Badge>
-    ) : (
+    );
+  }
+  const shortBy = requested - available;
+  if (shortBy > 0) {
+    if (inStore) {
+      return (
+        <Badge variant="destructive" className="ml-2 text-[10px]">
+          {available <= 0 ? 'Out of stock' : `Only ${available} on the shelf`}
+        </Badge>
+      );
+    }
+    return (
       <Badge variant="info" className="ml-2 text-[10px]">
-        Pre-order
+        {available <= 0 ? `Pre-order, short by ${requested}` : `Pre-order, short by ${shortBy}`}
       </Badge>
     );
   }

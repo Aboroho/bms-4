@@ -2,6 +2,7 @@ import 'server-only';
 
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
+import { attributeImageMap, resolveVariantImage } from '@/features/catalogue/image-inheritance';
 
 /**
  * Order product picker data (spec 7.4 C).
@@ -60,6 +61,8 @@ const PICKER_SELECT = {
   attributes: {
     select: {
       attributeId: true,
+      // The values carry the attribute-level photos a variant inherits from.
+      values: { select: { attributeValueId: true, imageUrl: true } },
       attribute: {
         select: { name: true, values: { where: { isActive: true }, select: { id: true, value: true }, orderBy: { position: 'asc' } } },
       },
@@ -97,6 +100,10 @@ function unitPriceOf(
 
 function mapProduct(product: PickerRow): PickerProduct {
   const itemByVariant = new Map(product.stockItems.filter((item) => item.variantId).map((item) => [item.variantId!, item]));
+  // Inheritance is applied here, once, so the picker, the order line and the
+  // printed paperwork all show the same picture: variant -> attribute -> product.
+  const attributeImages = attributeImageMap(product.attributes);
+  const productImage = product.primaryImage;
 
   const variantRows: PickerVariant[] = product.variants.map((variant) => {
     const item = itemByVariant.get(variant.id);
@@ -109,7 +116,15 @@ function mapProduct(product: PickerRow): PickerProduct {
       sellingPrice: (variant.sellingPrice ?? product.sellingPrice).toString(),
       discountPrice: variant.discountPrice?.toString() ?? null,
       unitPrice: unitPriceOf(variant, product.sellingPrice),
-      imageUrl: variant.imageUrl ?? item?.imageUrl ?? null,
+      imageUrl:
+        resolveVariantImage({
+          variantImage: variant.imageUrl,
+          attributeValueIds: variant.attributes.map((attribute) => attribute.attributeValueId),
+          attributeImages,
+          productImage,
+        }) ??
+        item?.imageUrl ??
+        null,
       isActive: variant.isActive,
       attributeValueIds: variant.attributes.map((attribute) => attribute.attributeValueId),
     };
@@ -129,7 +144,7 @@ function mapProduct(product: PickerRow): PickerProduct {
       sellingPrice: item.sellingPrice.toString(),
       discountPrice: item.discountPrice?.toString() ?? null,
       unitPrice: (item.discountPrice ?? item.sellingPrice).toString(),
-      imageUrl: item.imageUrl,
+      imageUrl: item.imageUrl ?? productImage,
       isActive: true,
       attributeValueIds: [],
     })),
@@ -241,7 +256,15 @@ export async function pickerAvailability(stockItemIds: string[], storeId: string
     where: { stockItemId: { in: stockItemIds }, ...(storeId ? { storeId } : {}) },
     select: { stockItemId: true, onHand: true, reserved: true },
   });
+  /*
+   * Every requested id gets an entry, zero included. Returning only the ids that
+   * happen to own a balance row left the rest absent, and an absent id is
+   * indistinguishable from an unanswered one — the picker then rendered
+   * "Pre-order" for items it simply had not heard back about. An explicit zero
+   * means "asked and answered".
+   */
   const result: Record<string, number> = {};
+  for (const id of stockItemIds) result[id] = 0;
   for (const balance of balances) {
     result[balance.stockItemId] = (result[balance.stockItemId] ?? 0) + Number(balance.onHand) - Number(balance.reserved);
   }
