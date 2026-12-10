@@ -230,4 +230,33 @@ describe('create order', () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringContaining('item')));
     expect(createOrderAction).not.toHaveBeenCalled();
   });
+
+  /*
+   * The regression that made the real browser "clear the field and do nothing".
+   *
+   * The submit handler never cancelled the native form submission, so the browser
+   * ALSO did its own submit of the same form — a GET back to /orders/new, because
+   * the form has no action. That reload threw the form away and aborted the
+   * in-flight server action, so nothing was ever saved. jsdom does not navigate,
+   * which is exactly why every click-based test above still passed while the real
+   * app reloaded; it does model event cancellation, so that is what is asserted.
+   *
+   * `dispatchEvent` returns false when a handler called preventDefault, which
+   * makes this both decisive and synchronous — no global listener to leak into
+   * the other tests.
+   */
+  it('cancels the native form submission so the browser cannot reload', async () => {
+    createOrderAction.mockResolvedValue({ ok: true, data: { id: 'order-44', code: 'ORD-000044' } });
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+
+    await fillCustomer(user);
+    await user.click(screen.getAllByText('stub-add-item')[0]);
+
+    const form = document.querySelector('form') as HTMLFormElement;
+    const notCancelled = form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+
+    // false means preventDefault() ran: the browser will not navigate.
+    expect(notCancelled).toBe(false);
+  });
 });

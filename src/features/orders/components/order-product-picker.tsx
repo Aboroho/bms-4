@@ -21,7 +21,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { FullScreenDialog } from '@/components/shared/fullscreen-dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { EmptyState } from '@/components/ui/empty-state';
 import { orderPickerAvailabilityAction, orderProductDetailAction, searchOrderProductsAction } from '@/features/orders/picker-actions';
@@ -655,37 +655,15 @@ export function OrderProductPicker({
     );
 
   /*
-   * One dialog, two sizes.
-   *
-   * On a phone the picker takes the whole screen: the product grid, the search
-   * box and the sticky footer all need room to breathe, and a half-height panel
-   * left the customer scrolling a three-centimetre strip of catalogue. On a
-   * desktop it stays a large centred dialog, because a full-bleed overlay on a
-   * 27-inch monitor puts the controls a head-turn away from the basket.
-   *
-   * The mobile classes deliberately reset the dialog primitive's centring
-   * transform and max-height: a dialog pinned to the viewport's corners needs
-   * neither, and animating a 100dvh panel by scaling it would round the corners
-   * mid-transition.
+   * Full screen on a phone, a large centred window on a desktop. The choice is
+   * made once, from matchMedia, inside FullScreenDialog — not with `sm:` prefixes,
+   * which is what used to flip this dialog into a desktop modal mid-session on a
+   * phone held sideways.
    */
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className={cn(
-          'flex flex-col gap-0 p-0',
-          // Phone: the full viewport, no border radius, no transform.
-          'top-0 left-0 h-[100dvh] max-h-[100dvh] w-screen max-w-none translate-x-0 translate-y-0 rounded-none border-0',
-          // Desktop: back to the centred large dialog.
-          'sm:top-[50%] sm:left-[50%] sm:h-[88vh] sm:max-h-[88vh] sm:w-full sm:max-w-5xl sm:translate-x-[-50%] sm:translate-y-[-50%] sm:rounded-xl sm:border',
-        )}
-      >
-        <DialogHeader className="shrink-0 border-b px-4 py-3 text-left sm:px-6">
-          <DialogTitle>{title}</DialogTitle>
-          <DialogDescription className="text-xs">{description}</DialogDescription>
-        </DialogHeader>
-        {body}
-      </DialogContent>
-    </Dialog>
+    <FullScreenDialog open={open} onOpenChange={onOpenChange} title={title} description={description}>
+      {body}
+    </FullScreenDialog>
   );
 }
 

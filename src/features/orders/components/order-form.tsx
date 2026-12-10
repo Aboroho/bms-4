@@ -172,6 +172,25 @@ export function OrderForm({
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [serverError, setServerError] = React.useState<string | null>(null);
   const [pending, setPending] = React.useState(false);
+  /*
+   * Focus is moved after a scroll settles, on a timer. Those timers must not
+   * outlive the form: firing one into a page that has already moved on steals
+   * focus from whatever the person is doing now (and in tests, closes a popover
+   * they just opened). Every scheduled focus is registered here and cancelled on
+   * unmount.
+   */
+  const focusTimers = React.useRef<number[]>([]);
+  const scheduleFocus = React.useCallback((field: string, delay: number) => {
+    const timer = window.setTimeout(() => focusField(field), delay);
+    focusTimers.current.push(timer);
+  }, []);
+  React.useEffect(
+    () => () => {
+      for (const timer of focusTimers.current) window.clearTimeout(timer);
+      focusTimers.current = [];
+    },
+    [],
+  );
   const [submitIntent, setSubmitIntent] = React.useState<'save' | 'another'>('save');
   /*
    * The intent is read after an await, when the closure may still hold the value
@@ -358,7 +377,7 @@ export function OrderForm({
       const anchor = firstError === 'lines' ? 'stage-items' : 'stage-customer';
       document.getElementById(anchor)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       const target = firstError === 'lines' ? null : firstError;
-      if (target) window.setTimeout(() => focusField(target), 260);
+      if (target) scheduleFocus(target, 260);
       const summary = Object.values(next).filter(Boolean).join(' ');
       toast.error(summary || 'Check the highlighted fields.');
     }
@@ -483,7 +502,7 @@ export function OrderForm({
       // Send the eye to the first field the server objected to.
       const first = Object.keys(mapped)[0];
       if (first) {
-        window.setTimeout(() => focusField(first), 60);
+        scheduleFocus(first, 60);
       }
     }
   };
@@ -566,10 +585,25 @@ export function OrderForm({
   const submitOrder = form.handleSubmit(sendOrder);
 
   const onSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    /*
+     * Always take the submit away from the browser.
+     *
+     * This handler is the only thing that prevents a native submission, and there
+     * are three ways through it: the in-store confirmation gate, the save, and
+     * the early returns inside it. Only the gate used to call preventDefault, so
+     * on the normal path the browser ALSO performed its own submit of the same
+     * form — a GET to /orders/new, because the form has no action. That reload
+     * discarded the whole form, aborted the in-flight server action and landed
+     * the user back on an empty Create order page: the reported "it just clears
+     * the field and does nothing". Nothing was ever saved.
+     *
+     * Cancelling once, up front, makes the JS path the only path. It has to
+     * happen before any branch, not inside one.
+     */
+    event.preventDefault();
     // In-store orders deduct stock immediately, so they get a confirmation step
     // listing exactly what is leaving the shelf (spec 7.4 F).
     if (inStore && !isEdit && !inStoreConfirmed) {
-      event.preventDefault();
       if (validate()) setShowInStoreDialog(true);
       return;
     }

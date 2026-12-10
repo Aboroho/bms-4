@@ -188,9 +188,32 @@ async function main() {
    * proof is in its source — a Sheet import creeping back in is the regression.
    */
   const pickerSource = readFileSync('src/features/orders/components/order-product-picker.tsx', 'utf8');
+  const purchasePickerSource = readFileSync('src/features/purchases/components/purchase-product-picker.tsx', 'utf8');
+  const shellSource = readFileSync('src/components/shared/fullscreen-dialog.tsx', 'utf8');
   check('product picker no longer uses a bottom sheet', !/Sheet(Content|Header|Title|Description)?[,\s]/.test(pickerSource));
-  check('product picker is full screen on a phone', pickerSource.includes('h-[100dvh]') && pickerSource.includes('w-screen'));
-  check('product picker stays a large dialog on desktop', pickerSource.includes('sm:max-w-5xl'));
+  /*
+   * Both pickers share one shell, and the phone/desktop choice is made from
+   * matchMedia — not from `sm:` viewport prefixes. A prefix was why the orders
+   * picker turned into a centred desktop modal mid-session on a phone held
+   * sideways: selecting a product re-rendered the dialog and the `sm:` classes
+   * won on any viewport over 640px.
+   */
+  check('order picker uses the shared picker shell', pickerSource.includes('FullScreenDialog'));
+  check('purchase picker uses the same shell', purchasePickerSource.includes('FullScreenDialog'));
+  check('the shell is full screen on a phone', shellSource.includes('h-[100dvh]') && shellSource.includes('w-screen'));
+  /*
+   * The phone frame must be decided outright, not blended with prefixes: the
+   * branch that assigns the full-bleed classes may not also carry `sm:` overrides,
+   * because those are what silently turned the phone layout back into a desktop
+   * modal. A plain `sm:max-w-5xl` on the *desktop* branch is correct and stays.
+   */
+  const phoneFrame = (shellSource.match(/isMobile\s*\n?\s*\?[^:]*:/s) ?? [''])[0];
+  check('the shell sizes itself from matchMedia', shellSource.includes('useIsMobile'));
+  check('the phone frame carries no viewport-prefix overrides', phoneFrame.length > 0 && !/sm:/.test(phoneFrame));
+  check(
+    'neither picker switches its own size with viewport prefixes',
+    !/md:(h-auto|max-w-3xl|rounded-xl)/.test(purchasePickerSource) && !/sm:(h-|max-h-|max-w-5xl|rounded-xl|translate-)/.test(pickerSource),
+  );
 
   const transferForm = await html('/transfers/new', { jar: 'admin' });
   check('transfer form shows the stage rail', transferForm.includes('Form sections') && transferForm.includes('1. Route'));
