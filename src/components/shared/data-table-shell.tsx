@@ -112,8 +112,13 @@ export function DataTable<T>({
           <TableBody>
             {rows.map((row) => {
               const href = getRowHref?.(row);
+              // A row only reads as clickable when clicking it actually goes
+              // somewhere. Pages whose rows select or hold their own links get a
+              // plain cursor, so the pointer never promises a navigation that
+              // does not happen.
+              const rowNavigates = Boolean(href) && !columns.some((column) => column.interactive);
               return (
-                <TableRow key={getRowKey(row)} className={cn(href && 'cursor-pointer')}>
+                <TableRow key={getRowKey(row)} className={cn(rowNavigates && 'cursor-pointer')}>
                   {columns.map((column, index) => (
                     <TableCell key={column.key} className={cn(CELL_ALIGN[column.align ?? 'left'], column.className)}>
                       {index === 0 && href && !column.interactive ? (
