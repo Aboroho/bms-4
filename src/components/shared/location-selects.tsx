@@ -154,6 +154,12 @@ export function UpazilaSelect({
   // rewritten, and mark it so the user knows to pick the official name.
   const knownValue = options.find((option) => option.en === value);
   const legacyValue = Boolean(value) && !knownValue;
+  // Free-typed "Sadar" almost always means the district's own sadar upazila
+  // ("Bogura Sadar"), so offer that exact fix instead of making the user hunt.
+  const sadarSuggestion =
+    legacyValue && /^sadar$/i.test((value ?? '').trim())
+      ? options.find((option) => /\bsadar$/i.test(option.en))
+      : undefined;
 
   return (
     <Popover open={searching} onOpenChange={setSearching}>
@@ -219,6 +225,20 @@ export function UpazilaSelect({
               <Check className="size-4 shrink-0 opacity-100" />
               <span className="min-w-0 flex-1 truncate">{value}</span>
               <span className="shrink-0 text-[11px] text-warning-foreground">saved — not an official upazila</span>
+            </button>
+          ) : null}
+          {sadarSuggestion && !query ? (
+            <button
+              type="button"
+              onClick={() => {
+                onChange(sadarSuggestion.en);
+                setSearching(false);
+              }}
+              className="mb-1 flex w-full items-center gap-2 rounded-md bg-primary/10 px-2 py-1.5 text-left text-sm hover:bg-accent"
+            >
+              <Check className="size-4 shrink-0 opacity-0" />
+              <span className="min-w-0 flex-1 truncate">Use {sadarSuggestion.en}</span>
+              <span className="shrink-0 text-[11px]">official name</span>
             </button>
           ) : null}
           {matches.length === 0 ? (
