@@ -64,8 +64,13 @@ export function OrderStatusActions({
       toast.error('Please provide a reason of at least 5 characters.');
       return;
     }
-    // A shortage is a decision, not an error: without stock-override rights
-    // the confirm must not proceed silently.
+    // A short pre-order cannot advance even for administrators; stock arrival
+    // makes it eligible, but a staff member must still change its status.
+    if (currentStatus === 'PRE_ORDER' && target !== 'CANCELLED' && shortages && shortages.length > 0) {
+      toast.error('Restock every listed line before advancing this pre-order.');
+      return;
+    }
+    // Normal Pending -> Confirmed keeps its existing explicit stock override.
     if (!overrideMode && target === 'CONFIRMED' && shortages && shortages.length > 0 && !canOverrideStock) {
       toast.error('Resolve the stock shortage or move the order to Pre-order first.');
       return;
@@ -114,7 +119,8 @@ export function OrderStatusActions({
                 setOverrideMode(false);
                 setReason('');
                 setShortages(null);
-                if (status === 'CONFIRMED') {
+                const requiresStockCheck = status === 'CONFIRMED' || (currentStatus === 'PRE_ORDER' && status !== 'CANCELLED');
+                if (requiresStockCheck) {
                   setChecking(true);
                   void stockShortagesAction({ orderId }).then((response) => {
                     setChecking(false);
@@ -140,6 +146,14 @@ export function OrderStatusActions({
                     setReason('');
                     setShortages(null);
                     setPreview(null);
+                    const requiresStockCheck = currentStatus === 'PRE_ORDER' && status !== 'CANCELLED';
+                    setChecking(requiresStockCheck);
+                    if (requiresStockCheck) {
+                      void stockShortagesAction({ orderId }).then((response) => {
+                        setChecking(false);
+                        if (response.ok) setShortages(response.data.shortages);
+                      });
+                    }
                     void overridePreviewAction({ orderId, target: status }).then((response) => {
                       if (response.ok) setPreview(response.data);
                     });
@@ -202,7 +216,9 @@ export function OrderStatusActions({
           {checking ? <p className="text-xs text-muted-foreground">Checking stock…</p> : null}
           {shortages && shortages.length > 0 ? (
             <div className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-2">
-              <p className="text-xs font-medium text-destructive">Not enough stock to confirm</p>
+              <p className="text-xs font-medium text-destructive">
+                {currentStatus === 'PRE_ORDER' ? 'Not enough stock to advance this pre-order' : 'Not enough stock to confirm'}
+              </p>
               <table className="w-full min-w-0 text-xs">
                 <thead>
                   <tr className="text-muted-foreground">
@@ -227,7 +243,11 @@ export function OrderStatusActions({
                 </tbody>
               </table>
               <p className="text-[11px] text-muted-foreground">
-                {canOverrideStock ? 'You may confirm anyway by overriding stock, or move this order to Pre-order.' : 'Move this order to Pre-order, or restock before confirming.'}
+                {currentStatus === 'PRE_ORDER'
+                  ? 'Every listed line must be fully covered before this pre-order can advance. Stock arrival does not change status automatically.'
+                  : canOverrideStock
+                    ? 'You may confirm anyway by overriding stock, or move this order to Pre-order.'
+                    : 'Move this order to Pre-order, or restock before confirming.'}
               </p>
             </div>
           ) : null}
@@ -244,9 +264,14 @@ export function OrderStatusActions({
             <Button
               onClick={submit}
               loading={pending}
+              disabled={checking || (currentStatus === 'PRE_ORDER' && target !== 'CANCELLED' && Boolean(shortages?.length))}
               variant={target === 'CANCELLED' ? 'destructive' : shortages && shortages.length > 0 ? 'destructive' : 'default'}
             >
-              {shortages && shortages.length > 0 ? 'Confirm with override' : 'Confirm'}
+              {currentStatus === 'PRE_ORDER' && target !== 'CANCELLED' && shortages?.length
+                ? 'Restock before advancing'
+                : shortages && shortages.length > 0
+                  ? 'Confirm with override'
+                  : 'Confirm'}
             </Button>
           </DialogFooter>
         </DialogContent>

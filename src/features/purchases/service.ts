@@ -11,6 +11,7 @@ import { recordActivity } from '@/lib/activity';
 import { lineAmount, dec, money } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 import { applyStockMovements } from '@/features/inventory/service';
+import { PRODUCT_ATTRIBUTE_IMAGE_SELECT } from '@/features/catalogue/image-inheritance';
 import type { SessionUser } from '@/lib/auth/session';
 import type { PurchaseHeaderInput, PurchaseInput, ReceivePurchaseInput } from '@/features/purchases/schemas';
 
@@ -32,6 +33,10 @@ export type PurchaseLineSnapshot = {
   quantity: number;
   plannedUnitCost: string | null;
 };
+
+function canViewCosts(user: SessionUser): boolean {
+  return user.isAdministrator || user.permissions.has('costs.view');
+}
 
 export async function createPurchase(user: SessionUser, input: PurchaseInput): Promise<{ id: string; code: string }> {
   return withTransaction(async (tx) => {
@@ -117,6 +122,7 @@ export async function createPurchase(user: SessionUser, input: PurchaseInput): P
 }
 
 export async function updatePurchase(user: SessionUser, input: PurchaseHeaderInput): Promise<void> {
+  const showCosts = canViewCosts(user);
   await withTransaction(async (tx) => {
     const purchase = await tx.purchase.findUnique({
       where: { id: input.purchaseId },
@@ -138,8 +144,8 @@ export async function updatePurchase(user: SessionUser, input: PurchaseHeaderInp
         supplierEmail: input.supplierEmail,
         supplierAddress: input.supplierAddress,
         supplierInvoiceNo: input.supplierInvoiceNo,
-        declaredTotal: input.declaredTotal ? dec(input.declaredTotal) : null,
-        extraCharge: input.extraCharge ? dec(input.extraCharge) : null,
+        declaredTotal: showCosts ? (input.declaredTotal ? dec(input.declaredTotal) : null) : undefined,
+        extraCharge: showCosts ? (input.extraCharge ? dec(input.extraCharge) : null) : undefined,
         note: input.note,
         version: { increment: 1 },
       },
@@ -356,7 +362,13 @@ export async function getPurchaseDetail(id: string) {
               imageUrl: true,
               variant: {
                 select: {
-                  attributes: { select: { attributeValue: { select: { value: true } } } },
+                  attributes: {
+                    orderBy: { attributeValue: { attribute: { position: 'asc' } } },
+                    select: {
+                      attributeValueId: true,
+                      attributeValue: { select: { value: true } },
+                    },
+                  },
                   purchaseCost: true,
                   imageUrl: true,
                 },
@@ -367,6 +379,10 @@ export async function getPurchaseDetail(id: string) {
                   baseSku: true,
                   purchaseCost: true,
                   primaryImage: true,
+                  attributes: {
+                    orderBy: { attribute: { position: 'asc' } },
+                    select: PRODUCT_ATTRIBUTE_IMAGE_SELECT,
+                  },
                   category: { select: { name: true } },
                   brand: { select: { name: true } },
                 },

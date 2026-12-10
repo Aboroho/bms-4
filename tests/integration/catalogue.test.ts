@@ -4,6 +4,8 @@ import { createTestClient } from './setup';
 import { createAttribute, createCategory, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct, getProductDetail, setPurchaseCost, updateProduct } from '@/features/catalogue/service';
 import { orderPickerProduct } from '@/features/orders/picker';
+import { listPurchasePickerProducts, purchasePickerProduct } from '@/features/purchases/picker';
+import { searchStockItems } from '@/features/catalogue/queries';
 import type { CreateProductInput } from '@/features/catalogue/schemas';
 
 let prisma: PrismaClient;
@@ -62,6 +64,25 @@ describe('regular products', () => {
     expect(product.variants).toHaveLength(0);
     expect(product.costHistory).toHaveLength(1);
     expect(product.costHistory[0]?.source).toBe('INITIAL');
+  });
+
+  it('generates URL slugs, suffixes duplicates, and follows edited titles', async () => {
+    const category = await createCategory(prisma);
+    const title = 'Classic Leather Shoe';
+    const first = await createProduct(user, baseInput({ categoryId: category.id, title }));
+    const second = await createProduct(user, baseInput({ categoryId: category.id, title }));
+
+    const firstProduct = await prisma.product.findUniqueOrThrow({ where: { id: first.id }, select: { slug: true, version: true } });
+    const secondProduct = await prisma.product.findUniqueOrThrow({ where: { id: second.id }, select: { slug: true } });
+    expect(firstProduct.slug).toBe('classic-leather-shoe');
+    expect(secondProduct.slug).toBe('classic-leather-shoe-2');
+
+    await updateProduct(user, {
+      ...baseInput({ categoryId: category.id, title: 'Updated Leather Shoe', slug: 'updated-leather-shoe' }),
+      productId: first.id,
+      expectedVersion: firstProduct.version,
+    });
+    expect((await prisma.product.findUniqueOrThrow({ where: { id: first.id }, select: { slug: true } })).slug).toBe('updated-leather-shoe');
   });
 
   it('rejects a second product reusing the same base SKU', async () => {
@@ -152,6 +173,40 @@ describe('variant products', () => {
       expect(product.variants.every((variant) => variant.imageUrl === null)).toBe(true);
     });
 
+    it('uses product attribute order when several attribute values have photos', async () => {
+      const category = await createCategory(prisma);
+      const colour = await createAttribute(prisma, 'Colour priority', ['Black']);
+      const size = await createAttribute(prisma, 'Size priority', ['Large']);
+      await prisma.attribute.update({ where: { id: colour.id }, data: { position: 2 } });
+      await prisma.attribute.update({ where: { id: size.id }, data: { position: 1 } });
+      const sizeImage = 'https://cdn/size-first.jpg';
+      const { id } = await createProduct(
+        user,
+        baseInput({
+          categoryId: category.id,
+          productType: 'VARIANT',
+          primaryImage: 'https://cdn/product.jpg',
+          attributeIds: [colour.id, size.id],
+          attributeImages: [
+            { attributeId: colour.id, attributeValueId: colour.values[0]!.id, imageUrl: 'https://cdn/colour-second.jpg' },
+            { attributeId: size.id, attributeValueId: size.values[0]!.id, imageUrl: sizeImage },
+          ],
+          // Deliberately reverse the input-object order from the product axis order.
+          variants: [{
+            sku: unique('VORDER').toUpperCase(),
+            attributeValueIds: { [colour.id]: colour.values[0]!.id, [size.id]: size.values[0]!.id },
+            sellingPrice: '1200.00',
+            purchaseCost: null,
+            isActive: true,
+          }],
+        }),
+      );
+      const stockItem = await prisma.stockItem.findFirstOrThrow({ where: { productId: id }, select: { imageUrl: true } });
+      expect(stockItem.imageUrl).toBe(sizeImage);
+      const picked = await orderPickerProduct(id);
+      expect(picked!.variants[0]?.imageUrl).toBe(sizeImage);
+    });
+
     it('lets a variant photo override the attribute photo', async () => {
       const { category, colour, size, variants } = await build();
       const { id } = await createProduct(
@@ -226,14 +281,98 @@ describe('variant products', () => {
           primaryImage: 'https://cdn/product.jpg',
           attributeIds: [colour.id, size.id],
           attributeImages: [{ attributeId: colour.id, attributeValueId: colour.values[0]!.id, imageUrl: 'https://cdn/black.jpg' }],
-          variants: [{ ...variants[0]!, imageUrl: 'https://cdn/own.jpg' }, variants[1]!],
+          variants: [
+            { ...variants[0]!, imageUrl: null },
+            { ...variants[1]!, imageUrl: 'https://cdn/own-navy.jpg' },
+          ],
         }),
       );
       const picked = await orderPickerProduct(created.id);
       const bySku = new Map(picked!.variants.map((variant) => [variant.sku, variant.imageUrl]));
-      // Own photo wins, attribute photo next, product photo last.
-      expect(bySku.get(variants[0]!.sku)).toBe('https://cdn/own.jpg');
-      expect(bySku.get(variants[1]!.sku)).toBe('https://cdn/product.jpg');
+      // The Black variant inherits the product-specific attribute photo; the
+      // explicit Navy variant photo remains first in the priority ladder.
+      expect(bySku.get(variants[0]!.sku)).toBe('https://cdn/black.jpg');
+      expect(bySku.get(variants[1]!.sku)).toBe('https://cdn/own-navy.jpg');
+    });
+
+    it('uses the same image priority in purchase and flat-SKU pickers', async () => {
+      const { category, colour, size, variants } = await build();
+      const created = await createProduct(
+        user,
+        baseInput({
+          categoryId: category.id,
+          productType: 'VARIANT',
+          primaryImage: 'https://cdn/product.jpg',
+          attributeIds: [colour.id, size.id],
+          attributeImages: [{ attributeId: colour.id, attributeValueId: colour.values[0]!.id, imageUrl: 'https://cdn/black.jpg' }],
+          variants: [
+            { ...variants[0]!, imageUrl: null },
+            { ...variants[1]!, imageUrl: 'https://cdn/own-navy.jpg' },
+          ],
+        }),
+      );
+      const expected = new Map([
+        [variants[0]!.sku, 'https://cdn/black.jpg'],
+        [variants[1]!.sku, 'https://cdn/own-navy.jpg'],
+      ]);
+      const pickerBySku = (rows: Array<{ sku: string; imageUrl: string | null }>) =>
+        new Map(rows.map((row) => [row.sku, row.imageUrl]));
+
+      const detail = await purchasePickerProduct(created.id);
+      expect(pickerBySku(detail!.variants)).toEqual(expected);
+      const listing = await listPurchasePickerProducts({ page: 1 });
+      expect(pickerBySku(listing.rows[0]!.variants)).toEqual(expected);
+      const flatItems = await searchStockItems('', null, 50);
+      expect(pickerBySku(flatItems.filter((item) => item.productId === created.id))).toEqual(expected);
+    });
+
+    it('keeps legacy stock-item images as a last fallback across catalogue and pickers', async () => {
+      const { category, colour, size, variants } = await build();
+      const created = await createProduct(
+        user,
+        baseInput({
+          categoryId: category.id,
+          productType: 'VARIANT',
+          attributeIds: [colour.id, size.id],
+          variants,
+        }),
+      );
+      const legacyImage = 'https://cdn/legacy-stock-item.jpg';
+      await prisma.stockItem.updateMany({ where: { productId: created.id }, data: { imageUrl: legacyImage } });
+      const savedVariants = await prisma.productVariant.findMany({
+        where: { productId: created.id },
+        select: { id: true, sku: true, attributes: { select: { attributeId: true, attributeValueId: true } } },
+      });
+      await updateProduct(user, {
+        ...baseInput({ categoryId: category.id }),
+        productId: created.id,
+        expectedVersion: 0,
+        productType: 'VARIANT',
+        attributeIds: [colour.id, size.id],
+        variants: savedVariants.map((variant) => ({
+          id: variant.id,
+          sku: variant.sku,
+          label: null,
+          attributeValueIds: Object.fromEntries(variant.attributes.map((row) => [row.attributeId, row.attributeValueId])),
+          sellingPrice: '1200.00',
+          purchaseCost: null,
+          imageUrl: null,
+          isActive: true,
+        })),
+      });
+      const preservedImages = await prisma.stockItem.findMany({ where: { productId: created.id }, select: { imageUrl: true } });
+      expect(preservedImages.every((item) => item.imageUrl === legacyImage)).toBe(true);
+
+      const orderProduct = await orderPickerProduct(created.id);
+      expect(orderProduct!.variants.every((variant) => variant.imageUrl === legacyImage)).toBe(true);
+
+      const purchaseProduct = await purchasePickerProduct(created.id);
+      expect(purchaseProduct!.variants.every((variant) => variant.imageUrl === legacyImage)).toBe(true);
+      const purchaseListing = await listPurchasePickerProducts({ page: 1 });
+      expect(purchaseListing.rows.find((row) => row.id === created.id)!.variants.every((variant) => variant.imageUrl === legacyImage)).toBe(true);
+
+      const flatItems = await searchStockItems('', null, 50);
+      expect(flatItems.filter((item) => item.productId === created.id).every((item) => item.imageUrl === legacyImage)).toBe(true);
     });
 
     it('applies one image to many variants without touching their other data', async () => {

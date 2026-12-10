@@ -2,7 +2,7 @@ import 'server-only';
 
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
-import { attributeImageMap, resolveVariantImage } from '@/features/catalogue/image-inheritance';
+import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
 
 /**
  * Order product picker data (spec 7.4 C).
@@ -59,6 +59,7 @@ const PICKER_SELECT = {
   category: { select: { name: true } },
   brand: { select: { name: true } },
   attributes: {
+    orderBy: { attribute: { position: 'asc' } },
     select: {
       attributeId: true,
       // The values carry the attribute-level photos a variant inherits from.
@@ -79,7 +80,10 @@ const PICKER_SELECT = {
       discountPrice: true,
       imageUrl: true,
       isActive: true,
-      attributes: { select: { attributeValueId: true } },
+      attributes: {
+        orderBy: { attributeValue: { attribute: { position: 'asc' } } },
+        select: { attributeValueId: true },
+      },
     },
   },
   stockItems: {
@@ -116,15 +120,15 @@ function mapProduct(product: PickerRow): PickerProduct {
       sellingPrice: (variant.sellingPrice ?? product.sellingPrice).toString(),
       discountPrice: variant.discountPrice?.toString() ?? null,
       unitPrice: unitPriceOf(variant, product.sellingPrice),
-      imageUrl:
-        resolveVariantImage({
-          variantImage: variant.imageUrl,
+      imageUrl: resolveStockItemImage({
+        stockItemImage: item?.imageUrl,
+        variant: {
+          imageUrl: variant.imageUrl,
           attributeValueIds: variant.attributes.map((attribute) => attribute.attributeValueId),
-          attributeImages,
-          productImage,
-        }) ??
-        item?.imageUrl ??
-        null,
+        },
+        attributeImages,
+        productImage,
+      }),
       isActive: variant.isActive,
       attributeValueIds: variant.attributes.map((attribute) => attribute.attributeValueId),
     };

@@ -9,6 +9,7 @@ import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { ReceiveForm } from '@/features/purchases/components/receive-form';
 import { getPurchaseDetail } from '@/features/purchases/service';
+import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
 import { toDateInputValue } from '@/lib/dates';
 import { loadOr404 } from '@/lib/not-found';
 
@@ -70,7 +71,17 @@ export default async function ReceivePurchasePage({ params }: { params: Promise<
           snapshotSku: line.snapshotSku,
           snapshotTitle: line.snapshotTitle,
           snapshotVariantLabel: line.snapshotVariantLabel,
-          imageUrl: line.stockItem.imageUrl ?? line.stockItem.product.primaryImage ?? null,
+          imageUrl: resolveStockItemImage({
+            stockItemImage: line.stockItem.imageUrl,
+            variant: line.stockItem.variant
+              ? {
+                  imageUrl: line.stockItem.variant.imageUrl,
+                  attributeValueIds: line.stockItem.variant.attributes.map((attribute) => attribute.attributeValueId),
+                }
+              : null,
+            attributeImages: attributeImageMap(line.stockItem.product.attributes),
+            productImage: line.stockItem.product.primaryImage,
+          }),
           chips: line.stockItem.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
           quantity: line.quantity,
           receivedQuantity: line.receivedQuantity,

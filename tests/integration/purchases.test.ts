@@ -3,7 +3,8 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createAttribute, createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { cancelPurchase, createPurchase, receivePurchase, updatePurchase } from '@/features/purchases/service';
+import { cancelPurchase, createPurchase, getPurchaseDetail, receivePurchase, updatePurchase } from '@/features/purchases/service';
+import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;
@@ -127,6 +128,33 @@ describe('updatePurchase', () => {
     expect(after.supplierName).toBe('Renamed Supplier');
     expect(after.supplierInvoiceNo).toBe('INV-NEW');
     expect(after.version).toBe(before.version + 1);
+  });
+
+  it('preserves header totals when a user without costs.view edits other fields', async () => {
+    const { id } = await createPurchase(admin, {
+      ...basePurchase(),
+      declaredTotal: '10000.00',
+      extraCharge: '250.00',
+    });
+    const before = await prisma.purchase.findUniqueOrThrow({ where: { id } });
+    await updatePurchase(receiver, {
+      purchaseId: id,
+      expectedVersion: before.version,
+      purchaseDate: before.purchaseDate.toISOString().slice(0, 10),
+      supplierId: null,
+      supplierName: 'Supplier updated without cost access',
+      supplierContactPerson: null,
+      supplierPhone: null,
+      supplierEmail: null,
+      supplierAddress: null,
+      supplierInvoiceNo: null,
+      declaredTotal: null,
+      extraCharge: null,
+      note: null,
+    });
+    const after = await prisma.purchase.findUniqueOrThrow({ where: { id } });
+    expect(after.declaredTotal?.toFixed(2)).toBe('10000.00');
+    expect(after.extraCharge?.toFixed(2)).toBe('250.00');
   });
 
   it('clears optional supplier fields when they are emptied', async () => {
@@ -396,6 +424,61 @@ describe('variant purchases', () => {
     expect(balances).toHaveLength(1);
     expect(balances[0]?.stockItemId).toBe(navy.id);
     expect(balances[0]?.onHand).toBe(5);
+  });
+});
+
+describe('purchase detail images', () => {
+  it('uses the inherited image ladder and retains legacy stock-item images', async () => {
+    const category = await createCategory(prisma);
+    const colour = await createAttribute(prisma, 'Colour', ['Black']);
+    const { id: productId } = await createProduct(admin, {
+      title: unique('Purchase image'),
+      baseSku: unique('PIMG').toUpperCase(),
+      productType: 'VARIANT',
+      categoryId: category.id,
+      brandId: null,
+      description: null,
+      sellingPrice: '800.00',
+      discountPrice: null,
+      purchaseCost: null,
+      lowStockThreshold: null,
+      isFeatured: false,
+      primaryImage: null,
+      images: [],
+      seoTitle: null,
+      seoDescription: null,
+      attributeIds: [colour.id],
+      variants: [{
+        sku: unique('PIMGB').toUpperCase(),
+        attributeValueIds: { [colour.id]: colour.values[0]!.id },
+        sellingPrice: '800.00',
+        purchaseCost: null,
+        isActive: true,
+        imageUrl: null,
+      }],
+    });
+    const item = await prisma.stockItem.findFirstOrThrow({ where: { productId } });
+    const legacyImage = 'https://cdn/purchase-legacy.jpg';
+    await prisma.stockItem.update({ where: { id: item.id }, data: { imageUrl: legacyImage } });
+    const purchase = await createPurchase(admin, {
+      ...basePurchase(),
+      lines: [{ stockItemId: item.id, quantity: 1, plannedUnitCost: '100.00' }],
+    });
+
+    const detail = await getPurchaseDetail(purchase.id);
+    const line = detail.lines[0]!;
+    const imageUrl = resolveStockItemImage({
+      stockItemImage: line.stockItem.imageUrl,
+      variant: line.stockItem.variant
+        ? {
+            imageUrl: line.stockItem.variant.imageUrl,
+            attributeValueIds: line.stockItem.variant.attributes.map((attribute) => attribute.attributeValueId),
+          }
+        : null,
+      attributeImages: attributeImageMap(line.stockItem.product.attributes),
+      productImage: line.stockItem.product.primaryImage,
+    });
+    expect(imageUrl).toBe(legacyImage);
   });
 });
 

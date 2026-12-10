@@ -52,6 +52,29 @@ export function resolveVariantImage(input: {
   return clean(input.productImage);
 }
 
+/**
+ * Resolves a stock item's image while keeping older saved stock-item photos
+ * usable. New variant images follow variant -> attribute value -> product;
+ * only when that whole chain is empty do we consult the legacy stock-item
+ * image. A non-variant stock item keeps its historic stock-item -> product
+ * priority.
+ */
+export function resolveStockItemImage(input: {
+  stockItemImage?: string | null;
+  variant?: { imageUrl?: string | null; attributeValueIds?: readonly string[] } | null;
+  attributeImages?: ReadonlyMap<string, string | null> | Record<string, string | null>;
+  productImage?: string | null;
+}): string | null {
+  const stockItemImage = clean(input.stockItemImage);
+  if (!input.variant) return stockItemImage ?? clean(input.productImage);
+  return resolveVariantImage({
+    variantImage: input.variant.imageUrl,
+    attributeValueIds: input.variant.attributeValueIds,
+    attributeImages: input.attributeImages,
+    productImage: input.productImage,
+  }) ?? stockItemImage;
+}
+
 function clean(value: string | null | undefined): string | null {
   const trimmed = typeof value === 'string' ? value.trim() : '';
   return trimmed ? trimmed : null;

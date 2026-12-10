@@ -15,6 +15,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { ProductStatusActions } from '@/features/catalogue/components/product-status-actions';
 import { CostEditor } from '@/features/catalogue/components/cost-editor';
 import { getProductDetail, costVisible } from '@/features/catalogue/service';
+import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
 import { formatMoney } from '@/lib/money';
 import { formatDateTime } from '@/lib/dates';
 import { DomainError } from '@/lib/errors';
@@ -40,18 +41,74 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
   }
 
   const storeId = context.isAllStores ? null : context.activeStoreId;
-  const balances = await prisma.inventoryStockBalance.findMany({
-    where: { stockItemId: { in: product.stockItems.map((item) => item.id) }, ...(storeId ? { storeId } : {}) },
-    select: { stockItemId: true, storeId: true, onHand: true, reserved: true, damaged: true, pendingInspection: true, store: { select: { name: true } } },
-    orderBy: { store: { name: 'asc' } },
+  const attributeImages = attributeImageMap(product.attributes);
+  const imageForStockItem = (item: (typeof product.stockItems)[number]) => {
+    const variant = product.variants.find((candidate) => candidate.id === item.variantId);
+    return resolveStockItemImage({
+      stockItemImage: item.imageUrl,
+      variant: variant
+        ? {
+            imageUrl: variant.imageUrl,
+            attributeValueIds: variant.attributes.map((attribute) => attribute.attributeValueId),
+          }
+        : null,
+      attributeImages,
+      productImage: product.primaryImage,
+    });
+  };
+  const storedBalances = await prisma.inventoryStockBalance.findMany({
+    where: {
+      stockItemId: { in: product.stockItems.map((item) => item.id) },
+      storeId: { in: context.stores.map((store) => store.id) },
+    },
+    select: { stockItemId: true, storeId: true, onHand: true, reserved: true, damaged: true, pendingInspection: true },
   });
+  const storedBalanceByKey = new Map(storedBalances.map((balance) => [`${balance.stockItemId}:${balance.storeId}`, balance]));
+  const balances = product.stockItems.flatMap((item) => {
+    const storeRows = context.stores.map((store) => {
+      const balance = storedBalanceByKey.get(`${item.id}:${store.id}`);
+      return {
+        stockItemId: item.id,
+        storeId: store.id,
+        storeName: store.name,
+        onHand: balance?.onHand ?? 0,
+        reserved: balance?.reserved ?? 0,
+        damaged: balance?.damaged ?? 0,
+        pendingInspection: balance?.pendingInspection ?? 0,
+        isBusinessWideTotal: false,
+      };
+    });
+    const total = storeRows.reduce(
+      (sum, balance) => ({
+        onHand: sum.onHand + balance.onHand,
+        reserved: sum.reserved + balance.reserved,
+        damaged: sum.damaged + balance.damaged,
+        pendingInspection: sum.pendingInspection + balance.pendingInspection,
+      }),
+      { onHand: 0, reserved: 0, damaged: 0, pendingInspection: 0 },
+    );
+    return [
+      ...storeRows,
+      {
+        stockItemId: item.id,
+        storeId: `total:${item.id}`,
+        storeName: user.isAdministrator ? 'Business-wide total' : 'Visible-store total',
+        ...total,
+        isBusinessWideTotal: true,
+      },
+    ];
+  });
+  const scopedBalances = balances.filter((balance) => !balance.isBusinessWideTotal && (!storeId || balance.storeId === storeId));
   const movements = await prisma.inventoryMovement.findMany({
-    where: { stockItemId: { in: product.stockItems.map((item) => item.id) } },
+    where: {
+      stockItemId: { in: product.stockItems.map((item) => item.id) },
+      storeId: { in: context.stores.map((store) => store.id) },
+    },
     orderBy: { createdAt: 'desc' },
     take: 30,
     select: { id: true, movementType: true, quantity: true, balanceAfter: true, reason: true, createdAt: true, store: { select: { name: true } }, stockItem: { select: { sku: true } }, actorName: true },
   });
-  const totalStock = balances.reduce((sum, balance) => sum + balance.onHand, 0);
+  const totalStock = scopedBalances.reduce((sum, balance) => sum + balance.onHand, 0);
   const canEdit = user.isAdministrator || user.permissions.has('products.edit');
 
   return (
@@ -157,15 +214,16 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
                   <TableBody>
                     {product.stockItems.map((item) => {
                       const variant = product.variants.find((candidate) => candidate.id === item.variantId);
-                      const itemBalances = balances.filter((balance) => balance.stockItemId === item.id);
+                      const imageUrl = imageForStockItem(item);
+                      const itemBalances = scopedBalances.filter((balance) => balance.stockItemId === item.id);
                       return (
                         <TableRow key={item.id}>
                           <TableCell>
                             <div className="flex items-center gap-2">
-                              {variant?.imageUrl || product.primaryImage ? (
+                              {imageUrl ? (
                                 // eslint-disable-next-line @next/next/no-img-element
                                 <img
-                                  src={variant?.imageUrl ?? product.primaryImage ?? ''}
+                                  src={imageUrl}
                                   alt=""
                                   className="size-8 shrink-0 rounded border object-cover"
                                 />
@@ -202,37 +260,64 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
               </div>
             </TabsContent>
             <TabsContent value="stock" className="mt-3">
-              {balances.length === 0 ? (
-                <EmptyState icon={Package} title="No stock balances yet" description="Stock appears after a purchase, transfer or adjustment." />
+              {context.stores.length === 0 ? (
+                <EmptyState icon={Package} title="No visible stores" description="Ask an administrator to assign an active store to your account." />
               ) : (
-                <div className="overflow-hidden rounded-xl border bg-card">
-                  <Table>
-                    <TableHeader>
-                      <TableRow className="bg-muted/40 hover:bg-muted/40">
-                        <TableHead>Store</TableHead>
-                        <TableHead>SKU</TableHead>
-                        <TableHead className="text-right">On hand</TableHead>
-                        <TableHead className="text-right">Reserved</TableHead>
-                        <TableHead className="text-right">Available</TableHead>
-                        <TableHead className="text-right">Inspection</TableHead>
-                        <TableHead className="text-right">Damaged</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {balances.map((balance) => (
-                        <TableRow key={`${balance.stockItemId}-${balance.storeId}`}>
-                          <TableCell>{balance.store.name}</TableCell>
-                          <TableCell className="font-mono text-xs">{product.stockItems.find((item) => item.id === balance.stockItemId)?.sku}</TableCell>
-                          <TableCell className="text-right tabular-nums">{balance.onHand}</TableCell>
-                          <TableCell className="text-right tabular-nums">{balance.reserved}</TableCell>
-                          <TableCell className="text-right tabular-nums">{balance.onHand - balance.reserved}</TableCell>
-                          <TableCell className="text-right tabular-nums">{balance.pendingInspection}</TableCell>
-                          <TableCell className="text-right tabular-nums">{balance.damaged}</TableCell>
+                <>
+                  <div className="space-y-2 md:hidden">
+                    {balances.map((balance) => (
+                      <div
+                        key={`${balance.stockItemId}-${balance.storeId}`}
+                        className={`rounded-lg border bg-card p-3 ${balance.isBusinessWideTotal ? 'border-primary/30 bg-muted/30' : ''}`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium">{balance.storeName}</p>
+                            <p className="font-mono text-xs text-muted-foreground">
+                              {product.stockItems.find((item) => item.id === balance.stockItemId)?.sku}
+                            </p>
+                          </div>
+                          {balance.isBusinessWideTotal ? <Badge variant="outline">Total</Badge> : null}
+                        </div>
+                        <dl className="mt-2 grid grid-cols-2 gap-x-2 gap-y-2 text-xs sm:grid-cols-3">
+                          <StockBalanceFigure label="On hand" value={balance.onHand} />
+                          <StockBalanceFigure label="Reserved" value={balance.reserved} />
+                          <StockBalanceFigure label="Available" value={balance.onHand - balance.reserved} />
+                          <StockBalanceFigure label="Inspection" value={balance.pendingInspection} />
+                          <StockBalanceFigure label="Damaged" value={balance.damaged} />
+                        </dl>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="hidden overflow-hidden rounded-xl border bg-card md:block">
+                    <Table className="min-w-[680px]">
+                      <TableHeader>
+                        <TableRow className="bg-muted/40 hover:bg-muted/40">
+                          <TableHead>Store</TableHead>
+                          <TableHead>SKU</TableHead>
+                          <TableHead className="text-right">On hand</TableHead>
+                          <TableHead className="text-right">Reserved</TableHead>
+                          <TableHead className="text-right">Available</TableHead>
+                          <TableHead className="text-right">Inspection</TableHead>
+                          <TableHead className="text-right">Damaged</TableHead>
                         </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
+                      </TableHeader>
+                      <TableBody>
+                        {balances.map((balance) => (
+                          <TableRow key={`${balance.stockItemId}-${balance.storeId}`} className={balance.isBusinessWideTotal ? 'bg-muted/30 font-semibold' : ''}>
+                            <TableCell>{balance.storeName}</TableCell>
+                            <TableCell className="font-mono text-xs">{product.stockItems.find((item) => item.id === balance.stockItemId)?.sku}</TableCell>
+                            <TableCell className="text-right tabular-nums">{balance.onHand}</TableCell>
+                            <TableCell className="text-right tabular-nums">{balance.reserved}</TableCell>
+                            <TableCell className="text-right tabular-nums">{balance.onHand - balance.reserved}</TableCell>
+                            <TableCell className="text-right tabular-nums">{balance.pendingInspection}</TableCell>
+                            <TableCell className="text-right tabular-nums">{balance.damaged}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </>
               )}
             </TabsContent>
             <TabsContent value="movements" className="mt-3">
@@ -349,6 +434,15 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
           ) : null}
         </div>
       </div>
+    </div>
+  );
+}
+
+function StockBalanceFigure({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</dt>
+      <dd className="mt-0.5 font-medium tabular-nums">{value}</dd>
     </div>
   );
 }

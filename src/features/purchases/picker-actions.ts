@@ -21,7 +21,7 @@ export async function searchPurchaseProductsAction(
   }>
 > {
   try {
-    await requirePermission('products.view', 'purchases.create');
+    const user = await requirePermission('products.view', 'purchases.create');
     const payload = (input ?? {}) as { q?: unknown; categoryId?: unknown; brandId?: unknown; page?: unknown };
     const text = (value: unknown, limit: number) => (typeof value === 'string' ? value.trim().slice(0, limit) : '');
     const page = Number(payload.page) > 0 ? Math.floor(Number(payload.page)) : 1;
@@ -31,7 +31,14 @@ export async function searchPurchaseProductsAction(
       brandId: text(payload.brandId, 40) || undefined,
       page,
     });
-    return ok(result);
+    if (user.isAdministrator || user.permissions.has('costs.view')) return ok(result);
+    return ok({
+      ...result,
+      rows: result.rows.map((product) => ({
+        ...product,
+        variants: product.variants.map((variant) => ({ ...variant, defaultUnitCost: null })),
+      })),
+    });
   } catch (error) {
     return toActionResult(error);
   }
@@ -40,10 +47,15 @@ export async function searchPurchaseProductsAction(
 /** Variants to expand for one freshly picked product. */
 export async function purchaseProductVariantsAction(productId: unknown): Promise<ActionResult<PurchasePickerProduct | null>> {
   try {
-    await requirePermission('products.view', 'purchases.create');
+    const user = await requirePermission('products.view', 'purchases.create');
     const id = typeof productId === 'string' ? productId : '';
     if (!id) return ok(null);
-    return ok(await purchasePickerProduct(id));
+    const product = await purchasePickerProduct(id);
+    if (!product || user.isAdministrator || user.permissions.has('costs.view')) return ok(product);
+    return ok({
+      ...product,
+      variants: product.variants.map((variant) => ({ ...variant, defaultUnitCost: null })),
+    });
   } catch (error) {
     return toActionResult(error);
   }

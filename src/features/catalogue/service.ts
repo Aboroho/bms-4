@@ -2,7 +2,8 @@ import 'server-only';
 
 import { Prisma } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
-import { resolveVariantImage } from '@/features/catalogue/image-inheritance';
+import { PRODUCT_ATTRIBUTE_IMAGE_SELECT, resolveVariantImage } from '@/features/catalogue/image-inheritance';
+import { slugifyProductTitle } from '@/features/catalogue/slug';
 import { withTransaction, isUniqueConstraintError } from '@/lib/db-utils';
 import { ConflictError, DomainError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
@@ -48,6 +49,10 @@ const productSelect = {
   updatedAt: true,
   category: { select: { id: true, name: true } },
   brand: { select: { id: true, name: true } },
+  attributes: {
+    orderBy: { attribute: { position: 'asc' } },
+    select: PRODUCT_ATTRIBUTE_IMAGE_SELECT,
+  },
   images: { select: { id: true, url: true, alt: true, position: true }, orderBy: { position: 'asc' } },
   variants: {
     select: {
@@ -61,11 +66,14 @@ const productSelect = {
       isActive: true,
       position: true,
       stockItem: { select: { id: true, sku: true } },
-      attributes: { select: { attributeId: true, attributeValueId: true } },
+      attributes: {
+        orderBy: { attributeValue: { attribute: { position: 'asc' } } },
+        select: { attributeId: true, attributeValueId: true },
+      },
     },
     orderBy: { position: 'asc' },
   },
-  stockItems: { select: { id: true, sku: true, variantId: true, isActive: true, listPrice: true, sellingPrice: true, discountPrice: true } },
+  stockItems: { select: { id: true, sku: true, variantId: true, isActive: true, listPrice: true, sellingPrice: true, discountPrice: true, imageUrl: true } },
   costHistory: {
     select: { id: true, previousCost: true, newCost: true, reason: true, source: true, changedAt: true, changedById: true },
     orderBy: { changedAt: 'desc' },
@@ -139,6 +147,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
       const attributes = attributeIds.length
         ? await tx.attribute.findMany({
             where: { id: { in: attributeIds }, isActive: true },
+            orderBy: [{ position: 'asc' }, { id: 'asc' }],
             select: { id: true, name: true, values: { where: { isActive: true }, select: { id: true, value: true }, orderBy: { position: 'asc' } } },
           })
         : [];
@@ -146,7 +155,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
 
       // A typed slug is honoured; otherwise the title supplies one. Either way
       // it must be unique, so a duplicate suffix is added rather than failing.
-      const baseSlug = slugify(input.slug || input.title) || 'product';
+      const baseSlug = slugifyProductTitle(input.slug || input.title);
       const slug = await uniqueSlug(tx, baseSlug);
 
       const product = await tx.product.create({
@@ -434,7 +443,11 @@ async function resolveVariantValues(
 ): Promise<{ rows: Array<{ attributeId: string; attributeValueId: string }>; label: string }> {
   const rows: Array<{ attributeId: string; attributeValueId: string }> = [];
   const labels: string[] = [];
-  for (const [attributeId, valueId] of Object.entries(attributeValueIds)) {
+  const attributeOrder = new Map([...productAttributeRows.keys()].map((attributeId, index) => [attributeId, index]));
+  const entries = Object.entries(attributeValueIds).sort(
+    ([left], [right]) => (attributeOrder.get(left) ?? Number.MAX_SAFE_INTEGER) - (attributeOrder.get(right) ?? Number.MAX_SAFE_INTEGER),
+  );
+  for (const [attributeId, valueId] of entries) {
     if (!productAttributeRows.has(attributeId)) throw new ValidationError('Variant uses an attribute that is not part of this product.');
     const value = await tx.attributeValue.findFirst({
       where: { id: valueId, attributeId, isActive: true },
@@ -462,7 +475,7 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
           status: true,
           purchaseCost: true,
           variants: { select: { id: true, sku: true, purchaseCost: true } },
-          stockItems: { select: { id: true, variantId: true } },
+          stockItems: { select: { id: true, variantId: true, imageUrl: true } },
         },
       });
       if (!current) throw new NotFoundError('Product');
@@ -473,7 +486,7 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
       if (!category || !category.isActive) throw new ValidationError('Choose an active category.', { categoryId: ['Choose an active category'] });
 
       const nextSlug =
-        input.slug && input.slug !== current.slug ? await uniqueSlug(tx, slugify(input.slug) || current.slug) : undefined;
+        input.slug && input.slug !== current.slug ? await uniqueSlug(tx, slugifyProductTitle(input.slug)) : undefined;
       await tx.product.update({
         where: { id: current.id },
         data: {
@@ -523,7 +536,7 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
             listPrice: new Prisma.Decimal(input.sellingPrice),
             sellingPrice: new Prisma.Decimal(input.sellingPrice),
             discountPrice: decOrNull(input.discountPrice),
-            imageUrl: input.primaryImage || input.images[0]?.url || null,
+            imageUrl: input.primaryImage || input.images[0]?.url || current.stockItems[0]?.imageUrl || null,
             lowStockThreshold: input.lowStockThreshold ?? null,
           },
         });
@@ -582,6 +595,7 @@ async function syncVariants(
       stockItem: {
         select: {
           id: true,
+          imageUrl: true,
           _count: { select: { movements: true, orderLines: true, purchaseLines: true, transferLines: true } },
           stockBalances: { select: { onHand: true, reserved: true, damaged: true, pendingInspection: true } },
         },
@@ -591,7 +605,11 @@ async function syncVariants(
   const keep = new Set(variants.map((variant) => variant.id).filter(Boolean) as string[]);
   const attributeRows = new Map<string, string>();
   if (attributeIds.length > 0) {
-    const rows = await tx.productAttribute.findMany({ where: { productId, attributeId: { in: attributeIds } }, select: { id: true, attributeId: true } });
+    const rows = await tx.productAttribute.findMany({
+      where: { productId, attributeId: { in: attributeIds } },
+      orderBy: [{ attribute: { position: 'asc' } }, { attributeId: 'asc' }],
+      select: { id: true, attributeId: true },
+    });
     for (const row of rows) attributeRows.set(row.attributeId, row.id);
   }
   const product = await tx.product.findUniqueOrThrow({ where: { id: productId }, select: { title: true, sellingPrice: true, discountPrice: true, primaryImage: true } });
@@ -635,7 +653,7 @@ async function syncVariants(
             variantLabel: label === DEFAULT_VARIANT_LABEL ? null : label,
             listPrice: product.sellingPrice,
             sellingPrice: decOrNull(inputVariant.sellingPrice) ?? product.sellingPrice,
-            imageUrl: resolvedImage,
+            imageUrl: resolvedImage ?? current.stockItem.imageUrl ?? null,
           },
         });
         if (showCosts) {
@@ -747,7 +765,11 @@ async function syncVariants(
 
 async function resolveVariantValueRows(tx: Tx, attributeValueIds: Record<string, string>, attributeRows: Map<string, string>) {
   const rows: Array<{ attributeId: string; attributeValueId: string }> = [];
-  for (const [attributeId, valueId] of Object.entries(attributeValueIds)) {
+  const attributeOrder = new Map([...attributeRows.keys()].map((attributeId, index) => [attributeId, index]));
+  const entries = Object.entries(attributeValueIds).sort(
+    ([left], [right]) => (attributeOrder.get(left) ?? Number.MAX_SAFE_INTEGER) - (attributeOrder.get(right) ?? Number.MAX_SAFE_INTEGER),
+  );
+  for (const [attributeId, valueId] of entries) {
     if (attributeRows.size > 0 && !attributeRows.has(attributeId)) continue;
     const value = await tx.attributeValue.findFirst({ where: { id: valueId, attributeId, isActive: true }, select: { id: true } });
     if (!value) throw new ValidationError('Variant attribute value is invalid.');
@@ -803,17 +825,6 @@ async function uniqueSlug(tx: Tx, base: string): Promise<string> {
     counter += 1;
     candidate = `${base}-${counter}`;
   }
-}
-
-function slugify(value: string): string {
-  return value
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9\s-]/g, '')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 160);
 }
 
 function translateProductError(error: unknown, sku: string): Error {

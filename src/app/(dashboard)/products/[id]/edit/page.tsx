@@ -18,6 +18,7 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
   ]);
   const productAttributes = await prisma.productAttribute.findMany({
     where: { productId: id },
+    orderBy: { attribute: { position: 'asc' } },
     select: {
       attributeId: true,
       // The per-value photo is part of what the edit form restores.
@@ -69,7 +70,11 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
             imageUrl: variant.imageUrl ?? undefined,
             isActive: variant.isActive,
           })),
-          images: product.images.map((image) => ({ url: image.url, alt: image.alt ?? undefined })),
+          images: product.images.length > 0
+            ? product.images.map((image) => ({ url: image.url, alt: image.alt ?? undefined }))
+            : product.primaryImage
+              ? [{ url: product.primaryImage, alt: product.title }]
+              : [],
           canEditCost: costVisible(user),
           canCreate: user.isAdministrator || user.permissions.has('products.create'),
         }}

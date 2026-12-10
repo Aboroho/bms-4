@@ -115,9 +115,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
            * The order code sits beside its own copy button: staff read it down the
            * phone, and it is the key everything else on this page is about.
            */
-          <span className="flex items-center gap-1">
-            {order.code}
-            <CopyButton value={order.code} label="Order code" srLabel={`Copy order code ${order.code}`} />
+          <span className="flex min-w-0 max-w-full items-center gap-2">
+            <span className="min-w-0 break-all">{order.code}</span>
+            <CopyButton value={order.code} label="Order code" srLabel={`Copy order code ${order.code}`} className="shrink-0" />
           </span>
         }
         description={

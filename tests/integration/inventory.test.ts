@@ -5,6 +5,7 @@ import { createCategory, createStore, createUserContext, resetDatabase, unique }
 import { createProduct } from '@/features/catalogue/service';
 import { applyStockMovements, getAvailability } from '@/features/inventory/service';
 import { createAdjustment } from '@/features/inventory/adjustments';
+import { getInventoryOverview } from '@/features/inventory/stock-list';
 import { withTransaction, lockStockBalances } from '@/lib/db-utils';
 
 let prisma: PrismaClient;
@@ -193,6 +194,109 @@ describe('inventory ledger', () => {
     });
     const balance = await prisma.inventoryStockBalance.findFirstOrThrow({ where: { stockItemId, storeId } });
     expect(balance.onHand).toBe(-2);
+  });
+});
+
+describe('inventory overview store totals', () => {
+  it('scopes stock values behind costs.view and uses average cost consistently', async () => {
+    await withTransaction(async (tx) => {
+      await applyStockMovements(tx, [
+        { stockItemId, storeId, bucket: 'SELLABLE', quantity: 5, type: 'PURCHASE_RECEIPT' },
+        { stockItemId, storeId, bucket: 'PENDING_INSPECTION', quantity: 2, type: 'SALE_RETURN' },
+        { stockItemId, storeId, bucket: 'DAMAGED', quantity: 1, type: 'INSPECTION_DAMAGE' },
+      ], context);
+    });
+    await prisma.stockItem.update({ where: { id: stockItemId }, data: { averageCost: '12.50' } });
+
+    const params = {
+      storeId: null,
+      stores: [{ id: storeId, name: 'Store 1' }],
+      page: 1,
+      pageSize: 30,
+    };
+    const withCosts = await getInventoryOverview({ ...params, includeValue: true });
+    expect(withCosts.rows[0]?.stockValue).toBe(87.5);
+    expect(withCosts.rows[0]?.variants[0]?.stockValue).toBe(87.5);
+    expect(withCosts.summary.inventoryValue).toBe(87.5);
+
+    const withoutCosts = await getInventoryOverview({ ...params, includeValue: false });
+    expect(withoutCosts.rows[0]?.stockValue).toBe(0);
+    expect(withoutCosts.rows[0]?.variants[0]?.stockValue).toBe(0);
+    expect(withoutCosts.summary.inventoryValue).toBe(0);
+  });
+
+  it('includes zero-stock variants and every store plus a business-wide total', async () => {
+    const secondStore = await createStore(prisma, 'Store 2');
+    const stores = [
+      { id: storeId, name: 'Store 1' },
+      { id: secondStore.id, name: 'Store 2' },
+    ];
+
+    const empty = await getInventoryOverview({
+      storeId: null,
+      stores,
+      storeTotalLabel: 'Business-wide total',
+      page: 1,
+      pageSize: 30,
+      includeValue: false,
+    });
+    expect(empty.total).toBe(1);
+    expect(empty.rows[0]?.variants[0]).toMatchObject({
+      onHand: 0,
+      reserved: 0,
+      available: 0,
+      status: 'OUT',
+      byStore: [
+        { storeId, storeName: 'Store 1', onHand: 0, reserved: 0, available: 0 },
+        { storeId: secondStore.id, storeName: 'Store 2', onHand: 0, reserved: 0, available: 0 },
+      ],
+      byStoreTotal: { onHand: 0, reserved: 0, available: 0 },
+      byStoreTotalLabel: 'Business-wide total',
+    });
+
+    await withTransaction(async (tx) => {
+      await applyStockMovements(tx, [
+        { stockItemId, storeId, bucket: 'SELLABLE', quantity: 5, type: 'PURCHASE_RECEIPT' },
+        { stockItemId, storeId, bucket: 'SELLABLE', quantity: 2, type: 'RESERVATION' },
+      ], context);
+    });
+
+    const consolidated = await getInventoryOverview({
+      storeId: null,
+      stores,
+      storeTotalLabel: 'Business-wide total',
+      page: 1,
+      pageSize: 30,
+      includeValue: false,
+    });
+    const variant = consolidated.rows[0]!.variants[0]!;
+    expect(variant).toMatchObject({ onHand: 5, reserved: 2, available: 3, status: 'LOW' });
+    expect(variant.byStore).toEqual([
+      { storeId, storeName: 'Store 1', onHand: 5, reserved: 2, available: 3 },
+      { storeId: secondStore.id, storeName: 'Store 2', onHand: 0, reserved: 0, available: 0 },
+    ]);
+    expect(variant.byStoreTotal).toEqual({ onHand: 5, reserved: 2, available: 3 });
+
+    const storeTwoView = await getInventoryOverview({
+      storeId: secondStore.id,
+      stores,
+      storeTotalLabel: 'Business-wide total',
+      page: 1,
+      pageSize: 30,
+      includeValue: false,
+    });
+    expect(storeTwoView.rows[0]?.variants[0]).toMatchObject({
+      onHand: 0,
+      reserved: 0,
+      available: 0,
+      status: 'OUT',
+      byStore: [
+        { storeId, storeName: 'Store 1', onHand: 5, reserved: 2, available: 3 },
+        { storeId: secondStore.id, storeName: 'Store 2', onHand: 0, reserved: 0, available: 0 },
+      ],
+      byStoreTotal: { onHand: 5, reserved: 2, available: 3 },
+      byStoreTotalLabel: 'Business-wide total',
+    });
   });
 });
 
