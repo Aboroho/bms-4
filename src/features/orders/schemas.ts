@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { canonicalDistrict, isKnownDistrict, upazilasOf } from '@/lib/geo/bd-locations';
 import { dateInput, idempotencyKey, optionalMoney, optionalPhoneField, optionalText, phoneField, positiveInt, reasonField, requiredMoney } from '@/lib/validation/primitives';
 
 export const orderLineSchema = z.object({
@@ -11,10 +12,28 @@ export const orderLineSchema = z.object({
 
 export const orderAddressSchema = z.object({
   deliveryAddress: z.string().trim().min(3, 'Enter the delivery address').max(500),
-  deliveryDistrict: z.string().trim().min(2, 'Enter the district').max(100),
+  deliveryDistrict: z.string().trim().min(2, 'Choose the district').max(100),
   deliveryUpazila: optionalText(100),
   deliveryNote: optionalText(500),
 });
+
+/**
+ * Normalise what was received for delivery: the official district spelling, and
+ * an upazila only when it genuinely belongs to that district.
+ *
+ * The schema stays a plain object so `extend` still works; this runs at the top
+ * of the service, where both create and edit pass through.
+ */
+export function normalizeDeliveryLocation<T extends { deliveryDistrict: string; deliveryUpazila?: string | null }>(input: T): T {
+  const district = canonicalDistrict(input.deliveryDistrict);
+  const upazila = input.deliveryUpazila?.trim();
+  const validUpazila = upazila && isKnownDistrict(district) && upazilasOf(district).some((entry) => entry.en.toLowerCase() === upazila.toLowerCase());
+  return {
+    ...input,
+    deliveryDistrict: district,
+    deliveryUpazila: validUpazila ? upazila : upazila && !isKnownDistrict(district) ? upazila : undefined,
+  };
+}
 
 export const createOrderSchema = orderAddressSchema.extend({
   storeId: z.string().min(1, 'Choose a store'),

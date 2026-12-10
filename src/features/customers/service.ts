@@ -393,3 +393,55 @@ export async function deleteCustomer(user: SessionUser, id: string, reason: stri
     await recordActivity(tx, user, { module: 'customers', action: 'CUSTOMER_DELETED', entityType: 'Customer', entityId: id, entityRef: customer.name, reason });
   });
 }
+
+/**
+ * Customer search for order entry.
+ *
+ * Matches a phone fragment (normalised, so "017" finds "01712345678"), a name,
+ * or a customer code. Returns the same shape as the phone lookup so the order
+ * form has one customer card to render.
+ */
+export async function searchCustomers(rawQuery: string): Promise<CustomerMatch[]> {
+  const query = rawQuery.trim();
+  if (query.length < 2) return [];
+  const digits = normalizePhone(query);
+  const conditions: Prisma.CustomerWhereInput[] = [
+    { name: { contains: query } },
+    { code: { contains: query } },
+    { primaryPhone: { contains: query } },
+    { altPhone: { contains: query } },
+  ];
+  // A normalised phone lets "8801712…" and "01712…" find the same person.
+  if (digits && digits !== query) {
+    conditions.push({ primaryPhone: { contains: digits } }, { altPhone: { contains: digits } });
+  }
+
+  const customers = await prisma.customer.findMany({
+    where: { OR: conditions, status: { not: 'ARCHIVED' } },
+    take: 10,
+    orderBy: [{ updatedAt: 'desc' }],
+    select: {
+      id: true,
+      code: true,
+      name: true,
+      primaryPhone: true,
+      altPhone: true,
+      status: true,
+      addresses: { take: 1, orderBy: [{ isDefault: 'desc' }, { updatedAt: 'desc' }], select: { addressLine: true, district: true, upazila: true } },
+      _count: { select: { orders: true } },
+      orders: { take: 1, orderBy: { createdAt: 'desc' }, select: { createdAt: true } },
+    },
+  });
+
+  return customers.map((customer) => ({
+    id: customer.id,
+    code: customer.code,
+    name: customer.name,
+    primaryPhone: customer.primaryPhone,
+    altPhone: customer.altPhone,
+    status: customer.status,
+    orderCount: customer._count.orders,
+    lastOrderAt: customer.orders[0]?.createdAt ?? null,
+    defaultAddress: customer.addresses[0] ?? null,
+  }));
+}

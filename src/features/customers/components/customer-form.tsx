@@ -13,6 +13,7 @@ import { Switch } from '@/components/ui/switch';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
+import { DistrictSelect, UpazilaSelect } from '@/components/shared/location-selects';
 import { applyServerFieldErrors, focusOnInvalid } from '@/lib/forms/focus';
 import { createCustomerAction, updateCustomerAction } from '@/features/customers/actions';
 import type { CustomerInput } from '@/features/customers/schemas';
@@ -158,13 +159,32 @@ export function CustomerForm({ initial }: { initial: (CustomerInput & { id?: str
                     <Input id={`label-${index}`} placeholder="Home / Office" {...form.register(`addresses.${index}.label`)} />
                   </FormField>
                   <FormField id={`district-${index}`} label="District" required error={errors.addresses?.[index]?.district?.message}>
-                    <Input id={`district-${index}`} {...form.register(`addresses.${index}.district`)} />
+                    <DistrictSelect
+                      id={`district-${index}`}
+                      value={form.watch(`addresses.${index}.district`)}
+                      invalid={Boolean(errors.addresses?.[index]?.district?.message)}
+                      onChange={(value) => {
+                        // A thana from the previous district no longer applies.
+                        form.setValue(`addresses.${index}.district`, value, { shouldValidate: true });
+                        form.setValue(`addresses.${index}.upazila`, '');
+                      }}
+                    />
                   </FormField>
                   <FormField id={`addressLine-${index}`} label="Address" required className="sm:col-span-2" error={errors.addresses?.[index]?.addressLine?.message}>
                     <Input id={`addressLine-${index}`} placeholder="House, road, area" {...form.register(`addresses.${index}.addressLine`)} />
                   </FormField>
-                  <FormField id={`upazila-${index}`} label="Upazila / Thana">
-                    <Input id={`upazila-${index}`} {...form.register(`addresses.${index}.upazila`)} />
+                  <FormField
+                    id={`upazila-${index}`}
+                    label="Upazila / Thana"
+                    optionalLabel="(optional)"
+                    error={errors.addresses?.[index]?.upazila?.message}
+                  >
+                    <UpazilaSelect
+                      id={`upazila-${index}`}
+                      district={form.watch(`addresses.${index}.district`)}
+                      value={form.watch(`addresses.${index}.upazila`) ?? ''}
+                      onChange={(value) => form.setValue(`addresses.${index}.upazila`, value, { shouldValidate: true })}
+                    />
                   </FormField>
                   <FormField id={`postCode-${index}`} label="Post code">
                     <Input id={`postCode-${index}`} {...form.register(`addresses.${index}.postCode`)} />

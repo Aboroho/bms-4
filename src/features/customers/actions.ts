@@ -5,13 +5,14 @@ import { z } from 'zod';
 import { guardedAction } from '@/lib/action-guard';
 import { ok, toActionResult, type ActionResult } from '@/lib/errors';
 import { requirePermission } from '@/lib/auth/session';
-import { customerLookupSchema, customerSchema } from '@/features/customers/schemas';
+import { customerLookupSchema, customerSchema, customerSearchSchema } from '@/features/customers/schemas';
 import {
   archiveCustomer,
   bulkSetCustomerStatus,
   createCustomer,
   deleteCustomer,
   findCustomersByPhone,
+  searchCustomers,
   getCustomer,
   restoreCustomer,
   updateCustomer,
@@ -78,6 +79,22 @@ export async function lookupCustomersAction(rawInput: unknown): Promise<ActionRe
     const parsed = customerLookupSchema.safeParse(rawInput);
     if (!parsed.success) return ok([]);
     return ok(await findCustomersByPhone(parsed.data.phone));
+  } catch (error) {
+    return toActionResult(error);
+  }
+}
+
+/**
+ * Search customers by phone, name or code while taking an order. Same
+ * permissions as the phone lookup: you need to be able to see customers, or be
+ * someone who takes orders.
+ */
+export async function searchCustomersAction(rawInput: unknown): Promise<ActionResult<Awaited<ReturnType<typeof searchCustomers>>>> {
+  try {
+    await requirePermission('customers.view', 'orders.create');
+    const parsed = customerSearchSchema.safeParse(rawInput);
+    if (!parsed.success) return ok([]);
+    return ok(await searchCustomers(parsed.data.query));
   } catch (error) {
     return toActionResult(error);
   }

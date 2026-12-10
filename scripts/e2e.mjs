@@ -11,7 +11,7 @@
  *
  *   node scripts/e2e.mjs [--base http://127.0.0.1:3000]
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 
 const args = process.argv.slice(2);
 const baseIndex = args.indexOf('--base');
@@ -133,6 +133,8 @@ async function main() {
 
   console.log('\nLoading + error boundaries are shipped');
   // The dashboard error boundary is a client chunk; assert the build contains it.
+  // A production build writes a BUILD_ID; a dev server does not, and the
+  // boundary chunks are only asserted against a build.
   const buildId = (() => {
     try {
       return readFileSync('.next/BUILD_ID', 'utf8').trim();
@@ -140,7 +142,7 @@ async function main() {
       return null;
     }
   })();
-  check('production build id present', Boolean(buildId) || process.env.E2E_DEV === '1');
+  check('production build id present (or dev server)', Boolean(buildId) || process.env.E2E_DEV === '1');
 
   console.log('\nLists, filters and pagination');
   const orders = await html('/orders', { jar: 'admin' });
@@ -168,6 +170,11 @@ async function main() {
   check('order form numbers its sections', orderForm.includes('1. Order setup') && orderForm.includes('4. Payment summary'));
   check('order form shows what is still needed', orderForm.includes('Still needed:'));
 
+  check('order form offers existing-customer search', orderForm.includes('Existing customer?') && orderForm.includes('Search by phone, name or code'));
+  check('district is a picker, not a free-text input', orderForm.includes('Choose district') && !/id="deliveryDistrict"[^>]*type="text"/.test(orderForm));
+  check('upazila waits for a district', orderForm.includes('Choose a district first'));
+  check('upazila is marked optional', orderForm.includes('Upazila / Thana'));
+
   const transferForm = await html('/transfers/new', { jar: 'admin' });
   check('transfer form shows the stage rail', transferForm.includes('Form sections') && transferForm.includes('1. Route'));
 
@@ -178,7 +185,29 @@ async function main() {
   const paged = await html('/orders?q=0', { jar: 'admin' });
   check('pagination offers a page jump', paged.includes('Jump to page'));
 
+  console.log('\nLocation reference data');
+  // The dataset ships inside a shared client chunk; its name is content-hashed,
+  // so find the chunk from the build output rather than hard-coding a hash.
+  const chunkDir = '.next/static/chunks';
+  let shipped = false;
+  try {
+    for (const name of readdirSync(chunkDir)) {
+      if (!name.endsWith('.js')) continue;
+      const text = readFileSync(`${chunkDir}/${name}`, 'utf8');
+      if (text.includes('Chapai Nawabganj') && text.includes('Bogura')) {
+        shipped = true;
+        break;
+      }
+    }
+  } catch {
+    shipped = false;
+  }
+  check('district dataset ships to the browser', shipped);
+
   console.log('\nSection navigation');
+  const customerForm = await html('/customers/new', { jar: 'admin' });
+  check('customer form uses the district picker too', customerForm.includes('Choose district'));
+
   const settings = await html('/settings/general', { jar: 'admin' });
   check('settings shows sibling tabs', settings.includes('Settings sections') && settings.includes('Catalogue'));
   const admin = await html('/admin/users', { jar: 'admin' });

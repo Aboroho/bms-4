@@ -27,6 +27,7 @@ import { formatMoney, dec } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
 import { useLocalDraft } from '@/lib/use-local-draft';
 import { priceOrder } from '@/features/orders/pricing';
+import { canonicalDistrict, isUpazilaOf } from '@/lib/geo/bd-locations';
 
 const formSchema = z.object({
   storeId: z.string().min(1, 'Choose a store'),
@@ -138,6 +139,9 @@ export function OrderForm({
     note: initial?.customer.note ?? '',
     saveCustomer: true,
   });
+  // Keep the whole profile (not just its id) so the panel can show *which*
+  // customer is attached: name, code and order history, not a bare flag.
+  const [selectedCustomer, setSelectedCustomer] = React.useState<CustomerMatch | null>(null);
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [serverError, setServerError] = React.useState<string | null>(null);
   const [pending, setPending] = React.useState(false);
@@ -257,17 +261,33 @@ export function OrderForm({
   // screen before saving, not discovered afterwards.
   const shortLines = inStore ? [] : lines.filter((line) => Number(line.quantity) > line.available);
 
+  /** Drop the link but keep the typed details, so a mis-pick is cheap to undo. */
+  const unlinkCustomer = () => {
+    setSelectedCustomer(null);
+    setCustomer((previous) => ({ ...previous, id: null, saveCustomer: true }));
+  };
+
   const pickCustomer = (match: CustomerMatch) => {
+    setSelectedCustomer(match);
     setCustomer({
       id: match.id,
       name: match.name,
       phone: match.primaryPhone ?? customer.phone,
       altPhone: match.altPhone ?? '',
       address: match.defaultAddress?.addressLine ?? '',
-      district: match.defaultAddress?.district ?? '',
-      upazila: match.defaultAddress?.upazila ?? '',
+      // Canonical spelling so "Bogra"/"Bogura" both land on the district list,
+      // and an upazila that does not belong to the district is dropped rather
+      // than carried into a delivery that would be mis-sorted.
+      district: canonicalDistrict(match.defaultAddress?.district),
+      upazila: isUpazilaOf(match.defaultAddress?.district, match.defaultAddress?.upazila) ? (match.defaultAddress?.upazila ?? '') : '',
       note: '',
       saveCustomer: true,
+    });
+    // Picking a customer is a fresh start: clear the errors it just resolved.
+    setErrors((current) => {
+      const { customerName, customerPhone, deliveryAddress, deliveryDistrict, deliveryUpazila, ...rest } = current;
+      void customerName; void customerPhone; void deliveryAddress; void deliveryDistrict; void deliveryUpazila;
+      return rest;
     });
   };
 
@@ -417,6 +437,7 @@ export function OrderForm({
       amountPaid: '',
     });
     setLines([]);
+    setSelectedCustomer(null);
     setCustomer({ id: null, name: '', phone: '', altPhone: '', address: '', district: '', upazila: '', note: '', saveCustomer: true });
     setServerError(null);
     setErrors({});
@@ -480,7 +501,8 @@ export function OrderForm({
                     clearDraft();
                     form.reset();
                     setLines([]);
-                    setCustomer({ id: null, name: '', phone: '', altPhone: '', address: '', district: '', upazila: '', note: '', saveCustomer: true });
+                    setSelectedCustomer(null);
+    setCustomer({ id: null, name: '', phone: '', altPhone: '', address: '', district: '', upazila: '', note: '', saveCustomer: true });
                   }}
                 >
                   Discard draft
@@ -566,7 +588,8 @@ export function OrderForm({
               }}
               onPick={pickCustomer}
               customerId={customer.id}
-              onClearCustomer={() => setCustomer((previous) => ({ ...previous, id: null }))}
+              selectedCustomer={selectedCustomer}
+              onClearCustomer={unlinkCustomer}
               saveCustomer={customer.saveCustomer}
               onSaveCustomerChange={(value) => setCustomer((previous) => ({ ...previous, saveCustomer: value }))}
             />

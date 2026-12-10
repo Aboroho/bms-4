@@ -12,6 +12,7 @@ import { recordActivity } from '@/lib/activity';
 import { dec, money } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 import { normalizePhone } from '@/lib/validation/phone';
+import { canonicalDistrict } from '@/lib/geo/bd-locations';
 import { applyStockMovements, getAvailability } from '@/features/inventory/service';
 import { priceOrder } from '@/features/orders/pricing';
 import {
@@ -22,6 +23,7 @@ import {
 } from '@/features/orders/status';
 import type { SessionUser } from '@/lib/auth/session';
 import type { CreateOrderInput, UpdateOrderInput } from '@/features/orders/schemas';
+import { normalizeDeliveryLocation } from '@/features/orders/schemas';
 
 /**
  * Order lifecycle service.
@@ -114,8 +116,62 @@ function reservationMovements(
   }));
 }
 
+/**
+ * Keep a linked customer's default address in step with the order that was just
+ * taken against it.
+ *
+ * Rules, so this stays a convenience and never a surprise:
+ *  - Nothing is written when the name, line, district and upazila already match
+ *    the current default address (the common case: the panel refilled it).
+ *  - A district/upazila correction on the same address line updates the
+ *    default address in place — the customer is telling us where they are, and
+ *    the next order should not have to ask again.
+ *  - A genuinely different address line is different drop point, so it becomes
+ *    a new default address instead of overwriting; the old one keeps the
+ *    history of deliveries that actually went there.
+ *
+ * The order itself always keeps its own snapshot; this never touches past
+ * orders, and the activity log records the change against the customer.
+ */
+async function syncCustomerAddress(
+  tx: Prisma.TransactionClient,
+  customerId: string,
+  input: { deliveryAddress: string; deliveryDistrict: string; deliveryUpazila?: string | null },
+) {
+  const line = input.deliveryAddress.trim();
+  const district = canonicalDistrict(input.deliveryDistrict);
+  const upazila = input.deliveryUpazila?.trim() || null;
+  if (!line || !district) return;
+
+  const current = await tx.customerAddress.findFirst({
+    where: { customerId },
+    orderBy: [{ isDefault: 'desc' }, { updatedAt: 'desc' }],
+  });
+
+  const sameLine = current?.addressLine.trim() === line;
+  const sameDistrict = (current?.district ?? '') === district;
+  const sameUpazila = (current?.upazila ?? null) === upazila;
+
+  if (current && sameLine && sameDistrict && sameUpazila) return;
+
+  if (current && sameLine) {
+    // Same drop point, corrected district/upazila: update it in place.
+    await tx.customerAddress.update({
+      where: { id: current.id },
+      data: { district, upazila },
+    });
+    return;
+  }
+
+  // A different address: keep the old one for history and make this the default.
+  await tx.customerAddress.updateMany({ where: { customerId, isDefault: true }, data: { isDefault: false } });
+  await tx.customerAddress.create({ data: { customerId, addressLine: line, district, upazila, isDefault: true } });
+}
+
 /** Creates the order, resolves/creates the customer, reserves stock. */
-export async function createOrder(user: SessionUser, input: CreateOrderInput): Promise<{ id: string; code: string }> {
+export async function createOrder(user: SessionUser, rawInput: CreateOrderInput): Promise<{ id: string; code: string }> {
+  // Official district spelling, and an upazila only when it belongs to it.
+  const input = normalizeDeliveryLocation(rawInput);
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'order.create');
     const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, name: true } });
@@ -151,6 +207,10 @@ export async function createOrder(user: SessionUser, input: CreateOrderInput): P
     if (customerId) {
       const existing = await tx.customer.findUnique({ where: { id: customerId }, select: { id: true } });
       if (!existing) customerId = null;
+      // The order carries its own address snapshot, but the profile is what the
+      // *next* order starts from — so a corrected district/upazila has to land
+      // there too, or the customer is asked for it again every time.
+      else await syncCustomerAddress(tx, customerId, input);
     }
     if (!customerId && input.saveCustomer) {
       const customerCode = await nextDocumentNumber(tx, 'CUSTOMER');
@@ -331,7 +391,8 @@ export async function assertOrderEditable(isAdministrator: boolean, staffMayEdit
   );
 }
 
-export async function updateOrder(canEditAfterDispatch: boolean, user: SessionUser, input: UpdateOrderInput): Promise<void> {
+export async function updateOrder(canEditAfterDispatch: boolean, user: SessionUser, rawInput: UpdateOrderInput): Promise<void> {
+  const input = normalizeDeliveryLocation(rawInput);
   await withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, `order.update.${input.orderId}`);
     const order = await tx.order.findUnique({
@@ -344,6 +405,7 @@ export async function updateOrder(canEditAfterDispatch: boolean, user: SessionUs
         internalStatus: true,
         courierStatus: true,
         settlementStatus: true,
+        customerId: true,
         lines: { select: { id: true, stockItemId: true, quantity: true, status: true } },
         consignment: { select: { id: true } },
       },
@@ -495,6 +557,10 @@ export async function updateOrder(canEditAfterDispatch: boolean, user: SessionUs
       if (hasHistory) throw new DomainError('An order line with dispatch/return history cannot be removed.', 'LINE_LOCKED');
       await tx.orderLine.delete({ where: { id: line.id } });
     }
+
+    // Editing the delivery address is also a correction to the customer's
+    // record; keep the profile in step so the next order refills from it.
+    if (order.customerId) await syncCustomerAddress(tx, order.customerId, input);
 
     await tx.order.update({
       where: { id: order.id },

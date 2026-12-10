@@ -74,6 +74,7 @@
     "@types/node": "^22.20.7",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "bangladesh-geojson": "^1.0.0",
     "dotenv": "^18.0.10",
     "eslint": "^9",
     "eslint-config-next": "15.5.29",
