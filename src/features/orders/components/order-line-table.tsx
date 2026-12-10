@@ -80,7 +80,122 @@ export function OrderLineTable({
   const setQuantity = (line: OrderDraftLine, next: number) => update(line.key, { quantity: String(Math.max(1, next)) });
 
   return (
-    <div className="overflow-x-auto rounded-lg border">
+    <>
+      {/*
+       * A phone cannot hold this row: a product block, a stepper, a price, a
+       * discount type and value, a total and a delete, all side by side. The card
+       * below is the same editor stacked, so every control is still reachable
+       * with a thumb and nothing needs horizontal scrolling.
+       */}
+      <ul className="space-y-2 md:hidden">
+        {lines.map((line) => {
+          const short = Number(line.quantity) - line.available;
+          return (
+            <li key={line.key} className="space-y-2 rounded-lg border bg-card p-3">
+              <div className="flex items-start gap-2">
+                {line.imageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={line.imageUrl} alt="" className="size-10 shrink-0 rounded border object-cover" />
+                ) : (
+                  <span className="flex size-10 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
+                    <PackageSearch className="size-4" aria-hidden />
+                  </span>
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium">{line.title}</p>
+                  <p className="flex flex-wrap items-center gap-1">
+                    <span className="font-mono text-[11px] text-muted-foreground">{line.sku}</span>
+                    {line.chips.length > 0
+                      ? line.chips.map((chip) => (
+                          <Badge key={chip} variant="secondary" className="text-[10px]">
+                            {chip}
+                          </Badge>
+                        ))
+                      : line.variantLabel ? (
+                          <Badge variant="secondary" className="text-[10px]">
+                            {line.variantLabel}
+                          </Badge>
+                        ) : null}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {line.available} available at {storeName}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="shrink-0 text-muted-foreground hover:text-destructive"
+                  onClick={() => onChange(lines.filter((candidate) => candidate.key !== line.key))}
+                  aria-label={`Remove ${line.sku}`}
+                >
+                  <Trash2 className="size-3.5" />
+                </Button>
+              </div>
+
+              {short > 0 ? (
+                <Badge variant={inStore ? 'warning' : 'info'} className="text-[10px]">
+                  {inStore ? `Not on the shelf — short by ${short}` : `Pre-order, short by ${short}`}
+                </Badge>
+              ) : null}
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">Quantity</span>
+                <div className="flex items-center gap-1">
+                  <Button type="button" size="icon-sm" variant="outline" onClick={() => setQuantity(line, Number(line.quantity) - 1)} aria-label={`Decrease ${line.sku}`}>
+                    <Minus className="size-3" />
+                  </Button>
+                  <Input
+                    value={line.quantity}
+                    onChange={(event) => update(line.key, { quantity: event.target.value.replace(/[^\d]/g, '') })}
+                    inputMode="numeric"
+                    className="h-9 w-14 text-center tabular-nums"
+                    aria-label={`Quantity for ${line.sku}`}
+                  />
+                  <Button type="button" size="icon-sm" variant="outline" onClick={() => setQuantity(line, Number(line.quantity) + 1)} aria-label={`Increase ${line.sku}`}>
+                    <Plus className="size-3" />
+                  </Button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 text-sm">
+                <span className="text-xs text-muted-foreground">Unit price</span>
+                <span className="tabular-nums">{formatMoney(line.unitPrice)}</span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">Line discount</span>
+                <div className="flex items-center gap-1">
+                  <Select value={line.discountType} onValueChange={(value) => update(line.key, { discountType: value as 'FIXED' | 'PERCENT' })}>
+                    <SelectTrigger className="h-9 w-16" aria-label={`Discount type for ${line.sku}`}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="FIXED">৳</SelectItem>
+                      <SelectItem value="PERCENT">%</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Input
+                    value={line.discountValue}
+                    onChange={(event) => update(line.key, { discountValue: event.target.value.replace(/[^\d.]/g, '') })}
+                    inputMode="decimal"
+                    placeholder="0"
+                    className="h-9 w-24 text-right tabular-nums"
+                    aria-label={`Discount value for ${line.sku}`}
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 border-t pt-2 text-sm font-medium">
+                <span>Line total</span>
+                <span className="tabular-nums">{formatMoney(lineTotalOf(line))}</span>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+
+      <div className="hidden overflow-x-auto rounded-lg border md:block">
       <Table>
         <TableHeader>
           <TableRow className="bg-muted/40 hover:bg-muted/40">
@@ -196,6 +311,7 @@ export function OrderLineTable({
           })}
         </TableBody>
       </Table>
-    </div>
+      </div>
+    </>
   );
 }

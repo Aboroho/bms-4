@@ -61,16 +61,20 @@ export function ResponsiveDialog({
           side="bottom"
           className={cn(
             // Full-screen drawer: no rounded top, no leftover strip of page behind.
-            'h-[100dvh] max-h-[100dvh] w-full gap-0 rounded-none border-0 p-0',
+            'h-[100dvh] max-h-[100dvh] w-full gap-0 overflow-hidden rounded-none border-0 p-0',
             className,
           )}
         >
-          <SheetHeader className="border-b px-4 py-3 text-left">
+          <SheetHeader className="shrink-0 border-b px-4 py-3 pr-12 text-left">
             <SheetTitle>{title}</SheetTitle>
             {description ? <SheetDescription className="text-xs">{description}</SheetDescription> : null}
           </SheetHeader>
-          <div className={cn('flex-1 overflow-y-auto overscroll-contain px-4 py-3', contentClassName)}>{children}</div>
-          {footer ? <SheetFooter className="flex-row items-center justify-end gap-2 border-t px-4 py-3">{footer}</SheetFooter> : null}
+          <div className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3', contentClassName)}>{children}</div>
+          {footer ? (
+            <SheetFooter className="shrink-0 flex-row items-center justify-end gap-2 border-t px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+              {footer}
+            </SheetFooter>
+          ) : null}
         </SheetContent>
       </Sheet>
     );
@@ -78,13 +82,13 @@ export function ResponsiveDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={cn(maxWidth, 'max-h-[calc(100dvh-3rem)] gap-0 p-0', className)}>
-        <DialogHeader className="border-b px-5 py-3 text-left">
+      <DialogContent className={cn(maxWidth, 'flex max-h-[calc(100dvh-3rem)] flex-col gap-0 overflow-hidden p-0', className)}>
+        <DialogHeader className="shrink-0 border-b px-5 py-3 pr-12 text-left">
           <DialogTitle>{title}</DialogTitle>
           {description ? <DialogDescription className="text-xs">{description}</DialogDescription> : null}
         </DialogHeader>
-        <div className={cn('overflow-y-auto px-5 py-4', contentClassName)}>{children}</div>
-        {footer ? <DialogFooter className="flex-row items-center justify-end gap-2 border-t px-5 py-3">{footer}</DialogFooter> : null}
+        <div className={cn('min-h-0 flex-1 overflow-y-auto px-5 py-4', contentClassName)}>{children}</div>
+        {footer ? <DialogFooter className="shrink-0 flex-row items-center justify-end gap-2 border-t px-5 py-3">{footer}</DialogFooter> : null}
       </DialogContent>
     </Dialog>
   );

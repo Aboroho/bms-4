@@ -154,6 +154,7 @@ export function OrderStatusActions({
       </DropdownMenu>
 
       <Dialog open={Boolean(target)} onOpenChange={(open) => { if (!open) { setTarget(null); setOverrideMode(false); } }}>
+        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
@@ -169,7 +170,7 @@ export function OrderStatusActions({
           ) : null}
           {overrideMode && preview ? (
             <div className="space-y-2 rounded-md border p-2 text-xs">
-              <table className="w-full">
+              <table className="w-full min-w-0">
                 <thead>
                   <tr className="text-muted-foreground">
                     <th className="text-left font-medium">Line</th>
@@ -202,7 +203,7 @@ export function OrderStatusActions({
           {shortages && shortages.length > 0 ? (
             <div className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-2">
               <p className="text-xs font-medium text-destructive">Not enough stock to confirm</p>
-              <table className="w-full text-xs">
+              <table className="w-full min-w-0 text-xs">
                 <thead>
                   <tr className="text-muted-foreground">
                     <th className="text-left font-medium">Item</th>

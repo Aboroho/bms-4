@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { cn } from '@/lib/utils';
 import { formatMoney } from '@/lib/money';
 import type { ReportResult } from '@/features/reports/engine';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -24,8 +25,15 @@ export function ReportTable({ result }: { result: ReportResult }) {
         <Table>
           <TableHeader>
             <TableRow className="bg-muted/40 hover:bg-muted/40">
-              {columns.map((column) => (
-                <TableHead key={column.key} className={column.numeric ? 'text-right whitespace-nowrap' : 'whitespace-nowrap'}>
+              {columns.map((column, columnIndex) => (
+                <TableHead
+                  key={column.key}
+                  className={cn(
+                    'whitespace-nowrap',
+                    column.numeric ? 'text-right' : '',
+                    columnIndex === 0 && 'sticky left-0 z-20 bg-muted',
+                  )}
+                >
                   {column.label}
                 </TableHead>
               ))}
@@ -41,11 +49,23 @@ export function ReportTable({ result }: { result: ReportResult }) {
             ) : (
               rows.map((row, index) => (
                 <TableRow key={index}>
-                  {columns.map((column) => {
+                  {columns.map((column, columnIndex) => {
                     const text = display(row[column.key], Boolean(column.money), Boolean(column.percent));
                     const id = column.href ? row[column.href.idKey] : null;
                     return (
-                      <TableCell key={column.key} className={column.numeric ? 'text-right tabular-nums whitespace-nowrap' : 'whitespace-nowrap'}>
+                      <TableCell
+                        key={column.key}
+                        /*
+                         * The first column is the row's label. Pinned to the left
+                         * so it stays in view while a phone scrolls a wide report
+                         * sideways; without it the figures have no subject.
+                         */
+                        className={cn(
+                          'whitespace-nowrap',
+                          column.numeric ? 'text-right tabular-nums' : '',
+                          columnIndex === 0 && 'sticky left-0 z-10 bg-card',
+                        )}
+                      >
                         {column.href && id ? (
                           <Link href={`${column.href.prefix}${String(id)}`} className="underline underline-offset-2 hover:text-primary">
                             {text}
@@ -63,8 +83,15 @@ export function ReportTable({ result }: { result: ReportResult }) {
           {totals && showTotals !== false && rows.length > 0 ? (
             <tfoot>
               <TableRow className="border-t-2 bg-muted/30 font-semibold hover:bg-muted/30">
-                {columns.map((column) => (
-                  <TableCell key={column.key} className={column.numeric ? 'text-right tabular-nums whitespace-nowrap' : 'whitespace-nowrap'}>
+                {columns.map((column, columnIndex) => (
+                  <TableCell
+                    key={column.key}
+                    className={cn(
+                      'whitespace-nowrap',
+                      column.numeric ? 'text-right tabular-nums' : '',
+                      columnIndex === 0 && 'sticky left-0 z-10 bg-muted',
+                    )}
+                  >
                     {display(totals[column.key], Boolean(column.money), Boolean(column.percent))}
                   </TableCell>
                 ))}

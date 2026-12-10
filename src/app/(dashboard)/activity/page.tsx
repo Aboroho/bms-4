@@ -4,7 +4,7 @@ import type { Prisma } from '@prisma/client';
 import { requirePermission } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
-import { FiltersBar, filterInputClass } from '@/components/shared/filters-bar';
+import { FiltersBar, filterInputClass, filterWidthClass } from '@/components/shared/filters-bar';
 import { Pagination } from '@/components/shared/pagination';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -83,7 +83,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
             <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
               Search
             </label>
-            <input id="q" name="q" defaultValue={q} placeholder="Person, document no or action" className={`${filterInputClass()} w-[240px]`} />
+            <input id="q" name="q" defaultValue={q} placeholder="Person, document no or action" className={`${filterInputClass()} ${filterWidthClass(240)}`} />
           </div>
           <div className="space-y-1">
             <label htmlFor="module" className="text-xs font-medium text-muted-foreground">

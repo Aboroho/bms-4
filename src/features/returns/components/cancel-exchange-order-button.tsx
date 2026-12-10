@@ -42,6 +42,7 @@ export function CancelExchangeOrderButton({ exchangeOrderId, orderCode }: { exch
         <X className="size-4" /> Cancel exchange
       </Button>
       <Dialog open={open} onOpenChange={(next) => { if (!next) setOpen(false); }}>
+        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
         <DialogContent className="sm:max-w-md">
           <form onSubmit={submit}>
             <DialogHeader>

@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { toast } from 'sonner';
 import { AlertTriangle, PackagePlus, ShoppingBag } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { FORM_ACTION_BAR_SPACE, MobileFormActions } from '@/components/shared/mobile-form-actions';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -691,7 +692,12 @@ export function OrderForm({
   ].filter(Boolean) as string[];
 
   return (
-    <form onSubmit={onSubmit} className="grid gap-5 lg:grid-cols-[1fr_360px]" noValidate>
+    /*
+     * The bottom padding on small screens is room for the fixed action bar: without
+     * it the last field of the sidebar sits underneath the bar and cannot be
+     * tapped.
+     */
+    <form onSubmit={onSubmit} className={`grid gap-5 lg:grid-cols-[1fr_360px] ${FORM_ACTION_BAR_SPACE}`} noValidate>
       {serverError ? (
         <div className="lg:col-span-2">
           {/*
@@ -995,41 +1001,86 @@ export function OrderForm({
           </div>
         ) : null}
         <div className="flex flex-col gap-2">
-          <Button type="submit" loading={(pending || checkingPending) && submitIntent === 'save'} onClick={() => chooseIntent('save')}>
-            {!pending && !checkingPending ? <ShoppingBag className="size-4" /> : null}{' '}
-            {pending || checkingPending
-              ? checkingPending
-                ? 'Checking open orders…'
+          {/* The desktop pair; on a phone the bar below does the same job. */}
+          <div className="hidden flex-col gap-2 lg:flex">
+            <Button type="submit" loading={(pending || checkingPending) && submitIntent === 'save'} onClick={() => chooseIntent('save')}>
+              {!pending && !checkingPending ? <ShoppingBag className="size-4" /> : null}{' '}
+              {pending || checkingPending
+                ? checkingPending
+                  ? 'Checking open orders…'
+                  : isEdit
+                    ? 'Saving…'
+                    : 'Creating order…'
                 : isEdit
-                  ? 'Saving…'
-                  : 'Creating order…'
-              : isEdit
-                ? 'Save changes'
-                : 'Create order'}
-          </Button>
-          {!isEdit ? (
-            <Button
-              type="submit"
-              variant="secondary"
-              loading={pending && submitIntent === 'another'}
-              onClick={() => chooseIntent('another')}
-              disabled={pending || checkingPending}
-            >
-              {pending && submitIntent === 'another' ? 'Saving…' : 'Save & Create New'}
+                  ? 'Save changes'
+                  : 'Create order'}
             </Button>
-          ) : null}
-          <p className="text-center text-xs text-muted-foreground">
-            {isEdit
-              ? 'Saving re-prices the lines and reconciles stock reservations. Courier booking stays a separate step.'
-              : 'Creating an order reserves stock. It does not book a courier — that is a separate step.'}
-          </p>
-          <Button type="button" variant="outline" onClick={() => router.back()}>
-            Cancel
-          </Button>
+            {!isEdit ? (
+              <Button
+                type="submit"
+                variant="secondary"
+                loading={pending && submitIntent === 'another'}
+                onClick={() => chooseIntent('another')}
+                disabled={pending || checkingPending}
+              >
+                {pending && submitIntent === 'another' ? 'Saving…' : 'Save & Create New'}
+              </Button>
+            ) : null}
+            <p className="text-center text-xs text-muted-foreground">
+              {isEdit
+                ? 'Saving re-prices the lines and reconciles stock reservations. Courier booking stays a separate step.'
+                : 'Creating an order reserves stock. It does not book a courier — that is a separate step.'}
+            </p>
+            <Button type="button" variant="outline" onClick={() => router.back()}>
+              Cancel
+            </Button>
+          </div>
         </div>
       </div>
 
+      {/*
+       * The sidebar sits below every section on a phone, so "Create order" ended
+       * up at the bottom of a long scroll after the staff had already checked the
+       * totals. This bar keeps the primary action on screen the whole way down,
+       * and carries the same submit intent so nothing about the flow changes.
+       */}
+      <MobileFormActions>
+        <Button type="button" variant="outline" onClick={() => router.back()} className="shrink-0">
+          Cancel
+        </Button>
+        {!isEdit ? (
+          <Button
+            type="submit"
+            variant="secondary"
+            loading={pending && submitIntent === 'another'}
+            onClick={() => chooseIntent('another')}
+            disabled={pending || checkingPending}
+            className="shrink-0"
+          >
+            {pending && submitIntent === 'another' ? 'Saving…' : 'Save & New'}
+          </Button>
+        ) : null}
+        <Button
+          type="submit"
+          loading={(pending || checkingPending) && submitIntent === 'save'}
+          onClick={() => chooseIntent('save')}
+          className="min-w-0 flex-1"
+        >
+          {!pending && !checkingPending ? <ShoppingBag className="size-4" /> : null}{' '}
+          {pending || checkingPending
+            ? checkingPending
+              ? 'Checking…'
+              : isEdit
+                ? 'Saving…'
+                : 'Creating…'
+            : isEdit
+              ? 'Save changes'
+              : 'Create order'}
+        </Button>
+      </MobileFormActions>
+
       <Dialog open={pendingDialogOpen} onOpenChange={setPendingDialogOpen}>
+        {/* @mobile-ok a short confirmation with two buttons; a drawer would be heavier than the decision */}
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>This number already has an open order</DialogTitle>
@@ -1078,6 +1129,7 @@ export function OrderForm({
       </Dialog>
 
       <Dialog open={showInStoreDialog} onOpenChange={setShowInStoreDialog}>
+        {/* @mobile-ok a confirmation listing a handful of lines before an irreversible sale */}
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Mark this sale as delivered now?</DialogTitle>

@@ -56,6 +56,7 @@ export function CostEditor({
           Edit cost
         </Button>
       </DialogTrigger>
+      {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Set purchase cost</DialogTitle>

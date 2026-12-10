@@ -8,7 +8,7 @@ import { Ban, BookOpen, Link2, Play, RefreshCw, Send, Truck, ExternalLink } from
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -268,173 +268,144 @@ export function CourierPanel({
       </CardContent>
 
       {/* Book with a provider */}
-      <Dialog
+      <ResponsiveDialog
         open={dialog === 'book'}
         onOpenChange={(open) => {
           if (!open) setDialog(null);
         }}
+        title={`Book ${orderCode} with a courier`}
+        description="Check the recipient details — the courier prints them on the parcel."
+        maxWidth="sm:max-w-lg"
+        contentClassName="py-0"
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setDialog(null)} disabled={pending}>
+              Cancel
+            </Button>
+            <Button type="submit" form="courier-book-form" loading={pending}>
+              <Send className="size-4" /> Book parcel
+            </Button>
+          </>
+        }
       >
-        <DialogContent className="sm:max-w-lg">
-          <form onSubmit={book}>
-            <DialogHeader>
-              <DialogTitle>Book {orderCode} with a courier</DialogTitle>
-              <DialogDescription>Check the recipient details — the courier prints them on the parcel.</DialogDescription>
-            </DialogHeader>
-            <div className="grid gap-3 py-4 sm:grid-cols-2">
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label>Courier</Label>
-                <div className="flex flex-wrap gap-2">
-                  {providerOptions.map((option) => (
-                    <Button
-                      key={option.id}
-                      type="button"
-                      size="sm"
-                      variant={provider === option.id ? 'default' : 'outline'}
-                      onClick={() => setProvider(option.id)}
-                    >
-                      {option.name}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="recipient-name">Recipient</Label>
-                <Input id="recipient-name" value={recipientName} onChange={(event) => setRecipientName(event.target.value)} required />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="recipient-phone">Phone</Label>
-                <Input id="recipient-phone" value={recipientPhone} onChange={(event) => setRecipientPhone(event.target.value)} required />
-              </div>
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label htmlFor="recipient-address">Delivery address</Label>
-                <Textarea
-                  id="recipient-address"
-                  value={recipientAddress}
-                  onChange={(event) => setRecipientAddress(event.target.value)}
-                  rows={2}
-                  required
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="cod">Cash on delivery</Label>
-                {/*
-                  Read-only on purpose. The courier is instructed to collect a
-                  figure the business computed from the order — an editable box
-                  here is just a way to hand over a parcel with the wrong amount
-                  printed on it. Any advance already taken is excluded.
-                */}
-                <Input id="cod" value={codAmount} readOnly disabled className="tabular-nums" />
-                <p className="text-[11px] text-muted-foreground">Calculated from the order, less any advance already paid.</p>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="courier-note">Courier note (optional)</Label>
-                <Input id="courier-note" value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} />
-              </div>
+        <form id="courier-book-form" onSubmit={book} className="grid gap-3 py-4 sm:grid-cols-2">
+          <div className="space-y-1.5 sm:col-span-2">
+            <Label>Courier</Label>
+            <div className="flex flex-wrap gap-2">
+              {providerOptions.map((option) => (
+                <Button
+                  key={option.id}
+                  type="button"
+                  size="sm"
+                  variant={provider === option.id ? 'default' : 'outline'}
+                  onClick={() => setProvider(option.id)}
+                >
+                  {option.name}
+                </Button>
+              ))}
             </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setDialog(null)} disabled={pending}>
-                Cancel
-              </Button>
-              <Button type="submit" loading={pending}>
-                <Send className="size-4" /> Book parcel
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="recipient-name">Recipient</Label>
+            <Input id="recipient-name" value={recipientName} onChange={(event) => setRecipientName(event.target.value)} required />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="recipient-phone">Phone</Label>
+            <Input id="recipient-phone" value={recipientPhone} onChange={(event) => setRecipientPhone(event.target.value)} required />
+          </div>
+          <div className="space-y-1.5 sm:col-span-2">
+            <Label htmlFor="recipient-address">Delivery address</Label>
+            <Textarea
+              id="recipient-address"
+              value={recipientAddress}
+              onChange={(event) => setRecipientAddress(event.target.value)}
+              rows={2}
+              required
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="cod">Cash on delivery</Label>
+            {/*
+              Read-only on purpose. The courier is instructed to collect a
+              figure the business computed from the order — an editable box
+              here is just a way to hand over a parcel with the wrong amount
+              printed on it. Any advance already taken is excluded.
+            */}
+            <Input id="cod" value={codAmount} readOnly disabled className="tabular-nums" />
+            <p className="text-[11px] text-muted-foreground">Calculated from the order, less any advance already paid.</p>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="courier-note">Courier note (optional)</Label>
+            <Input id="courier-note" value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} />
+          </div>
+        </form>
+      </ResponsiveDialog>
 
       {/* Manual tracking code */}
-      <Dialog
+      <ResponsiveDialog
         open={dialog === 'manual'}
         onOpenChange={(open) => {
           if (!open) setDialog(null);
         }}
+        title="Add the courier's tracking code"
+        description="The parcel is booked — this fills in the code the courier issued so the order can be tracked here."
+        maxWidth="sm:max-w-md"
+        contentClassName="py-0"
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setDialog(null)} disabled={pending}>
+              Cancel
+            </Button>
+            <Button type="submit" form="courier-manual-form" loading={pending}>
+              Save tracking
+            </Button>
+          </>
+        }
       >
-        <DialogContent className="sm:max-w-md">
-          <form onSubmit={recordManual}>
-            <DialogHeader>
-              <DialogTitle>Add the courier&apos;s tracking code</DialogTitle>
-              <DialogDescription>
-                The parcel is booked — this fills in the code the courier issued so the order can be tracked here.
-              </DialogDescription>
-            </DialogHeader>
-            <div className="space-y-3 py-4">
-              <div className="space-y-1.5">
-                <Label htmlFor="tracking-code">Tracking code</Label>
-                <Input
-                  id="tracking-code"
-                  value={trackingCode}
-                  onChange={(event) => setTrackingCode(event.target.value)}
-                  required
-                  maxLength={80}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="consignment-id">Courier consignment id (optional)</Label>
-                <Input
-                  id="consignment-id"
-                  value={consignmentId}
-                  onChange={(event) => setConsignmentId(event.target.value)}
-                  maxLength={80}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="manual-note">Note (optional)</Label>
-                <Input id="manual-note" value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} />
-              </div>
-            </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setDialog(null)} disabled={pending}>
-                Cancel
-              </Button>
-              <Button type="submit" loading={pending}>
-                Save tracking
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+        <form id="courier-manual-form" onSubmit={recordManual} className="space-y-3 py-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="tracking-code">Tracking code</Label>
+            <Input id="tracking-code" value={trackingCode} onChange={(event) => setTrackingCode(event.target.value)} required maxLength={80} />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="consignment-id">Courier consignment id (optional)</Label>
+            <Input id="consignment-id" value={consignmentId} onChange={(event) => setConsignmentId(event.target.value)} maxLength={80} />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="manual-note">Note (optional)</Label>
+            <Input id="manual-note" value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} />
+          </div>
+        </form>
+      </ResponsiveDialog>
 
       {/* Cancel */}
-      <Dialog
+      <ResponsiveDialog
         open={dialog === 'cancel'}
         onOpenChange={(open) => {
           if (!open) setDialog(null);
         }}
+        title="Cancel the parcel?"
+        description="This calls the courier and moves the courier dimension to cancelled. The order itself is unchanged — cancel the order separately if it should not ship."
+        maxWidth="sm:max-w-md"
+        contentClassName="py-0"
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setDialog(null)} disabled={pending}>
+              Keep parcel
+            </Button>
+            <Button type="submit" form="courier-cancel-form" variant="destructive" loading={pending}>
+              Cancel parcel
+            </Button>
+          </>
+        }
       >
-        <DialogContent className="sm:max-w-md">
-          <form onSubmit={cancel}>
-            <DialogHeader>
-              <DialogTitle>Cancel the parcel?</DialogTitle>
-              <DialogDescription>
-                This calls the courier and moves the courier dimension to cancelled. The order itself is unchanged — cancel the order
-                separately if it should not ship.
-              </DialogDescription>
-            </DialogHeader>
-            <div className="space-y-1.5 py-4">
-              <Label htmlFor="cancel-reason">
-                Reason <span className="text-destructive">*</span>
-              </Label>
-              <Textarea
-                id="cancel-reason"
-                value={reason}
-                onChange={(event) => setReason(event.target.value)}
-                rows={3}
-                maxLength={500}
-                required
-              />
-            </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setDialog(null)} disabled={pending}>
-                Keep parcel
-              </Button>
-              <Button type="submit" variant="destructive" loading={pending}>
-                Cancel parcel
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+        <form id="courier-cancel-form" onSubmit={cancel} className="space-y-1.5 py-4">
+          <Label htmlFor="cancel-reason">
+            Reason <span className="text-destructive">*</span>
+          </Label>
+          <Textarea id="cancel-reason" value={reason} onChange={(event) => setReason(event.target.value)} rows={3} maxLength={500} required />
+        </form>
+      </ResponsiveDialog>
     </Card>
   );
 }

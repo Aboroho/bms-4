@@ -108,6 +108,7 @@ export function OrderLineActions({
       </DropdownMenu>
 
       <Dialog open={target !== null} onOpenChange={(open) => (!open ? setTarget(null) : undefined)}>
+        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{LINE_TARGETS.find((entry) => entry.status === target)?.label}</DialogTitle>

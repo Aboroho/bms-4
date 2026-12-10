@@ -407,7 +407,8 @@ export function OrderProductPicker({
               aria-label="Search products"
             />
           </div>
-          <div className="grid grid-cols-3 gap-2">
+          {/* Three selects side by side are unreadable on a phone; stack them. */}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <Select value={categoryId || 'all'} onValueChange={(value) => setCategoryId(value === 'all' ? '' : value)}>
               <SelectTrigger aria-label="Filter by category">
                 <SelectValue placeholder="Category" />

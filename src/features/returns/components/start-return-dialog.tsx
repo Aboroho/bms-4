@@ -135,6 +135,7 @@ export function StartReturnDialog({
         {trigger}
       </span>
       <Dialog open={open} onOpenChange={(next) => { if (!next) setOpen(false); }}>
+        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
         <DialogContent className="sm:max-w-xl">
           <form onSubmit={submit}>
             <DialogHeader>

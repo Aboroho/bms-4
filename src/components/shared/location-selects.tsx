@@ -62,7 +62,7 @@ export function DistrictSelect({
           <ChevronsUpDown className="size-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-[--radix-popover-trigger-width] min-w-[280px] p-0" align="start">
+      <PopoverContent className="w-(--radix-popover-trigger-width) min-w-[min(280px,calc(100vw-1.5rem))] p-0" align="start">
         <Command
           // cmdk's default filter is token-based; include the Bengali name and
           // division so typing "বগুড়া" or "rajshahi" both find Bogura.
@@ -185,7 +185,7 @@ export function UpazilaSelect({
           <ChevronsUpDown className="size-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-[--radix-popover-trigger-width] min-w-[240px] p-0" align="start">
+      <PopoverContent className="w-(--radix-popover-trigger-width) min-w-[min(240px,calc(100vw-1.5rem))] p-0" align="start">
         <div className="flex items-center gap-2 border-b px-2.5 py-2">
           <Search className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           <Input

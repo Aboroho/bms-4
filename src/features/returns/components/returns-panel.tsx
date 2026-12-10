@@ -7,7 +7,7 @@ import { ClipboardCheck, PackageCheck, Plus, Receipt, RotateCcw } from 'lucide-r
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -385,86 +385,94 @@ export function ReturnsPanel({
         </div>
       </CardContent>
 
-      <Dialog open={refundOpen} onOpenChange={(open) => { if (!open) setRefundOpen(false); }}>
-        <DialogContent className="sm:max-w-md">
-          <form onSubmit={submitRefund}>
-            <DialogHeader>
-              <DialogTitle>Record a refund</DialogTitle>
-              <DialogDescription>
-                Collected {formatMoney(paid)}, refundable {formatMoney(refundable)}.
-                {canOverrideRefund ? ' You may refund above this with a recorded reason.' : ''}
-              </DialogDescription>
-            </DialogHeader>
-            <div className="space-y-3 py-4">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="refund-amount">Amount</Label>
-                  <Input id="refund-amount" value={refundAmount} onChange={(event) => setRefundAmount(event.target.value)} inputMode="decimal" required />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Method</Label>
-                  <Select value={refundMethod} onValueChange={setRefundMethod}>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {METHODS.map(([value, label]) => (
-                        <SelectItem key={value} value={value}>
-                          {label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-              <div className="space-y-1.5">
-                <Label>Reason</Label>
-                <Select value={refundReason} onValueChange={setRefundReason}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {REFUND_REASONS.map(([value, label]) => (
-                      <SelectItem key={value} value={value}>
-                        {label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="refund-note">Note (optional)</Label>
-                <Input id="refund-note" value={refundNote} onChange={(event) => setRefundNote(event.target.value)} maxLength={500} />
-              </div>
-              {overCap ? (
-                <div className="space-y-1.5 rounded-md border border-warning/50 bg-warning/10 p-2.5">
-                  <p className="text-xs text-warning-foreground dark:text-warning">
-                    This is more than the refundable amount. {canOverrideRefund ? 'Explain why — it is recorded on the refund.' : 'Only an administrator can do this.'}
-                  </p>
-                  {canOverrideRefund ? (
-                    <Textarea
-                      aria-label="Override reason"
-                      value={overrideReason}
-                      onChange={(event) => setOverrideReason(event.target.value)}
-                      rows={2}
-                      maxLength={500}
-                      placeholder="Why does this refund exceed what was collected?"
-                    />
-                  ) : null}
-                </div>
+      <ResponsiveDialog
+        open={refundOpen}
+        onOpenChange={setRefundOpen}
+        title="Record a refund"
+        description={
+          <>
+            Collected {formatMoney(paid)}, refundable {formatMoney(refundable)}.
+            {canOverrideRefund ? ' You may refund above this with a recorded reason.' : ''}
+          </>
+        }
+        maxWidth="sm:max-w-md"
+        contentClassName="py-0"
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setRefundOpen(false)} disabled={pending}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="refund-form"
+              loading={pending}
+              disabled={overCap && (!canOverrideRefund || overrideReason.trim().length < 5)}
+            >
+              Record refund
+            </Button>
+          </>
+        }
+      >
+        <form id="refund-form" onSubmit={submitRefund} className="space-y-3 py-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="refund-amount">Amount</Label>
+              <Input id="refund-amount" value={refundAmount} onChange={(event) => setRefundAmount(event.target.value)} inputMode="decimal" required />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Method</Label>
+              <Select value={refundMethod} onValueChange={setRefundMethod}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {METHODS.map(([value, label]) => (
+                    <SelectItem key={value} value={value}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label>Reason</Label>
+            <Select value={refundReason} onValueChange={setRefundReason}>
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {REFUND_REASONS.map(([value, label]) => (
+                  <SelectItem key={value} value={value}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="refund-note">Note (optional)</Label>
+            <Input id="refund-note" value={refundNote} onChange={(event) => setRefundNote(event.target.value)} maxLength={500} />
+          </div>
+          {overCap ? (
+            <div className="space-y-1.5 rounded-md border border-warning/50 bg-warning/10 p-2.5">
+              <p className="text-xs text-warning-foreground dark:text-warning">
+                This is more than the refundable amount. {canOverrideRefund ? 'Explain why — it is recorded on the refund.' : 'Only an administrator can do this.'}
+              </p>
+              {canOverrideRefund ? (
+                <Textarea
+                  aria-label="Override reason"
+                  value={overrideReason}
+                  onChange={(event) => setOverrideReason(event.target.value)}
+                  rows={2}
+                  maxLength={500}
+                  placeholder="Why does this refund exceed what was collected?"
+                />
               ) : null}
             </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setRefundOpen(false)} disabled={pending}>
-                Cancel
-              </Button>
-              <Button type="submit" loading={pending} disabled={overCap && (!canOverrideRefund || overrideReason.trim().length < 5)}>
-                Record refund
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+          ) : null}
+        </form>
+      </ResponsiveDialog>
     </Card>
   );
 }

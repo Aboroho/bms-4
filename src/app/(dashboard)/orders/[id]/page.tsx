@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { AlertTriangle, BadgeCheck, Ban, Clock, MapPin, PackageCheck, Pencil, Phone, ShoppingBag, Truck, Wallet } from 'lucide-react';
+import { AlertTriangle, BadgeCheck, Ban, Clock, MapPin, PackageCheck, PackageSearch, Pencil, Phone, ShoppingBag, Truck, Wallet } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
@@ -287,7 +287,80 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               </div>
             </CardHeader>
             <CardContent className="p-0">
-              <div className="overflow-x-auto">
+              {/*
+               * Phones read the lines as cards. Seven columns including money
+               * and two statuses do not survive a 320px viewport, and scrolling
+               * the panel sideways hides the quantity of the line being priced.
+               */}
+              <ul className="divide-y md:hidden">
+                {order.lines.map((line) => (
+                  <li key={line.id} className="space-y-2 p-3">
+                    <div className="flex items-start gap-2">
+                      {line.imageUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={line.imageUrl} alt="" className="size-9 shrink-0 rounded border object-cover" />
+                      ) : (
+                        <span className="flex size-9 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
+                          <PackageSearch className="size-3.5" aria-hidden />
+                        </span>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium">
+                          {line.productTitle}
+                          {line.variantLabel ? <span className="text-muted-foreground"> · {line.variantLabel}</span> : null}
+                        </p>
+                        <p className="truncate font-mono text-xs text-muted-foreground">{line.sku}</p>
+                      </div>
+                      {canSetLineStatus ? (
+                        <OrderLineActions orderId={order.id} lineId={line.id} status={line.status} productTitle={line.productTitle} />
+                      ) : null}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusBadge status={line.status} />
+                      {line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED' ? (
+                        <Badge variant="warning">Inspection {line.inspectionStatus === 'PENDING' ? 'pending' : 'partial'}</Badge>
+                      ) : null}
+                      {line.returnedQuantity > 0 ? <Badge variant="muted">returned {line.returnedQuantity}</Badge> : null}
+                      {line.exchangedQuantity > 0 ? <Badge variant="info">exchanged {line.exchangedQuantity}</Badge> : null}
+                      {line.pendingInspectionQuantity > 0 ? (
+                        <Badge variant="warning">inspection {line.pendingInspectionQuantity}</Badge>
+                      ) : null}
+                    </div>
+                    <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-sm">
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-muted-foreground">Qty</dt>
+                        <dd className="tabular-nums">
+                          {line.quantity}
+                          {line.isPriceOverridden ? <Badge variant="warning" className="ml-1">price</Badge> : null}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-muted-foreground">Unit</dt>
+                        <dd className="tabular-nums">{formatMoney(line.unitPrice)}</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-muted-foreground">Discount</dt>
+                        <dd className="tabular-nums">
+                          {line.discountType
+                            ? `${formatMoney(line.lineDiscount)}${line.discountType === 'PERCENT' ? ` (${line.discountValue?.toString()}%)` : ''}`
+                            : '—'}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2 font-medium">
+                        <dt>Total</dt>
+                        <dd className="tabular-nums">{formatMoney(line.lineTotal)}</dd>
+                      </div>
+                      {showCosts ? (
+                        <div className="flex justify-between gap-2 text-muted-foreground">
+                          <dt>Cost at sale</dt>
+                          <dd className="tabular-nums">{line.productCostSnapshot ? formatMoney(line.productCostSnapshot) : '—'}</dd>
+                        </div>
+                      ) : null}
+                    </dl>
+                  </li>
+                ))}
+              </ul>
+              <div className="hidden overflow-x-auto md:block">
                 <Table>
                   <TableHeader>
                     <TableRow className="bg-muted/40 hover:bg-muted/40">

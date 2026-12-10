@@ -5,7 +5,7 @@ import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Pagination } from '@/components/shared/pagination';
-import { FiltersBar, filterInputClass } from '@/components/shared/filters-bar';
+import { FiltersBar, filterInputClass, filterWidthClass } from '@/components/shared/filters-bar';
 import { Button } from '@/components/ui/button';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { listCustomers } from '@/features/customers/service';
@@ -139,19 +139,19 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
             <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
               Search
             </label>
-            <input id="q" name="q" defaultValue={q} placeholder="Name, phone or code" className={`${filterInputClass()} w-[240px]`} />
+            <input id="q" name="q" defaultValue={q} placeholder="Name, phone or code" className={`${filterInputClass()} ${filterWidthClass(240)}`} />
           </div>
           <div className="space-y-1">
             <label htmlFor="name" className="text-xs font-medium text-muted-foreground">
               Name
             </label>
-            <input id="name" name="name" defaultValue={filterName} placeholder="Customer name" className={`${filterInputClass()} w-[160px]`} />
+            <input id="name" name="name" defaultValue={filterName} placeholder="Customer name" className={`${filterInputClass()} ${filterWidthClass(160)}`} />
           </div>
           <div className="space-y-1">
             <label htmlFor="phone" className="text-xs font-medium text-muted-foreground">
               Phone
             </label>
-            <input id="phone" name="phone" defaultValue={filterPhone} placeholder="Primary or alternative" className={`${filterInputClass()} w-[170px]`} />
+            <input id="phone" name="phone" defaultValue={filterPhone} placeholder="Primary or alternative" className={`${filterInputClass()} ${filterWidthClass(170)}`} />
           </div>
           <div className="space-y-1">
             <label htmlFor="activity" className="text-xs font-medium text-muted-foreground">

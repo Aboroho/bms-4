@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
+import { cn } from '@/lib/utils';
 import { TableCell, TableRow } from '@/components/ui/table';
 
 /**
@@ -40,7 +41,7 @@ export function ExpandableRowPair({
   return (
     <>
       <TableRow data-state={open ? 'expanded' : 'collapsed'}>
-        <TableCell className="w-9 pr-0">
+        <TableCell className="sticky left-0 z-20 w-9 bg-card pr-0">
           <button
             type="button"
             onClick={() => setOpen((current) => !current)}
@@ -61,5 +62,31 @@ export function ExpandableRowPair({
         </TableRow>
       ) : null}
     </>
+  );
+}
+
+/**
+ * A mobile card disclosure for the same detail shown by the desktop row expander.
+ *
+ * This must remain a client component: `DataTable` itself is a server component
+ * because its columns are renderer functions. It can hand this control already
+ * rendered card/detail nodes, but it cannot own the disclosure state itself.
+ */
+export function MobileDisclosure({ detail, label, children }: { detail: React.ReactNode; label: string; children: React.ReactNode }) {
+  const [open, setOpen] = React.useState(false);
+  return (
+    <div>
+      <div className="p-4">{children}</div>
+      <button
+        type="button"
+        onClick={() => setOpen((current) => !current)}
+        aria-expanded={open}
+        className="flex w-full items-center justify-center gap-1.5 border-t bg-muted/30 px-4 py-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <ChevronDown className={cn('size-3.5 transition-transform', open && 'rotate-180')} aria-hidden />
+        {open ? 'Hide details' : label}
+      </button>
+      {open ? <div className="border-t bg-muted/20 px-4 py-3">{detail}</div> : null}
+    </div>
   );
 }

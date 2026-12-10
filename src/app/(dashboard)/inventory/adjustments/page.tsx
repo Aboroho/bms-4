@@ -3,7 +3,7 @@ import { SlidersHorizontal } from 'lucide-react';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
-import { FiltersBar, filterInputClass } from '@/components/shared/filters-bar';
+import { FiltersBar, filterInputClass, filterWidthClass } from '@/components/shared/filters-bar';
 import { Pagination } from '@/components/shared/pagination';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -150,7 +150,7 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
               <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
                 Search
               </label>
-              <input id="q" name="q" defaultValue={q} placeholder="Code, SKU, item or reason" className={`${filterInputClass()} w-[240px]`} />
+              <input id="q" name="q" defaultValue={q} placeholder="Code, SKU, item or reason" className={`${filterInputClass()} ${filterWidthClass(240)}`} />
             </div>
             <div className="space-y-1">
               <label htmlFor="bucket" className="text-xs font-medium text-muted-foreground">

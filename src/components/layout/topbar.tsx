@@ -2,9 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { Bell, ChevronDown, LogOut, Store as StoreIcon, User } from 'lucide-react';
-import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -21,36 +19,65 @@ import { ThemeToggle } from '@/components/theme-toggle';
 import { cn, initials } from '@/lib/utils';
 import type { ShellStore, ShellUser } from '@/components/layout/app-shell';
 import { signOutAction } from '@/features/auth/actions';
-import { setActiveStoreAction } from '@/features/auth/store-actions';
 import { RouteProgress } from '@/components/layout/route-progress';
+
+/**
+ * The store switcher.
+ *
+ * It lives here, exported, because the top bar hides it below `sm` and the mobile
+ * drawer needs the same control. Duplicating the Select in the drawer would give
+ * the two copies separate pending states and let them drift.
+ */
+export function StoreSelect({
+  stores,
+  activeStoreId,
+  isAdministrator,
+  pending,
+  onValueChange,
+  className,
+}: {
+  stores: ShellStore[];
+  activeStoreId: string;
+  isAdministrator: boolean;
+  pending: boolean;
+  onValueChange: (value: string) => void;
+  className?: string;
+}) {
+  return (
+    <Select value={activeStoreId || stores[0]?.id || 'all'} onValueChange={onValueChange} disabled={stores.length === 0 || pending}>
+      <SelectTrigger size="sm" className={className} aria-label="Active store" aria-busy={pending}>
+        <SelectValue placeholder="Select store" />
+      </SelectTrigger>
+      <SelectContent>
+        {isAdministrator ? <SelectItem value="all">All stores</SelectItem> : null}
+        {stores.map((store) => (
+          <SelectItem key={store.id} value={store.id}>
+            {store.name}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
 
 export function Topbar({
   user,
   stores,
   activeStoreId,
+  storePending,
+  onStoreChange,
   notificationsUnread,
   leading,
 }: {
   user: ShellUser;
   stores: ShellStore[];
   activeStoreId: string;
+  storePending: boolean;
+  onStoreChange: (value: string) => void;
   notificationsUnread: number;
   leading?: React.ReactNode;
 }) {
-  const router = useRouter();
   const [pending, startTransition] = React.useTransition();
-  const [storePending, startStoreTransition] = React.useTransition();
-
-  const onStoreChange = (value: string) => {
-    startStoreTransition(async () => {
-      const result = await setActiveStoreAction(value);
-      if (!result.ok) {
-        toast.error('You do not have access to that store.');
-        return;
-      }
-      router.refresh();
-    });
-  };
 
   return (
     <header className="sticky top-0 z-40 flex h-14 items-center gap-2 border-b bg-background/95 px-3 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:px-4">
@@ -61,19 +88,14 @@ export function Topbar({
       <div className="ml-auto flex items-center gap-1.5">
         <div className="hidden items-center gap-1.5 sm:flex">
           <StoreIcon className={cn('size-4 text-muted-foreground', storePending && 'animate-pulse text-primary')} aria-hidden />
-          <Select value={activeStoreId || stores[0]?.id || 'all'} onValueChange={onStoreChange} disabled={stores.length === 0 || storePending}>
-            <SelectTrigger size="sm" className="w-[170px]" aria-label="Active store" aria-busy={storePending}>
-              <SelectValue placeholder="Select store" />
-            </SelectTrigger>
-            <SelectContent>
-              {user.isAdministrator ? <SelectItem value="all">All stores</SelectItem> : null}
-              {stores.map((store) => (
-                <SelectItem key={store.id} value={store.id}>
-                  {store.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <StoreSelect
+            stores={stores}
+            activeStoreId={activeStoreId}
+            isAdministrator={user.isAdministrator}
+            pending={storePending}
+            onValueChange={onStoreChange}
+            className="w-[170px]"
+          />
         </div>
         <Button variant="ghost" size="icon" className="relative text-muted-foreground" asChild>
           <Link href="/notifications" aria-label={`Notifications${notificationsUnread ? `, ${notificationsUnread} unread` : ''}`}>

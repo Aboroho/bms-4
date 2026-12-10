@@ -5,7 +5,8 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { Pencil, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogTrigger } from '@/components/ui/dialog';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -75,25 +76,42 @@ export function EmployeeDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        {mode === 'create' ? (
-          <Button>
-            <Plus className="size-4" /> Add employee
-          </Button>
-        ) : (
-          <Button size="sm" variant="ghost">
-            <Pencil className="size-3.5" /> Edit
-          </Button>
-        )}
-      </DialogTrigger>
-      <DialogContent className="sm:max-w-lg">
-        <form onSubmit={submit}>
-          <DialogHeader>
-            <DialogTitle>{mode === 'create' ? 'Add an employee' : `Edit ${employee?.name}`}</DialogTitle>
-            <DialogDescription>Contact details and the login they use, if they have one.</DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-3 py-4 sm:grid-cols-2">
+    <>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogTrigger asChild>
+          {mode === 'create' ? (
+            <Button>
+              <Plus className="size-4" /> Add employee
+            </Button>
+          ) : (
+            <Button size="sm" variant="ghost">
+              <Pencil className="size-3.5" /> Edit
+            </Button>
+          )}
+        </DialogTrigger>
+      </Dialog>
+      {/*
+       * Eleven fields and a date input: on a phone this has to be the bottom
+       * drawer, where the footer stays reachable above the keyboard.
+       */}
+      <ResponsiveDialog
+        open={open}
+        onOpenChange={setOpen}
+        title={mode === 'create' ? 'Add an employee' : `Edit ${employee?.name}`}
+        description="Contact details and the login they use, if they have one."
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
+              Cancel
+            </Button>
+            <Button type="submit" form="employee-form" loading={pending}>
+              {mode === 'create' ? 'Add employee' : 'Save changes'}
+            </Button>
+          </>
+        }
+      >
+        <form id="employee-form" onSubmit={submit}>
+          <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="employee-name">Full name</Label>
               <Input id="employee-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={150} required />
@@ -141,16 +159,8 @@ export function EmployeeDialog({
               </label>
             ) : null}
           </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
-              Cancel
-            </Button>
-            <Button type="submit" loading={pending}>
-              {mode === 'create' ? 'Add employee' : 'Save changes'}
-            </Button>
-          </DialogFooter>
         </form>
-      </DialogContent>
-    </Dialog>
+      </ResponsiveDialog>
+    </>
   );
 }

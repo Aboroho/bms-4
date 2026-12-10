@@ -161,6 +161,7 @@ export function ExchangePanel({
       </CardContent>
 
       <Dialog open={Boolean(cancelTarget)} onOpenChange={(open) => { if (!open) setCancelTarget(null); }}>
+        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
         <DialogContent className="sm:max-w-md">
           <form onSubmit={cancel}>
             <DialogHeader>

@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { KeyRound, Pencil, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -89,29 +90,47 @@ export function UserDialog({
   const role = roles.find((candidate) => candidate.id === roleId);
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        {mode === 'create' ? (
-          <Button>
-            <Plus className="size-4" /> Add staff
-          </Button>
-        ) : (
-          <Button size="sm" variant="ghost">
-            <Pencil className="size-3.5" /> Edit
-          </Button>
-        )}
-      </DialogTrigger>
-      <DialogContent className="sm:max-w-lg">
-        <form onSubmit={submit}>
-          <DialogHeader>
-            <DialogTitle>{mode === 'create' ? 'Add a staff account' : `Edit ${user?.name}`}</DialogTitle>
-            <DialogDescription>
-              {mode === 'create'
-                ? 'The person signs in with their email or username and can switch between the stores they are given.'
-                : 'Changing the role takes effect on their next request. Their password is reset separately.'}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-3 py-4 sm:grid-cols-2">
+    <>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogTrigger asChild>
+          {mode === 'create' ? (
+            <Button>
+              <Plus className="size-4" /> Add staff
+            </Button>
+          ) : (
+            <Button size="sm" variant="ghost">
+              <Pencil className="size-3.5" /> Edit
+            </Button>
+          )}
+        </DialogTrigger>
+      </Dialog>
+      {/*
+       * A full account form: name, email, username, phone, role, per-store
+       * access and a password. On a phone that is the bottom drawer, not a
+       * modal whose footer disappears behind the keyboard.
+       */}
+      <ResponsiveDialog
+        open={open}
+        onOpenChange={setOpen}
+        title={mode === 'create' ? 'Add a staff account' : `Edit ${user?.name}`}
+        description={
+          mode === 'create'
+            ? 'The person signs in with their email or username and can switch between the stores they are given.'
+            : 'Changing the role takes effect on their next request. Their password is reset separately.'
+        }
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
+              Cancel
+            </Button>
+            <Button type="submit" form="staff-form" loading={pending}>
+              {mode === 'create' ? 'Create account' : 'Save changes'}
+            </Button>
+          </>
+        }
+      >
+        <form id="staff-form" onSubmit={submit}>
+          <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="staff-name">Full name</Label>
               <Input id="staff-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={150} required />
@@ -186,17 +205,9 @@ export function UserDialog({
               </label>
             )}
           </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
-              Cancel
-            </Button>
-            <Button type="submit" loading={pending}>
-              {mode === 'create' ? 'Create account' : 'Save changes'}
-            </Button>
-          </DialogFooter>
         </form>
-      </DialogContent>
-    </Dialog>
+      </ResponsiveDialog>
+    </>
   );
 }
 
@@ -230,6 +241,7 @@ export function ResetPasswordDialog({ userId, name }: { userId: string; name: st
           <KeyRound className="size-3.5" /> Password
         </Button>
       </DialogTrigger>
+      {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
       <DialogContent className="sm:max-w-md">
         <form onSubmit={submit}>
           <DialogHeader>

@@ -7,6 +7,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { toast } from 'sonner';
 import { PackagePlus, Save, SaveAll } from 'lucide-react';
+import { FORM_ACTION_BAR_SPACE, MobileFormActions } from '@/components/shared/mobile-form-actions';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -319,7 +320,7 @@ export function PurchaseForm({
   const errorEntries = Object.entries(formErrors).filter(([, value]) => Boolean(value));
 
   return (
-    <form onSubmit={onSubmit} className="grid gap-5 lg:grid-cols-[1fr_340px]" noValidate>
+    <form onSubmit={onSubmit} className={`grid gap-5 lg:grid-cols-[1fr_340px] ${FORM_ACTION_BAR_SPACE}`} noValidate>
       <div className="space-y-5 lg:col-span-2">
         <FormStages stages={stages} />
       </div>
@@ -509,7 +510,7 @@ export function PurchaseForm({
             </p>
           </CardContent>
         </Card>
-        <div className="flex flex-col gap-2">
+        <div className="hidden flex-col gap-2 lg:flex">
           {initial ? (
             <Button type="submit" loading={pending}>
               <Save className="size-4" /> Save changes
@@ -529,6 +530,33 @@ export function PurchaseForm({
           </Button>
         </div>
       </div>
+
+      {/*
+       * A purchase is lines, supplier, delivery and totals — long enough that its
+       * submit button fell below the fold on a phone. Same actions, in reach.
+       */}
+      <MobileFormActions>
+        <Button type="button" variant="outline" onClick={() => router.back()} className="shrink-0">
+          Cancel
+        </Button>
+        {!initial ? (
+          <Button
+            type="button"
+            variant="secondary"
+            size="icon"
+            disabled={pending}
+            onClick={onSaveAndCreateAnother}
+            title="Save and create another purchase"
+            aria-label="Save and create another purchase"
+            className="shrink-0"
+          >
+            <SaveAll className="size-4" />
+          </Button>
+        ) : null}
+        <Button type="submit" loading={pending} className="min-w-0 flex-1">
+          <Save className="size-4" /> {initial ? 'Save changes' : 'Save purchase'}
+        </Button>
+      </MobileFormActions>
     </form>
   );
 }

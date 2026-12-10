@@ -105,6 +105,7 @@ export function TransferActions({
       </div>
 
       <Dialog open={mode !== null} onOpenChange={(open) => { if (!open) close(); }}>
+        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>

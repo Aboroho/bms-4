@@ -5,7 +5,7 @@ import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Pagination } from '@/components/shared/pagination';
-import { FiltersBar, filterInputClass } from '@/components/shared/filters-bar';
+import { FiltersBar, filterInputClass, filterWidthClass } from '@/components/shared/filters-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -116,7 +116,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
             <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
               Search
             </label>
-            <input id="q" name="q" defaultValue={filters.q} placeholder="Title or SKU" className={`${filterInputClass()} w-[200px]`} />
+            <input id="q" name="q" defaultValue={filters.q} placeholder="Title or SKU" className={`${filterInputClass()} ${filterWidthClass(200)}`} />
           </div>
           <div className="space-y-1">
             <label htmlFor="status" className="text-xs font-medium text-muted-foreground">

@@ -166,9 +166,15 @@ export function OrderFilters({
                   ) : null}
                 </Button>
               </PopoverTrigger>
-              <PopoverContent align="end" className="w-[340px] space-y-3 p-3">
+              {/*
+               * Fixed 340px is wider than a 320px phone, which pushed half the
+               * panel off-screen with no way to reach it. On a narrow screen the
+               * panel takes the viewport instead; the grids inside collapse to
+               * one column so two selects never share 140px.
+               */}
+              <PopoverContent align="end" className="w-[min(340px,calc(100vw-1.5rem))] space-y-3 p-3">
                 <p className="text-xs font-medium text-muted-foreground">Narrow the list</p>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <FilterField label="Channel">
                     <Select name="channel" defaultValue={channel || 'any'}>
                       <SelectTrigger className="h-8" aria-label="Channel">
@@ -225,7 +231,7 @@ export function OrderFilters({
                     </Select>
                   </FilterField>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <FilterField label="District">
                     <Input name="district" defaultValue={district} className="h-8" aria-label="District" />
                   </FilterField>

@@ -66,6 +66,7 @@ export function SyncPaymentsDialog({ providers }: { providers: Provider[] }) {
       </Button>
 
       <Dialog open={open} onOpenChange={(next) => (next ? setOpen(true) : close())}>
+        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Sync courier payments</DialogTitle>
@@ -121,7 +122,8 @@ export function SyncPaymentsDialog({ providers }: { providers: Provider[] }) {
               <p className="flex items-center gap-2 text-sm font-medium text-success">
                 <CheckCircle2 className="size-4" /> Sync finished
               </p>
-              <div className="grid grid-cols-3 gap-2 text-center">
+              {/* Three counters fit a phone: each is a short label over a number. */}
+              <div className="grid grid-cols-3 gap-2 text-center"> {/* @mobile-ok */}
                 {[
                   ['New', result.newCount],
                   ['Updated', result.updatedCount],
@@ -215,6 +217,7 @@ export function AddPaymentDialog({ providers }: { providers: Provider[] }) {
       </Button>
 
       <Dialog open={open} onOpenChange={(next) => (next ? setOpen(true) : close())}>
+        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Add payment</DialogTitle>

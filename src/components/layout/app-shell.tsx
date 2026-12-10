@@ -1,15 +1,17 @@
 "use client";
 
 import * as React from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Menu, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { SidebarNav } from "@/components/layout/sidebar";
 import { NavigationProgress } from "@/components/shared/navigation-progress";
-import { Topbar } from "@/components/layout/topbar";
+import { StoreSelect, Topbar } from "@/components/layout/topbar";
 import type { NavGroup } from "@/features/auth/navigation";
+import { setActiveStoreAction } from "@/features/auth/store-actions";
+import { toast } from "sonner";
 
 export type ShellUser = {
   name: string;
@@ -38,9 +40,26 @@ export function AppShell({
   notificationsUnread: number;
   children: React.ReactNode;
 }) {
+  const router = useRouter();
   const pathname = usePathname();
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
+  /*
+   * The store switch lives here rather than in the drawer component so the drawer
+   * holds no data-fetching or navigation logic of its own.
+   */
+  const [storePending, startStoreTransition] = React.useTransition();
+  const onStoreChange = (value: string) => {
+    startStoreTransition(async () => {
+      const result = await setActiveStoreAction(value);
+      if (!result.ok) {
+        toast.error('You do not have access to that store.');
+        return;
+      }
+      setMobileOpen(false);
+      router.refresh();
+    });
+  };
 
   // Remember the collapse preference per browser (explicit user choice only).
   React.useEffect(() => {
@@ -103,6 +122,24 @@ export function AppShell({
               onNavigate={() => setMobileOpen(false)}
               businessName={businessName}
               user={{ name: user.name, roleName: user.roleName }}
+              /*
+               * The top bar's store switch is hidden below sm, which left a phone
+               * with no way to change store at all. This is the same control, with
+               * the same handler, in the place a phone can reach it.
+               */
+              storeSwitcher={
+                <div className="space-y-1">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Store</p>
+                  <StoreSelect
+                    stores={stores}
+                    activeStoreId={activeStoreId}
+                    isAdministrator={user.isAdministrator}
+                    pending={storePending}
+                    onValueChange={onStoreChange}
+                    className="w-full"
+                  />
+                </div>
+              }
             />
           </SheetContent>
         </Sheet>
@@ -112,6 +149,8 @@ export function AppShell({
             user={user}
             stores={stores}
             activeStoreId={activeStoreId}
+            storePending={storePending}
+            onStoreChange={onStoreChange}
             notificationsUnread={notificationsUnread}
             leading={
               <>

@@ -4,7 +4,7 @@ import { Boxes, Package } from 'lucide-react';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
-import { FiltersBar, filterInputClass } from '@/components/shared/filters-bar';
+import { FiltersBar, filterInputClass, filterWidthClass } from '@/components/shared/filters-bar';
 import { Pagination } from '@/components/shared/pagination';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -154,7 +154,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
             <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
               Search
             </label>
-            <input id="q" name="q" defaultValue={q} placeholder="Product or SKU" className={`${filterInputClass()} w-[200px]`} />
+            <input id="q" name="q" defaultValue={q} placeholder="Product or SKU" className={`${filterInputClass()} ${filterWidthClass(200)}`} />
           </div>
           <div className="space-y-1">
             <label htmlFor="store" className="text-xs font-medium text-muted-foreground">

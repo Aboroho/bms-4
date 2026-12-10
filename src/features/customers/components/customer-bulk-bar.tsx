@@ -121,6 +121,7 @@ export function CustomerBulkBar({ selectableIds, canEdit }: { selectableIds: str
       </div>
 
       <Dialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
+        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
         <DialogContent>
           <DialogHeader>
             <DialogTitle>

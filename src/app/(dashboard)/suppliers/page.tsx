@@ -4,7 +4,7 @@ import { Plus, Truck } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
-import { FiltersBar, filterInputClass } from '@/components/shared/filters-bar';
+import { FiltersBar, filterInputClass, filterWidthClass } from '@/components/shared/filters-bar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { SupplierDialog } from '@/features/suppliers/components/supplier-dialog';
@@ -115,7 +115,7 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
             <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
               Search
             </label>
-            <input id="q" name="q" defaultValue={q} placeholder="Name, contact person or phone" className={`${filterInputClass()} w-[260px]`} />
+            <input id="q" name="q" defaultValue={q} placeholder="Name, contact person or phone" className={`${filterInputClass()} ${filterWidthClass(260)}`} />
           </div>
           <div className="space-y-1">
             <label htmlFor="status" className="text-xs font-medium text-muted-foreground">

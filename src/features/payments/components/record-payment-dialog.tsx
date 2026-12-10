@@ -5,7 +5,8 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogTrigger } from '@/components/ui/dialog';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -70,21 +71,34 @@ export function RecordPaymentDialog({ providers }: { providers: string[] }) {
   };
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { setOpen(next); if (!next) reset(); }}>
-      <DialogTrigger asChild>
-        <Button>
-          <Plus className="size-4" /> Record payment
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="sm:max-w-lg">
-        <form onSubmit={submit}>
-          <DialogHeader>
-            <DialogTitle>Record a courier payment</DialogTitle>
-            <DialogDescription>
-              Enter exactly what the courier transferred. Charges they kept go in the deduction fields so the batch stays auditable.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-3 py-4 sm:grid-cols-2">
+    <>
+      <Dialog open={open} onOpenChange={(next) => { setOpen(next); if (!next) reset(); }}>
+        <DialogTrigger asChild>
+          <Button>
+            <Plus className="size-4" /> Record payment
+          </Button>
+        </DialogTrigger>
+      </Dialog>
+      {/* Money entry with several deductions: the drawer keeps the totals and the
+          submit button in view while the keyboard is open. */}
+      <ResponsiveDialog
+        open={open}
+        onOpenChange={(next) => { setOpen(next); if (!next) reset(); }}
+        title="Record a courier payment"
+        description="Enter exactly what the courier transferred. Charges they kept go in the deduction fields so the batch stays auditable."
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
+              Cancel
+            </Button>
+            <Button type="submit" form="record-payment-form" loading={pending}>
+              Record payment
+            </Button>
+          </>
+        }
+      >
+        <form id="record-payment-form" onSubmit={submit}>
+          <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="provider">Courier</Label>
               <Input id="provider" value={provider} onChange={(event) => setProvider(event.target.value)} maxLength={40} required list="payment-providers" />
@@ -127,16 +141,8 @@ export function RecordPaymentDialog({ providers }: { providers: string[] }) {
               <Textarea id="note" value={note} onChange={(event) => setNote(event.target.value)} rows={2} maxLength={500} placeholder="Bank reference, who confirmed it, etc." />
             </div>
           </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
-              Cancel
-            </Button>
-            <Button type="submit" loading={pending}>
-              Record payment
-            </Button>
-          </DialogFooter>
         </form>
-      </DialogContent>
-    </Dialog>
+      </ResponsiveDialog>
+    </>
   );
 }

@@ -7,7 +7,7 @@ import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { FiltersBar, filterInputClass } from '@/components/shared/filters-bar';
+import { FiltersBar, filterInputClass, filterWidthClass } from '@/components/shared/filters-bar';
 import { listReturns } from '@/features/returns/service';
 import { formatDateTime } from '@/lib/dates';
 import { cn } from '@/lib/utils';
@@ -123,7 +123,7 @@ export default async function ReturnsPage({ searchParams }: { searchParams: Prom
             <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
               Search
             </label>
-            <input id="q" name="q" defaultValue={q} placeholder="Return or order number" className={`${filterInputClass()} w-[220px]`} />
+            <input id="q" name="q" defaultValue={q} placeholder="Return or order number" className={`${filterInputClass()} ${filterWidthClass(220)}`} />
           </div>
           <Button type="submit" size="sm" variant="secondary">
             Apply

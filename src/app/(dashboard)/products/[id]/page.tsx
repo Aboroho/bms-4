@@ -311,7 +311,8 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
                 </div>
               )}
               {product.images.length > 1 ? (
-                <div className="mt-2 grid grid-cols-4 gap-1.5">
+                // @mobile-ok thumbnails are square and ~64px wide even on the narrowest phone
+                <div className="mt-2 grid grid-cols-4 gap-1.5 sm:gap-2">
                   {product.images.slice(1).map((image) => (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img key={image.id} src={image.url} alt={image.alt ?? ''} className="aspect-square rounded border object-cover" />

@@ -434,7 +434,110 @@ export function VariantMatrix({
             </div>
           </div>
 
-          <div className="overflow-x-auto rounded-lg border">
+          {/*
+           * Phones get cards, for the same reason as the inventory table: eight
+           * columns of inputs cannot be read across 288px, and scrolling a form
+           * sideways loses the label of whatever is being typed. The card keeps
+           * every control the row has — selection, image, SKU, both prices,
+           * active and delete — and the scroller remains for tablets, where a
+           * side-by-side row still beats a card.
+           */}
+          <div className="space-y-2 md:hidden">
+            {rows.map((row) => (
+              <div key={row.key} className="space-y-2 rounded-lg border bg-card p-2.5">
+                <div className="flex items-start gap-2">
+                  <Checkbox
+                    checked={selectedRows.has(row.key)}
+                    onCheckedChange={() => toggleRow(row.key)}
+                    aria-label={`Select ${row.label || DEFAULT_VARIANT_LABEL}`}
+                    className="mt-1"
+                  />
+                  <div className="flex items-center gap-1">
+                    <ImagePicker
+                      value={row.imageUrl}
+                      onChange={(url) => updateRow(row.key, { imageUrl: url ?? undefined })}
+                      label={`variant ${row.label || DEFAULT_VARIANT_LABEL}`}
+                      size="sm"
+                    />
+                    {!row.imageUrl && inheritedImageFor(row) ? (
+                      <span className="relative" title="Inherited from the attribute or product image">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={inheritedImageFor(row)!} alt="" className="size-9 rounded border object-cover opacity-40" />
+                        <span className="absolute inset-0 flex items-center justify-center text-[9px] font-medium uppercase tracking-wide text-foreground/70">
+                          auto
+                        </span>
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium">{row.label || DEFAULT_VARIANT_LABEL}</p>
+                    <label className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        checked={row.isActive}
+                        onChange={(event) => updateRow(row.key, { isActive: event.target.checked })}
+                        aria-label={`Active for ${row.label}`}
+                        className="size-4 accent-primary"
+                      />
+                      Active
+                    </label>
+                  </div>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    onClick={() => removeRow(row.key)}
+                    aria-label={`Delete variant ${row.label}`}
+                    title="Delete this variant"
+                    className="shrink-0 text-muted-foreground hover:text-destructive"
+                  >
+                    <Trash2 className="size-3.5" />
+                  </Button>
+                </div>
+                <label className="block space-y-1">
+                  <span className="text-[11px] uppercase tracking-wide text-muted-foreground">SKU</span>
+                  <Input
+                    value={row.sku}
+                    onChange={(event) => {
+                      setCustomSkus((current) => new Set(current).add(row.key));
+                      updateRow(row.key, { sku: event.target.value.toUpperCase() });
+                    }}
+                    className="h-9 font-mono text-xs"
+                    aria-label={`SKU for ${row.label}`}
+                  />
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block space-y-1">
+                    <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Selling price</span>
+                    <Input
+                      value={row.sellingPrice}
+                      onChange={(event) => updateRow(row.key, { sellingPrice: event.target.value })}
+                      inputMode="decimal"
+                      className="h-9 text-right tabular-nums"
+                      aria-label={`Selling price for ${row.label}`}
+                    />
+                  </label>
+                  {showCosts ? (
+                    <label className="block space-y-1">
+                      <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Purchase cost</span>
+                      <Input
+                        value={row.purchaseCost}
+                        onChange={(event) => updateRow(row.key, { purchaseCost: event.target.value })}
+                        inputMode="decimal"
+                        className="h-9 text-right tabular-nums"
+                        aria-label={`Purchase cost for ${row.label}`}
+                      />
+                    </label>
+                  ) : null}
+                </div>
+                {row.id || customSkus.has(row.key) ? null : (
+                  <p className="text-[10px] text-muted-foreground">SKU follows the base SKU</p>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden overflow-x-auto rounded-lg border md:block">
             <table className="w-full min-w-[760px] text-sm">
               <thead className="bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
                 <tr>

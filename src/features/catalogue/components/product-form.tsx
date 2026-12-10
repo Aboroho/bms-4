@@ -16,6 +16,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { FormField } from '@/components/shared/form-field';
+import { FORM_ACTION_BAR_SPACE, MobileFormActions } from '@/components/shared/mobile-form-actions';
 import { FormBanner } from '@/components/shared/form-banner';
 import { FormErrorSummary } from '@/components/shared/form-error-summary';
 import { applyServerFieldErrors, focusField, focusOnInvalid } from '@/lib/forms/focus';
@@ -81,6 +82,13 @@ export function ProductForm({
 }) {
   const router = useRouter();
   const isEdit = Boolean(initial.id);
+  /*
+   * One definition of "can this be saved", used by the sidebar button and the
+   * phone action bar. Two copies of the condition would let one of them offer a
+   * submit that the server rejects. This is the original condition, unchanged:
+   * disabled only when the person can neither create nor edit.
+   */
+  const canSubmit = initial.canCreate || isEdit || initial.canEditCost;
   const [serverError, setServerError] = React.useState<string | null>(null);
   const [pending, setPending] = React.useState(false);
   const [attributeIds, setAttributeIds] = React.useState<string[]>(initial.attributeIds);
@@ -252,7 +260,7 @@ export function ProductForm({
   };
 
   return (
-    <form onSubmit={onSubmit} className="space-y-5" noValidate>
+    <form onSubmit={onSubmit} className={`space-y-5 ${FORM_ACTION_BAR_SPACE}`} noValidate>
       {serverError ? <FormBanner title="Could not save product" description={serverError} /> : null}
       <FormErrorSummary
         count={errorEntries.length + (variantError ? 1 : 0)}
@@ -546,8 +554,8 @@ export function ProductForm({
             </CardContent>
           </Card>
 
-          <div className="flex flex-col gap-2">
-            <Button type="submit" loading={pending} disabled={!initial.canCreate && !isEdit && !initial.canEditCost}>
+          <div className="hidden flex-col gap-2 lg:flex">
+            <Button type="submit" loading={pending} disabled={!canSubmit}>
               <Save className="size-4" /> {isEdit ? 'Save changes' : 'Create product'}
             </Button>
             <Button type="button" variant="outline" onClick={() => router.back()}>
@@ -556,6 +564,20 @@ export function ProductForm({
           </div>
         </div>
       </div>
+
+      {/*
+       * The catalogue form is the longest in the app — details, pricing, images,
+       * the variant matrix and attribute photos. Its save button sat at the end
+       * of all of that, so on a phone it was a full screen below the last field.
+       */}
+      <MobileFormActions>
+        <Button type="button" variant="outline" onClick={() => router.back()} className="shrink-0">
+          Cancel
+        </Button>
+        <Button type="submit" loading={pending} disabled={!canSubmit} className="min-w-0 flex-1">
+          <Save className="size-4" /> {isEdit ? 'Save changes' : 'Create product'}
+        </Button>
+      </MobileFormActions>
     </form>
   );
 }

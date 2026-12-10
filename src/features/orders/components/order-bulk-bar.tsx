@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { bulkCourierBookingAction, bulkOrderStatusAction, previewBulkStatusAction } from '@/features/orders/actions';
 import { allowedInternalTransitions, INTERNAL_STATUS_LABELS } from '@/features/orders/status-rules';
@@ -56,7 +57,11 @@ export function OrderBulkBar({
   React.useEffect(() => {
     const sync = () => {
       const boxes = document.querySelectorAll<HTMLInputElement>(`input[data-bulk-form="${formId}"]`);
-      setSelected(Array.from(boxes).filter((box) => box.checked).map((box) => box.value));
+      setSelected(
+        Array.from(boxes)
+          .filter((box) => box.checked)
+          .map((box) => box.value),
+      );
     };
     const boxes = document.querySelectorAll<HTMLInputElement>(`input[data-bulk-form="${formId}"]`);
     boxes.forEach((box) => box.addEventListener('change', sync));
@@ -192,7 +197,6 @@ export function OrderBulkBar({
 
   if (!canBookCourier && !canChangeStatus) return null;
 
-
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -246,7 +250,8 @@ export function OrderBulkBar({
         </div>
       </div>
 
-      <Dialog
+      {/* A two-column-wide form with a preview table: full drawer on a phone. */}
+      <ResponsiveDialog
         open={statusOpen}
         onOpenChange={(open) => {
           setStatusOpen(open);
@@ -257,120 +262,11 @@ export function OrderBulkBar({
             setPreview(null);
           }
         }}
-      >
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>Change status</DialogTitle>
-            <DialogDescription>
-              {selected.length} {selected.length === 1 ? 'order' : 'orders'} selected. Every order is validated first; blocked ones are left untouched.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-3">
-            <div className="space-y-1">
-              <label htmlFor="bulk-target" className="text-xs font-medium text-muted-foreground">
-                Target status
-              </label>
-              <Select value={override ? '__override__' : target} onValueChange={chooseTarget}>
-                <SelectTrigger id="bulk-target">
-                  <SelectValue placeholder="Choose a status" />
-                </SelectTrigger>
-                <SelectContent>
-                  {(preview?.reachable.length ? preview.reachable : commonTargets).map((status) => (
-                    <SelectItem key={status} value={status}>
-                      {INTERNAL_STATUS_LABELS[status]}
-                    </SelectItem>
-                  ))}
-                  {(preview?.reachable.length ? preview.reachable : commonTargets).length === 0 ? (
-                    <SelectItem value="__none__" disabled>
-                      No status is common to every selected order
-                    </SelectItem>
-                  ) : null}
-                  {canOverride ? <SelectItem value="__override__">Any status (administrator override)</SelectItem> : null}
-                </SelectContent>
-              </Select>
-            </div>
-
-            {override ? (
-              <div className="space-y-1">
-                <label htmlFor="bulk-override-target" className="text-xs font-medium text-muted-foreground">
-                  Override target
-                </label>
-                <Select value={target} onValueChange={chooseOverrideTarget}>
-                  <SelectTrigger id="bulk-override-target">
-                    <SelectValue placeholder="Choose any status" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(Object.keys(INTERNAL_STATUS_LABELS) as OrderInternalStatus[]).map((status) => (
-                      <SelectItem key={status} value={status}>
-                        {INTERNAL_STATUS_LABELS[status]}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <p className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive">
-                  This bypasses the workflow. Stock, courier and settlement records are not changed automatically.
-                </p>
-              </div>
-            ) : null}
-
-            <div className="space-y-1">
-              <label htmlFor="bulk-reason" className="text-xs font-medium text-muted-foreground">
-                Reason {reasonRequired ? <span className="text-destructive">*</span> : <span className="text-muted-foreground">(not needed for a normal status move)</span>}
-              </label>
-              <Textarea
-                id="bulk-reason"
-                value={reason}
-                onChange={(event) => setReason(event.target.value)}
-                rows={2}
-                maxLength={500}
-                placeholder={reasonRequired ? 'Required — stored on every updated order' : 'Optional note for the activity log'}
-              />
-            </div>
-
-            {previewing ? (
-              <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" /> Checking eligibility…
-              </p>
-            ) : null}
-
-            {preview ? (
-              <div className="space-y-2 rounded-lg border p-2">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <Badge variant="success">Eligible {preview.eligible.length}</Badge>
-                  <Badge variant={preview.blocked.length > 0 ? 'destructive' : 'muted'}>Blocked {preview.blocked.length}</Badge>
-                </div>
-                {preview.blocked.length > 0 ? (
-                  <>
-                    <button type="button" className="flex items-center gap-1 text-xs text-muted-foreground underline" onClick={() => setShowBlocked((value) => !value)}>
-                      <ChevronDown className={`size-3 transition-transform ${showBlocked ? 'rotate-180' : ''}`} /> Why {preview.blocked.length} cannot change
-                    </button>
-                    {showBlocked ? (
-                      <ul className="space-y-1 rounded-md bg-muted/40 p-2 text-xs">
-                        {preview.blocked.map((entry) => (
-                          <li key={entry.orderId} className="flex gap-1.5">
-                            <AlertTriangle className="mt-0.5 size-3 shrink-0 text-warning" />
-                            <span>{entry.reason}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-                  </>
-                ) : null}
-                <div className="rounded-md bg-muted/40 p-2 text-[11px] text-muted-foreground">
-                  {preview.unitsToReserve > 0 ? `${preview.unitsToReserve} units will be reserved. ` : ''}
-                  {preview.unitsToRelease > 0 ? `${preview.unitsToRelease} units will be released. ` : ''}
-                  {preview.unitsToDeduct > 0 ? `${preview.unitsToDeduct} units will leave stock (dispatched). ` : ''}
-                  {preview.courierCalls > 0 ? `${preview.courierCalls} courier call(s) may be made. ` : ''}
-                  {preview.unitsToReserve + preview.unitsToRelease + preview.unitsToDeduct + preview.courierCalls === 0
-                    ? 'No stock or courier consequences.'
-                    : ''}
-                </div>
-              </div>
-            ) : null}
-          </div>
-
-          <DialogFooter>
+        title="Change status"
+        description={`${selected.length} ${selected.length === 1 ? 'order' : 'orders'} selected. Every order is validated first; blocked ones are left untouched.`}
+        maxWidth="sm:max-w-2xl"
+        footer={
+          <>
             <Button type="button" variant="ghost" onClick={() => setStatusOpen(false)}>
               Cancel
             </Button>
@@ -382,17 +278,130 @@ export function OrderBulkBar({
             >
               Apply to {preview?.eligible.length ?? 0} eligible {preview?.eligible.length === 1 ? 'order' : 'orders'}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <div className="space-y-1">
+            <label htmlFor="bulk-target" className="text-xs font-medium text-muted-foreground">
+              Target status
+            </label>
+            <Select value={override ? '__override__' : target} onValueChange={chooseTarget}>
+              <SelectTrigger id="bulk-target">
+                <SelectValue placeholder="Choose a status" />
+              </SelectTrigger>
+              <SelectContent>
+                {(preview?.reachable.length ? preview.reachable : commonTargets).map((status) => (
+                  <SelectItem key={status} value={status}>
+                    {INTERNAL_STATUS_LABELS[status]}
+                  </SelectItem>
+                ))}
+                {(preview?.reachable.length ? preview.reachable : commonTargets).length === 0 ? (
+                  <SelectItem value="__none__" disabled>
+                    No status is common to every selected order
+                  </SelectItem>
+                ) : null}
+                {canOverride ? <SelectItem value="__override__">Any status (administrator override)</SelectItem> : null}
+              </SelectContent>
+            </Select>
+          </div>
+
+          {override ? (
+            <div className="space-y-1">
+              <label htmlFor="bulk-override-target" className="text-xs font-medium text-muted-foreground">
+                Override target
+              </label>
+              <Select value={target} onValueChange={chooseOverrideTarget}>
+                <SelectTrigger id="bulk-override-target">
+                  <SelectValue placeholder="Choose any status" />
+                </SelectTrigger>
+                <SelectContent>
+                  {(Object.keys(INTERNAL_STATUS_LABELS) as OrderInternalStatus[]).map((status) => (
+                    <SelectItem key={status} value={status}>
+                      {INTERNAL_STATUS_LABELS[status]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive">
+                This bypasses the workflow. Stock, courier and settlement records are not changed automatically.
+              </p>
+            </div>
+          ) : null}
+
+          <div className="space-y-1">
+            <label htmlFor="bulk-reason" className="text-xs font-medium text-muted-foreground">
+              Reason{' '}
+              {reasonRequired ? (
+                <span className="text-destructive">*</span>
+              ) : (
+                <span className="text-muted-foreground">(not needed for a normal status move)</span>
+              )}
+            </label>
+            <Textarea
+              id="bulk-reason"
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+              rows={2}
+              maxLength={500}
+              placeholder={reasonRequired ? 'Required — stored on every updated order' : 'Optional note for the activity log'}
+            />
+          </div>
+
+          {previewing ? (
+            <p className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Loader2 className="size-3.5 animate-spin" /> Checking eligibility…
+            </p>
+          ) : null}
+
+          {preview ? (
+            <div className="space-y-2 rounded-lg border p-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Badge variant="success">Eligible {preview.eligible.length}</Badge>
+                <Badge variant={preview.blocked.length > 0 ? 'destructive' : 'muted'}>Blocked {preview.blocked.length}</Badge>
+              </div>
+              {preview.blocked.length > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    className="flex items-center gap-1 text-xs text-muted-foreground underline"
+                    onClick={() => setShowBlocked((value) => !value)}
+                  >
+                    <ChevronDown className={`size-3 transition-transform ${showBlocked ? 'rotate-180' : ''}`} /> Why{' '}
+                    {preview.blocked.length} cannot change
+                  </button>
+                  {showBlocked ? (
+                    <ul className="space-y-1 rounded-md bg-muted/40 p-2 text-xs">
+                      {preview.blocked.map((entry) => (
+                        <li key={entry.orderId} className="flex gap-1.5">
+                          <AlertTriangle className="mt-0.5 size-3 shrink-0 text-warning" />
+                          <span>{entry.reason}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </>
+              ) : null}
+              <div className="rounded-md bg-muted/40 p-2 text-[11px] text-muted-foreground">
+                {preview.unitsToReserve > 0 ? `${preview.unitsToReserve} units will be reserved. ` : ''}
+                {preview.unitsToRelease > 0 ? `${preview.unitsToRelease} units will be released. ` : ''}
+                {preview.unitsToDeduct > 0 ? `${preview.unitsToDeduct} units will leave stock (dispatched). ` : ''}
+                {preview.courierCalls > 0 ? `${preview.courierCalls} courier call(s) may be made. ` : ''}
+                {preview.unitsToReserve + preview.unitsToRelease + preview.unitsToDeduct + preview.courierCalls === 0
+                  ? 'No stock or courier consequences.'
+                  : ''}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </ResponsiveDialog>
 
       {/* Result dialog: partial success is normal, so it is always explicit. */}
       <Dialog open={Boolean(result)} onOpenChange={(open) => !open && setResult(null)}>
+        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>
-              {result ? `${result.updated.length} updated, ${result.failed.length} failed` : 'Result'}
-            </DialogTitle>
+            <DialogTitle>{result ? `${result.updated.length} updated, ${result.failed.length} failed` : 'Result'}</DialogTitle>
             <DialogDescription>
               {result?.failed.length === 0
                 ? 'Every selected order was updated.'
@@ -402,7 +411,8 @@ export function OrderBulkBar({
           {result && result.failed.length > 0 ? (
             <div className="space-y-2">
               <Button type="button" size="sm" variant="outline" onClick={() => setShowFailed((value) => !value)}>
-                <ChevronDown className={`size-3.5 transition-transform ${showFailed ? 'rotate-180' : ''}`} /> Show {result.failed.length} failed
+                <ChevronDown className={`size-3.5 transition-transform ${showFailed ? 'rotate-180' : ''}`} /> Show {result.failed.length}{' '}
+                failed
               </Button>
               {showFailed ? (
                 <ul className="max-h-56 space-y-1 overflow-y-auto rounded-md border p-2 text-xs">

@@ -9,7 +9,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog } from '@/components/ui/dialog';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
 import { focusOnInvalid, focusField } from '@/lib/forms/focus';
@@ -94,12 +95,27 @@ export function SupplierDialog({
       <span onClick={() => setOpen(true)} className="contents">
         {trigger}
       </span>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>{isEdit ? 'Edit supplier' : 'Add supplier'}</DialogTitle>
-          <DialogDescription>Purchases keep a copy of these details, so later edits never change past purchases.</DialogDescription>
-        </DialogHeader>
-        <form onSubmit={submit} className="space-y-4" noValidate>
+      {/*
+       * Eight fields and a validation summary: a modal on a phone is where the
+       * keyboard eats the form. The drawer keeps the footer visible.
+       */}
+      <ResponsiveDialog
+        open={open}
+        onOpenChange={setOpen}
+        title={isEdit ? 'Edit supplier' : 'Add supplier'}
+        description="Purchases keep a copy of these details, so later edits never change past purchases."
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" form="supplier-form" loading={pending}>
+              {isEdit ? 'Save' : 'Create supplier'}
+            </Button>
+          </>
+        }
+      >
+        <form id="supplier-form" onSubmit={submit} className="space-y-4" noValidate>
           {serverError ? <FormBanner title="Could not save supplier" description={serverError} /> : null}
           <FormField id="supplier-name" label="Name" required error={fieldErrors.name}>
             <Input id="supplier-name" {...form.register('name')} />
@@ -125,16 +141,8 @@ export function SupplierDialog({
             <Checkbox checked={form.watch('isActive')} onCheckedChange={(value) => form.setValue('isActive', value === true)} />
             Active — offered on new purchases
           </label>
-          <DialogFooter className="gap-2">
-            <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" loading={pending}>
-              {isEdit ? 'Save' : 'Create supplier'}
-            </Button>
-          </DialogFooter>
         </form>
-      </DialogContent>
+      </ResponsiveDialog>
     </Dialog>
   );
 }

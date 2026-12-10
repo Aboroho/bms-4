@@ -8,7 +8,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogTrigger } from '@/components/ui/dialog';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -111,42 +112,47 @@ function CreateRoleDialog({ groups }: { groups: Array<[string, PermissionOption[
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button>
-          <Plus className="size-4" /> New role
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
-        <form onSubmit={submit}>
-          <DialogHeader>
-            <DialogTitle>Create a role</DialogTitle>
-            <DialogDescription>Start from the view-only set and add the actions this job actually needs.</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3 py-4">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="role-name">Role name</Label>
-                <Input id="role-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={100} required />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="role-description">Description (optional)</Label>
-                <Input id="role-description" value={description} onChange={(event) => setDescription(event.target.value)} maxLength={500} />
-              </div>
-            </div>
-            <PermissionPicker groups={groups} selected={selected} onToggle={toggle} />
-          </div>
-          <DialogFooter>
+    <>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogTrigger asChild>
+          <Button>
+            <Plus className="size-4" /> New role
+          </Button>
+        </DialogTrigger>
+      </Dialog>
+      {/* The permission picker is a long checklist; it gets the same scrollable full-screen drawer as other long forms. */}
+      <ResponsiveDialog
+        open={open}
+        onOpenChange={setOpen}
+        title="Create a role"
+        description="Start from the view-only set and add the actions this job actually needs."
+        maxWidth="sm:max-w-2xl"
+        footer={
+          <>
             <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
               Cancel
             </Button>
-            <Button type="submit" loading={pending} disabled={selected.length === 0}>
+            <Button type="submit" form="create-role-form" loading={pending} disabled={selected.length === 0}>
               Create role
             </Button>
-          </DialogFooter>
+          </>
+        }
+      >
+        <form id="create-role-form" onSubmit={submit} className="space-y-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="role-name">Role name</Label>
+              <Input id="role-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={100} required />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="role-description">Description (optional)</Label>
+              <Input id="role-description" value={description} onChange={(event) => setDescription(event.target.value)} maxLength={500} />
+            </div>
+          </div>
+          <PermissionPicker groups={groups} selected={selected} onToggle={toggle} />
         </form>
-      </DialogContent>
-    </Dialog>
+      </ResponsiveDialog>
+    </>
   );
 }
 
@@ -173,39 +179,39 @@ function EditRoleDialog({ role, groups, onClose }: { role: RoleRecord; groups: A
   };
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
-        <form onSubmit={submit}>
-          <DialogHeader>
-            <DialogTitle>Edit {role.name}</DialogTitle>
-            <DialogDescription>
-              {role.users} person(s) hold this role; changes apply to all of them immediately. Override permissions are marked and are the ones that skip a business rule.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3 py-4">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="edit-role-name">Role name</Label>
-                <Input id="edit-role-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={100} required />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="edit-role-description">Description</Label>
-                <Textarea id="edit-role-description" value={description} onChange={(event) => setDescription(event.target.value)} rows={1} maxLength={500} />
-              </div>
-            </div>
-            <PermissionPicker groups={groups} selected={selected} onToggle={toggle} />
+    <ResponsiveDialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title={`Edit ${role.name}`}
+      description={`${role.users} person(s) hold this role; changes apply to all of them immediately. Override permissions are marked and are the ones that skip a business rule.`}
+      maxWidth="sm:max-w-2xl"
+      footer={
+        <>
+          <Button type="button" variant="outline" onClick={onClose} disabled={pending}>
+            Cancel
+          </Button>
+          <Button type="submit" form="edit-role-form" loading={pending} disabled={selected.length === 0}>
+            Save role
+          </Button>
+        </>
+      }
+    >
+      <form id="edit-role-form" onSubmit={submit} className="space-y-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="edit-role-name">Role name</Label>
+            <Input id="edit-role-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={100} required />
           </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose} disabled={pending}>
-              Cancel
-            </Button>
-            <Button type="submit" loading={pending} disabled={selected.length === 0}>
-              Save role
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+          <div className="space-y-1.5">
+            <Label htmlFor="edit-role-description">Description</Label>
+            <Textarea id="edit-role-description" value={description} onChange={(event) => setDescription(event.target.value)} rows={1} maxLength={500} />
+          </div>
+        </div>
+        <PermissionPicker groups={groups} selected={selected} onToggle={toggle} />
+      </form>
+    </ResponsiveDialog>
   );
 }
 

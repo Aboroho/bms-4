@@ -88,6 +88,7 @@ export function SelectExchangeDialog({
         {trigger}
       </span>
       <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) setOpen(false); }}>
+        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
         <DialogContent className="sm:max-w-xl">
           <form onSubmit={next}>
             <DialogHeader>
@@ -214,6 +215,7 @@ export function ReceiveExchangeGoodsDialog({
         {trigger}
       </span>
       <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) setOpen(false); }}>
+        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
         <DialogContent className="sm:max-w-lg">
           <form onSubmit={submit}>
             <DialogHeader>

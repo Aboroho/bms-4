@@ -17,6 +17,7 @@ export function SidebarNav({
   onNavigate,
   businessName,
   user,
+  storeSwitcher,
 }: {
   groups: NavGroup[];
   collapsed: boolean;
@@ -24,6 +25,15 @@ export function SidebarNav({
   businessName: string;
   /** Who is signed in, so the sidebar can offer the way to their profile. */
   user?: { name: string; roleName: string };
+  /**
+   * Store switch, shown only in the mobile drawer.
+   *
+   * The top bar has a store Select, but it is `hidden sm:flex` — so on a phone
+   * the only way to change store disappeared entirely, and a staff member
+   * covering two shops could not reach the second one at all. Passing it in
+   * keeps this component free of the store-transition logic.
+   */
+  storeSwitcher?: React.ReactNode;
 }) {
   const pathname = usePathname();
 
@@ -55,6 +65,7 @@ export function SidebarNav({
         {!collapsed ? <span className="truncate text-sm font-semibold">{businessName}</span> : null}
       </div>
       <div className="scrollbar-thin flex-1 space-y-4 overflow-y-auto px-2 py-4">
+        {storeSwitcher && !collapsed ? <div className="px-1">{storeSwitcher}</div> : null}
         {groups.map((group) => (
           <div key={group.label}>
             {!collapsed ? <p className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{group.label}</p> : null}

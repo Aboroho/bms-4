@@ -98,7 +98,7 @@ export function DateRangeFilter({
             <span className="truncate">{formatLabel(start, end)}</span>
           </Button>
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-72 space-y-3 p-3">
+        <PopoverContent align="start" className="w-[min(18rem,calc(100vw-1.5rem))] space-y-3 p-3">
           <p className="text-xs font-medium text-muted-foreground">{label}</p>
           <div className="flex flex-wrap gap-1.5">
             {PRESETS.map((preset) => (
@@ -107,7 +107,8 @@ export function DateRangeFilter({
               </Button>
             ))}
           </div>
-          <div className="grid grid-cols-2 gap-2">
+          {/* Native date inputs need ~150px each; two of them do not fit a phone popover. */}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <label className="space-y-1 text-xs text-muted-foreground">
               From
               <Input type="date" value={start} max={end || undefined} onChange={(event) => setStart(event.target.value)} className="h-8" />
