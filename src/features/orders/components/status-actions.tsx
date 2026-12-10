@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { changeOrderStatusAction, overridePreviewAction, stockShortagesAction } from '@/features/orders/actions';
-import { allowedInternalTransitions, INTERNAL_STATUS_LABELS } from '@/features/orders/status';
+import { allowedInternalTransitions, INTERNAL_STATUS_LABELS } from '@/features/orders/status-rules';
 import type { OrderInternalStatus } from '@prisma/client';
 
 /**
@@ -50,7 +50,13 @@ export function OrderStatusActions({
   const allowed = allowedInternalTransitions(currentStatus);
   const allStatuses = Object.keys(INTERNAL_STATUS_LABELS) as OrderInternalStatus[];
   const unavailable = allStatuses.filter((status) => status !== currentStatus && !allowed.includes(status));
-  const requiresReason = overrideMode || target === 'CANCELLED' || target === 'ON_HOLD';
+  // Only an override needs a written reason. Moving an order through its normal
+  // workflow (confirm, dispatch, deliver) is routine warehouse work and must not
+  // make staff invent a sentence for it; a cancellation keeps its reason because
+  // it is the one step that promises the customer something is off.
+  const requiresReason = overrideMode || target === 'CANCELLED';
+  const reasonOptional = !requiresReason;
+  void reasonOptional;
 
   const submit = () => {
     if (!target) return;
@@ -232,7 +238,7 @@ export function OrderStatusActions({
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setTarget(null)} disabled={pending}>
-              Cancel
+              {reasonOptional ? 'Close' : 'Cancel'}
             </Button>
             <Button
               onClick={submit}

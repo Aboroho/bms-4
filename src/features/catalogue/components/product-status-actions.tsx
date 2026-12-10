@@ -50,7 +50,7 @@ export function ProductStatusActions({
 
   return (
     <>
-      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+      <Button variant="warning" size="sm" onClick={() => setOpen(true)}>
         <Archive className="size-4" /> Archive
       </Button>
       <ConfirmDialog

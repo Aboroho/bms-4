@@ -25,6 +25,7 @@ import { DEFAULT_VARIANT_LABEL } from '@/features/catalogue/constants';
 
 const formSchema = z.object({
   title: z.string().trim().min(2, 'Enter a product title'),
+  slug: z.string().trim().max(180).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$|^$/, 'Lowercase letters, numbers and single dashes'),
   baseSku: z.string().trim().min(2, 'Enter a base SKU'),
   productType: z.enum(['REGULAR', 'VARIANT']),
   categoryId: z.string().min(1, 'Choose a category'),
@@ -44,6 +45,7 @@ export type ProductFormInitial = {
   id?: string;
   version?: number;
   title: string;
+  slug?: string;
   baseSku: string;
   productType: 'REGULAR' | 'VARIANT';
   categoryId: string;
@@ -89,6 +91,7 @@ export function ProductForm({
     resolver: zodResolver(formSchema),
     defaultValues: {
       title: initial.title,
+      slug: initial.slug ?? '',
       baseSku: initial.baseSku,
       productType: initial.productType,
       categoryId: initial.categoryId,
@@ -152,6 +155,7 @@ export function ProductForm({
               attributeValueIds: row.attributeValueIds,
               sellingPrice: row.sellingPrice || values.sellingPrice,
               purchaseCost: initial.canEditCost ? row.purchaseCost || null : null,
+              imageUrl: row.imageUrl || null,
               isActive: row.isActive,
             }))
           : [
@@ -161,6 +165,7 @@ export function ProductForm({
                 attributeValueIds: {},
                 sellingPrice: values.sellingPrice,
                 purchaseCost: initial.canEditCost ? values.purchaseCost || null : null,
+                imageUrl: null,
                 isActive: true,
               },
             ]
@@ -169,6 +174,7 @@ export function ProductForm({
     const payload = {
       ...(isEdit ? { productId: initial.id, expectedVersion: initial.version ?? 0 } : {}),
       title: values.title,
+      slug: values.slug.trim() || null,
       baseSku: values.baseSku,
       productType: values.productType,
       categoryId: values.categoryId,
@@ -216,7 +222,7 @@ export function ProductForm({
 
   const errorEntries = Object.entries(form.formState.errors).filter(([field]) => field !== 'variants');
   const FIELD_LABELS: Record<string, string> = {
-    title: 'Title', baseSku: 'Base SKU', categoryId: 'Category', sellingPrice: 'Selling price',
+    title: 'Title', slug: 'Slug', baseSku: 'Base SKU', categoryId: 'Category', sellingPrice: 'Selling price',
     discountPrice: 'Discount price', purchaseCost: 'Purchase cost', lowStockThreshold: 'Low stock threshold',
     description: 'Description', seoTitle: 'SEO title', seoDescription: 'SEO description',
   };
@@ -242,6 +248,19 @@ export function ProductForm({
             <CardContent className="grid gap-4 sm:grid-cols-2">
               <FormField id="title" label="Title" required error={form.formState.errors.title?.message} className="sm:col-span-2">
                 <Input id="title" {...form.register('title')} />
+              </FormField>
+              <FormField
+                id="slug"
+                label="Slug"
+                error={form.formState.errors.slug?.message}
+                className="sm:col-span-2"
+                hint={
+                  isEdit
+                    ? 'The address of the product page. Changing it does not break existing links to the product in this app.'
+                    : 'Leave blank to build it from the title. Used in product links and exports.'
+                }
+              >
+                <Input id="slug" placeholder="auto-from-title" className="font-mono text-xs" {...form.register('slug')} />
               </FormField>
               <FormField id="productType" label="Product type" required description={isEdit ? 'Type cannot be changed after creation.' : 'Regular: one SKU. Variant: one SKU per variant.'}>
                 <Select

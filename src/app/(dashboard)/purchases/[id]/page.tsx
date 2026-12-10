@@ -10,7 +10,6 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EmptyState } from '@/components/ui/empty-state';
-import { ReceiveDialog } from '@/features/purchases/components/receive-dialog';
 import { PurchaseActions } from '@/features/purchases/components/purchase-actions';
 import { getPurchaseDetail, receivedValueOf } from '@/features/purchases/service';
 import { formatMoney } from '@/lib/money';
@@ -29,7 +28,6 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
   const purchase = await loadOr404(() => getPurchaseDetail(id));
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
   const canReceive = (user.isAdministrator || user.permissions.has('purchases.receive')) && purchase.status !== 'RECEIVED' && purchase.status !== 'CANCELLED';
-  const canOverReceive = user.isAdministrator || user.permissions.has('purchases.receive_over');
   // Pending and Partially Received purchases can still be corrected; a received
   // or cancelled one is closed history (spec 5.3).
   const canEdit =
@@ -64,30 +62,18 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                 </Link>
               </Button>
             ) : null}
+            {/*
+              One way in. The detail page used to offer a dialog *and* a full
+              page, which read as two different jobs. Receiving always happens
+              in the dedicated workspace now, so there is a single place to
+              learn and a single set of rules.
+            */}
             {canReceive ? (
-              <Button asChild variant="outline">
+              <Button asChild>
                 <Link href={`/purchases/${purchase.id}/receive`}>
                   <PackageCheck className="size-4" /> Receive goods
                 </Link>
               </Button>
-            ) : null}
-            {canReceive ? (
-              <ReceiveDialog
-                purchaseId={purchase.id}
-                purchaseCode={purchase.code}
-                canReceive={canReceive}
-                canOverReceive={canOverReceive}
-                defaultCostVisible={showCosts}
-                lines={purchase.lines.map((line) => ({
-                  id: line.id,
-                  snapshotSku: line.snapshotSku,
-                  snapshotTitle: line.snapshotTitle,
-                  snapshotVariantLabel: line.snapshotVariantLabel,
-                  quantity: line.quantity,
-                  receivedQuantity: line.receivedQuantity,
-                  plannedUnitCost: line.plannedUnitCost?.toString() ?? null,
-                }))}
-              />
             ) : null}
             <PurchaseActions
               purchaseId={purchase.id}

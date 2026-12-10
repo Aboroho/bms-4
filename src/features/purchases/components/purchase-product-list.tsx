@@ -1,27 +1,44 @@
-'use client';
+"use client";
 
-import * as React from 'react';
-import { ChevronDown, ChevronRight, PackageSearch, Trash2 } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Badge } from '@/components/ui/badge';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import * as React from "react";
+import { ChevronDown, ChevronRight, PackageSearch, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 
 export type DraftVariant = {
   stockItemId: string;
   sku: string;
   label: string;
   chips: string[];
+  /** Variant photo, or the product photo when the variant has none. */
+  imageUrl: string | null;
   /** Cost the variant falls back to when the line leaves its cost blank. */
   defaultUnitCost: string | null;
   quantity: string;
   unitCost: string;
+  /**
+   * True once this variant's cost was typed by hand. The base cost fills the
+   * others in and leaves this one alone — that is what "override unless changed
+   * manually" means, and it survives the base field being edited again.
+   */
+  costLocked?: boolean;
 };
 
 export type DraftProduct = {
   productId: string;
   title: string;
   baseSku: string;
+  /** Product photo, shown on the collapsed row. */
+  imageUrl: string | null;
   categoryName: string;
   brandName: string | null;
   /** Product-level cost typed by the buyer; defaults its variants on this purchase only. */
@@ -33,25 +50,35 @@ export type DraftProduct = {
 function amountOf(quantity: string, cost: string): number {
   const q = Number(quantity);
   const c = Number(cost);
-  if (!quantity || !cost || !Number.isFinite(q) || !Number.isFinite(c)) return 0;
+  if (!quantity || !cost || !Number.isFinite(q) || !Number.isFinite(c))
+    return 0;
   return Math.round(q * c * 100) / 100;
 }
 
 export function productQuantity(product: DraftProduct): number {
-  return product.variants.reduce((total, variant) => total + (Number(variant.quantity) || 0), 0);
+  return product.variants.reduce(
+    (total, variant) => total + (Number(variant.quantity) || 0),
+    0,
+  );
 }
 
 /** Lines with a zero quantity are never saved, so they are not valued either. */
 export function productValue(product: DraftProduct): number {
   return product.variants.reduce(
-    (total, variant) => total + (Number(variant.quantity) > 0 ? amountOf(variant.quantity, variant.unitCost) : 0),
+    (total, variant) =>
+      total +
+      (Number(variant.quantity) > 0
+        ? amountOf(variant.quantity, variant.unitCost)
+        : 0),
     0,
   );
 }
 
 /** True when at least one variant anywhere carries a real quantity. */
 export function hasAnyQuantity(products: DraftProduct[]): boolean {
-  return products.some((product) => product.variants.some((variant) => Number(variant.quantity) > 0));
+  return products.some((product) =>
+    product.variants.some((variant) => Number(variant.quantity) > 0),
+  );
 }
 
 /**
@@ -72,36 +99,64 @@ export function PurchaseProductList({
   readOnly?: boolean;
   showCosts?: boolean;
 }) {
-  const [expanded, setExpanded] = React.useState<string[]>(() => products.map((product) => product.productId));
-  const [bulk, setBulk] = React.useState<{ productId: string; quantity: string } | null>(null);
+  const [expanded, setExpanded] = React.useState<string[]>(() =>
+    products.map((product) => product.productId),
+  );
+  const [bulk, setBulk] = React.useState<{
+    productId: string;
+    quantity: string;
+  } | null>(null);
 
   React.useEffect(() => {
     // Newly added products open by default; removals drop out of the set.
     setExpanded((current) => {
-      const alive = current.filter((id) => products.some((product) => product.productId === id));
-      const fresh = products.map((product) => product.productId).filter((id) => !alive.includes(id));
+      const alive = current.filter((id) =>
+        products.some((product) => product.productId === id),
+      );
+      const fresh = products
+        .map((product) => product.productId)
+        .filter((id) => !alive.includes(id));
       return [...alive, ...fresh];
     });
   }, [products]);
 
   const patchProduct = (productId: string, patch: Partial<DraftProduct>) =>
-    onChange(products.map((product) => (product.productId === productId ? { ...product, ...patch } : product)));
+    onChange(
+      products.map((product) =>
+        product.productId === productId ? { ...product, ...patch } : product,
+      ),
+    );
 
-  const patchVariant = (productId: string, stockItemId: string, patch: Partial<DraftVariant>) =>
+  const patchVariant = (
+    productId: string,
+    stockItemId: string,
+    patch: Partial<DraftVariant>,
+  ) =>
     onChange(
       products.map((product) =>
         product.productId === productId
           ? {
               ...product,
               variants: product.variants.map((variant) =>
-                variant.stockItemId === stockItemId ? { ...variant, ...patch } : variant,
+                variant.stockItemId === stockItemId
+                  ? { ...variant, ...patch }
+                  : variant,
               ),
             }
           : product,
       ),
     );
 
-  // A base cost only fills the blanks: costs already typed per variant win.
+  /**
+   * Apply a base cost to every variant that has not been costed by hand.
+   *
+   * This used to write only into variants whose cost was still empty, which
+   * broke typing character by character: after the first keystroke the cost was
+   * non-empty, so the rest of the number went nowhere and the variant kept a
+   * single-digit cost while the base field showed the full amount. Now the base
+   * cost is the source of truth for those variants, including on later edits,
+   * and a variant is released from it the moment its own cost is typed.
+   */
   const applyBaseCost = (productId: string, value: string) =>
     onChange(
       products.map((product) =>
@@ -109,10 +164,30 @@ export function PurchaseProductList({
           ? {
               ...product,
               baseCost: value,
-              variants: product.variants.map((variant) => ({
-                ...variant,
-                unitCost: variant.unitCost === '' ? value : variant.unitCost,
-              })),
+              variants: product.variants.map((variant) =>
+                variant.costLocked ? variant : { ...variant, unitCost: value },
+              ),
+            }
+          : product,
+      ),
+    );
+
+  /** A typed variant cost wins from now on; clearing it hands control back. */
+  const setVariantCost = (
+    productId: string,
+    stockItemId: string,
+    value: string,
+  ) =>
+    onChange(
+      products.map((product) =>
+        product.productId === productId
+          ? {
+              ...product,
+              variants: product.variants.map((variant) =>
+                variant.stockItemId === stockItemId
+                  ? { ...variant, unitCost: value, costLocked: value !== "" }
+                  : variant,
+              ),
             }
           : product,
       ),
@@ -121,9 +196,14 @@ export function PurchaseProductList({
   if (products.length === 0) {
     return (
       <div className="rounded-lg border border-dashed p-8 text-center">
-        <PackageSearch className="mx-auto mb-2 size-6 text-muted-foreground" aria-hidden />
+        <PackageSearch
+          className="mx-auto mb-2 size-6 text-muted-foreground"
+          aria-hidden
+        />
         <p className="text-sm font-medium">No products yet</p>
-        <p className="mt-1 text-xs text-muted-foreground">Use “Add products” to choose what you are buying.</p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Use “Add products” to choose what you are buying.
+        </p>
       </div>
     );
   }
@@ -137,9 +217,13 @@ export function PurchaseProductList({
           type="button"
           variant="ghost"
           size="sm"
-          onClick={() => setExpanded(allOpen ? [] : products.map((product) => product.productId))}
+          onClick={() =>
+            setExpanded(
+              allOpen ? [] : products.map((product) => product.productId),
+            )
+          }
         >
-          {allOpen ? 'Collapse all' : 'Expand all'}
+          {allOpen ? "Collapse all" : "Expand all"}
         </Button>
       </div>
       {products.map((product) => {
@@ -147,18 +231,47 @@ export function PurchaseProductList({
         const quantity = productQuantity(product);
         const value = productValue(product);
         return (
-          <div key={product.productId} className="overflow-hidden rounded-lg border">
+          <div
+            key={product.productId}
+            className="overflow-hidden rounded-lg border"
+          >
             <div className="flex flex-wrap items-center gap-3 bg-muted/30 px-3 py-2">
               <button
                 type="button"
-                onClick={() => setExpanded((current) => (isOpen ? current.filter((id) => id !== product.productId) : [...current, product.productId]))}
+                onClick={() =>
+                  setExpanded((current) =>
+                    isOpen
+                      ? current.filter((id) => id !== product.productId)
+                      : [...current, product.productId],
+                  )
+                }
                 className="flex min-w-0 flex-1 items-center gap-2 text-left"
                 aria-expanded={isOpen}
               >
-                {isOpen ? <ChevronDown className="size-4 shrink-0 text-muted-foreground" /> : <ChevronRight className="size-4 shrink-0 text-muted-foreground" />}
+                {isOpen ? (
+                  <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
+                ) : (
+                  <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+                )}
+                {product.imageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={product.imageUrl}
+                    alt=""
+                    className="size-9 shrink-0 rounded border object-cover"
+                  />
+                ) : (
+                  <span className="flex size-9 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
+                    <PackageSearch className="size-4" aria-hidden />
+                  </span>
+                )}
                 <span className="min-w-0">
-                  <span className="block truncate text-sm font-medium">{product.title}</span>
-                  <span className="block truncate font-mono text-xs text-muted-foreground">{product.baseSku}</span>
+                  <span className="block truncate text-sm font-medium">
+                    {product.title}
+                  </span>
+                  <span className="block truncate font-mono text-xs text-muted-foreground">
+                    {product.baseSku}
+                  </span>
                 </span>
               </button>
 
@@ -167,11 +280,12 @@ export function PurchaseProductList({
                   Base cost
                   <Input
                     value={product.baseCost}
-                    onChange={(event) => {
-                      const next = event.target.value.replace(/[^\d.]/g, '');
-                      patchProduct(product.productId, { baseCost: next });
-                      applyBaseCost(product.productId, next);
-                    }}
+                    onChange={(event) =>
+                      applyBaseCost(
+                        product.productId,
+                        event.target.value.replace(/[^\d.]/g, ""),
+                      )
+                    }
                     inputMode="decimal"
                     placeholder="optional"
                     className="h-7 w-24 text-right tabular-nums"
@@ -182,11 +296,15 @@ export function PurchaseProductList({
               ) : null}
 
               <span className="text-xs tabular-nums text-muted-foreground">
-                <span className="font-medium text-foreground">{quantity}</span> units
+                <span className="font-medium text-foreground">{quantity}</span>{" "}
+                units
               </span>
               {showCosts ? (
                 <span className="text-xs tabular-nums text-muted-foreground">
-                  ≈ <span className="font-medium text-foreground">{value.toFixed(2)}</span>
+                  ≈{" "}
+                  <span className="font-medium text-foreground">
+                    {value.toFixed(2)}
+                  </span>
                 </span>
               ) : null}
               {!readOnly ? (
@@ -194,7 +312,14 @@ export function PurchaseProductList({
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  onClick={() => onChange(products.filter((candidate) => candidate.productId !== product.productId))}
+                  onClick={() =>
+                    onChange(
+                      products.filter(
+                        (candidate) =>
+                          candidate.productId !== product.productId,
+                      ),
+                    )
+                  }
                   aria-label={`Remove ${product.title} from this purchase`}
                 >
                   <Trash2 className="size-3.5" />
@@ -209,38 +334,84 @@ export function PurchaseProductList({
                     <TableHeader>
                       <TableRow className="bg-muted/10 hover:bg-muted/10">
                         <TableHead>Variant</TableHead>
-                        <TableHead className="w-24 text-right">Quantity</TableHead>
-                        {showCosts ? <TableHead className="w-28 text-right">Unit cost</TableHead> : null}
-                        {showCosts ? <TableHead className="w-28 text-right">Line total</TableHead> : null}
+                        <TableHead className="w-24 text-right">
+                          Quantity
+                        </TableHead>
+                        {showCosts ? (
+                          <TableHead className="w-28 text-right">
+                            Unit cost
+                          </TableHead>
+                        ) : null}
+                        {showCosts ? (
+                          <TableHead className="w-28 text-right">
+                            Line total
+                          </TableHead>
+                        ) : null}
                         <TableHead className="w-10" />
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {product.variants.map((variant) => {
-                        const lineTotal = Number(variant.quantity) > 0 ? amountOf(variant.quantity, variant.unitCost) : null;
+                        const lineTotal =
+                          Number(variant.quantity) > 0
+                            ? amountOf(variant.quantity, variant.unitCost)
+                            : null;
                         return (
                           <TableRow key={variant.stockItemId}>
                             <TableCell>
-                              <div className="flex flex-wrap items-center gap-1">
-                                <span className="font-mono text-xs text-muted-foreground">{variant.sku}</span>
-                                {variant.chips.length > 0
-                                  ? variant.chips.map((chip) => (
-                                      <Badge key={chip} variant="secondary" className="text-[10px]">
-                                        {chip}
-                                      </Badge>
-                                    ))
-                                  : variant.label !== 'Default' ? (
-                                      <Badge variant="secondary" className="text-[10px]">
-                                        {variant.label}
-                                      </Badge>
-                                    ) : null}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {variant.imageUrl ? (
+                                  // eslint-disable-next-line @next/next/no-img-element
+                                  <img
+                                    src={variant.imageUrl}
+                                    alt=""
+                                    className="size-8 shrink-0 rounded border object-cover"
+                                  />
+                                ) : (
+                                  <span className="flex size-8 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
+                                    <PackageSearch
+                                      className="size-3.5"
+                                      aria-hidden
+                                    />
+                                  </span>
+                                )}
+                                <span className="font-mono text-xs text-muted-foreground">
+                                  {variant.sku}
+                                </span>
+                                {variant.chips.length > 0 ? (
+                                  variant.chips.map((chip) => (
+                                    <Badge
+                                      key={chip}
+                                      variant="secondary"
+                                      className="text-[10px]"
+                                    >
+                                      {chip}
+                                    </Badge>
+                                  ))
+                                ) : variant.label !== "Default" ? (
+                                  <Badge
+                                    variant="secondary"
+                                    className="text-[10px]"
+                                  >
+                                    {variant.label}
+                                  </Badge>
+                                ) : null}
                               </div>
                             </TableCell>
                             <TableCell>
                               <Input
                                 value={variant.quantity}
                                 onChange={(event) =>
-                                  patchVariant(product.productId, variant.stockItemId, { quantity: event.target.value.replace(/[^\d]/g, '') })
+                                  patchVariant(
+                                    product.productId,
+                                    variant.stockItemId,
+                                    {
+                                      quantity: event.target.value.replace(
+                                        /[^\d]/g,
+                                        "",
+                                      ),
+                                    },
+                                  )
                                 }
                                 inputMode="numeric"
                                 placeholder="0"
@@ -254,10 +425,16 @@ export function PurchaseProductList({
                                 <Input
                                   value={variant.unitCost}
                                   onChange={(event) =>
-                                    patchVariant(product.productId, variant.stockItemId, { unitCost: event.target.value.replace(/[^\d.]/g, '') })
+                                    setVariantCost(
+                                      product.productId,
+                                      variant.stockItemId,
+                                      event.target.value.replace(/[^\d.]/g, ""),
+                                    )
                                   }
                                   inputMode="decimal"
-                                  placeholder={variant.defaultUnitCost ?? 'optional'}
+                                  placeholder={
+                                    variant.defaultUnitCost ?? "optional"
+                                  }
                                   className="h-8 w-24 text-right tabular-nums placeholder:text-muted-foreground/60"
                                   aria-label={`Unit cost for ${variant.sku}`}
                                   disabled={readOnly}
@@ -266,7 +443,13 @@ export function PurchaseProductList({
                             ) : null}
                             {showCosts ? (
                               <TableCell className="text-right tabular-nums text-sm">
-                                {lineTotal === null ? <span className="text-muted-foreground">—</span> : lineTotal.toFixed(2)}
+                                {lineTotal === null ? (
+                                  <span className="text-muted-foreground">
+                                    —
+                                  </span>
+                                ) : (
+                                  lineTotal.toFixed(2)
+                                )}
                               </TableCell>
                             ) : null}
                             <TableCell>
@@ -277,7 +460,11 @@ export function PurchaseProductList({
                                 disabled={readOnly}
                                 onClick={() =>
                                   patchProduct(product.productId, {
-                                    variants: product.variants.filter((candidate) => candidate.stockItemId !== variant.stockItemId),
+                                    variants: product.variants.filter(
+                                      (candidate) =>
+                                        candidate.stockItemId !==
+                                        variant.stockItemId,
+                                    ),
                                   })
                                 }
                                 aria-label={`Remove ${variant.sku} from this purchase`}
@@ -296,9 +483,16 @@ export function PurchaseProductList({
                     <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
                       Set quantity for all variants
                       <Input
-                        value={bulk?.productId === product.productId ? bulk.quantity : ''}
+                        value={
+                          bulk?.productId === product.productId
+                            ? bulk.quantity
+                            : ""
+                        }
                         onChange={(event) =>
-                          setBulk({ productId: product.productId, quantity: event.target.value.replace(/[^\d]/g, '') })
+                          setBulk({
+                            productId: product.productId,
+                            quantity: event.target.value.replace(/[^\d]/g, ""),
+                          })
                         }
                         inputMode="numeric"
                         placeholder="0"
@@ -310,14 +504,23 @@ export function PurchaseProductList({
                       type="button"
                       size="sm"
                       variant="secondary"
-                      disabled={bulk?.productId !== product.productId || bulk.quantity === ''}
+                      disabled={
+                        bulk?.productId !== product.productId ||
+                        bulk.quantity === ""
+                      }
                       onClick={() => {
-                        if (!bulk || bulk.productId !== product.productId) return;
+                        if (!bulk || bulk.productId !== product.productId)
+                          return;
                         const quantity = bulk.quantity;
                         onChange(
                           products.map((candidate) =>
                             candidate.productId === product.productId
-                              ? { ...candidate, variants: candidate.variants.map((variant) => ({ ...variant, quantity })) }
+                              ? {
+                                  ...candidate,
+                                  variants: candidate.variants.map(
+                                    (variant) => ({ ...variant, quantity }),
+                                  ),
+                                }
                               : candidate,
                           ),
                         );
@@ -329,8 +532,10 @@ export function PurchaseProductList({
                 ) : null}
                 {showCosts ? (
                   <p className="border-t px-3 py-1.5 text-[11px] text-muted-foreground">
-                    Cost is optional now and required when receiving. A blank cost falls back to the variant’s own
-                    purchase cost, then to the product’s — nothing here is written to the product master.
+                    Base cost fills every variant whose cost you have not typed
+                    yourself. A blank cost falls back to the variant’s own
+                    purchase cost, then to the product’s — nothing here is
+                    written to the product master.
                   </p>
                 ) : null}
               </div>

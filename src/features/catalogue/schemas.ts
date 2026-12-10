@@ -23,11 +23,21 @@ export const variantInputSchema = z.object({
   attributeValueIds: z.record(z.string(), z.string()).default({}),
   sellingPrice: optionalMoney,
   purchaseCost: optionalMoney,
+  /** Optional variant-specific photo; the product image is the fallback. */
+  imageUrl: z.string().trim().max(1000).nullish(),
   isActive: z.boolean().default(true),
 });
 
 export const productBaseSchema = z.object({
   title: z.string().trim().min(2, 'Enter a product title').max(MAX_TITLE_LENGTH),
+  /** Optional: left blank, the title is used. Kept as typed when provided. */
+  slug: z
+    .string()
+    .trim()
+    .max(180)
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Use lowercase letters, numbers and single dashes')
+    .optional()
+    .nullable(),
   baseSku: skuSchema,
   productType: z.enum(['REGULAR', 'VARIANT']),
   categoryId: z.string().min(1, 'Choose a category'),

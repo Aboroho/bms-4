@@ -1,19 +1,19 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { AlertTriangle, Check, Plus, ShoppingBag } from 'lucide-react';
+import { AlertTriangle, ExternalLink, Plus, ShoppingBag } from 'lucide-react';
 import type { OrderInternalStatus } from '@prisma/client';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
-import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Pagination } from '@/components/shared/pagination';
-import { FiltersBar, filterInputClass } from '@/components/shared/filters-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { listOrders, orderStatusCountsFor, type OrderListRow } from '@/features/orders/service';
-import { INTERNAL_STATUS_LABELS } from '@/features/orders/status';
+import { INTERNAL_STATUS_LABELS, allowedInternalTransitions } from '@/features/orders/status';
 import { OrderBulkBar } from '@/features/orders/components/order-bulk-bar';
+import { OrderRowAction } from '@/features/orders/components/row-status-button';
+import { OrderFilters } from '@/features/orders/components/order-filters';
+import { StatusChips } from '@/features/orders/components/status-chips';
 import { courierConfigurationSummary } from '@/integrations/courier';
 import { formatMoney } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
@@ -87,11 +87,10 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     storeId,
   };
 
-  const [{ rows, total }, counts, couriers, stores] = await Promise.all([
+  const [{ rows, total }, counts, couriers] = await Promise.all([
     listOrders({ ...filters, page, pageSize: PAGE_SIZE }),
     orderStatusCountsFor(filters),
     courierConfigurationSummary().catch(() => []),
-    user.isAdministrator ? prisma.store.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } }) : Promise.resolve([]),
   ]);
 
   const canCreate = user.isAdministrator || user.permissions.has('orders.create');
@@ -256,54 +255,31 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         }
       />
 
-      {/*
-        One status control, not two. The cards carry the count and act as the
-        filter chip, so the same information is not shown twice and the page
-        keeps a single, obvious "which orders am I looking at" control.
-      */}
-      <div className="scrollbar-thin -mx-1 flex gap-2 overflow-x-auto px-1 pb-1 sm:grid sm:grid-cols-3 sm:overflow-visible lg:grid-cols-6">
-        <Link
-          href={query({ status: undefined, page: undefined }) ? `/orders?${query({ status: undefined, page: undefined }).toString()}` : '/orders'}
-          aria-current={statuses.length === 0 ? 'true' : undefined}
-          className={cn(
-            'group min-w-[130px] shrink-0 rounded-lg border bg-card px-3 py-2 transition-colors hover:bg-accent',
-            statuses.length === 0 && 'border-primary bg-primary/5 ring-1 ring-primary/30',
-          )}
-        >
-          <p className={cn('truncate text-xs', statuses.length === 0 ? 'font-medium text-primary' : 'text-muted-foreground')}>All orders</p>
-          <p className="text-lg font-semibold tabular-nums">{grandTotal}</p>
-        </Link>
-        {STATUS_ORDER.map((status) => {
-          const active = statuses.includes(status);
-          return (
-            <Link
-              key={status}
-              href={toggleStatus(status)}
-              aria-current={active ? 'true' : undefined}
-              aria-pressed={active}
-              className={cn(
-                'group min-w-[130px] shrink-0 rounded-lg border bg-card px-3 py-2 transition-colors hover:bg-accent',
-                active && 'border-primary bg-primary/5 ring-1 ring-primary/30',
-              )}
-            >
-              <p className={cn('flex items-center gap-1 truncate text-xs', active ? 'font-medium text-primary' : 'text-muted-foreground')}>
-                {INTERNAL_STATUS_LABELS[status]}
-                {active ? <Check className="size-3" /> : null}
-              </p>
-              <p className="text-lg font-semibold tabular-nums">{totalsByStatus[status]}</p>
-            </Link>
-          );
-        })}
-      </div>
+      <OrderFilters
+        q={q}
+        from={from}
+        to={to}
+        channel={channel}
+        courier={courierProvider}
+        settlement={settlement}
+        paymentStatus={paymentStatus}
+        district={district}
+        product={product}
+        isExchange={isExchange ?? ''}
+        flag={flag}
+        couriers={couriers}
+        activeCount={[channel, settlement, paymentStatus, district, product, isExchange, courierProvider].filter(Boolean).length}
+      />
 
-      {/* Flag chips are toggles, not a dropdown: they are operational alarms. */}
+      {/* Persistent-warning toggles: operational alarms, not filters. */}
       <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-[11px] font-medium text-muted-foreground">Needs attention:</span>
         {FLAGS.map((entry) => (
           <Link
             key={entry.key}
             href={toggleFlag(entry.key)}
             className={cn(
-              'flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors',
+              'flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
               flag === entry.key ? 'border-warning bg-warning/15 text-warning-foreground' : 'bg-card hover:bg-accent',
             )}
           >
@@ -312,147 +288,33 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         ))}
       </div>
 
-      <FiltersBar>
-        <form method="get" action="/orders" className="flex flex-1 flex-wrap items-end gap-2">
-          {statuses.map((status) => (
-            <input key={status} type="hidden" name="status" value={status} />
-          ))}
-          {flag ? <input type="hidden" name="flag" value={flag} /> : null}
-          <div className="space-y-1">
-            <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
-              Search
-            </label>
-            <input id="q" name="q" defaultValue={q} placeholder="Order no, name, phone, tracking" className={`${filterInputClass()} w-[240px]`} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="from" className="text-xs font-medium text-muted-foreground">
-              Order date from
-            </label>
-            <input id="from" name="from" type="date" defaultValue={from} className={filterInputClass()} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="to" className="text-xs font-medium text-muted-foreground">
-              to
-            </label>
-            <input id="to" name="to" type="date" defaultValue={to} className={filterInputClass()} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="customerName" className="text-xs font-medium text-muted-foreground">
-              Customer name
-            </label>
-            <input id="customerName" name="customerName" defaultValue={customerName} className={`${filterInputClass()} w-[150px]`} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="phone" className="text-xs font-medium text-muted-foreground">
-              Phone
-            </label>
-            <input id="phone" name="phone" defaultValue={phone} inputMode="tel" className={`${filterInputClass()} w-[140px]`} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="district" className="text-xs font-medium text-muted-foreground">
-              District
-            </label>
-            <input id="district" name="district" defaultValue={district} className={`${filterInputClass()} w-[130px]`} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="product" className="text-xs font-medium text-muted-foreground">
-              Product or variant
-            </label>
-            <input id="product" name="product" defaultValue={product} placeholder="Name or SKU" className={`${filterInputClass()} w-[160px]`} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="channel" className="text-xs font-medium text-muted-foreground">
-              Channel
-            </label>
-            <select id="channel" name="channel" defaultValue={channel} className={filterInputClass()}>
-              <option value="">Any</option>
-              <option value="FACEBOOK">Facebook</option>
-              <option value="IN_STORE">In-store</option>
-              <option value="OTHER">Other</option>
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="courier" className="text-xs font-medium text-muted-foreground">
-              Courier
-            </label>
-            <select id="courier" name="courier" defaultValue={courier} className={filterInputClass()}>
-              <option value="">Any</option>
-              {couriers.map((entry) => (
-                <option key={entry.provider.id} value={entry.provider.id}>
-                  {entry.provider.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="settlement" className="text-xs font-medium text-muted-foreground">
-              Settlement
-            </label>
-            <select id="settlement" name="settlement" defaultValue={settlement} className={filterInputClass()}>
-              <option value="">Any</option>
-              <option value="UNSETTLED">Unsettled</option>
-              <option value="IN_PAYMENT">In payment</option>
-              <option value="SETTLED">Settled</option>
-              <option value="NOT_APPLICABLE">Not applicable</option>
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="payment" className="text-xs font-medium text-muted-foreground">
-              Courier payment
-            </label>
-            <select id="payment" name="payment" defaultValue={paymentStatus} className={filterInputClass()}>
-              <option value="">Any</option>
-              <option value="PENDING">Pending / Unverified</option>
-              <option value="UNPAID">Unpaid</option>
-              <option value="PAID">Paid</option>
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="exchange" className="text-xs font-medium text-muted-foreground">
-              Exchange order
-            </label>
-            <select id="exchange" name="exchange" defaultValue={isExchange ?? ''} className={filterInputClass()}>
-              <option value="">Any</option>
-              <option value="yes">Yes</option>
-              <option value="no">No</option>
-            </select>
-          </div>
-          {user.isAdministrator ? (
-            <div className="space-y-1">
-              <label htmlFor="store" className="text-xs font-medium text-muted-foreground">
-                Store
-              </label>
-              <select id="store" name="store" defaultValue={storeId ?? ''} className={filterInputClass()} disabled>
-                <option value="">Active store</option>
-                {stores.map((store) => (
-                  <option key={store.id} value={store.id}>
-                    {store.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ) : null}
-          <Button type="submit" size="sm" variant="secondary">
-            Apply
-          </Button>
-          {statuses.length > 0 ? (
-            <Badge variant="secondary" className="mb-1">
-              {statuses.length} status filter{statuses.length === 1 ? '' : 's'}
-            </Badge>
-          ) : null}
-          {flag ? (
-            <Badge variant="warning" className="mb-1">
-              Filtered: {FLAGS.find((entry) => entry.key === flag)?.label ?? flag}
-            </Badge>
-          ) : null}
-        </form>
-      </FiltersBar>
+      <StatusChips
+        statuses={statuses}
+        counts={totalsByStatus}
+        total={grandTotal}
+        labels={INTERNAL_STATUS_LABELS}
+        hrefFor={(status) => {
+          if (!status) {
+            const search = query({ status: undefined, page: undefined });
+            return search.toString() ? `/orders?${search.toString()}` : '/orders';
+          }
+          return toggleStatus(status);
+        }}
+      />
 
       <DataTable
         columns={columns}
         rows={rows}
         getRowKey={(row) => row.id}
-        bulkBar={<OrderBulkBar orderIds={rows.map((row) => row.id)} canBookCourier={canBookCourier} canChangeStatus={canChangeStatus} canOverride={canOverride} />}
+        bulkBar={
+          <OrderBulkBar
+            orderIds={rows.map((row) => row.id)}
+            currentStatuses={Object.fromEntries(rows.map((row) => [row.id, row.internalStatus]))}
+            canBookCourier={canBookCourier}
+            canChangeStatus={canChangeStatus}
+            canOverride={canOverride}
+          />
+        }
         emptyTitle="No orders here"
         emptyDescription={q || statuses.length > 0 || courier || settlement || flag ? 'Try clearing filters or another status.' : 'Create your first order to start tracking sales.'}
         emptyClearHref={Boolean(q || statuses.length > 0 || courier || settlement || flag) ? '/orders' : null}
@@ -471,34 +333,31 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
 }
 
 /**
- * One contextual primary button by status (spec 7.1). Secondary operations live
- * on the detail page, where the full workflow and its guards are visible.
+ * One contextual primary action by status (spec 7.1).
+ *
+ * The button performs the transition instead of opening the order — clicking
+ * "Confirm" on a pending row used to navigate, leaving the order untouched.
+ * Cancelling a dispatched parcel is a return, not a row action, so it never
+ * appears here; the detail page owns the full workflow.
  */
 function RowAction({ row, canEdit }: { row: OrderListRow; canEdit: boolean }) {
-  if (row.internalStatus === 'PENDING') {
-    return (
-      <Button asChild size="sm" variant="outline">
-        <Link href={`/orders/${row.id}`}>Confirm</Link>
-      </Button>
-    );
-  }
-  if (row.internalStatus === 'CONFIRMED' && canEdit) {
-    return (
-      <Button asChild size="sm" variant="outline">
-        <Link href={`/orders/${row.id}`}>Send to Courier</Link>
-      </Button>
-    );
-  }
-  if (row.internalStatus === 'READY_TO_DISPATCH') {
-    return (
-      <Button asChild size="sm" variant="outline">
-        <Link href={`/orders/${row.id}`}>Mark Dispatched</Link>
-      </Button>
-    );
-  }
+  const skip = new Set(['RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED']);
+  // Cancellation is excluded: it needs a reason, so it stays on the detail
+  // page (or the bulk dialog) rather than becoming a one-click row action.
+  const targets = allowedInternalTransitions(row.internalStatus).filter((status) => status !== 'CANCELLED');
+  const actionable = targets.length > 0 && !skip.has(row.internalStatus);
+
   return (
-    <Button asChild size="sm" variant="ghost">
-      <Link href={`/orders/${row.id}`}>View</Link>
-    </Button>
+    <div className="flex items-center justify-end gap-1">
+      {actionable ? (
+        <OrderRowAction orderId={row.id} code={row.code} targets={targets.slice(0, 2)} />
+      ) : null}
+      <Button asChild size="sm" variant="outline" className="gap-1">
+        <Link href={`/orders/${row.id}`}>
+          <ExternalLink className="size-3.5" /> Open
+        </Link>
+      </Button>
+      {!actionable && !canEdit ? null : null}
+    </div>
   );
 }

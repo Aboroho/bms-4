@@ -160,7 +160,23 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
                       const itemBalances = balances.filter((balance) => balance.stockItemId === item.id);
                       return (
                         <TableRow key={item.id}>
-                          <TableCell className="font-medium">{variant?.label ?? 'Default'}</TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-2">
+                              {variant?.imageUrl || product.primaryImage ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  src={variant?.imageUrl ?? product.primaryImage ?? ''}
+                                  alt=""
+                                  className="size-8 shrink-0 rounded border object-cover"
+                                />
+                              ) : (
+                                <span className="flex size-8 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
+                                  <Package className="size-3.5" aria-hidden />
+                                </span>
+                              )}
+                              <span className="font-medium">{variant?.label ?? 'Default'}</span>
+                            </div>
+                          </TableCell>
                           <TableCell className="font-mono text-xs">{item.sku}</TableCell>
                           <TableCell className="text-right tabular-nums">{formatMoney(item.listPrice)}</TableCell>
                           <TableCell className="text-right tabular-nums">{formatMoney(item.sellingPrice)}</TableCell>

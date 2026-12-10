@@ -79,7 +79,6 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
       <OrderForm
         stores={stores.map((store) => ({ id: store.id, name: store.name }))}
         activeStoreId={context.isAllStores ? '' : context.activeStoreId}
-        canEditPrice={user.isAdministrator || user.permissions.has('orders.edit_price')}
         categories={filters.categories}
         brands={filters.brands}
         exchange={

@@ -221,7 +221,7 @@ export function CourierPanel({
           ) : null}
 
           {consignment && canBook && !consignment.cancelledAt && !finished && courierStatus !== 'NOT_BOOKED' ? (
-            <Button size="sm" variant="ghost" onClick={() => setDialog('cancel')} disabled={pending}>
+            <Button size="sm" variant="destructive-outline" onClick={() => setDialog('cancel')} disabled={pending}>
               <Ban className="size-3.5" /> Cancel parcel
             </Button>
           ) : null}

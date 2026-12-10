@@ -89,7 +89,6 @@ export default async function EditOrderPage({ params }: { params: Promise<{ id: 
         stores={stores.map((store) => ({ id: store.id, name: store.name }))}
         activeStoreId={order.storeId}
         initial={initial}
-        canEditPrice={user.isAdministrator || user.permissions.has('orders.edit_price')}
         categories={filters.categories}
         brands={filters.brands}
       />

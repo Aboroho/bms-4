@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { ADMIN_ONLY_PERMISSIONS, ALL_PERMISSION_KEYS, PERMISSIONS, hasAnyPermission, hasPermission } from '@/lib/permissions';
+import {
+  ADMIN_ONLY_PERMISSIONS,
+  ALL_PERMISSION_KEYS,
+  PERMISSIONS,
+  hasAnyPermission,
+  hasPermission,
+  permissionLabel,
+} from '@/lib/permissions';
 
 const REQUIRED_ADMIN_ONLY = [
   'inventory.override',
@@ -30,5 +37,20 @@ describe('permission catalogue', () => {
     expect(hasPermission(set, 'orders.cancel')).toBe(false);
     expect(hasAnyPermission(['orders.cancel', 'orders.view'] as never, ['orders.view'])).toBe(true);
     expect(hasAnyPermission(['orders.view'] as never, ['orders.cancel'])).toBe(false);
+  });
+});
+
+describe('permission labels', () => {
+  it('renders a readable sentence instead of the stored key', () => {
+    // The profile and role summaries used to print `customer.create`; staff read
+    // these screens, not developers.
+    expect(permissionLabel('customers.create')).toBe('Create customers');
+    expect(permissionLabel('orders.status_override')).toMatch(/override/i);
+    expect(permissionLabel('customers.create')).not.toContain('.');
+  });
+
+  it('humanises an unknown key rather than hiding it', () => {
+    expect(permissionLabel('legacy.weird_action')).toBe('Weird action');
+    expect(permissionLabel('legacy.weird_action')).not.toContain('_');
   });
 });

@@ -10,7 +10,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { bulkCourierBookingAction, bulkOrderStatusAction, previewBulkStatusAction } from '@/features/orders/actions';
-import { INTERNAL_STATUS_LABELS } from '@/features/orders/status';
+import { allowedInternalTransitions, INTERNAL_STATUS_LABELS } from '@/features/orders/status-rules';
 import type { OrderInternalStatus } from '@prisma/client';
 import type { BulkPreview, BulkResult } from '@/features/orders/bulk';
 
@@ -21,7 +21,20 @@ import type { BulkPreview, BulkResult } from '@/features/orders/bulk';
  * eligible and what is blocked *before* anything is written, then reports per
  * order afterwards. Blocked orders never stop the others.
  */
-export function OrderBulkBar({ orderIds, canBookCourier, canChangeStatus, canOverride }: { orderIds: string[]; canBookCourier: boolean; canChangeStatus: boolean; canOverride: boolean }) {
+export function OrderBulkBar({
+  orderIds,
+  currentStatuses,
+  canBookCourier,
+  canChangeStatus,
+  canOverride,
+}: {
+  orderIds: string[];
+  /** Status of every selectable order, so the target list is never empty before a preview. */
+  currentStatuses: Record<string, OrderInternalStatus>;
+  canBookCourier: boolean;
+  canChangeStatus: boolean;
+  canOverride: boolean;
+}) {
   const router = useRouter();
   const [selected, setSelected] = React.useState<string[]>([]);
   const [booking, setBooking] = React.useState(false);
@@ -103,7 +116,26 @@ export function OrderBulkBar({ orderIds, canBookCourier, canChangeStatus, canOve
     void runPreview(nextTarget, true);
   };
 
-  const reasonRequired = override || target === 'ON_HOLD' || target === 'CANCELLED';
+  // Routine workflow moves need no reason; an override or a cancellation does.
+  const reasonRequired = override || target === 'CANCELLED';
+
+  /**
+   * Statuses every selected order can reach without an override, computed
+   * locally from the shared transition matrix.
+   *
+   * The dialog used to open with an empty dropdown because this list only
+   * arrived with a preview, and a preview needs a target — a deadlock. The
+   * matrix is the same one the service enforces, so the choices are identical
+   * and the preview still decides who is eligible.
+   */
+  const commonTargets = React.useMemo(() => {
+    const selectedStatuses = selected.map((id) => currentStatuses[id]).filter(Boolean);
+    if (selectedStatuses.length === 0) return [] as OrderInternalStatus[];
+    const [first, ...rest] = selectedStatuses;
+    return allowedInternalTransitions(first).filter(
+      (status) => status !== first && rest.every((from) => allowedInternalTransitions(from).includes(status)),
+    );
+  }, [selected, currentStatuses]);
 
   const apply = async () => {
     if (!target) return;
@@ -150,7 +182,6 @@ export function OrderBulkBar({ orderIds, canBookCourier, canChangeStatus, canOve
 
   if (!canBookCourier && !canChangeStatus) return null;
 
-  const reachable = preview?.reachable ?? [];
 
   return (
     <>
@@ -221,11 +252,16 @@ export function OrderBulkBar({ orderIds, canBookCourier, canChangeStatus, canOve
                   <SelectValue placeholder="Choose a status" />
                 </SelectTrigger>
                 <SelectContent>
-                  {reachable.map((status) => (
+                  {(preview?.reachable.length ? preview.reachable : commonTargets).map((status) => (
                     <SelectItem key={status} value={status}>
                       {INTERNAL_STATUS_LABELS[status]}
                     </SelectItem>
                   ))}
+                  {(preview?.reachable.length ? preview.reachable : commonTargets).length === 0 ? (
+                    <SelectItem value="__none__" disabled>
+                      No status is common to every selected order
+                    </SelectItem>
+                  ) : null}
                   {canOverride ? <SelectItem value="__override__">Any status (administrator override)</SelectItem> : null}
                 </SelectContent>
               </Select>
@@ -256,7 +292,7 @@ export function OrderBulkBar({ orderIds, canBookCourier, canChangeStatus, canOve
 
             <div className="space-y-1">
               <label htmlFor="bulk-reason" className="text-xs font-medium text-muted-foreground">
-                Reason {reasonRequired ? <span className="text-destructive">*</span> : <span className="text-muted-foreground">(optional)</span>}
+                Reason {reasonRequired ? <span className="text-destructive">*</span> : <span className="text-muted-foreground">(not needed for a normal status move)</span>}
               </label>
               <Textarea
                 id="bulk-reason"

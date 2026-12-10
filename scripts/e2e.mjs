@@ -170,16 +170,55 @@ async function main() {
   check('order form numbers its sections', orderForm.includes('1. Order setup') && orderForm.includes('4. Payment summary'));
   check('order form shows what is still needed', orderForm.includes('Still needed:'));
 
-  check('order form offers existing-customer search', orderForm.includes('Existing customer?') && orderForm.includes('Search by phone, name or code'));
+  // Customers are found from the phone number itself now: there is no separate
+  // "existing customer" field, only a fallback name search for phoneless walk-ins.
+  check(
+    'order form finds the customer from the phone number',
+    orderForm.includes('A saved customer is found automatically') && orderForm.includes('Search by name'),
+  );
+  check('order form keeps a search fallback for phoneless customers', orderForm.includes('Customer has no phone? Search by name'));
   check('district is a picker, not a free-text input', orderForm.includes('Choose district') && !/id="deliveryDistrict"[^>]*type="text"/.test(orderForm));
   check('upazila waits for a district', orderForm.includes('Choose a district first'));
   check('upazila is marked optional', orderForm.includes('Upazila / Thana'));
 
   const transferForm = await html('/transfers/new', { jar: 'admin' });
   check('transfer form shows the stage rail', transferForm.includes('Form sections') && transferForm.includes('1. Route'));
+  // Transfers use the same product-then-variant picker as purchases.
+  check('transfer picker searches products, not flat SKUs', transferForm.includes('Search products or SKUs to move'));
+  check('transfer picker explains variant counting', transferForm.includes('Availability shown in the picker is for the sending store'));
 
   const purchaseForm = await html('/purchases/new', { jar: 'admin' });
   check('purchase form shows the stage rail', purchaseForm.includes('Form sections') && purchaseForm.includes('2. Products'));
+
+  const productForm = await html('/products/new', { jar: 'admin' });
+  check('product form has a slug field', productForm.includes('id="slug"'));
+  check('product form explains the slug', productForm.includes('auto-from-title'));
+
+  console.log('\nNew-spec surfaces');
+  const ordersList = await html('/orders', { jar: 'admin' });
+  check('order list keeps one search field covering phone, name, code and consignment', ordersList.includes('Order no, phone, name or courier consignment'));
+  check('order list has exactly one order search box', (ordersList.match(/aria-label="Search orders"/g) ?? []).length === 1);
+  check('order list shows status chips below the filters', ordersList.includes('All orders'));
+  check('order list does not repeat start/end date inputs', !ordersList.includes('Start date') && !ordersList.includes('End date'));
+  check('order list renders no raw permission keys', !/>[a-z]+\.[a-z_]+</.test(ordersList));
+
+  const inventory = await html('/inventory', { jar: 'admin' });
+  check('inventory has a sticky table header', inventory.includes('sticky top-0'));
+  check('inventory shows a stock-value column', inventory.includes('Stock value'));
+
+  const profile = await html('/profile', { jar: 'admin' });
+  check('profile names permissions in words', profile.includes('View orders') || profile.includes('Administrators can use every feature'));
+  check('profile shows no dotted permission keys', !/>[a-z]+\.[a-z_]+</.test(profile));
+
+  const customers = await html('/customers', { jar: 'admin' });
+  check('customer list links the name to the profile', /<a[^>]+href="\/customers\/[^"]+"[^>]*>[^<]*<%/.test(customers) || /href="\/customers\/[a-z0-9]+"[^>]*>\s*<[^>]*>?\s*[A-Z]/.test(customers) || customers.includes('Open record'));
+
+  console.log('\nShell');
+  // /profile is reachable from the sidebar footer as well as the user menu. The
+  // user menu is a Radix dropdown, so its content is client-rendered and does not
+  // appear in the server HTML; the sidebar link is the one that must be there.
+  check('shell offers a profile link from the sidebar', profile.includes('href="/profile"'));
+  check('sidebar profile link names the signed-in person', profile.includes('Ayesha Rahman'));
 
   console.log('\nPagination');
   const paged = await html('/orders?q=0', { jar: 'admin' });

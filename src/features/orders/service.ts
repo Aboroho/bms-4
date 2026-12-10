@@ -49,6 +49,7 @@ const ORDER_LIST_SELECT = {
   settlementStatus: true,
   customerName: true,
   customerPhone: true,
+  customerAltPhone: true,
   customerCollectable: true,
   collectedAmount: true,
   orderDate: true,
@@ -211,6 +212,25 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput)
       // *next* order starts from — so a corrected district/upazila has to land
       // there too, or the customer is asked for it again every time.
       else await syncCustomerAddress(tx, customerId, input);
+    }
+    if (!customerId && input.saveCustomer) {
+      /*
+       * One phone, one profile. "Save this customer" used to always insert a new
+       * customer, so a person who ordered twice under the same number ended up
+       * with their addresses split across duplicate profiles — and because
+       * profiles are never merged automatically, that split was permanent.
+       * If the number already has a profile, the order joins it and the new
+       * address is appended to it instead.
+       */
+      const existingProfile = await tx.customer.findFirst({
+        where: { primaryPhone: phone },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true },
+      });
+      if (existingProfile) {
+        customerId = existingProfile.id;
+        await syncCustomerAddress(tx, existingProfile.id, input);
+      }
     }
     if (!customerId && input.saveCustomer) {
       const customerCode = await nextDocumentNumber(tx, 'CUSTOMER');
@@ -1207,7 +1227,14 @@ function orderListConditions(params: OrderListFilters, includeStatus: boolean): 
         { customerPhone: { contains: params.q } },
         { customerAltPhone: { contains: params.q } },
         { consignment: { trackingCode: { contains: params.q } } },
-        ...(digits.length >= 3 ? [{ customerPhone: { contains: digits } }, { customerAltPhone: { contains: digits } }] : []),
+        // Normalised digit variants catch "+880 1711-223344" typed as "01711223344".
+        ...(digits.length >= 3
+          ? [
+              { customerPhone: { contains: digits } },
+              { customerAltPhone: { contains: digits } },
+              { consignment: { trackingCode: { contains: digits } } },
+            ]
+          : []),
       ],
     });
   }
@@ -1233,6 +1260,33 @@ function orderListConditions(params: OrderListFilters, includeStatus: boolean): 
   return conditions;
 }
 
+/**
+ * "The order I typed" comes first.
+ *
+ * Staff paste a phone number, an order number or a courier consignment into the
+ * same box, and a plain `contains` search mixes an exact order code in among
+ * fuzzy name matches. When the search text matches a row exactly — order code,
+ * phone (with or without the +880/0 prefix), alternative phone or consignment
+ * tracking code — that hit is ranked above the contains matches; everything
+ * else keeps newest-first. Only the requested page is reordered, so a result
+ * cannot jump between pages.
+ */
+function exactMatchRank(row: OrderListRow, rawQuery: string): number {
+  const query = rawQuery.trim();
+  if (!query) return 99;
+  const digits = query.replace(/[^\d]/g, '').replace(/^880/, '').replace(/^0?/, '0');
+  const phoneMatch = (candidate: string | null) => {
+    if (!candidate) return false;
+    const value = candidate.replace(/[^\d]/g, '').replace(/^880/, '').replace(/^0?/, '0');
+    return candidate === query || (digits.length >= 6 && value === digits);
+  };
+  if (row.code.toLowerCase() === query.toLowerCase()) return 0;
+  if (phoneMatch(row.customerPhone) || phoneMatch(row.customerAltPhone)) return 1;
+  if (row.consignment?.trackingCode && row.consignment.trackingCode.toLowerCase() === query.toLowerCase()) return 2;
+  if (row.code.toLowerCase().includes(query.toLowerCase())) return 3;
+  return 4;
+}
+
 export async function listOrders(params: OrderListFilters & { page: number; pageSize: number }) {
   const conditions = orderListConditions(params, true);
   const where: Prisma.OrderWhereInput = conditions.length > 0 ? { AND: conditions } : {};
@@ -1246,7 +1300,12 @@ export async function listOrders(params: OrderListFilters & { page: number; page
     }),
     prisma.order.count({ where }),
   ]);
-  return { rows, total };
+  if (!params.q) return { rows, total };
+  const ranked = rows
+    .map((row, index) => ({ row, index, rank: exactMatchRank(row, params.q!) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((entry) => entry.row);
+  return { rows: ranked, total };
 }
 
 /**

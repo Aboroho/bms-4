@@ -160,6 +160,30 @@ export const ADMIN_ONLY_PERMISSIONS = new Set<PermissionKey>(
 
 export const PERMISSION_GROUPS = Array.from(new Set(PERMISSIONS.map((p) => p.group)));
 
+const PERMISSION_BY_KEY = new Map(PERMISSIONS.map((permission) => [permission.key, permission]));
+
+/**
+ * Turns a stored permission key into the sentence staff read in the UI.
+ *
+ * Permission keys are an implementation detail: seeing `customer.create` in a
+ * profile or a role summary tells a shop assistant nothing, and a mistyped key
+ * would look exactly like a real one. Unknown keys are humanised rather than
+ * hidden, so a stale permission from an older release is visible instead of
+ * silently disappearing.
+ */
+export function permissionLabel(key: string): string {
+  const known = PERMISSION_BY_KEY.get(key as PermissionKey);
+  if (known) return known.label;
+  const [group, action] = key.split('.');
+  const words = (action ?? group ?? key).replace(/_/g, ' ').replace(/\./g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** Group name for an unknown key, so it can still be shown under a heading. */
+export function permissionGroup(key: string): string {
+  return PERMISSION_BY_KEY.get(key as PermissionKey)?.group ?? 'Other';
+}
+
 export type PermissionSet = ReadonlySet<PermissionKey>;
 
 export function hasPermission(permissions: PermissionSet | string[], key: PermissionKey): boolean {

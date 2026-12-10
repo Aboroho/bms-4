@@ -77,7 +77,7 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
                     isActive: row.isActive,
                   }}
                   trigger={
-                    <Button variant="ghost" size="sm">
+                    <Button variant="soft" size="sm">
                       Edit
                     </Button>
                   }

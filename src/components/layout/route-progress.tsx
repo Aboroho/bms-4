@@ -45,13 +45,20 @@ export function RouteProgress() {
     return () => window.clearTimeout(timer);
   }, [visible]);
 
+  /*
+   * The old bar was a 2px strip sitting on the header's bottom border, in
+   * `bg-primary` — at that size it blended into the border and read as nothing
+   * happening. It is taller now, sits above the header's stacking context, and
+   * has a track behind it so the moving segment has something to sweep across.
+   */
   return (
-    <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 overflow-hidden">
+    <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 z-50 h-[3px] overflow-hidden">
+      {visible ? <div className="absolute inset-0 bg-primary/15" /> : null}
       <div
         className={
           visible
-            ? 'h-full origin-left animate-[route-progress_1.4s_ease-in-out_infinite] bg-primary opacity-100'
-            : 'h-full origin-left scale-x-0 bg-primary opacity-0'
+            ? 'relative h-full w-full origin-left animate-[route-progress_1.1s_ease-in-out_infinite] bg-primary shadow-[0_0_6px] shadow-primary'
+            : 'relative h-full w-full bg-primary opacity-0'
         }
       />
     </div>

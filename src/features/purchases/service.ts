@@ -353,8 +353,24 @@ export async function getPurchaseDetail(id: string) {
           stockItem: {
             select: {
               productId: true,
-              variant: { select: { attributes: { select: { attributeValue: { select: { value: true } } } }, purchaseCost: true } },
-              product: { select: { title: true, baseSku: true, purchaseCost: true, category: { select: { name: true } }, brand: { select: { name: true } } } },
+              imageUrl: true,
+              variant: {
+                select: {
+                  attributes: { select: { attributeValue: { select: { value: true } } } },
+                  purchaseCost: true,
+                  imageUrl: true,
+                },
+              },
+              product: {
+                select: {
+                  title: true,
+                  baseSku: true,
+                  purchaseCost: true,
+                  primaryImage: true,
+                  category: { select: { name: true } },
+                  brand: { select: { name: true } },
+                },
+              },
             },
           },
         },

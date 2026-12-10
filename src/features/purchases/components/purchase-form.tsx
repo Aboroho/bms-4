@@ -138,7 +138,7 @@ export function PurchaseForm({
 
   // Picking base products only ever adds whole products; duplicates are
   // filtered out here as well as in the picker itself.
-  const addProducts = (picked: Array<{ id: string; title: string; baseSku: string; categoryName: string; brandName: string | null; variants: Array<{ stockItemId: string; sku: string; label: string; chips: string[]; defaultUnitCost: string | null }> }>) => {
+  const addProducts = (picked: Array<{ id: string; title: string; baseSku: string; imageUrl: string | null; categoryName: string; brandName: string | null; variants: Array<{ stockItemId: string; sku: string; label: string; chips: string[]; imageUrl: string | null; defaultUnitCost: string | null }> }>) => {
     setProducts((previous) => {
       const additions: DraftProduct[] = picked
         .filter((product) => !previous.some((existing) => existing.productId === product.id))
@@ -146,6 +146,7 @@ export function PurchaseForm({
           productId: product.id,
           title: product.title,
           baseSku: product.baseSku,
+          imageUrl: product.imageUrl,
           categoryName: product.categoryName,
           brandName: product.brandName,
           baseCost: '',
@@ -154,6 +155,7 @@ export function PurchaseForm({
             sku: variant.sku,
             label: variant.label,
             chips: variant.chips,
+            imageUrl: variant.imageUrl,
             defaultUnitCost: variant.defaultUnitCost,
             quantity: '',
             unitCost: '',

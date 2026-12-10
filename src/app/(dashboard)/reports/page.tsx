@@ -128,7 +128,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
         breadcrumbs={[{ label: 'Insight' }, { label: 'Reports' }]}
         actions={
           <div className="flex items-center gap-2">
-            <Button asChild variant="ghost" size="sm">
+            <Button asChild variant="outline" size="sm">
               <Link href="/reports/exports">
                 <History className="size-4" /> Exports
               </Link>

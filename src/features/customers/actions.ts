@@ -12,6 +12,7 @@ import {
   createCustomer,
   deleteCustomer,
   findCustomersByPhone,
+  pendingOrdersForPhone,
   searchCustomers,
   getCustomer,
   restoreCustomer,
@@ -79,6 +80,22 @@ export async function lookupCustomersAction(rawInput: unknown): Promise<ActionRe
     const parsed = customerLookupSchema.safeParse(rawInput);
     if (!parsed.success) return ok([]);
     return ok(await findCustomersByPhone(parsed.data.phone));
+  } catch (error) {
+    return toActionResult(error);
+  }
+}
+
+/**
+ * Orders already open on a phone number, checked before a new order is taken.
+ * Requires the same access as the phone lookup: taking an order is enough.
+ */
+export async function pendingOrdersAction(rawInput: unknown): Promise<ActionResult<Awaited<ReturnType<typeof pendingOrdersForPhone>>>> {
+  try {
+    await requirePermission('customers.view', 'orders.create');
+    const parsed = customerSearchSchema.safeParse({ query: (rawInput as { phone?: string })?.phone ?? '' });
+    if (!parsed.success) return ok([]);
+    const excludeOrderId = (rawInput as { excludeOrderId?: string })?.excludeOrderId;
+    return ok(await pendingOrdersForPhone(parsed.data.query, excludeOrderId));
   } catch (error) {
     return toActionResult(error);
   }

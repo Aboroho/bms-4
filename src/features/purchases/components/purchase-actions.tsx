@@ -29,7 +29,7 @@ export function PurchaseActions({
 
   return (
     <>
-      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+      <Button variant="destructive-outline" size="sm" onClick={() => setOpen(true)}>
         <XCircle className="size-4" /> Cancel
       </Button>
       <ConfirmDialog

@@ -28,6 +28,8 @@ export type PurchasePickerProduct = {
     label: string;
     /** Attribute chips such as "Black", "39". */
     chips: string[];
+    /** Variant photo, or the product photo when it has none. */
+    imageUrl: string | null;
     /** Variant's own Purchase Cost when it has one, else the product's. */
     defaultUnitCost: string | null;
   }>;
@@ -75,10 +77,12 @@ export async function listPurchasePickerProducts(params: {
             id: true,
             sku: true,
             variantLabel: true,
+            imageUrl: true,
             variant: {
               select: {
                 label: true,
                 purchaseCost: true,
+                imageUrl: true,
                 attributes: { select: { attributeValue: { select: { value: true } } } },
               },
             },
@@ -105,6 +109,7 @@ export async function listPurchasePickerProducts(params: {
         sku: item.sku,
         label: item.variant?.label ?? item.variantLabel ?? 'Default',
         chips: item.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
+        imageUrl: item.variant?.imageUrl ?? item.imageUrl ?? product.primaryImage ?? null,
         defaultUnitCost:
           item.variant?.purchaseCost?.toString() ?? product.purchaseCost?.toString() ?? null,
       })),
@@ -134,10 +139,12 @@ export async function purchasePickerProduct(productId: string): Promise<Purchase
           id: true,
           sku: true,
           variantLabel: true,
+          imageUrl: true,
           variant: {
             select: {
               label: true,
               purchaseCost: true,
+              imageUrl: true,
               attributes: { select: { attributeValue: { select: { value: true } } } },
             },
           },
@@ -158,6 +165,7 @@ export async function purchasePickerProduct(productId: string): Promise<Purchase
       sku: item.sku,
       label: item.variant?.label ?? item.variantLabel ?? 'Default',
       chips: item.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
+      imageUrl: item.variant?.imageUrl ?? item.imageUrl ?? product.primaryImage ?? null,
       defaultUnitCost: item.variant?.purchaseCost?.toString() ?? product.purchaseCost?.toString() ?? null,
     })),
   };

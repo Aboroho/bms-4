@@ -54,32 +54,30 @@ export function pickedToDraftLines(picked: PickedOrderLine[], available: Record<
 /**
  * Order line table (spec 7.4 D).
  *
- * Quantity, unit price and per-line discount live here. Unit price is only
- * editable with `orders.edit_price`; the list price is struck through whenever
- * the charged price differs so a discount is never invisible.
+ * Quantity and per-line discount live here. The unit price is the variant's
+ * price and is shown read-only: price is adjusted by discounting the line, so
+ * every reduction is a recorded discount with an amount the owner can report
+ * on, instead of a silently retyped price. The list price is struck through
+ * whenever the charged price differs so a discount is never invisible.
  */
 export function OrderLineTable({
   lines,
   onChange,
   inStore,
-  canEditPrice,
   storeName,
 }: {
   lines: OrderDraftLine[];
   onChange: (lines: OrderDraftLine[]) => void;
   inStore: boolean;
-  canEditPrice: boolean;
   storeName: string;
 }) {
   const update = (key: string, patch: Partial<OrderDraftLine>) => {
     onChange(lines.map((line) => (line.key === key ? { ...line, ...patch } : line)));
   };
 
-  const setQuantity = (line: OrderDraftLine, next: number) => {
-    // In-store stock is deducted at save, so the stepper stops at available.
-    const quantity = inStore ? Math.max(1, Math.min(next, Math.max(line.available, 1))) : Math.max(1, next);
-    update(line.key, { quantity: String(quantity) });
-  };
+  // Typing a quantity above the shelf is allowed — staff may be selling what is
+  // on order. The row says so instead of the input silently refusing the number.
+  const setQuantity = (line: OrderDraftLine, next: number) => update(line.key, { quantity: String(Math.max(1, next)) });
 
   return (
     <div className="overflow-x-auto rounded-lg border">
@@ -88,8 +86,8 @@ export function OrderLineTable({
           <TableRow className="bg-muted/40 hover:bg-muted/40">
             <TableHead>Product</TableHead>
             <TableHead className="w-20 text-right">Qty</TableHead>
-            <TableHead className="w-28 text-right">Unit price</TableHead>
-            <TableHead className="w-40">Line discount</TableHead>
+            <TableHead className="w-24 text-right">Unit price</TableHead>
+            <TableHead className="w-44">Line discount</TableHead>
             <TableHead className="w-28 text-right">Total</TableHead>
             <TableHead className="w-10" />
           </TableRow>
@@ -125,8 +123,8 @@ export function OrderLineTable({
                         {line.available} available at {storeName}
                       </p>
                       {short > 0 ? (
-                        <Badge variant="info" className="mt-0.5 text-[10px]">
-                          Pre-order, short by {short}
+                        <Badge variant={inStore ? 'warning' : 'info'} className="mt-0.5 text-[10px]">
+                          {inStore ? `Not on the shelf — short by ${short}` : `Pre-order, short by ${short}`}
                         </Badge>
                       ) : null}
                     </div>
@@ -150,18 +148,11 @@ export function OrderLineTable({
                   </div>
                 </TableCell>
                 <TableCell>
-                  <div className="space-y-0.5">
-                    <Input
-                      value={line.unitPrice}
-                      onChange={(event) => canEditPrice && update(line.key, { unitPrice: event.target.value.replace(/[^\d.]/g, '') })}
-                      readOnly={!canEditPrice}
-                      inputMode="decimal"
-                      className="h-8 text-right tabular-nums"
-                      aria-label={`Unit price for ${line.sku}`}
-                    />
-                    {line.unitPrice !== line.listPrice ? (
-                      <p className="text-right text-[10px] text-muted-foreground line-through">{formatMoney(line.listPrice)}</p>
-                    ) : null}
+                  <div className="space-y-0.5 text-right">
+                    <p className="text-sm font-medium tabular-nums" aria-label={`Unit price for ${line.sku}`}>
+                      {formatMoney(line.unitPrice)}
+                    </p>
+                    <p className="text-[10px] text-muted-foreground">fixed price</p>
                   </div>
                 </TableCell>
                 <TableCell>
@@ -180,14 +171,14 @@ export function OrderLineTable({
                       onChange={(event) => update(line.key, { discountValue: event.target.value.replace(/[^\d.]/g, '') })}
                       inputMode="decimal"
                       placeholder="0"
-                      className="h-8 w-16 text-right tabular-nums"
+                      className="h-8 w-20 text-right tabular-nums"
                       aria-label={`Discount value for ${line.sku}`}
                     />
                   </div>
                 </TableCell>
                 <TableCell className="text-right font-medium tabular-nums">{formatMoney(lineTotalOf(line))}</TableCell>
                 <TableCell>
-                  <Button type="button" variant="ghost" size="icon-sm" onClick={() => onChange(lines.filter((candidate) => candidate.key !== line.key))} aria-label={`Remove ${line.sku}`}>
+                  <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground hover:text-destructive" onClick={() => onChange(lines.filter((candidate) => candidate.key !== line.key))} aria-label={`Remove ${line.sku}`}>
                     <Trash2 className="size-3.5" />
                   </Button>
                 </TableCell>

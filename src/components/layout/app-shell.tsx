@@ -83,6 +83,7 @@ export function AppShell({
             groups={groups}
             collapsed={collapsed}
             businessName={businessName}
+            user={{ name: user.name, roleName: user.roleName }}
           />
         </aside>
 
@@ -99,6 +100,7 @@ export function AppShell({
               collapsed={false}
               onNavigate={() => setMobileOpen(false)}
               businessName={businessName}
+              user={{ name: user.name, roleName: user.roleName }}
             />
           </SheetContent>
         </Sheet>

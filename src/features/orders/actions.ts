@@ -156,7 +156,8 @@ export const bulkOrderStatusAction = guardedAction(
   async ({ input, user }) => {
     // An override is an administrator power; the flag is dropped otherwise.
     const canOverride = user.isAdministrator || user.permissions.has('orders.status_override');
-    const reasonRequired = input.override || input.target === 'ON_HOLD' || input.target === 'CANCELLED';
+    // A normal workflow move needs no reason; only an override or a cancellation.
+    const reasonRequired = input.override || input.target === 'CANCELLED';
     if (input.override && !canOverride) {
       throw new DomainError('Only administrators can override the workflow.', 'FORBIDDEN');
     }

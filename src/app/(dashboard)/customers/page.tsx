@@ -50,9 +50,17 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
     {
       key: 'customer',
       header: 'Customer name',
+      interactive: true,
       cell: (row) => (
         <div className="min-w-0">
-          <p className="truncate font-medium">{row.name}</p>
+          {/*
+            The name is the link to the profile. The row-wide link used to open
+            the customer from anywhere, which is why the checkbox beside it also
+            navigated away instead of selecting the row.
+          */}
+          <Link href={`/customers/${row.id}`} className="truncate font-medium underline-offset-4 hover:underline">
+            {row.name}
+          </Link>
           <div className="flex flex-wrap items-center gap-1">
             <p className="font-mono text-xs text-muted-foreground">{row.code}</p>
             {row.sharedPhoneCount > 0 ? (
@@ -93,7 +101,10 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
     columns.unshift({
       key: 'select',
       header: <span className="sr-only">Select</span>,
+      mobileLabel: 'Select',
       className: 'w-10',
+      interactive: true,
+      hideOnMobile: false,
       cell: (row) => (
         <input
           type="checkbox"

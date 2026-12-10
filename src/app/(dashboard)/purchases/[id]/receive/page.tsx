@@ -66,9 +66,12 @@ export default async function ReceivePurchasePage({ params }: { params: Promise<
         receivedAtDefault={toDateInputValue(new Date())}
         lines={purchase.lines.map((line) => ({
           id: line.id,
+          productId: line.stockItem.productId,
           snapshotSku: line.snapshotSku,
           snapshotTitle: line.snapshotTitle,
           snapshotVariantLabel: line.snapshotVariantLabel,
+          imageUrl: line.stockItem.imageUrl ?? line.stockItem.product.primaryImage ?? null,
+          chips: line.stockItem.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
           quantity: line.quantity,
           receivedQuantity: line.receivedQuantity,
           plannedUnitCost: showCosts && line.plannedUnitCost !== null ? String(line.plannedUnitCost) : null,

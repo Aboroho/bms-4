@@ -114,7 +114,7 @@ export default async function OverviewPage() {
       <Card>
         <CardHeader className="flex-row items-center justify-between space-y-0">
           <CardTitle className="text-base">Recent orders</CardTitle>
-          <Button asChild variant="ghost" size="sm">
+          <Button asChild variant="outline" size="sm">
             <Link href="/orders">View all</Link>
           </Button>
         </CardHeader>

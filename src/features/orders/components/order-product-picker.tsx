@@ -166,23 +166,29 @@ export function OrderProductPicker({
     );
   };
 
+  /**
+   * Out of stock is selectable.
+   *
+   * Staff must be able to take an order for something that is due back — that
+   * is what a pre-order is. The line is added with a warning toast and the
+   * shortfall is visible in the selected panel and on the form, which is where
+   * the order becomes a Pre-order. (In-store sales are the one exception: the
+   * goods are handed over at the counter, so the line stays but is flagged.)
+   */
   const addVariant = (product: PickerProduct, variant: PickerVariant) => {
     if (!variant.stockItemId) {
       toast.error(`${variant.sku} has no stock item and cannot be ordered.`);
       return;
     }
     const onHand = available[variant.stockItemId] ?? 0;
-    if (inStore && onHand <= 0) {
-      toast.error(`${variant.sku} is out of stock at this store. In-store orders cannot sell unavailable stock.`);
-      return;
-    }
     const existing = lines.find((line) => line.variantId === variant.id);
+    const nextQuantity = (existing?.quantity ?? 0) + 1;
+    if (nextQuantity > onHand) {
+      toast.warning(
+        `${variant.sku} is out of stock at this store — the line will be a pre-order for ${nextQuantity - Math.max(onHand, 0)} unit(s).`,
+      );
+    }
     if (existing) {
-      const nextQuantity = existing.quantity + 1;
-      if (inStore && nextQuantity > onHand) {
-        toast.error(`Only ${onHand} of ${variant.sku} are available at this store.`);
-        return;
-      }
       onLinesChange(lines.map((line) => (line.variantId === variant.id ? { ...line, quantity: nextQuantity } : line)));
       return;
     }
@@ -210,14 +216,7 @@ export function OrderProductPicker({
       onLinesChange(lines.filter((line) => line.variantId !== variantId));
       return;
     }
-    onLinesChange(
-      lines.map((line) => {
-        if (line.variantId !== variantId) return line;
-        const cap = available[line.stockItemId] ?? 0;
-        // In-store stock is deducted at save, so the stepper stops at available.
-        return { ...line, quantity: inStore ? Math.min(quantity, Math.max(cap, 0)) : quantity };
-      }),
-    );
+    onLinesChange(lines.map((line) => (line.variantId === variantId ? { ...line, quantity } : line)));
   };
 
   const totalUnits = lines.reduce((total, line) => total + line.quantity, 0);
@@ -229,8 +228,8 @@ export function OrderProductPicker({
           <DialogTitle>Add products</DialogTitle>
           <DialogDescription>
             {inStore
-              ? 'In-store orders sell only what this store has, because stock is deducted when the order is saved.'
-              : 'Choose a product, pick one value per attribute, then add the exact variant. Short lines become pre-orders.'}
+              ? 'In-store orders deduct stock at the counter. Anything short of the shelf quantity is flagged for you.'
+              : 'Choose a product, pick one value per attribute, then add the exact variant. Out-of-stock lines are taken as pre-orders.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -254,8 +253,12 @@ export function OrderProductPicker({
                   <div key={line.variantId} className="flex items-center gap-2 rounded-md border bg-background p-1.5">
                     {line.imageUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
-                      <img src={line.imageUrl} alt="" className="size-8 rounded border object-cover" />
-                    ) : null}
+                      <img src={line.imageUrl} alt="" className="size-9 shrink-0 rounded border object-cover" />
+                    ) : (
+                      <span className="flex size-9 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
+                        <PackageSearch className="size-4" aria-hidden />
+                      </span>
+                    )}
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-xs font-medium">{line.productTitle}</p>
                       <p className="flex flex-wrap items-center gap-1">
@@ -265,6 +268,11 @@ export function OrderProductPicker({
                             {chip}
                           </Badge>
                         ))}
+                        {(available[line.stockItemId] ?? 0) < line.quantity ? (
+                          <Badge variant="info" className="text-[10px]">
+                            Pre-order +{line.quantity - Math.max(available[line.stockItemId] ?? 0, 0)}
+                          </Badge>
+                        ) : null}
                       </p>
                     </div>
                     <div className="flex items-center gap-1">
@@ -275,7 +283,7 @@ export function OrderProductPicker({
                       <Button type="button" size="icon-sm" variant="outline" onClick={() => setQuantity(line.variantId, line.quantity + 1)} aria-label={`Increase ${line.sku}`}>
                         <Plus className="size-3" />
                       </Button>
-                      <Button type="button" size="icon-sm" variant="ghost" onClick={() => setQuantity(line.variantId, 0)} aria-label={`Remove ${line.sku}`}>
+                      <Button type="button" size="icon-sm" variant="ghost" className="text-muted-foreground hover:text-destructive" onClick={() => setQuantity(line.variantId, 0)} aria-label={`Remove ${line.sku}`}>
                         <Trash2 className="size-3.5" />
                       </Button>
                     </div>
@@ -387,7 +395,7 @@ export function OrderProductPicker({
                                 <StockHint inStore={inStore} available={available[singleVariant.stockItemId ?? ''] ?? 0} />
                               ) : null}
                             </div>
-                            <Button type="button" size="sm" onClick={() => addVariant(product$, singleVariant)} disabled={inStore && (available[singleVariant.stockItemId ?? ''] ?? 0) <= 0}>
+                            <Button type="button" size="sm" onClick={() => addVariant(product$, singleVariant)}>
                               <Plus className="size-4" /> Add
                             </Button>
                           </div>

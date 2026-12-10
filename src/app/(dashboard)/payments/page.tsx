@@ -117,7 +117,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
       header: 'Actions',
       cell: (row) => (
         <div className="flex flex-wrap items-center gap-1">
-          <Button asChild size="sm" variant="ghost">
+          <Button asChild size="sm" variant="outline">
             <Link href={`/payments/${row.id}`}>View</Link>
           </Button>
           <Button asChild size="sm" variant="outline">

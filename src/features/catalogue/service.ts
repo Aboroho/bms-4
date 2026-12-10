@@ -143,7 +143,9 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
         : [];
       if (attributes.length !== attributeIds.length) throw new ValidationError('One or more attributes are invalid.');
 
-      const baseSlug = slugify(input.title) || 'product';
+      // A typed slug is honoured; otherwise the title supplies one. Either way
+      // it must be unique, so a duplicate suffix is added rather than failing.
+      const baseSlug = slugify(input.slug || input.title) || 'product';
       const slug = await uniqueSlug(tx, baseSlug);
 
       const product = await tx.product.create({
@@ -217,6 +219,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
               sellingPrice: decOrNull(variantInput.sellingPrice),
               discountPrice: decOrNull(input.discountPrice),
               purchaseCost: showCosts ? decOrNull(variantInput.purchaseCost) : null,
+              imageUrl: variantInput.imageUrl || null,
               isActive: variantInput.isActive,
               position: index,
             },
@@ -237,7 +240,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
               listPrice: new Prisma.Decimal(input.sellingPrice),
               sellingPrice: new Prisma.Decimal(variantInput.sellingPrice ?? String(input.sellingPrice)),
               discountPrice: decOrNull(input.discountPrice),
-              imageUrl: input.primaryImage || input.images[0]?.url || null,
+              imageUrl: variantInput.imageUrl || input.primaryImage || input.images[0]?.url || null,
               lowStockThreshold: input.lowStockThreshold ?? null,
             },
           });
@@ -315,6 +318,7 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
           version: true,
           productType: true,
           title: true,
+          slug: true,
           status: true,
           purchaseCost: true,
           variants: { select: { id: true, sku: true, purchaseCost: true } },
@@ -328,10 +332,13 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
       const category = await tx.category.findUnique({ where: { id: input.categoryId }, select: { id: true, isActive: true } });
       if (!category || !category.isActive) throw new ValidationError('Choose an active category.', { categoryId: ['Choose an active category'] });
 
+      const nextSlug =
+        input.slug && input.slug !== current.slug ? await uniqueSlug(tx, slugify(input.slug) || current.slug) : undefined;
       await tx.product.update({
         where: { id: current.id },
         data: {
           title: input.title,
+          ...(nextSlug ? { slug: nextSlug } : {}),
           categoryId: input.categoryId,
           brandId: input.brandId || null,
           description: input.description,
@@ -453,6 +460,7 @@ async function syncVariants(
           label,
           sellingPrice: decOrNull(inputVariant.sellingPrice),
           purchaseCost: showCosts ? decOrNull(inputVariant.purchaseCost) : current.purchaseCost,
+          imageUrl: inputVariant.imageUrl || null,
           isActive: inputVariant.isActive,
           position: index,
         },
@@ -470,7 +478,7 @@ async function syncVariants(
             variantLabel: label === DEFAULT_VARIANT_LABEL ? null : label,
             listPrice: product.sellingPrice,
             sellingPrice: decOrNull(inputVariant.sellingPrice) ?? product.sellingPrice,
-            imageUrl: product.primaryImage,
+            imageUrl: inputVariant.imageUrl || product.primaryImage,
           },
         });
         if (showCosts) {
@@ -494,7 +502,7 @@ async function syncVariants(
             variantLabel: label === DEFAULT_VARIANT_LABEL ? null : label,
             listPrice: product.sellingPrice,
             sellingPrice: decOrNull(inputVariant.sellingPrice) ?? product.sellingPrice,
-            imageUrl: product.primaryImage,
+            imageUrl: inputVariant.imageUrl || product.primaryImage,
           },
           select: { id: true },
         });
@@ -521,6 +529,7 @@ async function syncVariants(
           label,
           sellingPrice: decOrNull(inputVariant.sellingPrice),
           purchaseCost: showCosts ? decOrNull(inputVariant.purchaseCost) : null,
+          imageUrl: inputVariant.imageUrl || null,
           isActive: inputVariant.isActive,
           position: index,
         },
@@ -538,7 +547,7 @@ async function syncVariants(
           variantLabel: label === DEFAULT_VARIANT_LABEL ? null : label,
           listPrice: product.sellingPrice,
           sellingPrice: decOrNull(inputVariant.sellingPrice) ?? product.sellingPrice,
-          imageUrl: product.primaryImage,
+          imageUrl: inputVariant.imageUrl || product.primaryImage,
         },
       });
     }

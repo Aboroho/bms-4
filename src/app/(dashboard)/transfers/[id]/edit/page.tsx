@@ -26,9 +26,11 @@ export default async function EditTransferPage({ params }: { params: Promise<{ i
     note: transfer.note ?? '',
     lines: transfer.lines.map((line) => ({
       stockItemId: line.stockItemId,
+      productId: line.stockItem.productId,
       sku: line.snapshotSku,
       title: line.snapshotTitle,
       variantLabel: line.snapshotVariantLabel,
+      imageUrl: line.stockItem.imageUrl ?? line.stockItem.product.primaryImage,
       quantity: line.quantity,
     })),
   };

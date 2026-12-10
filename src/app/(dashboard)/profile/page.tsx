@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { ChangePasswordForm } from '@/features/auth/components/change-password-form';
 import { THEME } from '@/lib/theme';
+import { permissionLabel } from '@/lib/permissions';
 
 export const metadata: Metadata = { title: 'My profile' };
 
@@ -13,7 +14,7 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
   const user = await requireUser();
   const params = await searchParams;
   const forced = user.mustChangePassword || params.forcePassword === '1';
-  const permissions = Array.from(user.permissions).sort();
+  const permissions = Array.from(user.permissions).sort((a, b) => permissionLabel(a).localeCompare(permissionLabel(b)));
 
   return (
     <div className="space-y-6">
@@ -61,8 +62,8 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
         <CardContent className="flex flex-wrap gap-1.5">
           {permissions.length === 0 ? <p className="text-sm text-muted-foreground">No explicit permissions.</p> : null}
           {permissions.map((permission) => (
-            <Badge key={permission} variant="outline" className="font-mono text-[11px]">
-              {permission}
+            <Badge key={permission} variant="outline" className="text-[11px]" title={permission}>
+              {permissionLabel(permission)}
             </Badge>
           ))}
         </CardContent>

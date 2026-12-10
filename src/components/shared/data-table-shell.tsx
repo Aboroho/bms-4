@@ -25,6 +25,15 @@ export type Column<T> = {
   className?: string;
   align?: 'left' | 'right' | 'center';
   hideOnMobile?: boolean;
+  /**
+   * Set on columns that own their own links or controls (a name that opens the
+   * record, a checkbox, a row action). The shell then leaves the cell alone
+   * instead of wrapping it in the row-wide "open record" link, which used to
+   * turn a selection checkbox into a navigation control.
+   */
+  interactive?: boolean;
+  /** Header text for the mobile card layout, when the heading is not plain text. */
+  mobileLabel?: string;
 };
 
 /**
@@ -107,7 +116,7 @@ export function DataTable<T>({
                 <TableRow key={getRowKey(row)} className={cn(href && 'cursor-pointer')}>
                   {columns.map((column, index) => (
                     <TableCell key={column.key} className={cn(CELL_ALIGN[column.align ?? 'left'], column.className)}>
-                      {index === 0 && href ? (
+                      {index === 0 && href && !column.interactive ? (
                         <Link href={href} className="block focus-visible:underline" aria-label="Open record">
                           {column.cell(row)}
                         </Link>
@@ -128,7 +137,10 @@ export function DataTable<T>({
           mobileCard ? (
             <div key={getRowKey(row)}>{mobileCard(row)}</div>
           ) : (
-            <Link key={getRowKey(row)} href={getRowHref?.(row) ?? '#'} className="block space-y-1.5 p-4">
+            <MobileRow
+              key={getRowKey(row)}
+              href={columns.some((column) => column.interactive) ? undefined : getRowHref?.(row)}
+            >
               {/* First column is the row's identity: give it the full width, then
                   label/value pairs below so nothing is a mystery on a phone. */}
               {columns[0] ? <div className="text-sm font-medium">{columns[0].cell(row)}</div> : null}
@@ -136,11 +148,11 @@ export function DataTable<T>({
                 .filter((column, index) => index > 0 && !column.hideOnMobile)
                 .map((column) => (
                   <div key={column.key} className="flex items-baseline justify-between gap-3 text-sm">
-                    <span className="shrink-0 text-xs text-muted-foreground">{column.header}</span>
+                    <span className="shrink-0 text-xs text-muted-foreground">{column.mobileLabel ?? column.header}</span>
                     <span className={cn('min-w-0 text-right', column.align === 'right' && 'tabular-nums')}>{column.cell(row)}</span>
                   </div>
                 ))}
-            </Link>
+            </MobileRow>
           ),
         )}
       </div>
@@ -162,5 +174,20 @@ export function TableSkeleton({ rows = 8, columns = 5 }: { rows?: number; column
         ))}
       </div>
     </div>
+  );
+}
+
+/**
+ * The mobile row. It is a link only when the row has no interactive cells of its
+ * own: nesting a checkbox or a second link inside an anchor makes the whole card
+ * swallow clicks that were meant for the control.
+ */
+function MobileRow({ href, children }: { href?: string; children: React.ReactNode }) {
+  const className = 'block space-y-1.5 p-4';
+  if (!href) return <div className={className}>{children}</div>;
+  return (
+    <Link href={href} className={className}>
+      {children}
+    </Link>
   );
 }

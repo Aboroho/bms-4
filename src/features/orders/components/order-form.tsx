@@ -17,15 +17,17 @@ import { FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
 import { FormStages, type FormStage } from '@/components/shared/form-stages';
 import { focusField } from '@/lib/forms/focus';
+import { INTERNAL_STATUS_LABELS } from '@/features/orders/status-rules';
 import { CustomerPanel } from '@/features/orders/components/customer-panel';
 import { OrderLineTable, type OrderDraftLine } from '@/features/orders/components/order-line-table';
 import { OrderProductPicker, type PickedOrderLine } from '@/features/orders/components/order-product-picker';
 import { createOrderAction, updateOrderAction } from '@/features/orders/actions';
+import { pendingOrdersAction } from '@/features/customers/actions';
+import type { PendingOrderMatch } from '@/features/customers/service';
 import { createExchangeOrderAction } from '@/features/returns/actions';
 import type { CustomerMatch } from '@/features/customers/service';
 import { formatMoney, dec } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
-import { useLocalDraft } from '@/lib/use-local-draft';
 import { priceOrder } from '@/features/orders/pricing';
 import { canonicalDistrict, isUpazilaOf } from '@/lib/geo/bd-locations';
 
@@ -79,7 +81,6 @@ export function OrderForm({
   activeStoreId,
   initial,
   exchange,
-  canEditPrice = false,
   categories = [],
   brands = [],
 }: {
@@ -89,8 +90,6 @@ export function OrderForm({
   initial?: OrderFormInitial;
   /** Spec 10.2: creating the replacement order for an exchange. */
   exchange?: ExchangeContext;
-  /** orders.edit_price — without it the picker's price is fixed. */
-  canEditPrice?: boolean;
   categories?: Array<{ id: string; name: string }>;
   brands?: Array<{ id: string; name: string }>;
 }) {
@@ -128,6 +127,11 @@ export function OrderForm({
   void syncAvailability;
   const [inStoreConfirmed, setInStoreConfirmed] = React.useState(false);
   const [showInStoreDialog, setShowInStoreDialog] = React.useState(false);
+  // A second order on the same phone is usually a mistake, occasionally a
+  // genuine repeat sale. It is never silent: staff see the open order first.
+  const [pendingOrders, setPendingOrders] = React.useState<PendingOrderMatch[] | null>(null);
+  const [checkingPending, setCheckingPending] = React.useState(false);
+  const [pendingDialogOpen, setPendingDialogOpen] = React.useState(false);
   const [customer, setCustomer] = React.useState({
     id: (initial?.customer.id ?? null) as string | null,
     name: initial?.customer.name ?? '',
@@ -146,6 +150,8 @@ export function OrderForm({
   const [serverError, setServerError] = React.useState<string | null>(null);
   const [pending, setPending] = React.useState(false);
   const [submitIntent, setSubmitIntent] = React.useState<'save' | 'another'>('save');
+  /** Set only after staff have seen the open-order warning and chosen to proceed. */
+  const [forceCreate, setForceCreate] = React.useState(false);
   const [idempotencyKey] = React.useState(() => (typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date.now())));
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
@@ -162,20 +168,6 @@ export function OrderForm({
     },
   });
   const storeId = form.watch('storeId');
-
-  const draft = React.useMemo(
-    () => ({ values: form.watch(), lines, customer }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [form.watch(), lines, customer],
-  );
-  // Draft autosave is a create-only safety net: restoring browser leftovers into
-  // an edit form would silently replace the stored order when it is saved.
-  const { clear: clearDraft, hasDraft } = useLocalDraft('bms-order-draft', draft, (saved) => {
-    if (!saved) return;
-    if (Array.isArray(saved.lines)) setLines(saved.lines);
-    if (saved.customer) setCustomer(saved.customer);
-    if (saved.values) form.reset(saved.values);
-  });
 
   const totals = React.useMemo(
     () =>
@@ -350,6 +342,19 @@ export function OrderForm({
       orderDiscountType: values.orderDiscountValue ? values.orderDiscountType : null,
       orderDiscountValue: values.orderDiscountValue || null,
     };
+    // Create only, and only once: an open order on this phone pauses the save.
+    if (!initial && !exchange) {
+      setCheckingPending(true);
+      const phoneToCheck = customer.phone.trim();
+      const pending = await pendingOrdersAction({ phone: phoneToCheck, excludeOrderId: undefined });
+      setCheckingPending(false);
+      const openOrders = pending.ok ? pending.data : [];
+      setPendingOrders(openOrders);
+      if (openOrders.length > 0 && !forceCreate) {
+        setPendingDialogOpen(true);
+        return;
+      }
+    }
     setPending(true);
     const result = initial
       ? await updateOrderAction({
@@ -382,7 +387,6 @@ export function OrderForm({
         });
     setPending(false);
     if (result.ok) {
-      clearDraft();
       if (initial) {
         toast.success(`Order ${initial.code} updated.`);
         router.push(`/orders/${initial.orderId}`);
@@ -397,13 +401,15 @@ export function OrderForm({
           router.refresh();
           return;
         }
-        toast.success(`Order ${created.code} created`);
         if (submitIntent === 'another') {
-          // Spec 7.4 F: keep trading — channel and store survive, the customer
-          // and the basket do not.
+          // Keep trading: channel, store and date survive; the customer, basket
+          // and notes do not. The toast proves the save happened before the
+          // form clears, so an empty form is never mistaken for a failed save.
+          toast.success(`Order ${created.code} created — ready for the next one.`);
           resetForAnother();
           return;
         }
+        toast.success(`Order ${created.code} created.`);
         router.push(`/orders/${created.id}`);
       }
       router.refresh();
@@ -444,6 +450,9 @@ export function OrderForm({
     setInStoreConfirmed(false);
     setSubmitIntent('save');
     setPending(false);
+    setForceCreate(false);
+    setPendingOrders(null);
+    setPendingDialogOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -487,30 +496,6 @@ export function OrderForm({
       </div>
       <div className="space-y-5">
         {serverError ? <FormBanner title={isEdit ? 'Could not update order' : 'Could not create order'} description={serverError} /> : null}
-        {hasDraft && !isEdit ? (
-          <FormBanner
-            tone="info"
-            title="Draft restored"
-            description={
-              <span>
-                Unsaved entries from this browser were recovered.{' '}
-                <button
-                  type="button"
-                  className="underline"
-                  onClick={() => {
-                    clearDraft();
-                    form.reset();
-                    setLines([]);
-                    setSelectedCustomer(null);
-    setCustomer({ id: null, name: '', phone: '', altPhone: '', address: '', district: '', upazila: '', note: '', saveCustomer: true });
-                  }}
-                >
-                  Discard draft
-                </button>
-              </span>
-            }
-          />
-        ) : null}
         <Card id="stage-setup" className="scroll-mt-32">
           <CardHeader>
             <CardTitle className="text-base">1. Order setup</CardTitle>
@@ -614,7 +599,6 @@ export function OrderForm({
                 lines={lines}
                 onChange={applyLines}
                 inStore={inStore}
-                canEditPrice={canEditPrice}
                 storeName={stores.find((store) => store.id === storeId)?.name ?? 'this store'}
               />
             )}
@@ -720,8 +704,8 @@ export function OrderForm({
           </div>
         ) : null}
         <div className="flex flex-col gap-2">
-          <Button type="submit" loading={pending && submitIntent === 'save'}>
-            {!pending ? <ShoppingBag className="size-4" /> : null} {isEdit ? 'Save changes' : 'Create order'}
+          <Button type="submit" loading={(pending || checkingPending) && submitIntent === 'save'}>
+            {!pending && !checkingPending ? <ShoppingBag className="size-4" /> : null} {isEdit ? 'Save changes' : 'Create order'}
           </Button>
           {!isEdit ? (
             <Button type="submit" variant="secondary" loading={pending && submitIntent === 'another'} onClick={() => setSubmitIntent('another')}>
@@ -738,6 +722,54 @@ export function OrderForm({
           </Button>
         </div>
       </div>
+
+      <Dialog open={pendingDialogOpen} onOpenChange={setPendingDialogOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>This number already has an open order</DialogTitle>
+            <DialogDescription>
+              {pendingOrders?.length === 1
+                ? 'One order on this phone is still in progress.'
+                : `${pendingOrders?.length ?? 0} orders on this phone are still in progress.`}{' '}
+              Taking another may send two parcels or reserve the stock twice. Open the existing order to add to it, or
+              create this one anyway.
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="space-y-1.5">
+            {(pendingOrders ?? []).map((order) => (
+              <li key={order.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-sm">
+                <div className="min-w-0">
+                  <p className="font-mono text-sm font-medium">{order.code}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {INTERNAL_STATUS_LABELS[order.internalStatus as keyof typeof INTERNAL_STATUS_LABELS] ?? order.internalStatus} ·{' '}
+                    {formatMoney(order.total)} · {order.storeName} · {order.customerName}
+                  </p>
+                </div>
+                <Button type="button" size="sm" variant="outline" onClick={() => router.push(`/orders/${order.id}`)}>
+                  Edit that order
+                </Button>
+              </li>
+            ))}
+          </ul>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setPendingDialogOpen(false)}>
+              Go back
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                setPendingDialogOpen(false);
+                setForceCreate(true);
+                // Re-run the normal submit path with the warning acknowledged.
+                void submitOrder();
+              }}
+            >
+              Create anyway
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={showInStoreDialog} onOpenChange={setShowInStoreDialog}>
         <DialogContent className="sm:max-w-md">

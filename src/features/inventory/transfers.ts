@@ -31,7 +31,16 @@ const TRANSFER_SELECT = {
   fromStore: { select: { id: true, name: true, code: true } },
   toStore: { select: { id: true, name: true, code: true } },
   lines: {
-    select: { id: true, stockItemId: true, quantity: true, receivedQuantity: true, snapshotTitle: true, snapshotSku: true, snapshotVariantLabel: true },
+    select: {
+      id: true,
+      stockItemId: true,
+      quantity: true,
+      receivedQuantity: true,
+      snapshotTitle: true,
+      snapshotSku: true,
+      snapshotVariantLabel: true,
+      stockItem: { select: { productId: true, imageUrl: true, product: { select: { primaryImage: true } } } },
+    },
   },
 } satisfies Prisma.TransferSelect;
 

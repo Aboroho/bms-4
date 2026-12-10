@@ -14,12 +14,20 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { FormStages, type FormStage } from '@/components/shared/form-stages';
 import { FieldError } from '@/components/shared/form-field';
 import { useFieldErrors } from '@/lib/forms/field-errors';
-import { ItemPicker, type PickedStockItem } from '@/features/purchases/components/item-picker';
+import { TransferItemPicker } from '@/features/inventory/components/transfer-item-picker';
 import { createTransferAction, updateTransferAction } from '@/features/inventory/transfer-actions';
 import { useLocalDraft } from '@/lib/use-local-draft';
 import { Package } from 'lucide-react';
 
-type DraftLine = { stockItemId: string; sku: string; title: string; variantLabel: string | null; quantity: number };
+type DraftLine = {
+  stockItemId: string;
+  productId: string;
+  sku: string;
+  title: string;
+  variantLabel: string | null;
+  imageUrl: string | null;
+  quantity: number;
+};
 type TransferDraft = { fromStoreId: string; toStoreId: string; note: string; lines: DraftLine[] };
 
 /**
@@ -52,7 +60,7 @@ export function TransferForm({
       ? { fromStoreId: initial.fromStoreId, toStoreId: initial.toStoreId, note: initial.note, lines: initial.lines }
       : { fromStoreId: defaultFromStoreId, toStoreId: '', note: '', lines: [] },
   );
-  const { clear: clearDraft } = useLocalDraft<TransferDraft>('bms-transfer-draft', draft, (saved) => {
+  const { clear: clearDraft } = useLocalDraft<TransferDraft>('bms-transfer-draft-v2', draft, (saved) => {
     if (saved) setDraft({ ...saved, fromStoreId: saved.fromStoreId || defaultFromStoreId });
   });
   const [pending, startTransition] = React.useTransition();
@@ -63,15 +71,27 @@ export function TransferForm({
   });
   const idempotencyRef = React.useRef<string>(crypto.randomUUID());
 
-  const addItem = (item: PickedStockItem) => {
-    if (draft.lines.some((line) => line.stockItemId === item.id)) {
-      toast.error('That item is already on the transfer.');
-      return;
-    }
-    setDraft((current) => ({
-      ...current,
-      lines: [...current.lines, { stockItemId: item.id, sku: item.sku, title: item.title, variantLabel: item.variantLabel, quantity: 1 }],
-    }));
+  /**
+   * Add every variant the picker handed over in one go. A single variant can no
+   * longer collide with itself; duplicates are filtered by stock item id.
+   */
+  const addItems = (picked: Array<{ item: { id: string; productId: string; sku: string; title: string; variantLabel: string | null; imageUrl: string | null }; quantity: number }>) => {
+    setDraft((current) => {
+      const additions = picked
+        .filter((entry) => !current.lines.some((line) => line.stockItemId === entry.item.id))
+        .map((entry) => ({
+          stockItemId: entry.item.id,
+          productId: entry.item.productId,
+          sku: entry.item.sku,
+          title: entry.item.title,
+          variantLabel: entry.item.variantLabel,
+          imageUrl: entry.item.imageUrl,
+          quantity: Math.max(1, entry.quantity),
+        }));
+      if (additions.length === 0) return current;
+      return { ...current, lines: [...current.lines, ...additions] };
+    });
+    fieldErrors.clear('lines');
   };
 
   const updateLine = (stockItemId: string, quantity: number) => {
@@ -200,7 +220,7 @@ export function TransferForm({
             <CardTitle className="text-base">2. Items</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            <ItemPicker storeId={draft.fromStoreId || null} onPick={addItem} excludeIds={draft.lines.map((line) => line.stockItemId)} placeholder="Search items to move…" />
+            <TransferItemPicker storeId={draft.fromStoreId || null} onAdd={addItems} excludeIds={draft.lines.map((line) => line.stockItemId)} />
             <FieldError id="transfer-items" message={fieldErrors.errors.lines} />
             {draft.lines.length === 0 ? (
               <EmptyState icon={Package} title="No items yet" description="Availability shown in the picker is for the sending store." />
@@ -208,6 +228,14 @@ export function TransferForm({
               <div className="divide-y rounded-lg border">
                 {draft.lines.map((line) => (
                   <div key={line.stockItemId} className="flex flex-wrap items-center gap-3 p-3">
+                    {line.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={line.imageUrl} alt="" className="size-10 shrink-0 rounded border object-cover" />
+                    ) : (
+                      <span className="flex size-10 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
+                        <Package className="size-4" aria-hidden />
+                      </span>
+                    )}
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium">{line.title}</p>
                       <p className="font-mono text-xs text-muted-foreground">
@@ -229,7 +257,7 @@ export function TransferForm({
                         className="w-20 tabular-nums"
                         inputMode="numeric"
                       />
-                      <Button type="button" size="icon-sm" variant="ghost" onClick={() => removeLine(line.stockItemId)} aria-label={`Remove ${line.sku}`}>
+                      <Button type="button" size="icon-sm" variant="ghost" className="text-muted-foreground hover:text-destructive" onClick={() => removeLine(line.stockItemId)} aria-label={`Remove ${line.sku}`}>
                         <Trash2 className="size-4" />
                       </Button>
                     </div>

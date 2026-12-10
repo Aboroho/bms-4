@@ -25,6 +25,8 @@ export type CustomerMatch = {
   orderCount: number;
   lastOrderAt: Date | null;
   defaultAddress: { addressLine: string; district: string; upazila: string | null } | null;
+  /** Every saved delivery point, so one phone shows all of its addresses. */
+  addresses: Array<{ id: string; label: string | null; addressLine: string; district: string; upazila: string | null; isDefault: boolean }>;
 };
 
 export async function findCustomersByPhone(rawPhone: string): Promise<CustomerMatch[]> {
@@ -44,7 +46,10 @@ export async function findCustomersByPhone(rawPhone: string): Promise<CustomerMa
       primaryPhone: true,
       altPhone: true,
       status: true,
-      addresses: { take: 1, orderBy: [{ isDefault: 'desc' }, { updatedAt: 'desc' }], select: { addressLine: true, district: true, upazila: true } },
+      addresses: {
+        orderBy: [{ isDefault: 'desc' }, { updatedAt: 'desc' }],
+        select: { id: true, label: true, addressLine: true, district: true, upazila: true, isDefault: true },
+      },
       _count: { select: { orders: true } },
       orders: { take: 1, orderBy: { createdAt: 'desc' }, select: { createdAt: true } },
     },
@@ -59,6 +64,7 @@ export async function findCustomersByPhone(rawPhone: string): Promise<CustomerMa
     orderCount: customer._count.orders,
     lastOrderAt: customer.orders[0]?.createdAt ?? null,
     defaultAddress: customer.addresses[0] ?? null,
+    addresses: customer.addresses,
   }));
 }
 
@@ -427,7 +433,10 @@ export async function searchCustomers(rawQuery: string): Promise<CustomerMatch[]
       primaryPhone: true,
       altPhone: true,
       status: true,
-      addresses: { take: 1, orderBy: [{ isDefault: 'desc' }, { updatedAt: 'desc' }], select: { addressLine: true, district: true, upazila: true } },
+      addresses: {
+        orderBy: [{ isDefault: 'desc' }, { updatedAt: 'desc' }],
+        select: { id: true, label: true, addressLine: true, district: true, upazila: true, isDefault: true },
+      },
       _count: { select: { orders: true } },
       orders: { take: 1, orderBy: { createdAt: 'desc' }, select: { createdAt: true } },
     },
@@ -443,5 +452,57 @@ export async function searchCustomers(rawQuery: string): Promise<CustomerMatch[]
     orderCount: customer._count.orders,
     lastOrderAt: customer.orders[0]?.createdAt ?? null,
     defaultAddress: customer.addresses[0] ?? null,
+    addresses: customer.addresses,
+  }));
+}
+
+export type PendingOrderMatch = {
+  id: string;
+  code: string;
+  internalStatus: string;
+  orderDate: Date;
+  customerName: string;
+  total: string;
+  storeName: string;
+};
+
+/**
+ * Open orders already taken against a phone number.
+ *
+ * A customer who calls twice in a day is a duplicate-order risk: two parcels go
+ * out, or stock is reserved twice for one sale. Order entry asks this before it
+ * writes anything and lets staff jump to the existing order instead of taking a
+ * second one by accident. Phone, not customer id, is the key — the first order
+ * may not have created a profile at all.
+ */
+export async function pendingOrdersForPhone(rawPhone: string, excludeOrderId?: string): Promise<PendingOrderMatch[]> {
+  const phone = normalizePhone(rawPhone);
+  if (!phone || phone.length < 11) return [];
+  const orders = await prisma.order.findMany({
+    where: {
+      customerPhone: phone,
+      internalStatus: { in: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED'] },
+      ...(excludeOrderId ? { id: { not: excludeOrderId } } : {}),
+    },
+    orderBy: { createdAt: 'desc' },
+    take: 5,
+    select: {
+      id: true,
+      code: true,
+      internalStatus: true,
+      orderDate: true,
+      customerName: true,
+      customerCollectable: true,
+      store: { select: { name: true } },
+    },
+  });
+  return orders.map((order) => ({
+    id: order.id,
+    code: order.code,
+    internalStatus: order.internalStatus,
+    orderDate: order.orderDate,
+    customerName: order.customerName,
+    total: order.customerCollectable.toString(),
+    storeName: order.store.name,
   }));
 }

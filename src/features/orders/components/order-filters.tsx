@@ -1,0 +1,195 @@
+'use client';
+
+import * as React from 'react';
+import Link from 'next/link';
+import { Filter, Search, SlidersHorizontal, X } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Badge } from '@/components/ui/badge';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { DateRangeFilter } from '@/components/shared/date-range-filter';
+import { cn } from '@/lib/utils';
+
+/**
+ * Order list filters.
+ *
+ * Thirteen always-visible inputs made the page look like a report builder. The
+ * everyday controls are on one row — one search box that understands an order
+ * number, a phone, a name or a courier consignment, and one date window — while
+ * the operational filters (channel, courier, settlement, district, product…)
+ * live behind a single "Filters" button that shows how many are on. The
+ * status chips moved below this panel, where they read as a summary rather
+ * than as a second row of filters.
+ */
+export function OrderFilters({
+  q,
+  from,
+  to,
+  channel,
+  courier,
+  settlement,
+  paymentStatus,
+  district,
+  product,
+  isExchange,
+  flag,
+  couriers,
+  activeCount,
+}: {
+  q: string;
+  from: string;
+  to: string;
+  channel: string;
+  courier: string;
+  settlement: string;
+  paymentStatus: string;
+  district: string;
+  product: string;
+  isExchange: string;
+  flag: string;
+  couriers: Array<{ provider: { id: string; name: string } }>;
+  activeCount: number;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const hasAdvanced = Boolean(channel || settlement || paymentStatus || district || product || isExchange || courier);
+  const clearHref = flag ? `/orders?flag=${flag}` : '/orders';
+
+  return (
+    <form method="get" action="/orders" className="rounded-xl border bg-card">
+      {flag ? <input type="hidden" name="flag" value={flag} /> : null}
+      <div className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center">
+        <div className="relative min-w-0 flex-1">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+          <Input
+            id="q"
+            name="q"
+            defaultValue={q}
+            placeholder="Order no, phone, name or courier consignment"
+            className="pl-8"
+            aria-label="Search orders"
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <DateRangeFilter from={from} to={to} label="Order date" />
+          <Popover open={open} onOpenChange={setOpen}>
+            <PopoverTrigger asChild>
+              <Button type="button" variant={hasAdvanced ? 'default' : 'outline'} className="gap-2">
+                <SlidersHorizontal className="size-4" />
+                Filters
+                {hasAdvanced ? <Badge variant="secondary" className="ml-0.5 px-1.5 py-0 text-[10px]">{activeCount}</Badge> : null}
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-[340px] space-y-3 p-3">
+              <p className="text-xs font-medium text-muted-foreground">Narrow the list</p>
+              <div className="grid grid-cols-2 gap-2">
+                <FilterField label="Channel">
+                  <Select name="channel" defaultValue={channel || 'any'}>
+                    <SelectTrigger className="h-8" aria-label="Channel">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="any">Any</SelectItem>
+                      <SelectItem value="FACEBOOK">Facebook</SelectItem>
+                      <SelectItem value="IN_STORE">In-store</SelectItem>
+                      <SelectItem value="OTHER">Other</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </FilterField>
+                <FilterField label="Courier">
+                  <Select name="courier" defaultValue={courier || 'any'}>
+                    <SelectTrigger className="h-8" aria-label="Courier">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="any">Any</SelectItem>
+                      {couriers.map((entry) => (
+                        <SelectItem key={entry.provider.id} value={entry.provider.id}>
+                          {entry.provider.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </FilterField>
+                <FilterField label="Settlement">
+                  <Select name="settlement" defaultValue={settlement || 'any'}>
+                    <SelectTrigger className="h-8" aria-label="Settlement">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="any">Any</SelectItem>
+                      <SelectItem value="UNSETTLED">Unsettled</SelectItem>
+                      <SelectItem value="IN_PAYMENT">In payment</SelectItem>
+                      <SelectItem value="SETTLED">Settled</SelectItem>
+                      <SelectItem value="NOT_APPLICABLE">Not applicable</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </FilterField>
+                <FilterField label="Courier payment">
+                  <Select name="payment" defaultValue={paymentStatus || 'any'}>
+                    <SelectTrigger className="h-8" aria-label="Courier payment">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="any">Any</SelectItem>
+                      <SelectItem value="PENDING">Pending / unverified</SelectItem>
+                      <SelectItem value="UNPAID">Unpaid</SelectItem>
+                      <SelectItem value="PAID">Paid</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </FilterField>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <FilterField label="District">
+                  <Input name="district" defaultValue={district} className="h-8" aria-label="District" />
+                </FilterField>
+                <FilterField label="Exchange order">
+                  <Select name="exchange" defaultValue={isExchange || 'any'}>
+                    <SelectTrigger className="h-8" aria-label="Exchange order">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="any">Any</SelectItem>
+                      <SelectItem value="yes">Yes</SelectItem>
+                      <SelectItem value="no">No</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </FilterField>
+              </div>
+              <FilterField label="Product or variant">
+                <Input name="product" defaultValue={product} placeholder="Name or SKU" className="h-8" aria-label="Product or variant" />
+              </FilterField>
+              <div className="flex items-center justify-between gap-2 border-t pt-2">
+                <Button type="button" size="sm" variant="ghost" className="h-7 text-xs" asChild>
+                  <Link href={clearHref}>Reset</Link>
+                </Button>
+                <Button type="submit" size="sm" className="h-7 text-xs" onClick={() => setOpen(false)}>
+                  Apply
+                </Button>
+              </div>
+            </PopoverContent>
+          </Popover>
+          <Button type="submit" className={cn('gap-1.5')}>
+            <Filter className="size-4" /> Apply
+          </Button>
+          {activeCount > 0 || q || from || to ? (
+            <Button type="button" size="icon" variant="ghost" asChild aria-label="Clear all filters">
+              <Link href={clearHref}>
+                <X className="size-4" />
+              </Link>
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    </form>
+  );
+}
+
+function FilterField({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <label className="space-y-1 text-[11px] font-medium text-muted-foreground">
+      <span>{label}</span>
+      {children}
+    </label>
+  );
+}

@@ -98,7 +98,7 @@ export function TransferActions({
           </Button>
         ) : null}
         {status !== 'RECEIVED' && status !== 'CANCELLED' ? (
-          <Button size="sm" variant="outline" onClick={() => setMode('cancel')}>
+          <Button size="sm" variant="destructive-outline" onClick={() => setMode('cancel')}>
             <XCircle className="size-4" /> Cancel
           </Button>
         ) : null}

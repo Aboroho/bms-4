@@ -26,6 +26,10 @@ export type VariantStock = {
   damaged: number;
   threshold: number | null;
   status: StockStatus;
+  /** Variant photo, falling back to the product photo. */
+  imageUrl: string | null;
+  /** What this variant's sellable units are worth on hand, at cost. */
+  stockValue: number;
   /** Per-store split, used by the "Stock by store" mini-table. */
   byStore: Array<{ storeId: string; storeName: string; onHand: number; reserved: number; available: number }>;
 };
@@ -43,6 +47,8 @@ export type ProductStockRow = {
   inTransit: number;
   status: StockStatus;
   statusCounts: Record<StockStatus, number>;
+  /** On-hand value of the whole product at cost, damaged units excluded. */
+  stockValue: number;
   variants: VariantStock[];
 };
 
@@ -141,10 +147,14 @@ export async function getInventoryOverview(params: {
           variantLabel: true,
           imageUrl: true,
           lowStockThreshold: true,
-          product: { select: { id: true, title: true, baseSku: true, primaryImage: true, lowStockThreshold: true, categoryId: true, brandId: true } },
+          product: {
+            select: { id: true, title: true, baseSku: true, primaryImage: true, lowStockThreshold: true, purchaseCost: true, categoryId: true, brandId: true },
+          },
           variant: {
             select: {
               productId: true,
+              imageUrl: true,
+              purchaseCost: true,
               attributes: { select: { attributeValue: { select: { value: true } } } },
               product: {
                 select: {
@@ -153,6 +163,7 @@ export async function getInventoryOverview(params: {
                   baseSku: true,
                   primaryImage: true,
                   lowStockThreshold: true,
+                  purchaseCost: true,
                   categoryId: true,
                   brandId: true,
                 },
@@ -177,6 +188,9 @@ export async function getInventoryOverview(params: {
     const threshold = balance.stockItem.lowStockThreshold ?? product.lowStockThreshold ?? null;
     const available = balance.onHand - balance.reserved;
     const status = statusOf(available, threshold);
+    // Cost comes from the variant, then the product, so a red "low value" chip is
+    // never an accident of which row got read first.
+    const unitCost = dec(balance.stockItem.variant?.purchaseCost ?? product.purchaseCost ?? 0).toNumber();
 
     let variant = variants.get(balance.stockItemId);
     if (!variant) {
@@ -192,6 +206,8 @@ export async function getInventoryOverview(params: {
         damaged: 0,
         threshold,
         status,
+        imageUrl: balance.stockItem.imageUrl ?? (variantRow ? variantRow.imageUrl : null) ?? product.primaryImage,
+        stockValue: 0,
         byStore: [],
         productId: product.id,
       };
@@ -201,6 +217,8 @@ export async function getInventoryOverview(params: {
     variant.reserved += balance.reserved;
     variant.pendingInspection += balance.pendingInspection;
     variant.damaged += balance.damaged;
+    // Damaged stock is not sellable, so it is not part of the value shown.
+    variant.stockValue += (balance.onHand + balance.pendingInspection) * unitCost;
     variant.byStore.push({
       storeId: balance.storeId,
       storeName: balance.store.name,
@@ -224,6 +242,7 @@ export async function getInventoryOverview(params: {
         inTransit: 0,
         status: 'NORMAL',
         statusCounts: { NEGATIVE: 0, OUT: 0, LOW: 0, NORMAL: 0 },
+        stockValue: 0,
         variants: [],
       };
       products.set(product.id, row);
@@ -232,6 +251,7 @@ export async function getInventoryOverview(params: {
     row.reserved += balance.reserved;
     row.pendingInspection += balance.pendingInspection;
     row.damaged += balance.damaged;
+    row.stockValue += (balance.onHand + balance.pendingInspection) * unitCost;
   }
 
   // Recompute each variant's availability now that its stores are summed, then

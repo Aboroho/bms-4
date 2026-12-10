@@ -72,7 +72,7 @@ export function CustomerStatusActions({
 
   if (archived && canRestore) {
     return (
-      <Button variant="outline" size="sm" onClick={restore} disabled={pending}>
+      <Button variant="success" size="sm" onClick={restore} disabled={pending}>
         <RotateCcw className="size-4" /> Restore
       </Button>
     );
@@ -83,7 +83,7 @@ export function CustomerStatusActions({
   return (
     <>
       {canArchive ? (
-        <Button variant="outline" size="sm" onClick={() => setArchiveOpen(true)} disabled={pending}>
+        <Button variant="destructive-outline" size="sm" onClick={() => setArchiveOpen(true)} disabled={pending}>
           <Archive className="size-4" /> Archive
         </Button>
       ) : null}

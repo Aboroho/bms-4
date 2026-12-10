@@ -5,7 +5,21 @@ import { ok, toActionResult, type ActionResult } from '@/lib/errors';
 import { searchStockItems } from '@/features/catalogue/queries';
 
 /** SKU search used by order and purchase line pickers. */
-export async function searchStockItemsAction(input: unknown): Promise<ActionResult<Array<{ id: string; sku: string; title: string; variantLabel: string | null; price: string; listPrice: string; available: number }>>> {
+export async function searchStockItemsAction(input: unknown): Promise<
+  ActionResult<
+    Array<{
+      id: string;
+      productId: string;
+      sku: string;
+      title: string;
+      variantLabel: string | null;
+      imageUrl: string | null;
+      price: string;
+      listPrice: string;
+      available: number;
+    }>
+  >
+> {
   try {
     await requirePermission('products.view', 'orders.create', 'purchases.create');
     const payload = input as { query?: unknown; storeId?: unknown };
@@ -15,9 +29,11 @@ export async function searchStockItemsAction(input: unknown): Promise<ActionResu
     return ok(
       items.map((item) => ({
         id: item.id,
+        productId: item.productId,
         sku: item.sku,
         title: item.title,
         variantLabel: item.variantLabel,
+        imageUrl: item.imageUrl,
         price: item.price.toString(),
         listPrice: item.listPrice.toString(),
         available: item.available,
