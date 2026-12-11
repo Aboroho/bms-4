@@ -5,7 +5,8 @@ import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Pagination } from '@/components/shared/pagination';
-import { FiltersBar, filterInputClass, filterWidthClass } from '@/components/shared/filters-bar';
+import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
+import { filterInputClass } from '@/components/shared/filters-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
@@ -35,6 +36,7 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
     pageSize: PAGE_SIZE,
   });
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
+  const activeFilterCount = [supplierId, status !== 'ALL' ? status : ''].filter(Boolean).length;
 
   const makeHref = (nextPage: number) => {
     const search = new URLSearchParams();
@@ -106,36 +108,73 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
           ) : undefined
         }
       />
-      <FiltersBar>
-        <form method="get" action="/purchases" className="flex flex-1 flex-wrap items-end gap-2">
-          <div className="space-y-1">
-            <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
-              Search
-            </label>
-            <input id="q" name="q" defaultValue={q} placeholder="Purchase no, supplier, invoice" className={`${filterInputClass()} ${filterWidthClass(240)}`} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="status" className="text-xs font-medium text-muted-foreground">
-              Status
-            </label>
-            <select id="status" name="status" defaultValue={status} className={filterInputClass()}>
-              <option value="ALL">All</option>
-              <option value="PENDING">Pending</option>
-              <option value="PARTIALLY_RECEIVED">Partially received</option>
-              <option value="RECEIVED">Received</option>
-              <option value="CANCELLED">Cancelled</option>
-            </select>
-          </div>
-          <Button type="submit" size="sm" variant="secondary">
-            Apply
-          </Button>
-        </form>
-      </FiltersBar>
+      <ResponsiveFilters
+        action="/purchases"
+        activeCount={activeFilterCount}
+        clearHref="/purchases"
+        title="Filter purchases"
+        description="Find purchases by supplier or status."
+        search={
+          <form method="get" action="/purchases" className="flex w-full items-center gap-2">
+            {status !== 'ALL' ? <input type="hidden" name="status" value={status} /> : null}
+            {supplierId ? <input type="hidden" name="supplierId" value={supplierId} /> : null}
+            <div className="relative min-w-0 flex-1">
+              <label htmlFor="q" className="sr-only">Search purchases</label>
+              <input id="q" name="q" defaultValue={q} placeholder="Search purchase code or supplier…" className={`${filterInputClass()} w-full`} />
+            </div>
+            <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
+          </form>
+        }
+      >
+        {q ? <input type="hidden" name="q" value={q} /> : null}
+        {supplierId ? <input type="hidden" name="supplierId" value={supplierId} /> : null}
+        <FilterField label="Status">
+          <select id="status" name="status" defaultValue={status} className={`${filterInputClass()} w-full`}>
+            <option value="ALL">All statuses</option>
+            <option value="PENDING">Pending</option>
+            <option value="PARTIALLY_RECEIVED">Partially received</option>
+            <option value="RECEIVED">Received</option>
+            <option value="CANCELLED">Cancelled</option>
+          </select>
+        </FilterField>
+        {supplierId ? (
+          <p className="rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+            Filtered to a specific supplier. <Link href="/purchases" className="underline underline-offset-2">Clear supplier filter</Link>
+          </p>
+        ) : null}
+      </ResponsiveFilters>
       <DataTable
         columns={columns}
         rows={rows}
         getRowKey={(row) => row.id}
         getRowHref={(row) => `/purchases/${row.id}`}
+        mobileCard={(row) => {
+          const ordered = row.lines.reduce((sum, line) => sum + line.quantity, 0);
+          const received = row.lines.reduce((sum, line) => sum + line.receivedQuantity, 0);
+          const percent = ordered === 0 ? 0 : Math.round((received / ordered) * 100);
+          return (
+            <div className="space-y-2">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="font-mono text-sm font-semibold">{row.code}</p>
+                  <p className="mt-0.5 truncate text-xs text-muted-foreground">{row.store.name} · {formatDate(row.purchaseDate)}</p>
+                  {row.supplierName ? <p className="mt-0.5 truncate text-xs text-muted-foreground">{row.supplierName}</p> : null}
+                </div>
+                <div className="shrink-0 text-right">
+                  {showCosts ? <p className="text-sm font-semibold tabular-nums">{formatMoney(row.declaredTotal)}</p> : null}
+                  <div className="mt-1"><StatusBadge status={row.status} /></div>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                  <span>Received</span>
+                  <span className="tabular-nums">{received}/{ordered} units · {percent}%</span>
+                </div>
+                <Progress value={percent} className="h-1.5" />
+              </div>
+            </div>
+          );
+        }}
         emptyTitle={Boolean(q || (status && status !== 'ALL')) ? 'No purchases match this view' : 'No purchases yet'}
         emptyDescription={Boolean(q || (status && status !== 'ALL')) ? 'Nothing matches that search and status. Clear the filters to see every purchase.' : 'Raise a purchase to bring stock in and track what the supplier owes you.'}
         emptyClearHref={Boolean(q || (status && status !== 'ALL')) ? '/purchases' : null}

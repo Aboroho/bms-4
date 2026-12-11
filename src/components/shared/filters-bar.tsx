@@ -21,7 +21,7 @@ export function FiltersBar({ children, className, actions }: { children: React.R
 }
 
 const controlClass =
-  'h-9 min-h-11 rounded-md border border-input bg-transparent px-2.5 text-sm shadow-xs focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-0';
+  'h-9 min-h-11 w-full rounded-md border border-input bg-transparent px-2.5 text-sm shadow-xs focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none sm:w-auto md:min-h-0';
 
 /**
  * A filter control with a sensible width.

@@ -18,7 +18,7 @@ const TONE_BY_STATUS: Record<string, StatusTone> = {
   PENDING: 'muted',
   PRE_ORDER: 'info',
   ON_HOLD: 'warning',
-  CONFIRMED: 'secondary',
+  CONFIRMED: 'info',
   READY_TO_DISPATCH: 'info',
   DISPATCHED: 'info',
   DELIVERED: 'success',

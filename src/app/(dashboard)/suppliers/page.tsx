@@ -4,7 +4,8 @@ import { Plus, Truck } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
-import { FiltersBar, filterInputClass, filterWidthClass } from '@/components/shared/filters-bar';
+import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
+import { filterInputClass } from '@/components/shared/filters-bar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { SupplierDialog } from '@/features/suppliers/components/supplier-dialog';
@@ -22,6 +23,8 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
   const q = first('q');
   const status = (first('status') || 'ALL') as 'ALL' | 'ACTIVE' | 'ARCHIVED';
   const rows = await listSuppliers({ q, status });
+  const hasFilters = Boolean(q || (status && status !== 'ALL'));
+  const activeFilterCount = [status !== 'ALL' ? status : ''].filter(Boolean).length;
 
   const columns: Column<(typeof rows)[number]>[] = [
     {
@@ -109,37 +112,74 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
         }
       />
 
-      <FiltersBar>
-        <form method="get" action="/suppliers" className="flex flex-1 flex-wrap items-end gap-2">
-          <div className="space-y-1">
-            <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
-              Search
-            </label>
-            <input id="q" name="q" defaultValue={q} placeholder="Name, contact person or phone" className={`${filterInputClass()} ${filterWidthClass(260)}`} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="status" className="text-xs font-medium text-muted-foreground">
-              Status
-            </label>
-            <select id="status" name="status" defaultValue={status} className={filterInputClass()}>
-              <option value="ALL">All suppliers</option>
-              <option value="ACTIVE">Active</option>
-              <option value="ARCHIVED">Archived</option>
-            </select>
-          </div>
-          <Button type="submit" size="sm" variant="secondary">
-            Apply
-          </Button>
-        </form>
-      </FiltersBar>
+      <ResponsiveFilters
+        action="/suppliers"
+        activeCount={activeFilterCount}
+        clearHref="/suppliers"
+        title="Filter suppliers"
+        description="Find suppliers by status."
+        search={
+          <form method="get" action="/suppliers" className="flex w-full items-center gap-2">
+            {status !== 'ALL' ? <input type="hidden" name="status" value={status} /> : null}
+            <div className="relative min-w-0 flex-1">
+              <label htmlFor="q" className="sr-only">Search suppliers</label>
+              <input id="q" name="q" defaultValue={q} placeholder="Search name, contact, or phone…" className={`${filterInputClass()} w-full`} />
+            </div>
+            <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
+          </form>
+        }
+      >
+        {q ? <input type="hidden" name="q" value={q} /> : null}
+        <FilterField label="Status">
+          <select id="status" name="status" defaultValue={status} className={`${filterInputClass()} w-full`}>
+            <option value="ALL">All suppliers</option>
+            <option value="ACTIVE">Active</option>
+            <option value="ARCHIVED">Archived</option>
+          </select>
+        </FilterField>
+      </ResponsiveFilters>
 
       <DataTable
         columns={columns}
         rows={rows}
         getRowKey={(row) => row.id}
-        emptyTitle={Boolean(q || (status && status !== 'ALL')) ? 'No suppliers match this view' : 'No suppliers yet'}
-        emptyDescription={Boolean(q || (status && status !== 'ALL')) ? 'Nothing matches that search and status. Clear the filters to see every supplier.' : 'Add the businesses you buy stock from, then record purchases against them.'}
-        emptyClearHref={Boolean(q || (status && status !== 'ALL')) ? '/suppliers' : null}
+        mobileCard={(row) => (
+          <div className="space-y-2">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium">{row.name}</p>
+                <p className="font-mono text-[11px] text-muted-foreground">{row.code}</p>
+              </div>
+              <Badge variant={row.isActive ? 'success' : 'muted'} className="shrink-0">{row.isActive ? 'Active' : 'Archived'}</Badge>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              {row.contactPerson ? <span>{row.contactPerson}</span> : null}
+              {row.phone ? <span className="tabular-nums">{formatPhone(row.phone)}</span> : null}
+              <span className="ml-auto tabular-nums">{row.purchaseCount} purchase{row.purchaseCount === 1 ? '' : 's'}</span>
+            </div>
+            {canManage ? (
+              <div className="flex items-center gap-2 pt-1">
+                <SupplierDialog
+                  initial={{
+                    id: row.id,
+                    name: row.name,
+                    contactPerson: row.contactPerson ?? '',
+                    phone: row.phone ?? '',
+                    email: row.email ?? '',
+                    address: row.address ?? '',
+                    note: row.note ?? '',
+                    isActive: row.isActive,
+                  }}
+                  trigger={<Button variant="soft" size="sm">Edit</Button>}
+                />
+                <SupplierRowActions supplier={row} />
+              </div>
+            ) : null}
+          </div>
+        )}
+        emptyTitle={hasFilters ? 'No suppliers match this view' : 'No suppliers yet'}
+        emptyDescription={hasFilters ? 'Nothing matches that search and status. Clear the filters to see every supplier.' : 'Add the businesses you buy stock from, then record purchases against them.'}
+        emptyClearHref={hasFilters ? '/suppliers' : null}
         emptyIcon={Truck}
         emptyAction={
           canManage ? (

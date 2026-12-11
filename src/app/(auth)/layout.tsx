@@ -26,11 +26,22 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
         </div>
         <p className="text-xs text-primary-foreground/60">৳ BDT · Asia/Dhaka · Light / Dark / System</p>
       </div>
-      <div className="relative flex flex-col items-center justify-center px-4 py-10 sm:px-8">
-        <div className="absolute right-4 top-4">
+      <div className="relative flex min-h-dvh flex-col items-center justify-center px-5 py-10 sm:px-8">
+        <div className="absolute right-4 top-4 z-10 sm:right-6 sm:top-6">
           <ThemeToggle />
         </div>
-        <div className="w-full max-w-sm">{children}</div>
+        <div className="w-full max-w-sm">
+          <div className="mb-8 flex items-center gap-3 lg:hidden">
+            <span className="flex size-11 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
+              <Package2 className="size-5" />
+            </span>
+            <div>
+              <p className="text-base font-semibold leading-tight">Shoes &amp; Bags BMS</p>
+              <p className="text-xs text-muted-foreground">Sign in to manage your stores</p>
+            </div>
+          </div>
+          {children}
+        </div>
       </div>
     </div>
   );

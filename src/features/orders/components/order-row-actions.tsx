@@ -110,7 +110,7 @@ export function OrderRowActions({
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
-      <Button asChild size="sm" variant="outline" className="gap-1">
+      <Button asChild size="sm" variant="outline" className="hidden gap-1 md:inline-flex">
         <Link href={`/orders/${orderId}`}>
           <ExternalLink className="size-3.5" /> Open
         </Link>

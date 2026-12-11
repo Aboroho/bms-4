@@ -2,13 +2,14 @@
 
 import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { Menu, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Package2, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { SidebarNav } from "@/components/layout/sidebar";
 import { NavigationProgress } from "@/components/shared/navigation-progress";
 import { StoreSelect, Topbar } from "@/components/layout/topbar";
+import { MobileBottomNav } from "@/components/layout/mobile-bottom-nav";
 import type { NavGroup } from "@/features/auth/navigation";
 import { setActiveStoreAction } from "@/features/auth/store-actions";
 import { toast } from "sonner";
@@ -154,15 +155,26 @@ export function AppShell({
             notificationsUnread={notificationsUnread}
             leading={
               <>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="md:hidden"
+                <button
+                  type="button"
+                  className="flex min-w-0 items-center gap-2 rounded-md text-left focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 md:hidden"
                   onClick={() => setMobileOpen(true)}
-                  aria-label="Open navigation"
+                  aria-label="Open menu"
                 >
-                  <Menu className="size-5" />
-                </Button>
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+                    <Package2 className="size-4" aria-hidden />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block max-w-[140px] truncate text-sm font-semibold leading-tight tracking-tight">
+                      {businessName}
+                    </span>
+                    <span className="block max-w-[140px] truncate text-[10px] leading-tight text-muted-foreground">
+                      {activeStoreId === "all"
+                        ? "All stores"
+                        : stores.find((store) => store.id === activeStoreId)?.name ?? "Select store"}
+                    </span>
+                  </span>
+                </button>
                 <Button
                   variant="ghost"
                   size="icon"
@@ -181,11 +193,16 @@ export function AppShell({
           />
           <main
             id="main-content"
-            className="min-w-0 flex-1 px-4 py-5 sm:px-6 sm:py-6"
+            className="min-w-0 flex-1 px-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-4 sm:px-6 sm:pt-6 md:pb-6"
           >
             <div className="mx-auto w-full max-w-[1400px]">{children}</div>
           </main>
         </div>
+        <MobileBottomNav
+          groups={groups}
+          onMorePress={() => setMobileOpen(true)}
+          moreActive={mobileOpen}
+        />
       </div>
     </>
   );

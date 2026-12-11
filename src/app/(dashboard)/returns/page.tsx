@@ -7,7 +7,7 @@ import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { FiltersBar, filterInputClass, filterWidthClass } from '@/components/shared/filters-bar';
+import { filterInputClass } from '@/components/shared/filters-bar';
 import { listReturns } from '@/features/returns/service';
 import { formatDateTime } from '@/lib/dates';
 import { cn } from '@/lib/utils';
@@ -122,26 +122,47 @@ export default async function ReturnsPage({ searchParams }: { searchParams: Prom
         ))}
       </div>
 
-      <FiltersBar>
-        <form method="get" action="/returns" className="flex flex-1 flex-wrap items-end gap-2">
+      <div className="flex flex-col gap-2 rounded-xl border bg-card p-3 sm:flex-row sm:items-center">
+        <form method="get" action="/returns" className="flex w-full items-center gap-2">
           {status !== 'ALL' ? <input type="hidden" name="status" value={status} /> : null}
-          <div className="space-y-1">
-            <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
-              Search
-            </label>
-            <input id="q" name="q" defaultValue={q} placeholder="Return or order number" className={`${filterInputClass()} ${filterWidthClass(220)}`} />
+          <div className="relative min-w-0 flex-1">
+            <label htmlFor="q" className="sr-only">Search returns</label>
+            <input id="q" name="q" defaultValue={q} placeholder="Search return or order number…" className={`${filterInputClass()} w-full`} />
           </div>
-          <Button type="submit" size="sm" variant="secondary">
-            Apply
-          </Button>
+          <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
+          {q ? (
+            <Button asChild type="button" variant="ghost" size="sm" className="shrink-0">
+              <Link href={status !== 'ALL' ? `/returns?status=${status}` : '/returns'}>Clear</Link>
+            </Button>
+          ) : null}
         </form>
-      </FiltersBar>
+      </div>
 
       <DataTable
         columns={columns}
         rows={rows}
         getRowKey={(row) => row.id}
         getRowHref={(row) => `/orders/${row.order.id}`}
+        mobileCard={(row) => (
+          <div className="space-y-2">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-mono text-sm font-semibold">{row.code}</p>
+                <Link href={`/orders/${row.order.id}`} className="mt-0.5 block truncate text-xs text-muted-foreground underline-offset-2 hover:underline">
+                  {row.order.code} · {row.order.customerName}
+                </Link>
+              </div>
+              <StatusBadge status={row.status} />
+            </div>
+            <p className="truncate text-sm">{row.orderLine.productTitle}{row.orderLine.variantLabel ? ` · ${row.orderLine.variantLabel}` : ''}</p>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <span className="tabular-nums">Qty {row.quantity}</span>
+              <span className="tabular-nums">Received {row.received}</span>
+              <span className={cn('tabular-nums', row.outstanding > 0 ? 'text-warning-foreground dark:text-warning' : '')}>{row.outstanding} left</span>
+            </div>
+            <p className="text-[11px] text-muted-foreground">{formatDateTime(row.createdAt)}</p>
+          </div>
+        )}
         emptyTitle={Boolean(q || (status && status !== 'ALL')) ? 'No returns match this view' : 'No returns yet'}
         emptyDescription={Boolean(q || (status && status !== 'ALL')) ? 'Nothing matches that search and status. Clear the filters to see every return.' : 'Returns start from a delivered order — open an order and start a return from there.'}
         emptyClearHref={Boolean(q || (status && status !== 'ALL')) ? '/returns' : null}

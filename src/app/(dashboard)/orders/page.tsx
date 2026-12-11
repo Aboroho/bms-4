@@ -453,6 +453,72 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         columns={columns}
         rows={rows}
         getRowKey={(row) => row.id}
+        mobileCard={(row) => {
+          const warnings: string[] = [];
+          if (row.courierSyncStatus === 'REQUIRED') warnings.push('Courier sync');
+          if (row.courierStatus === 'UNKNOWN') warnings.push('Courier conflict');
+          if (row.attentionNeeded) warnings.push('Delivery review');
+          if (hasOutstandingExchangeGoods(row)) warnings.push('Exchange goods pending');
+          if (row.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED')) warnings.push('Pending inspection');
+          const loc = [row.deliveryUpazila, row.deliveryDistrict].filter(Boolean).join(', ');
+          return (
+            <div className="space-y-2">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Link href={`/orders/${row.id}`} className="font-mono text-sm font-semibold underline-offset-4 hover:underline">
+                      {row.code}
+                    </Link>
+                    {row.isExchange && row.originalOrderId ? (
+                      <Link href={`/orders/${row.originalOrderId}`} className="rounded bg-info/10 px-1.5 py-0.5 text-[10px] font-semibold text-info hover:underline">
+                        Exchange
+                      </Link>
+                    ) : null}
+                  </div>
+                  <p className="mt-0.5 truncate text-sm text-foreground">{row.customerName}</p>
+                  <p className="truncate text-xs text-muted-foreground">{formatPhone(row.customerPhone)}{loc ? ` · ${loc}` : ''}</p>
+                </div>
+                <div className="shrink-0 text-right">
+                  <p className="font-semibold tabular-nums">{formatMoney(row.customerCollectable)}</p>
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">{formatDate(row.orderDate)}</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <StatusBadge
+                  status={row.internalStatus}
+                  label={row.internalStatus === 'PRE_ORDER' && row.preOrderAvailability === 'AVAILABLE' ? 'Pre-order (Available)' : undefined}
+                />
+                {row.courierStatus !== 'NOT_BOOKED' ? <StatusBadge status={row.courierStatus} /> : null}
+                {row.settlementStatus !== 'NOT_APPLICABLE' ? <StatusBadge status={row.settlementStatus} /> : null}
+              </div>
+              {warnings.length > 0 ? (
+                <div className="flex flex-wrap gap-1">
+                  {warnings.map((warning) => (
+                    <span key={warning} className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[10px] font-medium text-warning-foreground">
+                      <AlertTriangle className="size-3" aria-hidden />
+                      {warning}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <span className="min-w-0 truncate text-[11px] text-muted-foreground">
+                  {row.store.name}{row.consignment?.consignmentId ? ` · ${row.consignment.consignmentId}` : ''}
+                </span>
+                <div className="shrink-0">
+                  <OrderRowActions
+                    orderId={row.id}
+                    code={row.code}
+                    status={row.internalStatus}
+                    total={row.customerCollectable.toString()}
+                    targets={rowTargets(row)}
+                    warnings={rowWarnings(row)}
+                  />
+                </div>
+              </div>
+            </div>
+          );
+        }}
         bulkBar={
           <OrderBulkBar
             orderIds={rows.map((row) => row.id)}

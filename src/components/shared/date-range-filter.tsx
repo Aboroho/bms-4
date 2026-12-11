@@ -49,11 +49,14 @@ export function DateRangeFilter({
   to,
   label = 'Date range',
   className,
+  formId,
 }: {
   from: string;
   to: string;
   label?: string;
   className?: string;
+  /** When the submitting form is elsewhere (e.g. inside a sheet/portal), associate the hidden inputs with it. */
+  formId?: string;
 }) {
   const [open, setOpen] = React.useState(false);
   const [start, setStart] = React.useState(from);
@@ -89,8 +92,8 @@ export function DateRangeFilter({
   return (
     <div className={cn('flex min-w-0 items-center gap-1', className)}>
       {/* The form submits these, and the popover only edits them. */}
-      <input type="hidden" name="from" value={start} />
-      <input type="hidden" name="to" value={end} />
+      <input type="hidden" name="from" value={start} form={formId} />
+      <input type="hidden" name="to" value={end} form={formId} />
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button type="button" variant="outline" className="h-9 min-w-0 justify-start gap-2 whitespace-normal font-normal">
@@ -138,10 +141,17 @@ export function DateRangeFilter({
         </PopoverContent>
       </Popover>
       {active ? (
-        <Button type="button" size="icon-sm" variant="ghost" aria-label="Clear the date range" asChild>
-          <a href="?">
-            <X className="size-3.5" />
-          </a>
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          aria-label="Clear the date range"
+          onClick={() => {
+            setStart('');
+            setEnd('');
+          }}
+        >
+          <X className="size-3.5" />
         </Button>
       ) : null}
     </div>

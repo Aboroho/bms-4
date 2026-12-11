@@ -4,7 +4,8 @@ import { Boxes, Package } from 'lucide-react';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
-import { FiltersBar, filterInputClass, filterWidthClass } from '@/components/shared/filters-bar';
+import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
+import { filterInputClass } from '@/components/shared/filters-bar';
 import { Pagination } from '@/components/shared/pagination';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -90,6 +91,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   };
 
   const storeName = scopedStoreId ? (context.stores.find((store) => store.id === scopedStoreId)?.name ?? 'Store') : 'All stores';
+  const activeFilterCount = [categoryId, brandId, filterStatus && filterStatus !== 'ALL' ? filterStatus : '', storeFilterValue !== 'all' && context.isAllStores ? storeFilterValue : ''].filter(Boolean).length;
 
   const summaryCards: Array<{ label: string; value: number; hint?: string }> = [
     { label: 'On-hand units', value: summary.onHand },
@@ -133,11 +135,11 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
         }
       />
 
-      <div className="grid gap-3 sm:grid-cols-4 lg:grid-cols-8">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
         {summaryCards.map((card) => (
           <div key={card.label} className="rounded-xl border bg-card p-3" title={card.hint}>
-            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{card.label}</p>
-            <p className="mt-1 text-xl font-semibold tabular-nums">
+            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{card.label}</p>
+            <p className="mt-1 text-lg font-semibold tabular-nums sm:text-xl">
               {card.label === 'Inventory value' ? formatMoney(card.value) : card.value}
             </p>
           </div>
@@ -160,73 +162,65 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
         })}
       </div>
 
-      <FiltersBar>
-        <form method="get" action="/inventory" className="flex flex-1 flex-wrap items-end gap-2">
-          {tab !== 'ALL' ? <input type="hidden" name="tab" value={tab} /> : null}
-          <div className="space-y-1">
-            <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
-              Search
-            </label>
-            <input id="q" name="q" defaultValue={q} placeholder="Product or SKU" className={`${filterInputClass()} ${filterWidthClass(200)}`} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="store" className="text-xs font-medium text-muted-foreground">
-              Store
-            </label>
-            <select id="store" name="store" defaultValue={storeFilterValue} className={filterInputClass()}>
-              {context.isAllStores ? <option value="all">All stores</option> : null}
-              {context.stores
-                .filter((store) => user.isAdministrator || user.storeIds.includes(store.id))
-                .map((store) => (
-                  <option key={store.id} value={store.id}>
-                    {store.name}
-                  </option>
-                ))}
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="categoryId" className="text-xs font-medium text-muted-foreground">
-              Category
-            </label>
-            <select id="categoryId" name="categoryId" defaultValue={categoryId} className={filterInputClass()}>
-              <option value="">All</option>
-              {categories.map((category) => (
-                <option key={category.id} value={category.id}>
-                  {category.name}
-                </option>
+      <ResponsiveFilters
+        action="/inventory"
+        activeCount={activeFilterCount}
+        clearHref="/inventory"
+        title="Filter inventory"
+        description="Narrow inventory by store, category, brand, or stock status."
+        search={
+          <form method="get" action="/inventory" className="flex w-full items-center gap-2">
+            {tab !== 'ALL' ? <input type="hidden" name="tab" value={tab} /> : null}
+            {storeFilterValue !== 'all' ? <input type="hidden" name="store" value={storeFilterValue} /> : null}
+            {categoryId ? <input type="hidden" name="categoryId" value={categoryId} /> : null}
+            {brandId ? <input type="hidden" name="brandId" value={brandId} /> : null}
+            {filterStatus && filterStatus !== 'ALL' ? <input type="hidden" name="stockStatus" value={filterStatus} /> : null}
+            <div className="relative min-w-0 flex-1">
+              <label htmlFor="q" className="sr-only">Search inventory</label>
+              <input id="q" name="q" defaultValue={q} placeholder="Search product or SKU…" className={`${filterInputClass()} w-full`} />
+            </div>
+            <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
+          </form>
+        }
+      >
+        {q ? <input type="hidden" name="q" value={q} /> : null}
+        {tab !== 'ALL' ? <input type="hidden" name="tab" value={tab} /> : null}
+        <FilterField label="Store">
+          <select id="store" name="store" defaultValue={storeFilterValue} className={`${filterInputClass()} w-full`}>
+            {context.isAllStores ? <option value="all">All stores</option> : null}
+            {context.stores
+              .filter((store) => user.isAdministrator || user.storeIds.includes(store.id))
+              .map((store) => (
+                <option key={store.id} value={store.id}>{store.name}</option>
               ))}
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="brandId" className="text-xs font-medium text-muted-foreground">
-              Brand
-            </label>
-            <select id="brandId" name="brandId" defaultValue={brandId} className={filterInputClass()}>
-              <option value="">All</option>
-              {brands.map((brand) => (
-                <option key={brand.id} value={brand.id}>
-                  {brand.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="stockStatus" className="text-xs font-medium text-muted-foreground">
-              Stock status
-            </label>
-            <select id="stockStatus" name="stockStatus" defaultValue={filterStatus || 'ALL'} className={filterInputClass()}>
-              <option value="ALL">All</option>
-              <option value="NORMAL">Available</option>
-              <option value="LOW">Low</option>
-              <option value="OUT">Out of stock</option>
-              <option value="NEGATIVE">Negative</option>
-            </select>
-          </div>
-          <Button type="submit" size="sm" variant="secondary">
-            Apply
-          </Button>
-        </form>
-      </FiltersBar>
+          </select>
+        </FilterField>
+        <FilterField label="Category">
+          <select id="categoryId" name="categoryId" defaultValue={categoryId} className={`${filterInputClass()} w-full`}>
+            <option value="">All categories</option>
+            {categories.map((category) => (
+              <option key={category.id} value={category.id}>{category.name}</option>
+            ))}
+          </select>
+        </FilterField>
+        <FilterField label="Brand">
+          <select id="brandId" name="brandId" defaultValue={brandId} className={`${filterInputClass()} w-full`}>
+            <option value="">All brands</option>
+            {brands.map((brand) => (
+              <option key={brand.id} value={brand.id}>{brand.name}</option>
+            ))}
+          </select>
+        </FilterField>
+        <FilterField label="Stock status">
+          <select id="stockStatus" name="stockStatus" defaultValue={filterStatus || 'ALL'} className={`${filterInputClass()} w-full`}>
+            <option value="ALL">All statuses</option>
+            <option value="NORMAL">Available</option>
+            <option value="LOW">Low</option>
+            <option value="OUT">Out of stock</option>
+            <option value="NEGATIVE">Negative</option>
+          </select>
+        </FilterField>
+      </ResponsiveFilters>
 
       {visibleRows.length === 0 ? (
         <EmptyState

@@ -5,7 +5,8 @@ import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Pagination } from '@/components/shared/pagination';
-import { FiltersBar, filterInputClass, filterWidthClass } from '@/components/shared/filters-bar';
+import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
+import { filterInputClass } from '@/components/shared/filters-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -70,6 +71,9 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
     for (const [key, value] of Object.entries(base)) if (value) search.set(key, value);
     return search;
   };
+
+  const activeFilterCount = [status, method, provider, matching, discrepancy, createdFrom, createdTo, paidFrom, paidTo].filter(Boolean).length;
+  const clearHref = quick ? `/payments?quick=${encodeURIComponent(quick)}` : '/payments';
   const quickHref = (key: string) => {
     const search = query({ quick: key || undefined, page: undefined });
     return search.toString() ? `/payments?${search.toString()}` : '/payments';
@@ -115,6 +119,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
     {
       key: 'actions',
       header: 'Actions',
+      interactive: true,
       cell: (row) => (
         <div className="flex flex-wrap items-center gap-1">
           <Button asChild size="sm" variant="outline">
@@ -168,103 +173,98 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
         })}
       </div>
 
-      <FiltersBar>
-        <form method="get" action="/payments" className="flex flex-1 flex-wrap items-end gap-2">
-          {quick ? <input type="hidden" name="quick" value={quick} /> : null}
-          <div className="space-y-1">
-            <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
-              Search
-            </label>
-            <input id="q" name="q" defaultValue={q} placeholder="Payment id, order no, consignment" className={`${filterInputClass()} ${filterWidthClass(230)}`} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="status" className="text-xs font-medium text-muted-foreground">
-              Status
-            </label>
-            <select id="status" name="status" defaultValue={status} className={filterInputClass()}>
-              <option value="">Any</option>
+      <ResponsiveFilters
+        action="/payments"
+        activeCount={activeFilterCount}
+        clearHref={clearHref}
+        title="Filter payments"
+        description="Narrow courier payment batches by status, method, matching, and dates."
+        search={
+          <form method="get" action="/payments" className="flex w-full items-center gap-2">
+            {quick ? <input type="hidden" name="quick" value={quick} /> : null}
+            {status ? <input type="hidden" name="status" value={status} /> : null}
+            {method ? <input type="hidden" name="method" value={method} /> : null}
+            {provider ? <input type="hidden" name="provider" value={provider} /> : null}
+            {matching ? <input type="hidden" name="matching" value={matching} /> : null}
+            {discrepancy ? <input type="hidden" name="discrepancy" value={discrepancy} /> : null}
+            {createdFrom ? <input type="hidden" name="createdFrom" value={createdFrom} /> : null}
+            {createdTo ? <input type="hidden" name="createdTo" value={createdTo} /> : null}
+            {paidFrom ? <input type="hidden" name="paidFrom" value={paidFrom} /> : null}
+            {paidTo ? <input type="hidden" name="paidTo" value={paidTo} /> : null}
+            <div className="relative min-w-0 flex-1">
+              <label htmlFor="q" className="sr-only">Search payments</label>
+              <input id="q" name="q" defaultValue={q} placeholder="Search payment id, order no, consignment…" className={`${filterInputClass()} w-full`} />
+            </div>
+            <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
+          </form>
+        }
+      >
+        {q ? <input type="hidden" name="q" value={q} /> : null}
+        {quick ? <input type="hidden" name="quick" value={quick} /> : null}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <FilterField label="Status">
+            <select id="status" name="status" defaultValue={status} className={`${filterInputClass()} w-full`}>
+              <option value="">Any status</option>
               <option value="UNVERIFIED">Pending / Unverified</option>
               <option value="UNPAID">Unpaid</option>
               <option value="PARTIAL">Partial</option>
               <option value="PAID">Paid</option>
               <option value="CANCELLED_PAYMENT">Cancelled</option>
             </select>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="method" className="text-xs font-medium text-muted-foreground">
-              Payment method
-            </label>
-            <select id="method" name="method" defaultValue={method} className={filterInputClass()}>
-              <option value="">Any</option>
+          </FilterField>
+          <FilterField label="Payment method">
+            <select id="method" name="method" defaultValue={method} className={`${filterInputClass()} w-full`}>
+              <option value="">Any method</option>
               {METHODS.map((entry) => (
-                <option key={entry} value={entry}>
-                  {entry}
-                </option>
+                <option key={entry} value={entry}>{entry}</option>
               ))}
             </select>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="provider" className="text-xs font-medium text-muted-foreground">
-              Courier
-            </label>
-            <select id="provider" name="provider" defaultValue={provider} className={filterInputClass()}>
-              <option value="">Any</option>
+          </FilterField>
+          <FilterField label="Courier">
+            <select id="provider" name="provider" defaultValue={provider} className={`${filterInputClass()} w-full`}>
+              <option value="">Any courier</option>
               {providers.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
+                <option key={name} value={name}>{name}</option>
               ))}
             </select>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="matching" className="text-xs font-medium text-muted-foreground">
-              Matching
-            </label>
-            <select id="matching" name="matching" defaultValue={matching} className={filterInputClass()}>
+          </FilterField>
+          <FilterField label="Matching">
+            <select id="matching" name="matching" defaultValue={matching} className={`${filterInputClass()} w-full`}>
               <option value="">Any</option>
               <option value="MATCHED">Matched</option>
               <option value="UNMATCHED">Has unmatched</option>
             </select>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="discrepancy" className="text-xs font-medium text-muted-foreground">
-              Discrepancy
-            </label>
-            <select id="discrepancy" name="discrepancy" defaultValue={discrepancy} className={filterInputClass()}>
+          </FilterField>
+          <FilterField label="Discrepancy">
+            <select id="discrepancy" name="discrepancy" defaultValue={discrepancy} className={`${filterInputClass()} w-full`}>
               <option value="">Any</option>
               <option value="ANY">Has discrepancy</option>
             </select>
+          </FilterField>
+        </div>
+        <div className="space-y-2">
+          <p className="text-xs font-medium text-muted-foreground">Created date</p>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <FilterField label="From">
+              <input id="createdFrom" name="createdFrom" type="date" defaultValue={createdFrom} className={`${filterInputClass()} w-full`} />
+            </FilterField>
+            <FilterField label="To">
+              <input id="createdTo" name="createdTo" type="date" defaultValue={createdTo} className={`${filterInputClass()} w-full`} />
+            </FilterField>
           </div>
-          <div className="space-y-1">
-            <label htmlFor="createdFrom" className="text-xs font-medium text-muted-foreground">
-              Created from
-            </label>
-            <input id="createdFrom" name="createdFrom" type="date" defaultValue={createdFrom} className={filterInputClass()} />
+        </div>
+        <div className="space-y-2">
+          <p className="text-xs font-medium text-muted-foreground">Paid date</p>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <FilterField label="From">
+              <input id="paidFrom" name="paidFrom" type="date" defaultValue={paidFrom} className={`${filterInputClass()} w-full`} />
+            </FilterField>
+            <FilterField label="To">
+              <input id="paidTo" name="paidTo" type="date" defaultValue={paidTo} className={`${filterInputClass()} w-full`} />
+            </FilterField>
           </div>
-          <div className="space-y-1">
-            <label htmlFor="createdTo" className="text-xs font-medium text-muted-foreground">
-              to
-            </label>
-            <input id="createdTo" name="createdTo" type="date" defaultValue={createdTo} className={filterInputClass()} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="paidFrom" className="text-xs font-medium text-muted-foreground">
-              Paid from
-            </label>
-            <input id="paidFrom" name="paidFrom" type="date" defaultValue={paidFrom} className={filterInputClass()} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="paidTo" className="text-xs font-medium text-muted-foreground">
-              to
-            </label>
-            <input id="paidTo" name="paidTo" type="date" defaultValue={paidTo} className={filterInputClass()} />
-          </div>
-          <Button type="submit" size="sm" variant="secondary">
-            Apply
-          </Button>
-        </form>
-      </FiltersBar>
-
+        </div>
+      </ResponsiveFilters>
       {total > 0 ? (
         <p className="text-xs text-muted-foreground">
           Showing {total} batch(es) · received {formatMoney(totals._sum.amount ?? 0)} · unmatched {formatMoney(totals._sum.unallocatedAmount ?? 0)}
@@ -275,6 +275,38 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
         columns={columns}
         rows={rows}
         getRowKey={(row) => row.id}
+        mobileCard={(row) => {
+          const warnings = paymentWarnings(row);
+          return (
+            <div className="space-y-2">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <Link href={`/payments/${row.id}`} className="font-mono text-sm font-semibold underline-offset-4 hover:underline">
+                    {row.paymentId}
+                  </Link>
+                  <p className="mt-0.5 text-xs text-muted-foreground">{row.provider}</p>
+                </div>
+                <div className="shrink-0 text-right">
+                  <p className="text-sm font-semibold tabular-nums">{formatMoney(row.amount)}</p>
+                  <div className="mt-1"><StatusBadge status={row.status} /></div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                <span>{row._count.associations} order{row._count.associations === 1 ? '' : 's'}</span>
+                <span>{formatDate(row.createdAt)}</span>
+                {row.method ? <span>{row.method}</span> : null}
+              </div>
+              {warnings.length > 0 ? <PaymentWarningChips warnings={warnings} /> : null}
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                <Button asChild size="sm" variant="outline"><Link href={`/payments/${row.id}`}>View</Link></Button>
+                <Button asChild size="sm" variant="outline"><Link href={`/payments/${row.id}#match`}>Match</Link></Button>
+                {!row.isVerified || row.status === 'UNVERIFIED' ? (
+                  <Button asChild size="sm" variant="secondary"><Link href={`/payments/${row.id}`}>Verify</Link></Button>
+                ) : null}
+              </div>
+            </div>
+          );
+        }}
         emptyTitle={Boolean(q || status) ? 'No payments match this view' : 'No courier payments yet'}
         emptyDescription={Boolean(q || status) ? 'Nothing matches that search and status. Clear the filters to see every payment.' : 'Courier remittances land here to be matched against delivered orders.'}
         emptyClearHref={Boolean(q || provider || status || quick) ? '/payments' : null}

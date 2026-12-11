@@ -106,6 +106,33 @@ export default async function UsersPage() {
         columns={columns}
         rows={users}
         getRowKey={(row) => row.id}
+        mobileCard={(row) => (
+          <div className="space-y-2">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium">
+                  {row.name}
+                  {row.id === viewer.id ? <Badge variant="outline" className="ml-1.5">You</Badge> : null}
+                </p>
+                <p className="truncate text-xs text-muted-foreground">{row.email}</p>
+                <p className="font-mono text-[11px] text-muted-foreground">{row.username}</p>
+              </div>
+              <div className="flex shrink-0 flex-wrap gap-1">
+                <Badge variant={row.isActive ? 'success' : 'muted'}>{row.isActive ? 'Active' : 'Disabled'}</Badge>
+                {row.mustChangePassword ? <Badge variant="warning">Reset</Badge> : null}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <span className="font-medium text-foreground">{row.role.name}</span>
+              {row.role.isAdministrator ? <Badge variant="warning">Admin</Badge> : null}
+              <span className="truncate">{row.stores.length === 0 ? 'All stores' : row.stores.map((entry) => entry.store.name).join(', ')}</span>
+            </div>
+            <div className="flex flex-wrap gap-1 pt-1">
+              <UserDialog mode="edit" roles={roleOptions} stores={storeOptions} user={{ id: row.id, name: row.name, email: row.email, username: row.username, phone: row.phone, roleId: row.role.id, isActive: row.isActive, storeIds: row.stores.map((entry) => entry.store.id) }} />
+              <ResetPasswordDialog userId={row.id} name={row.name} />
+            </div>
+          </div>
+        )}
         emptyTitle="No staff accounts"
         emptyDescription="Add the first person who needs to use the system."
         emptyIcon={Users}

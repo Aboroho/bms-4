@@ -100,6 +100,39 @@ export default async function EmployeesPage() {
         columns={columns}
         rows={employees}
         getRowKey={(row) => row.id}
+        mobileCard={(row) => (
+          <div className="space-y-2">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium">{row.name}</p>
+                <p className="text-xs text-muted-foreground">{row.designation ?? 'No designation'}</p>
+              </div>
+              <Badge variant={row.isActive ? 'success' : 'muted'} className="shrink-0">{row.isActive ? 'Active' : 'Former'}</Badge>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              {row.phone ? <span className="tabular-nums">{row.phone}</span> : null}
+              {row.email ? <span className="truncate">{row.email}</span> : null}
+              {row.user ? <span className="font-mono">@{row.user.username}</span> : <span>No login</span>}
+            </div>
+            <div className="pt-1">
+              <EmployeeDialog
+                mode="edit"
+                users={userOptions}
+                employee={{
+                  id: row.id,
+                  name: row.name,
+                  phone: row.phone,
+                  email: row.email,
+                  address: row.address,
+                  designation: row.designation,
+                  joinDate: row.joinDate ? row.joinDate.toISOString().slice(0, 10) : null,
+                  isActive: row.isActive,
+                  userId: row.userId,
+                }}
+              />
+            </div>
+          </div>
+        )}
         emptyTitle="No employees yet"
         emptyDescription="Add the team so shifts, logins and payroll references have somewhere to point."
         emptyIcon={IdCard}

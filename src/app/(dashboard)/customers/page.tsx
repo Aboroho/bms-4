@@ -5,7 +5,8 @@ import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Pagination } from '@/components/shared/pagination';
-import { FiltersBar, filterInputClass, filterWidthClass } from '@/components/shared/filters-bar';
+import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
+import { filterInputClass } from '@/components/shared/filters-bar';
 import { Button } from '@/components/ui/button';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { listCustomers } from '@/features/customers/service';
@@ -32,6 +33,8 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
   const to = first('to');
   const page = Math.max(1, Number(first('page') || 1));
   const { rows, total } = await listCustomers({ q, filterName, filterPhone, activity, from, to, status, page, pageSize: PAGE_SIZE });
+
+  const activeFilterCount = [filterName, filterPhone, activity, from, to, status !== 'ALL' ? status : ''].filter(Boolean).length;
 
   const makeHref = (nextPage: number) => {
     const search = new URLSearchParams();
@@ -133,72 +136,89 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
           ) : undefined
         }
       />
-      <FiltersBar>
-        <form method="get" action="/customers" className="flex flex-1 flex-wrap items-end gap-2">
-          <div className="space-y-1">
-            <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
-              Search
-            </label>
-            <input id="q" name="q" defaultValue={q} placeholder="Name, phone or code" className={`${filterInputClass()} ${filterWidthClass(240)}`} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="name" className="text-xs font-medium text-muted-foreground">
-              Name
-            </label>
-            <input id="name" name="name" defaultValue={filterName} placeholder="Customer name" className={`${filterInputClass()} ${filterWidthClass(160)}`} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="phone" className="text-xs font-medium text-muted-foreground">
-              Phone
-            </label>
-            <input id="phone" name="phone" defaultValue={filterPhone} placeholder="Primary or alternative" className={`${filterInputClass()} ${filterWidthClass(170)}`} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="activity" className="text-xs font-medium text-muted-foreground">
-              Activity
-            </label>
-            <select id="activity" name="activity" defaultValue={activity} className={filterInputClass()}>
-              <option value="">Any activity</option>
-              <option value="ACTIVE_30">Active in last 30 days</option>
-              <option value="ACTIVE_90">Active in last 90 days</option>
-              <option value="STALE_90">No orders in 90 days</option>
-              <option value="NEVER">Never ordered</option>
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="from" className="text-xs font-medium text-muted-foreground">
-              Order date from
-            </label>
-            <input id="from" name="from" type="date" defaultValue={from} className={filterInputClass()} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="to" className="text-xs font-medium text-muted-foreground">
-              to
-            </label>
-            <input id="to" name="to" type="date" defaultValue={to} className={filterInputClass()} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="status" className="text-xs font-medium text-muted-foreground">
-              Status
-            </label>
-            <select id="status" name="status" defaultValue={status} className={filterInputClass()}>
-              <option value="ALL">All</option>
-              <option value="ACTIVE">Active</option>
-              <option value="INACTIVE">Inactive</option>
-              <option value="ARCHIVED">Archived</option>
-            </select>
-          </div>
-          <Button type="submit" size="sm" variant="secondary">
-            Apply
-          </Button>
-        </form>
-      </FiltersBar>
+      <ResponsiveFilters
+        action="/customers"
+        activeCount={activeFilterCount}
+        clearHref="/customers"
+        title="Filter customers"
+        description="Find customers by name, phone, activity, date range, or status."
+        search={
+          <form method="get" action="/customers" className="flex w-full items-center gap-2">
+            {filterName ? <input type="hidden" name="name" value={filterName} /> : null}
+            {filterPhone ? <input type="hidden" name="phone" value={filterPhone} /> : null}
+            {activity ? <input type="hidden" name="activity" value={activity} /> : null}
+            {from ? <input type="hidden" name="from" value={from} /> : null}
+            {to ? <input type="hidden" name="to" value={to} /> : null}
+            {status !== 'ALL' ? <input type="hidden" name="status" value={status} /> : null}
+            <div className="relative min-w-0 flex-1">
+              <label htmlFor="q" className="sr-only">Search customers</label>
+              <input id="q" name="q" defaultValue={q} placeholder="Search name, phone, or code…" className={`${filterInputClass()} w-full`} />
+            </div>
+            <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
+          </form>
+        }
+      >
+        {q ? <input type="hidden" name="q" value={q} /> : null}
+        <FilterField label="Name">
+          <input id="name" name="name" defaultValue={filterName} placeholder="Customer name" className={`${filterInputClass()} w-full`} />
+        </FilterField>
+        <FilterField label="Phone">
+          <input id="phone" name="phone" defaultValue={filterPhone} placeholder="Primary or alternative" className={`${filterInputClass()} w-full`} />
+        </FilterField>
+        <FilterField label="Activity">
+          <select id="activity" name="activity" defaultValue={activity} className={`${filterInputClass()} w-full`}>
+            <option value="">Any activity</option>
+            <option value="ACTIVE_30">Active in last 30 days</option>
+            <option value="ACTIVE_90">Active in last 90 days</option>
+            <option value="STALE_90">No orders in 90 days</option>
+            <option value="NEVER">Never ordered</option>
+          </select>
+        </FilterField>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <FilterField label="Order date from">
+            <input id="from" name="from" type="date" defaultValue={from} className={`${filterInputClass()} w-full`} />
+          </FilterField>
+          <FilterField label="Order date to">
+            <input id="to" name="to" type="date" defaultValue={to} className={`${filterInputClass()} w-full`} />
+          </FilterField>
+        </div>
+        <FilterField label="Status">
+          <select id="status" name="status" defaultValue={status} className={`${filterInputClass()} w-full`}>
+            <option value="ALL">All statuses</option>
+            <option value="ACTIVE">Active</option>
+            <option value="INACTIVE">Inactive</option>
+            <option value="ARCHIVED">Archived</option>
+          </select>
+        </FilterField>
+      </ResponsiveFilters>
       <DataTable
         columns={columns}
         rows={rows}
         getRowKey={(row) => row.id}
         bulkBar={<CustomerBulkBar selectableIds={rows.map((row) => row.id)} canEdit={canEdit} />}
         getRowHref={(row) => `/customers/${row.id}`}
+        mobileCard={(row) => (
+          <div className="space-y-1.5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <Link href={`/customers/${row.id}`} className="block truncate text-sm font-medium underline-offset-4 hover:underline">
+                  {row.name}
+                </Link>
+                <p className="font-mono text-[11px] text-muted-foreground">{row.code}</p>
+              </div>
+              <StatusBadge status={row.status} />
+            </div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <span className="tabular-nums">{formatPhone(row.primaryPhone)}</span>
+              <span>{row._count.orders} order{row._count.orders === 1 ? '' : 's'}</span>
+            </div>
+            {row.sharedPhoneCount > 0 ? (
+              <Badge variant="warning" className="text-[10px]">
+                Shares phone with {row.sharedPhoneCount} {row.sharedPhoneCount === 1 ? 'other' : 'others'}
+              </Badge>
+            ) : null}
+          </div>
+        )}
         emptyTitle={Boolean(q || (status && status !== 'ALL')) ? 'No customers match this view' : 'No customers yet'}
         emptyDescription={Boolean(q || (status && status !== 'ALL')) ? 'Nothing matches that search and status. Clear the filters to see everyone.' : 'Customers are created automatically during order entry, or add one now.'}
         emptyClearHref={Boolean(q || (status && status !== 'ALL')) ? '/customers' : null}

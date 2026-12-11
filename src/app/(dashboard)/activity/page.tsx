@@ -4,7 +4,8 @@ import type { Prisma } from '@prisma/client';
 import { requirePermission } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
-import { FiltersBar, filterInputClass, filterWidthClass } from '@/components/shared/filters-bar';
+import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
+import { filterInputClass } from '@/components/shared/filters-bar';
 import { Pagination } from '@/components/shared/pagination';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -69,6 +70,8 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
     return `/activity?${search.toString()}`;
   };
 
+  const activeFilterCount = [activeModule, overridesOnly ? '1' : ''].filter(Boolean).length;
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -77,36 +80,43 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
         breadcrumbs={[{ label: 'Administration' }, { label: 'Activity' }]}
       />
 
-      <FiltersBar>
-        <form method="get" action="/activity" className="flex flex-1 flex-wrap items-end gap-2">
-          <div className="space-y-1">
-            <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
-              Search
-            </label>
-            <input id="q" name="q" defaultValue={q} placeholder="Person, document no or action" className={`${filterInputClass()} ${filterWidthClass(240)}`} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="module" className="text-xs font-medium text-muted-foreground">
-              Module
-            </label>
-            <select id="module" name="module" defaultValue={activeModule} className={filterInputClass()}>
-              <option value="">All</option>
-              {MODULES.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <label className="flex items-center gap-1.5 pb-2 text-xs">
-            <input type="checkbox" name="overrides" value="1" defaultChecked={overridesOnly} className="size-3.5 rounded border-input" />
-            Only override / reasoned actions
-          </label>
-          <Button type="submit" size="sm" variant="secondary">
-            Apply
-          </Button>
-        </form>
-      </FiltersBar>
+      <ResponsiveFilters
+        action="/activity"
+        activeCount={activeFilterCount}
+        clearHref="/activity"
+        title="Filter activity"
+        description="Narrow the audit history by module or reasoned actions."
+        search={
+          <form method="get" action="/activity" className="flex w-full items-center gap-2">
+            {activeModule ? <input type="hidden" name="module" value={activeModule} /> : null}
+            {overridesOnly ? <input type="hidden" name="overrides" value="1" /> : null}
+            <div className="relative min-w-0 flex-1">
+              <label htmlFor="q" className="sr-only">Search activity</label>
+              <input id="q" name="q" defaultValue={q} placeholder="Search person, document no, or action…" className={`${filterInputClass()} w-full`} />
+            </div>
+            <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
+          </form>
+        }
+      >
+        {q ? <input type="hidden" name="q" value={q} /> : null}
+        <FilterField label="Module">
+          <select id="module" name="module" defaultValue={activeModule} className={`${filterInputClass()} w-full`}>
+            <option value="">All modules</option>
+            {MODULES.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </FilterField>
+        <label className="flex items-start gap-3 rounded-lg border bg-muted/20 p-3 text-sm">
+          <input type="checkbox" name="overrides" value="1" defaultChecked={overridesOnly} className="mt-0.5 size-4 rounded border-input" />
+          <span>
+            <span className="font-medium">Only override / reasoned actions</span>
+            <span className="mt-0.5 block text-xs text-muted-foreground">Show entries where someone overrode a rule or recorded a reason.</span>
+          </span>
+        </label>
+      </ResponsiveFilters>
 
       {total === 0 ? (
         <EmptyState icon={History} title="Nothing recorded yet" description={q || activeModule ? 'Try a different filter.' : 'Actions appear here as soon as people start using the system.'} />

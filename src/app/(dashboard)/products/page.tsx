@@ -5,7 +5,8 @@ import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Pagination } from '@/components/shared/pagination';
-import { FiltersBar, filterInputClass, filterWidthClass } from '@/components/shared/filters-bar';
+import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
+import { filterInputClass } from '@/components/shared/filters-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -47,6 +48,12 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
       filters.categoryId ||
       filters.brandId,
   );
+  const activeFilterCount = [
+    filters.status && filters.status !== 'ALL' ? filters.status : '',
+    filters.type && filters.type !== 'ALL' ? filters.type : '',
+    filters.categoryId ?? '',
+    filters.brandId ?? '',
+  ].filter(Boolean).length;
 
   const makeHref = (nextPage: number) => {
     const search = new URLSearchParams();
@@ -104,65 +111,95 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
           ) : undefined
         }
       />
-      <FiltersBar
-        actions={
-          <Button asChild variant="ghost" size="sm">
-            <Link href="/products">Reset</Link>
-          </Button>
+      <ResponsiveFilters
+        action="/products"
+        activeCount={activeFilterCount}
+        clearHref="/products"
+        title="Filter products"
+        description="Narrow the catalogue by status, type, category, or brand."
+        search={
+          <form method="get" action="/products" className="flex w-full items-center gap-2">
+            {filters.status && filters.status !== 'ALL' ? <input type="hidden" name="status" value={filters.status} /> : null}
+            {filters.type && filters.type !== 'ALL' ? <input type="hidden" name="type" value={filters.type} /> : null}
+            {filters.categoryId ? <input type="hidden" name="category" value={filters.categoryId} /> : null}
+            {filters.brandId ? <input type="hidden" name="brand" value={filters.brandId} /> : null}
+            <div className="relative min-w-0 flex-1">
+              <label htmlFor="q" className="sr-only">Search products</label>
+              <input id="q" name="q" defaultValue={filters.q} placeholder="Search by title or SKU…" className={`${filterInputClass()} w-full pl-3`} />
+            </div>
+            <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
+          </form>
         }
       >
-        <form method="get" action="/products" className="flex flex-1 flex-wrap items-end gap-2">
-          <div className="space-y-1">
-            <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
-              Search
-            </label>
-            <input id="q" name="q" defaultValue={filters.q} placeholder="Title or SKU" className={`${filterInputClass()} ${filterWidthClass(200)}`} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="status" className="text-xs font-medium text-muted-foreground">
-              Status
-            </label>
-            <select id="status" name="status" defaultValue={filters.status} className={filterInputClass()}>
-              <option value="ALL">All</option>
-              <option value="ACTIVE">Active</option>
-              <option value="INACTIVE">Inactive</option>
-              <option value="ARCHIVED">Archived</option>
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="type" className="text-xs font-medium text-muted-foreground">
-              Type
-            </label>
-            <select id="type" name="type" defaultValue={filters.type} className={filterInputClass()}>
-              <option value="ALL">All</option>
-              <option value="REGULAR">Regular</option>
-              <option value="VARIANT">Variant</option>
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="category" className="text-xs font-medium text-muted-foreground">
-              Category
-            </label>
-            <select id="category" name="category" defaultValue={filters.categoryId ?? ''} className={filterInputClass()}>
-              <option value="">All categories</option>
-              {options.categories.map((category) => (
-                <option key={category.id} value={category.id}>
-                  {category.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <Button type="submit" size="sm" variant="secondary">
-            Apply
-          </Button>
-        </form>
-      </FiltersBar>
+        {filters.q ? <input type="hidden" name="q" value={filters.q} /> : null}
+        <FilterField label="Status">
+          <select id="status" name="status" defaultValue={filters.status} className={`${filterInputClass()} w-full`}>
+            <option value="ALL">All statuses</option>
+            <option value="ACTIVE">Active</option>
+            <option value="INACTIVE">Inactive</option>
+            <option value="ARCHIVED">Archived</option>
+          </select>
+        </FilterField>
+        <FilterField label="Type">
+          <select id="type" name="type" defaultValue={filters.type} className={`${filterInputClass()} w-full`}>
+            <option value="ALL">All types</option>
+            <option value="REGULAR">Regular</option>
+            <option value="VARIANT">Variant</option>
+          </select>
+        </FilterField>
+        <FilterField label="Category">
+          <select id="category" name="category" defaultValue={filters.categoryId ?? ''} className={`${filterInputClass()} w-full`}>
+            <option value="">All categories</option>
+            {options.categories.map((category) => (
+              <option key={category.id} value={category.id}>
+                {category.name}
+              </option>
+            ))}
+          </select>
+        </FilterField>
+        <FilterField label="Brand">
+          <select id="brand" name="brand" defaultValue={filters.brandId ?? ''} className={`${filterInputClass()} w-full`}>
+            <option value="">All brands</option>
+            {options.brands.map((brand) => (
+              <option key={brand.id} value={brand.id}>
+                {brand.name}
+              </option>
+            ))}
+          </select>
+        </FilterField>
+      </ResponsiveFilters>
 
       <DataTable
         columns={columns}
         rows={rows}
         getRowKey={(row) => row.id}
         getRowHref={(row) => `/products/${row.id}`}
+        mobileCard={(row) => (
+          <div className="flex items-start gap-3">
+            {row.primaryImage ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={row.primaryImage} alt="" className="size-12 shrink-0 rounded-lg border object-cover" />
+            ) : (
+              <span className="flex size-12 shrink-0 items-center justify-center rounded-lg border bg-muted text-muted-foreground">
+                <Package className="size-5" aria-hidden />
+              </span>
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="truncate font-medium leading-tight">{row.title}</p>
+                  <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">{row.baseSku}</p>
+                </div>
+                <p className="shrink-0 text-sm font-semibold tabular-nums">{formatMoney(row.sellingPrice)}</p>
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <StatusBadge status={row.status} />
+                <Badge variant="outline">{row.productType === 'REGULAR' ? 'Regular' : `Variant · ${row.variantCount}`}</Badge>
+                <span className="ml-auto text-xs tabular-nums text-muted-foreground">Stock {row.stockOnHand}</span>
+              </div>
+            </div>
+          </div>
+        )}
         emptyTitle={hasFilters ? 'No products match this view' : 'No products yet'}
         emptyDescription={
           hasFilters

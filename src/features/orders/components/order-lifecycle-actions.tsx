@@ -104,20 +104,25 @@ export function OrderLifecycleActions({
     },
   };
 
+  const showCancel = !isCancelled && preDispatch && canCancel;
+  const showRestore = isCancelled && canRestore;
+  const showDelete = isCancelled && canDelete;
+  if (!showCancel && !showRestore && !showDelete && !mode) return null;
+
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {!isCancelled && preDispatch && canCancel ? (
-        <Button type="button" variant="destructive-outline" onClick={() => open('cancel')}>
+      {showCancel ? (
+        <Button type="button" variant="destructive-outline" size="sm" onClick={() => open('cancel')}>
           <Ban className="size-4" /> Cancel order
         </Button>
       ) : null}
-      {isCancelled && canRestore ? (
-        <Button type="button" variant="success" onClick={() => open('restore')}>
+      {showRestore ? (
+        <Button type="button" variant="success" size="sm" onClick={() => open('restore')}>
           <RotateCcw className="size-4" /> Reinstate
         </Button>
       ) : null}
-      {isCancelled && canDelete ? (
-        <Button type="button" variant="destructive" onClick={() => open('delete')}>
+      {showDelete ? (
+        <Button type="button" variant="destructive" size="sm" onClick={() => open('delete')}>
           <Trash2 className="size-4" /> Delete
         </Button>
       ) : null}

@@ -104,7 +104,7 @@ export default async function OverviewPage() {
         </div>
       ) : null}
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         <StatCard label="Active orders" value={newOrders} hint="Pending, on hold, confirmed or ready" icon={ShoppingBag} href="/orders" />
         <StatCard label="Ready to dispatch" value={toDispatch} hint="Confirmed & ready for courier" icon={Truck} href="/orders?status=READY_TO_DISPATCH" tone={toDispatch > 0 ? 'info' : 'default'} />
         <StatCard label="Awaiting settlement" value={awaitingSettlement} hint="Delivered but not yet paid by courier" icon={Wallet} href="/orders?settlement=UNSETTLED" tone={awaitingSettlement > 0 ? 'warning' : 'default'} />
@@ -126,21 +126,22 @@ export default async function OverviewPage() {
               <Link
                 key={order.id}
                 href={`/orders/${order.id}`}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm transition-colors hover:bg-accent/50"
+                className="flex flex-col gap-2 rounded-lg border p-3 text-sm transition-colors hover:bg-accent/50 active:bg-accent/60"
               >
-                <div className="min-w-0">
-                  <p className="font-medium">
-                    {order.code} <span className="text-muted-foreground">· {order.customerName}</span>
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    {order.store.name} · {formatDateTime(order.createdAt)}
-                  </p>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="font-medium leading-tight">{order.code}</p>
+                    <p className="mt-0.5 truncate text-xs text-muted-foreground">{order.customerName}</p>
+                  </div>
+                  <Badge variant="outline" className="shrink-0 tabular-nums">{formatMoney(order.customerCollectable)}</Badge>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <StatusBadge status={order.internalStatus} />
                   <StatusBadge status={order.courierStatus} />
-                  <Badge variant="outline">{formatMoney(order.customerCollectable)}</Badge>
                 </div>
+                <p className="text-[11px] text-muted-foreground">
+                  {order.store.name} · {formatDateTime(order.createdAt)}
+                </p>
               </Link>
             ))
           )}

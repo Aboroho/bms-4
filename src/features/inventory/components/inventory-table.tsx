@@ -421,7 +421,7 @@ function MobileProductCard({
 }) {
   const [open, setOpen] = React.useState(false);
   return (
-    <div className="overflow-hidden rounded-xl border bg-card">
+    <div className="rounded-xl border bg-card">
       <div className="flex items-start gap-2.5 p-3">
         {row.imageUrl ? (
           // eslint-disable-next-line @next/next/no-img-element

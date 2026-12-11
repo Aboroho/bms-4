@@ -23,11 +23,15 @@ export function MobileFormActions({ children, className }: { children: React.Rea
   return (
     <div
       /*
-       * `env(safe-area-inset-bottom)` keeps the buttons above the home indicator
-       * on a phone with a notch, where a 10px bottom margin would sit under it.
+       * On phones (<md) the app also shows a fixed bottom navigation bar, so this
+       * action strip sits above it. On md+ the bottom nav is hidden and the strip
+       * can anchor to the viewport bottom (with safe-area padding for notched
+       * devices). `lg:hidden` keeps it off desktop where the form already shows
+       * its own actions.
        */
       className={cn(
-        'fixed inset-x-0 bottom-0 z-30 flex items-center gap-2 border-t bg-background/95 px-4 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] backdrop-blur supports-[backdrop-filter]:bg-background/80 lg:hidden',
+        'fixed inset-x-0 z-40 flex items-center gap-2 border-t bg-background/95 px-4 py-2.5 shadow-[0_-8px_24px_-12px_rgba(0,0,0,0.2)] backdrop-blur supports-[backdrop-filter]:bg-background/85 lg:hidden',
+        'bottom-[calc(4rem+env(safe-area-inset-bottom))] md:bottom-0 md:pb-[max(0.625rem,env(safe-area-inset-bottom))]',
         className,
       )}
     >
@@ -36,5 +40,6 @@ export function MobileFormActions({ children, className }: { children: React.Rea
   );
 }
 
-/** Bottom padding a long form needs so its last field clears `MobileFormActions`. */
-export const FORM_ACTION_BAR_SPACE = 'pb-24 lg:pb-0';
+/** Bottom padding a long form needs so its last field clears `MobileFormActions` (and the mobile bottom nav on <md). */
+export const FORM_ACTION_BAR_SPACE =
+  'pb-[calc(9rem+env(safe-area-inset-bottom))] md:pb-[calc(5rem+env(safe-area-inset-bottom))] lg:pb-0';

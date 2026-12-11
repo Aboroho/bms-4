@@ -56,7 +56,7 @@ export default async function OrderProfitPage({ params }: { params: Promise<{ id
         {order.courierStatus !== 'NOT_BOOKED' ? <Badge variant="outline">Courier {order.courierStatus.replaceAll('_', ' ').toLowerCase()}</Badge> : null}
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         <StatCard label="Collected" value={formatMoney(totals.collected)} hint="What actually reached the business" />
         <StatCard label="Delivered cost" value={formatMoney(totals.productCost)} hint="Cost snapshots of the delivered lines" />
         <StatCard

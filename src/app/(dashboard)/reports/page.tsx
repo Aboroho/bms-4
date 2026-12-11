@@ -170,7 +170,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           ) : (
             <>
               {result.headline.length > 0 ? (
-                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
                   {result.headline.map((item) => (
                     <StatCard key={item.label} label={item.label} value={formatMoneyIfNumeric(item.label, item.value)} hint={item.hint} tone={item.tone} />
                   ))}

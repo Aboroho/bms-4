@@ -470,7 +470,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               />
             ) : null}
             {showFullOrderEdit ? (
-              <Button asChild variant="outline">
+              <Button asChild variant="outline" size="sm">
                 <Link href={`/orders/${order.id}/edit`}>
                   <Pencil className="size-4" /> Edit order
                 </Link>
@@ -552,13 +552,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       </div>
 
       <Tabs defaultValue="line-items" className="w-full space-y-4">
-        <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1">
-          <TabsTrigger value="line-items">Line Items</TabsTrigger>
-          <TabsTrigger value="customer-courier">Customer &amp; Courier</TabsTrigger>
-          <TabsTrigger value="return-delivery">Return &amp; Delivery</TabsTrigger>
-          <TabsTrigger value="exchange">Exchange</TabsTrigger>
-          <TabsTrigger value="related-activity">Related Activity</TabsTrigger>
-          <TabsTrigger value="exchange-history">Exchange History</TabsTrigger>
+        <TabsList className="flex h-auto w-full flex-nowrap justify-start gap-1 overflow-x-auto scrollbar-thin [scrollbar-width:none] sm:flex-wrap sm:overflow-visible sm:[scrollbar-width:thin]">
+          <TabsTrigger value="line-items" className="shrink-0 flex-none sm:flex-initial">Line Items</TabsTrigger>
+          <TabsTrigger value="customer-courier" className="shrink-0 flex-none sm:flex-initial">Customer &amp; Courier</TabsTrigger>
+          <TabsTrigger value="return-delivery" className="shrink-0 flex-none sm:flex-initial">Return &amp; Delivery</TabsTrigger>
+          <TabsTrigger value="exchange" className="shrink-0 flex-none sm:flex-initial">Exchange</TabsTrigger>
+          <TabsTrigger value="related-activity" className="shrink-0 flex-none sm:flex-initial">Related Activity</TabsTrigger>
+          <TabsTrigger value="exchange-history" className="shrink-0 flex-none sm:flex-initial">Exchange History</TabsTrigger>
         </TabsList>
 
         <TabsContent value="line-items" className="space-y-4">

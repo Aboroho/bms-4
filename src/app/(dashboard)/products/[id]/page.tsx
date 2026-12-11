@@ -199,7 +199,7 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
               {showCosts ? <TabsTrigger value="costs">Cost history</TabsTrigger> : null}
             </TabsList>
             <TabsContent value="variants" className="mt-3">
-              <div className="overflow-hidden rounded-xl border bg-card">
+              <div className="overflow-x-auto rounded-xl border bg-card">
                 <Table>
                   <TableHeader>
                     <TableRow className="bg-muted/40 hover:bg-muted/40">
@@ -289,7 +289,7 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
                       </div>
                     ))}
                   </div>
-                  <div className="hidden overflow-hidden rounded-xl border bg-card md:block">
+                  <div className="hidden overflow-x-auto rounded-xl border bg-card md:block">
                     <Table className="min-w-[680px]">
                       <TableHeader>
                         <TableRow className="bg-muted/40 hover:bg-muted/40">
@@ -324,7 +324,7 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
               {movements.length === 0 ? (
                 <EmptyState icon={Package} title="No stock movements" description="Every stock change is recorded here with a running balance." />
               ) : (
-                <div className="overflow-hidden rounded-xl border bg-card">
+                <div className="overflow-x-auto rounded-xl border bg-card">
                   <Table>
                     <TableHeader>
                       <TableRow className="bg-muted/40 hover:bg-muted/40">

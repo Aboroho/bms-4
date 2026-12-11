@@ -3,7 +3,8 @@ import { SlidersHorizontal } from 'lucide-react';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
-import { FiltersBar, filterInputClass, filterWidthClass } from '@/components/shared/filters-bar';
+import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
+import { filterInputClass } from '@/components/shared/filters-bar';
 import { Pagination } from '@/components/shared/pagination';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -46,6 +47,7 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
   const canAdjust = user.isAdministrator || user.permissions.has('inventory.adjust');
   const canOverride = user.isAdministrator || user.permissions.has('inventory.override');
   const { rows, total } = await listAdjustments({ storeId: context.activeStoreId, q, bucket, page, pageSize: PAGE_SIZE });
+  const activeFilterCount = [bucket].filter(Boolean).length;
   const storeName = context.stores.find((store) => store.id === context.activeStoreId)?.name ?? 'Store';
   const makeHref = (nextPage: number) => {
     const search = new URLSearchParams();
@@ -144,35 +146,64 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
           <h2 className="text-sm font-semibold">History</h2>
           <p className="text-xs text-muted-foreground">{total} adjustment(s)</p>
         </div>
-        <FiltersBar>
-          <form method="get" action="/inventory/adjustments" className="flex flex-1 flex-wrap items-end gap-2">
-            <div className="space-y-1">
-              <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
-                Search
-              </label>
-              <input id="q" name="q" defaultValue={q} placeholder="Code, SKU, item or reason" className={`${filterInputClass()} ${filterWidthClass(240)}`} />
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="bucket" className="text-xs font-medium text-muted-foreground">
-                Bucket
-              </label>
-              <select id="bucket" name="bucket" defaultValue={bucket} className={filterInputClass()}>
-                <option value="">Any</option>
-                <option value="SELLABLE">Sellable</option>
-                <option value="DAMAGED">Damaged</option>
-                <option value="PENDING_INSPECTION">Pending inspection</option>
-              </select>
-            </div>
-            <Button type="submit" size="sm" variant="secondary">
-              Apply
-            </Button>
-          </form>
-        </FiltersBar>
+        <ResponsiveFilters
+          action="/inventory/adjustments"
+          activeCount={activeFilterCount}
+          clearHref="/inventory/adjustments"
+          title="Filter adjustments"
+          description="Narrow adjustment history by bucket."
+          search={
+            <form method="get" action="/inventory/adjustments" className="flex w-full items-center gap-2">
+              {bucket ? <input type="hidden" name="bucket" value={bucket} /> : null}
+              <div className="relative min-w-0 flex-1">
+                <label htmlFor="q" className="sr-only">Search adjustments</label>
+                <input id="q" name="q" defaultValue={q} placeholder="Search code, SKU, item, or reason…" className={`${filterInputClass()} w-full`} />
+              </div>
+              <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
+            </form>
+          }
+        >
+          {q ? <input type="hidden" name="q" value={q} /> : null}
+          <FilterField label="Bucket">
+            <select id="bucket" name="bucket" defaultValue={bucket} className={`${filterInputClass()} w-full`}>
+              <option value="">Any bucket</option>
+              <option value="SELLABLE">Sellable</option>
+              <option value="DAMAGED">Damaged</option>
+              <option value="PENDING_INSPECTION">Pending inspection</option>
+            </select>
+          </FilterField>
+        </ResponsiveFilters>
 
         <DataTable
           columns={columns}
           rows={rows}
           getRowKey={(row) => row.id}
+          mobileCard={(row) => (
+            <div className="space-y-2">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="font-mono text-sm font-semibold">{row.code}</p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">{formatDateTime(row.createdAt)}</p>
+                </div>
+                <div className="shrink-0 text-right">
+                  <p className={row.direction === 1 ? 'text-sm font-semibold tabular-nums text-success' : 'text-sm font-semibold tabular-nums text-destructive'}>
+                    {row.direction === 1 ? '+' : '−'}{row.quantity}
+                  </p>
+                  <p className="text-[11px] tabular-nums text-muted-foreground">{row.onHandBefore} → {row.onHandAfter}</p>
+                </div>
+              </div>
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium">{row.stockItem.title}</p>
+                <p className="font-mono text-[11px] text-muted-foreground">{row.stockItem.sku}</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge variant="outline">{row.bucket.replaceAll('_', ' ').toLowerCase()}</Badge>
+                <span className="text-xs text-muted-foreground">{ADJUSTMENT_REASON_LABELS[row.reasonKind as AdjustmentReasonKind] ?? row.reasonKind}</span>
+              </div>
+              {row.reason ? <p className="line-clamp-2 text-xs text-muted-foreground">{row.reason}</p> : null}
+              <p className="text-[11px] text-muted-foreground">By {row.actorName ?? 'System'}</p>
+            </div>
+          )}
           emptyTitle="No adjustments yet"
           emptyDescription={q || bucket ? 'Try clearing the filters.' : 'Stock corrections recorded here will show up with a full audit trail.'}
           emptyIcon={SlidersHorizontal}

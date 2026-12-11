@@ -152,7 +152,7 @@ describe('responsive layout', () => {
   it('keeps the ROMS order-detail tabs exact and separates their workflows', () => {
     const page = read('src/app/(dashboard)/orders/[id]/page.tsx');
     const tabList = page.match(/<TabsList[\s\S]*?<\/TabsList>/)?.[0] ?? '';
-    const tabs = [...tabList.matchAll(/<TabsTrigger value="([^"]+)">([^<]+)<\/TabsTrigger>/g)]
+    const tabs = [...tabList.matchAll(/<TabsTrigger value="([^"]+)"[^>]*>([^<]+)<\/TabsTrigger>/g)]
       .map((match) => [match[1], match[2]]);
     expect(tabs).toEqual([
       ['line-items', 'Line Items'],

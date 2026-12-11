@@ -4,7 +4,8 @@ import { ArrowLeft } from 'lucide-react';
 import { notFound } from 'next/navigation';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
-import { FiltersBar, filterInputClass } from '@/components/shared/filters-bar';
+import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
+import { filterInputClass } from '@/components/shared/filters-bar';
 import { Pagination } from '@/components/shared/pagination';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -52,6 +53,7 @@ export default async function VariantMovementsPage({
 
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
   const canExport = user.isAdministrator || user.permissions.has('reports.export');
+  const activeFilterCount = [storeId, bucket, movementType, from, to, actorId, includeReservations ? '1' : ''].filter(Boolean).length;
 
   const makeHref = (nextPage: number) => {
     const query = new URLSearchParams();
@@ -118,83 +120,63 @@ export default async function VariantMovementsPage({
         ))}
       </div>
 
-      <FiltersBar>
-        <form method="get" action={`/inventory/variants/${variantId}/movements`} className="flex flex-1 flex-wrap items-end gap-2">
-          <div className="space-y-1">
-            <label htmlFor="store" className="text-xs font-medium text-muted-foreground">
-              Store
-            </label>
-            <select id="store" name="store" defaultValue={storeId} className={filterInputClass()}>
-              <option value="">All stores</option>
-              {stores.map((store) => (
-                <option key={store.id} value={store.id}>
-                  {store.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="bucket" className="text-xs font-medium text-muted-foreground">
-              Bucket
-            </label>
-            <select id="bucket" name="bucket" defaultValue={bucket} className={filterInputClass()}>
-              <option value="">All buckets</option>
-              {Object.entries(BUCKET_LABELS).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="type" className="text-xs font-medium text-muted-foreground">
-              Movement type
-            </label>
-            <select id="type" name="type" defaultValue={movementType} className={filterInputClass()}>
-              <option value="">All types</option>
-              {MOVEMENT_TYPES.map((value) => (
-                <option key={value} value={value}>
-                  {MOVEMENT_LABELS[value]}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="from" className="text-xs font-medium text-muted-foreground">
-              From
-            </label>
-            <input id="from" name="from" type="date" defaultValue={from} className={filterInputClass()} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="to" className="text-xs font-medium text-muted-foreground">
-              To
-            </label>
-            <input id="to" name="to" type="date" defaultValue={to} className={filterInputClass()} />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="actor" className="text-xs font-medium text-muted-foreground">
-              User
-            </label>
-            <select id="actor" name="actor" defaultValue={actorId} className={filterInputClass()}>
-              <option value="">Anyone</option>
-              {actors.map((actor) => (
-                <option key={actor.actorId} value={actor.actorId}>
-                  {actor.actorName ?? actor.actorId}
-                </option>
-              ))}
-            </select>
-          </div>
-          <label className="flex items-center gap-2 text-xs">
-            <input type="checkbox" name="reservations" value="1" defaultChecked={includeReservations} className="size-4" />
-            Show reservation events
-          </label>
-          <Button type="submit" size="sm" variant="secondary">
-            Apply
-          </Button>
-        </form>
-      </FiltersBar>
+      <ResponsiveFilters
+        action={`/inventory/variants/${variantId}/movements`}
+        activeCount={activeFilterCount}
+        clearHref={`/inventory/variants/${variantId}/movements`}
+        title="Filter movements"
+        description="Narrow the ledger by store, bucket, type, date range, or user."
+      >
+        <FilterField label="Store">
+          <select id="store" name="store" defaultValue={storeId} className={`${filterInputClass()} w-full`}>
+            <option value="">All stores</option>
+            {stores.map((store) => (
+              <option key={store.id} value={store.id}>{store.name}</option>
+            ))}
+          </select>
+        </FilterField>
+        <FilterField label="Bucket">
+          <select id="bucket" name="bucket" defaultValue={bucket} className={`${filterInputClass()} w-full`}>
+            <option value="">All buckets</option>
+            {Object.entries(BUCKET_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </select>
+        </FilterField>
+        <FilterField label="Movement type">
+          <select id="type" name="type" defaultValue={movementType} className={`${filterInputClass()} w-full`}>
+            <option value="">All types</option>
+            {MOVEMENT_TYPES.map((value) => (
+              <option key={value} value={value}>{MOVEMENT_LABELS[value]}</option>
+            ))}
+          </select>
+        </FilterField>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <FilterField label="From">
+            <input id="from" name="from" type="date" defaultValue={from} className={`${filterInputClass()} w-full`} />
+          </FilterField>
+          <FilterField label="To">
+            <input id="to" name="to" type="date" defaultValue={to} className={`${filterInputClass()} w-full`} />
+          </FilterField>
+        </div>
+        <FilterField label="User">
+          <select id="actor" name="actor" defaultValue={actorId} className={`${filterInputClass()} w-full`}>
+            <option value="">Anyone</option>
+            {actors.map((actor) => (
+              <option key={actor.actorId} value={actor.actorId}>{actor.actorName ?? actor.actorId}</option>
+            ))}
+          </select>
+        </FilterField>
+        <label className="flex items-start gap-3 rounded-lg border bg-muted/20 p-3 text-sm">
+          <input type="checkbox" name="reservations" value="1" defaultChecked={includeReservations} className="mt-0.5 size-4 rounded border-input" />
+          <span>
+            <span className="font-medium">Show reservation events</span>
+            <span className="mt-0.5 block text-xs text-muted-foreground">Include reserve/release rows alongside stock movements.</span>
+          </span>
+        </label>
+      </ResponsiveFilters>
 
-      <div className="overflow-hidden rounded-xl border bg-card">
+      <div className="overflow-x-auto rounded-xl border bg-card">
         <Table>
           <TableHeader>
             <TableRow className="bg-muted/40 hover:bg-muted/40">
