@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server';
+import { apiCorsPreflight, withApiCors } from '@/lib/api/cors';
 import { requirePermission } from '@/lib/auth/session';
 import { toActionResult } from '@/lib/errors';
 import { getExportForDownload } from '@/features/reports/export-jobs';
 import { contentTypeOf } from '@/features/reports/export';
 
 /** Streams a finished background export (spec 3). Owned by the requester. */
-export async function GET(request: Request) {
+async function getReportDownload(request: Request) {
   try {
     const user = await requirePermission('reports.view');
     const token = new URL(request.url).searchParams.get('token');
@@ -24,6 +25,12 @@ export async function GET(request: Request) {
     if (result.ok) return NextResponse.json({ error: 'Download failed' }, { status: 500 });
     return NextResponse.json({ error: result.error }, { status: result.code === 'FORBIDDEN' ? 403 : 404 });
   }
+}
+
+export const GET = withApiCors(getReportDownload);
+
+export function OPTIONS(request: Request) {
+  return apiCorsPreflight(request, ['GET']);
 }
 
 export const dynamic = 'force-dynamic';

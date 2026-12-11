@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { apiCorsPreflight, withApiCors } from '@/lib/api/cors';
 import { requirePermission } from '@/lib/auth/session';
 import { saveUpload } from '@/lib/storage';
 
@@ -8,7 +9,7 @@ const MAX_BYTES = Number(process.env.MAX_UPLOAD_BYTES ?? 5 * 1024 * 1024);
  * Product image upload. Validates session + permission + size + file signature
  * before writing, so a renamed executable cannot be stored as an image.
  */
-export async function POST(request: Request) {
+async function postUpload(request: Request) {
   try {
     await requirePermission('products.create', 'products.edit');
   } catch {
@@ -36,4 +37,10 @@ export async function POST(request: Request) {
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Upload failed.' }, { status: 400 });
   }
+}
+
+export const POST = withApiCors(postUpload);
+
+export function OPTIONS(request: Request) {
+  return apiCorsPreflight(request, ['POST']);
 }

@@ -1,41 +1,135 @@
 # ROMS API
 
-This document describes the routes wired in this repository. The versioned API is additive: it delegates mutations to the existing feature Server Actions and services, and does not replace the current UI or existing API routes.
+This is the integration guide and route reference for the API wired in this repository. `/api/v1` is additive: it reuses existing feature actions and services, and preserves the application’s permission, store-scope, financial-visibility, validation, and workflow checks.
 
-## Base URL and transport
+## Quick start
 
-- Versioned root: `/api/v1`
-- Queries use `GET /api/v1/queries/{operation}`.
-- Mutations and picker actions use `POST /api/v1/actions/{action}` with `Content-Type: application/json`.
-- Action bodies are limited to 2 MiB. Query values are URL query parameters; repeat `status` or `stockItemId` where noted, or pass comma-separated values where supported.
-- Successful v1 responses are JSON `{ "ok": true, "data": ... }`. Date values are JSON dates; monetary values are serialized by the existing Prisma/service layer. Bigints are serialized as decimal strings.
-- Errors use `{ "ok": false, "error": { "code", "message", "fieldErrors?", "details?" } }`. Typical HTTP statuses are 400 malformed JSON, 401 unauthenticated, 403 forbidden, 404 missing resource/operation, 405 wrong method (with an `Allow` header), 409 state/version conflict, 413 body too large, 415 wrong content type, 422 validation/business-rule error, and 502/503 upstream integration failures. Unexpected errors return a generic 500 message and are logged server-side.
-- V1 responses are `Cache-Control: no-store`. Action results and field errors retain the existing application `ActionResult` semantics.
+### 1. Provision an integration user
 
-Example query:
+Create a dedicated user through the existing administration screen. Give it a non-administrator role with only the permissions the integration needs, assign only the stores it should access, and set a strong password. Do not use a staff member’s personal account or an administrator account for an unattended integration. This API currently issues user-backed Better Auth sessions; it does **not** provide static API keys or an OAuth client-credentials flow.
 
-```http
-GET /api/v1/queries/orders?page=1&pageSize=25&status=PENDING&storeId=store_123
-Authorization: Bearer <session-token>
+### 2. Sign in and obtain a bearer token
+
+The public Better Auth endpoint is `POST /api/auth/sign-in/email`. It accepts an **email** and password (the web UI also accepts usernames, but this endpoint does not). Use the `set-auth-token` response header as the bearer token:
+
+```sh
+export BMS_BASE_URL='https://bms.example.com'
+
+curl -i -X POST "$BMS_BASE_URL/api/auth/sign-in/email" \
+  -H 'Content-Type: application/json' \
+  --data '{"email":"integration@example.com","password":"replace-with-secret"}'
 ```
 
-Example action:
+Copy the `set-auth-token` header value (without quotes) into a secret store or a protected process environment variable:
 
-```http
-POST /api/v1/actions/orders/change-status
-Authorization: Bearer <session-token>
-Content-Type: application/json
-
-{"orderId":"order_123","status":"CONFIRMED"}
+```sh
+export BMS_TOKEN='<set-auth-token value>'
 ```
+
+The sign-in response is Better Auth’s response format, **not** the v1 `{ok,data}` envelope. It includes a `token` in its JSON body as well; the `set-auth-token` header is the recommended value for bearer clients. Keep tokens and passwords secret, use HTTPS, and never commit them or put long-lived integration credentials in browser source code.
+
+### 3. Call a query or action
+
+```sh
+curl --fail-with-body -sS \
+  "$BMS_BASE_URL/api/v1/queries/orders?page=1&pageSize=25&status=PENDING" \
+  -H "Authorization: Bearer $BMS_TOKEN" \
+  -H 'Accept: application/json'
+```
+
+```sh
+curl --fail-with-body -sS -X POST \
+  "$BMS_BASE_URL/api/v1/actions/orders/change-status" \
+  -H "Authorization: Bearer $BMS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{"orderId":"order_123","status":"CONFIRMED","reason":null,"override":false}'
+```
+
+A minimal JavaScript example (Node.js or a browser app with the CORS setup below) is:
+
+```js
+const signIn = await fetch(`${baseUrl}/api/auth/sign-in/email`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ email, password }),
+});
+const authBody = await signIn.json();
+if (!signIn.ok) throw new Error(authBody.message ?? `Sign-in failed: ${signIn.status}`);
+const token = signIn.headers.get('set-auth-token') ?? authBody.token;
+if (!token) throw new Error('Sign-in did not return a bearer token.');
+
+const response = await fetch(`${baseUrl}/api/v1/queries/me`, {
+  headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+});
+const result = await response.json();
+if (!response.ok || !result.ok) {
+  throw new Error(result.error?.message ?? `API request failed: ${response.status}`);
+}
+console.log(result.data);
+```
+
+Keep a browser-held token in memory where practical; persistent JavaScript storage is exposed to scripts running in that origin.
+
+### 4. Session lifecycle
+
+Sessions are configured to expire after 7 days and use a 24-hour update age. A revoked, expired, or inactive-user session returns `401`; sign in again to obtain a new token. Password changes and administrator password resets revoke existing sessions. To sign out/revoke the current session, call `POST /api/auth/sign-out` with the same bearer header and a JSON `{}` body. Better Auth also exposes `GET /api/auth/get-session` to check the session; if a response includes a new `set-auth-token` header, store that value. These are session tokens, not OAuth refresh tokens.
+
+## Base URL, transport, and data types
+
+- Set `BMS_BASE_URL` to the application origin, with no `/api` suffix. Versioned routes are under `/api/v1`.
+- Queries use `GET /api/v1/queries/{operation}` with URL query parameters. Actions and picker actions use `POST /api/v1/actions/{action}` with `Content-Type: application/json`.
+- Action JSON bodies are limited to 2 MiB. Empty action bodies are treated as `{}`. A wrong or missing JSON content type returns `415`; malformed JSON returns `400`.
+- Successful v1 responses use `{ "ok": true, "data": ... }`. Actions normally return HTTP `200`, including create actions. An action returning no value has `data: null`.
+- Errors use `{ "ok": false, "error": { "code", "message", "fieldErrors?", "details?" } }`. See HTTP status mappings below. Unexpected errors return a generic `500` message and are logged server-side; exception text is not exposed.
+- Date-time values serialize as ISO-8601 JSON strings. Date-only request fields in examples use `YYYY-MM-DD`. Bigints serialize as decimal strings. Prisma decimal fields serialize as decimal strings where present; decimal scale is not fixed (for example, `100.00` may be returned as `100`). Treat monetary values as decimal strings and avoid binary floating-point arithmetic.
+- IDs are opaque strings. Do not infer IDs from codes or generate IDs for resources; use IDs returned by the API.
+- V1 responses use `Cache-Control: no-store`. The existing feature action result, validation, and field-error semantics are retained.
+
+### HTTP status and error handling
+
+| Status | Meaning / client response |
+|---|---|
+| `400` | Malformed JSON request body. Correct the request before retrying. |
+| `401` | Missing, expired, revoked, or inactive-user session. Sign in again; do not retry the same request unchanged. |
+| `403` | Permission or store-scope denial. Ask an administrator to adjust the integration user’s role or assigned stores; do not retry automatically. |
+| `404` | Unknown route/operation or resource not found. |
+| `405` | Wrong HTTP method; the response includes `Allow`. Queries are `GET`, actions are `POST`. |
+| `409` | State/version conflict or an operation no longer allowed in the current workflow. Re-read the resource and reconcile before retrying. |
+| `413` | Action body exceeds 2 MiB. |
+| `415` | Action body is not sent as `application/json`. |
+| `422` | Validation or business-rule error. The response may include `fieldErrors` keyed by field path. |
+| `500` | Unexpected server error. The response is generic; use server logs for diagnosis. |
+| `502` / `503` | Upstream integration failure or temporarily unavailable provider. Retry only when safe for that operation. |
+
+Some errors from legacy `/api/*` routes and Better Auth use their existing formats rather than the v1 envelope. Read the route-specific notes below.
+
+## Browser CORS and preflight
+
+CORS is only needed when browser JavaScript is hosted on a different origin from BMS; it does not apply to server-to-server, native, or desktop clients. For an external browser app, set both variables on the BMS server to the browser app’s exact origin(s), comma-separated, with no path or wildcard:
+
+```dotenv
+API_CORS_ORIGINS="https://portal.example.com"
+BETTER_AUTH_TRUSTED_ORIGINS="https://portal.example.com"
+```
+
+`API_CORS_ORIGINS` controls CORS for `/api/v1/*`, `/api/auth/*`, `/api/reports/*`, `/api/uploads*`, and `/api/courier/status`. Better Auth’s `BETTER_AUTH_TRUSTED_ORIGINS` separately permits sign-in requests from that origin. Both may contain multiple exact origins, for example `https://portal.example.com,https://admin.example.com`. Leave them empty for same-origin or non-browser integrations.
+
+The server answers `OPTIONS` preflight requests for the supported methods and `Accept`, `Authorization`, and `Content-Type` headers. A preflight with an unconfigured origin, method, or header returns `403`; browser clients should check both origin allowlists and the requested method/headers when diagnosing a blocked request. It exposes `set-auth-token` for sign-in and download metadata such as `Content-Disposition`. It does **not** enable cross-origin cookies or `Access-Control-Allow-Credentials`; browser integrations should sign in and send `Authorization: Bearer ...`. CORS is not authentication: allowlisting an origin does not grant a session, permission, or store access. The courier webhook is intended for signed server-to-server callbacks, not browser CORS.
 
 ## Authentication, permissions, and store scope
 
-The v1 router authenticates every query and action. It accepts the current Better Auth cookie session or a Better Auth bearer session token in `Authorization: Bearer <token>`. The existing `/api/auth/*` handler remains the sign-in/session-management API; with the bearer plugin, a successful sign-in exposes the session token in the `set-auth-token` response header. Keep tokens secret and send them only over HTTPS.
+The v1 router authenticates every query and action. It accepts the current Better Auth cookie session or a Better Auth bearer session token in `Authorization: Bearer <token>`. External integrations should use bearer auth. The API loads the active application user, role permissions, and assigned stores using the same Better Auth session validation as the web application. Inactive or invalid sessions are unauthenticated.
 
-The API loads the active application user, role permissions, and assigned stores using the same Better Auth session validation as the web application. Inactive or invalid sessions are unauthenticated. Administrators bypass permission checks, as they do in the app. Unless noted as “any of”, listed permission keys are all required. Feature actions retain any additional permission, workflow, version, store, audit, idempotency, stock, financial, and transaction checks implemented by their existing wrappers/services; this document summarizes the entry permission and calls out important extra gates.
+Administrators bypass permission checks, as they do in the app. Unless noted as “any of”, listed permission keys are all required. Feature actions retain additional permission, workflow, version, store, audit, idempotency, stock, financial, and transaction checks implemented by their existing wrappers/services; this document summarizes the entry permission and calls out important extra gates.
 
 Store-aware reads use the active store from the existing `bms_store` cookie/primary-store fallback unless a route documents a `store` or `storeId` selector. A selector may only pick an assigned active store. `all` is available to administrators only. Mutations that name a store continue to run their existing store-access checks. Some directory, customer, payment, and administration data is business-wide in the current application and is not filtered by a store selector.
+
+## Query and action client behavior
+
+- For paginated queries that support `page` and `pageSize`, `page` defaults to `1`; page-size defaults are operation-specific and are capped at `100`. Use the route reference for each operation’s supported filters. Repeat parameters such as `stockItemId` or `status` where documented; some list filters also accept comma-separated values.
+- Encode query parameters with a URL builder (`URLSearchParams` in JavaScript) rather than concatenating unescaped user input.
+- POST actions reuse existing validation and may have side effects. Do not blindly retry a timed-out mutation. If an action documents `idempotencyKey`, reuse the same key when retrying the same logical operation; do not reuse it for a new operation. Where `expectedVersion` is required, send the version from the latest read and re-read/reconcile after a `409`.
+- The API has no per-integration API key or quota. Protect the deployment with appropriate network controls and rate limiting for your environment; Better Auth applies its configured sign-in rate limits.
 
 ## Common response examples
 
@@ -231,7 +325,7 @@ These routes predate `/api/v1`, retain their existing response formats, and rema
 
 | Route | Authentication / permission | Purpose and request/response |
 |---|---|---|
-| `GET, POST /api/auth/*` | Better Auth session/sign-in handlers | Existing Better Auth catch-all for authentication/session endpoints. Cookie sessions remain supported; the bearer plugin exposes a token header on successful sign-in. |
+| `GET, POST /api/auth/*` | Better Auth session/sign-in handlers | Existing auth catch-all. Use `POST /api/auth/sign-in/email` with an email/password, `GET /api/auth/get-session` to inspect the session, and `POST /api/auth/sign-out` to revoke it. Responses use Better Auth’s format; successful sign-in returns a `set-auth-token` header for bearer clients. |
 | `GET /api/courier/status?trackingCode=...` | Public | Returns limited parcel status (`trackingCode`, `orderCode`, `provider`, `status`, `courierStatus`, `bookedAt`) or 400/404. |
 | `POST /api/courier/webhook/{provider}` | Public endpoint; provider-specific webhook signature is validated against the exact raw body | Receives JSON courier events; raw body is capped at 256 KiB. Returns `{accepted,duplicate,reason}` with the provider-processing status. |
 | `GET /api/reports/export?report=sales-by-date&format=csv&from=2026-12-01&to=2026-12-09` | Cookie/Bearer session via shared guard; requires `reports.view` and `reports.export`; `reports.profit` for profit reports | Streams CSV/XLSX/PDF, or returns 202 JSON with a queued export token for large reports. Honors current store scope and existing report filters. |

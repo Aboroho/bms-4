@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { apiCorsPreflight, withApiCors } from '@/lib/api/cors';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { resolveUpload } from '@/lib/storage';
@@ -14,7 +15,7 @@ const MIME: Record<string, string> = {
 };
 
 /** Serves locally stored product images. Requires an authenticated session. */
-export async function GET(_request: Request, { params }: { params: Promise<{ path: string[] }> }) {
+async function getUpload(_request: Request, { params }: { params: Promise<{ path: string[] }> }) {
   const user = await getSessionUser();
   if (!user) return new NextResponse('Unauthorized', { status: 401 });
   const { path: segments } = await params;
@@ -30,4 +31,10 @@ export async function GET(_request: Request, { params }: { params: Promise<{ pat
   } catch {
     return new NextResponse('Not found', { status: 404 });
   }
+}
+
+export const GET = withApiCors(getUpload);
+
+export function OPTIONS(request: Request) {
+  return apiCorsPreflight(request, ['GET']);
 }

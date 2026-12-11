@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { apiCorsPreflight, withApiCors } from '@/lib/api/cors';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { defaultReportRange } from '@/lib/dates';
 import { toActionResult } from '@/lib/errors';
@@ -13,7 +14,7 @@ import { enqueueExport, parseFilters } from '@/features/reports/export-jobs';
  * anything over the row limit to the background queue instead of timing out a
  * request.
  */
-export async function GET(request: Request) {
+async function getReportExport(request: Request) {
   try {
     const user = await requirePermission('reports.view');
     if (!user.isAdministrator && !user.permissions.has('reports.export')) {
@@ -73,6 +74,12 @@ export async function GET(request: Request) {
     if (result.ok) return NextResponse.json({ error: 'Export failed' }, { status: 500 });
     return NextResponse.json({ error: result.error }, { status: result.code === 'FORBIDDEN' ? 403 : 400 });
   }
+}
+
+export const GET = withApiCors(getReportExport);
+
+export function OPTIONS(request: Request) {
+  return apiCorsPreflight(request, ['GET']);
 }
 
 export const dynamic = 'force-dynamic';
