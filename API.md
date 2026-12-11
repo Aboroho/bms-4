@@ -1,0 +1,247 @@
+# ROMS API
+
+This document describes the routes wired in this repository. The versioned API is additive: it delegates mutations to the existing feature Server Actions and services, and does not replace the current UI or existing API routes.
+
+## Base URL and transport
+
+- Versioned root: `/api/v1`
+- Queries use `GET /api/v1/queries/{operation}`.
+- Mutations and picker actions use `POST /api/v1/actions/{action}` with `Content-Type: application/json`.
+- Action bodies are limited to 2 MiB. Query values are URL query parameters; repeat `status` or `stockItemId` where noted, or pass comma-separated values where supported.
+- Successful v1 responses are JSON `{ "ok": true, "data": ... }`. Date values are JSON dates; monetary values are serialized by the existing Prisma/service layer. Bigints are serialized as decimal strings.
+- Errors use `{ "ok": false, "error": { "code", "message", "fieldErrors?", "details?" } }`. Typical HTTP statuses are 400 malformed JSON, 401 unauthenticated, 403 forbidden, 404 missing resource/operation, 405 wrong method (with an `Allow` header), 409 state/version conflict, 413 body too large, 415 wrong content type, 422 validation/business-rule error, and 502/503 upstream integration failures. Unexpected errors return a generic 500 message and are logged server-side.
+- V1 responses are `Cache-Control: no-store`. Action results and field errors retain the existing application `ActionResult` semantics.
+
+Example query:
+
+```http
+GET /api/v1/queries/orders?page=1&pageSize=25&status=PENDING&storeId=store_123
+Authorization: Bearer <session-token>
+```
+
+Example action:
+
+```http
+POST /api/v1/actions/orders/change-status
+Authorization: Bearer <session-token>
+Content-Type: application/json
+
+{"orderId":"order_123","status":"CONFIRMED"}
+```
+
+## Authentication, permissions, and store scope
+
+The v1 router authenticates every query and action. It accepts the current Better Auth cookie session or a Better Auth bearer session token in `Authorization: Bearer <token>`. The existing `/api/auth/*` handler remains the sign-in/session-management API; with the bearer plugin, a successful sign-in exposes the session token in the `set-auth-token` response header. Keep tokens secret and send them only over HTTPS.
+
+The API loads the active application user, role permissions, and assigned stores using the same Better Auth session validation as the web application. Inactive or invalid sessions are unauthenticated. Administrators bypass permission checks, as they do in the app. Unless noted as “any of”, listed permission keys are all required. Feature actions retain any additional permission, workflow, version, store, audit, idempotency, stock, financial, and transaction checks implemented by their existing wrappers/services; this document summarizes the entry permission and calls out important extra gates.
+
+Store-aware reads use the active store from the existing `bms_store` cookie/primary-store fallback unless a route documents a `store` or `storeId` selector. A selector may only pick an assigned active store. `all` is available to administrators only. Mutations that name a store continue to run their existing store-access checks. Some directory, customer, payment, and administration data is business-wide in the current application and is not filtered by a store selector.
+
+## Common response examples
+
+Success:
+
+```json
+{"ok":true,"data":{"id":"order_123","code":"ORD-001"}}
+```
+
+Validation error:
+
+```json
+{"ok":false,"error":{"code":"VALIDATION","message":"Please fix the highlighted fields.","fieldErrors":{"quantity":["Enter a quantity greater than zero"]}}}
+```
+
+## Versioned query routes
+
+All routes below are `GET /api/v1/queries/{operation}`. Except for `me`, `stores`, and user-scoped notifications, the permission shown is required (administrators bypass). Response `data` is the existing read model/feature result; fields listed are its main shape, not an exhaustive schema for nested relations.
+
+| Operation / example | Permission | Purpose, parameters, and main `data` shape |
+|---|---|---|
+| `me` | Authenticated | Current API user profile, role, permissions, stores, primary store, password-change flag, and theme preference. No parameters. `data: {id,name,email,role,permissions,storeIds,primaryStoreId,...}`. |
+| `stores?storeId=all` | Authenticated | Accessible store list and active selection. Non-admins see only their assigned active stores; `storeId` may select one accessible store or `all` for administrators. `data: {stores,activeStoreId,isAllStores}`. |
+| `overview?storeId=store_123` | `orders.view` | Overview counts, recent orders, operational warnings, courier setup state, and active-store summary. Store-scoped. `data: {store,counts,recentOrders,warnings,courierUnconfigured}`. |
+| `activity?page=1&pageSize=50&module=orders&overrides=1&q=ORD-001` | `activity.view` | Paginated activity/audit log; supports `page`, `pageSize` (max 100), `module`, `q`, and `overrides=1`. `data: {rows,total,page,pageSize}`. Includes before/after JSON as the existing activity screen does; cost-specific fields in audit JSON are omitted without `costs.view`. |
+| `products?page=1&pageSize=20&q=shoe&status=ACTIVE&type=VARIANT&stock=IN_STOCK&storeId=store_123` | `products.view` | Product catalogue list. Filters: `q`, `categoryId`, `brandId`, `status=ALL\|ACTIVE\|INACTIVE\|ARCHIVED`, `type=ALL\|REGULAR\|VARIANT`, `stock=ALL\|IN_STOCK\|LOW\|OUT`, paging, and store selection. Purchase costs are omitted without `costs.view`. `data: {rows,total,page,pageSize}`. |
+| `products?id=product_123&store=store_123` | `products.view` | Product detail, variants, store balances, recent movements, and stock totals. `store` selects one accessible active store; `store=all` is administrator-only. Without a selector, uses the current store context. Balances and movements are narrowed to that selection; all visible stores are included only for an administrator selecting all. Purchase costs and cost history use the existing `costs.view` redaction. `data: {product,balances,scopedBalances,totalStock,movements}`. |
+| `catalogue/options` | Any of `products.view`, `products.create`, `products.edit`, `orders.edit`, `catalog_settings.manage` | Active catalogue categories, brands, and attributes/values for product and order-line workflows. `data: {categories,brands,attributes}`. |
+| `inventory?store=store_123&page=1&pageSize=30&q=SKU-1&stockStatus=LOW` | `inventory.view` | Inventory overview and paginated stock rows; supports `q`, `categoryId`, `brandId`, `stockStatus`, paging, and store selection. Valuation fields are included only with `costs.view`. `data` is the existing inventory overview plus `page`, `pageSize`, and `activeStoreId`. |
+| `inventory/adjustments?store=store_123&page=1&pageSize=25&q=ADJ-001&bucket=SELLABLE` | `inventory.view` | Adjustment list, or a detail when `id=adjustment_123` is supplied. Lists are store-scoped. `data: {rows,total,page,pageSize}` or the existing adjustment detail. |
+| `inventory/movements?storeId=store_123&stockItemId=item_123&take=30` | `inventory.view` | Recent ledger movements for one stock item at one accessible store. `take` defaults to 10 and is capped at 100. `data` is an array of existing movement rows. |
+| `transfers?storeId=store_123&page=1&pageSize=20&status=IN_TRANSIT&q=TR-001` | `transfers.view` | Transfer list/status counts, or transfer detail when `id=transfer_123` is supplied. Detail is visible when the user can access either endpoint store (administrators see all). `data: {rows,total,page,pageSize,statusCounts}` or transfer detail. |
+| `transfers/options?storeId=store_123` | `transfers.view` | Accessible active transfer-store options and status counts. `data: {stores,statusCounts}`. |
+| `transfers/availability?storeId=store_123&stockItemId=item_1&stockItemId=item_2` | `transfers.create` | Sending-store availability for requested stock items. At most 200 `stockItemId` values. `data` is the existing balance list. |
+| `purchases?storeId=store_123&page=1&pageSize=20&status=PENDING&supplierId=supplier_123&q=PO-001` | `purchases.view` | Purchase list, or purchase detail when `id=purchase_123` is supplied. Store-scoped. Declared totals, charges, and line/receipt costs are redacted without `costs.view`. `data: {rows,total,page,pageSize}` or purchase detail. |
+| `purchases/options?storeId=store_123` | `purchases.create` | Purchase picker filters, accessible stores, and supplier choices only when the user also has `suppliers.view` (or is an administrator). `data: {categories,brands,suppliers,stores,activeStoreId}`. |
+| `customers?page=1&pageSize=25&q=017&status=ACTIVE` | `customers.view` | Customer list/detail. List filters include `q`, `name`, `phone`, `status`, `activity`, `from`, `to`, paging. The directory is business-wide as in the current application. `id=customer_123` returns the profile and, only with `orders.view`, its latest 25 orders from the selected accessible store (`store=all` is administrator-only); order count and recency are scoped to the same store selection. Without `orders.view`, `orders` is empty and the profile’s order count/recency are null. `data: {rows,total,page,pageSize}` or `{customer,orders}`. |
+| `suppliers?q=ABC&status=ACTIVE` | `suppliers.view` | Supplier directory, or supplier detail and recent purchase references when `id=supplier_123` is supplied. Purchase totals are redacted without `costs.view`. Business-wide as in the app. `data` is the existing list or supplier detail. |
+| `suppliers/options` | `suppliers.view` | Active supplier picker options. Purchase creation without `suppliers.view` continues to use the separate `purchases/options` endpoint, which intentionally omits supplier-directory data. `data` is an array. |
+| `orders?storeId=store_123&page=1&pageSize=25&status=PENDING,CONFIRMED&q=ORD-001` | `orders.view` | Order list/status counts or detail when `id=order_123` is supplied. Supports `status` (repeat or comma-separated; valid internal statuses), `lineStatus`, `courierStatus`/`courier`, `settlement`, `channel`, `customerName`, `phone`, `courierProvider`, `paymentStatus`/`payment`, `product`, `exchange=yes\|no`, `preorderAvailability`, `district`, `from`, `to`, and `flag`. Detail checks assigned-store access and removes line cost snapshots and cost-specific audit values without `costs.view`. `data: {rows,total,page,pageSize,statusCounts}` or order detail. |
+| `orders/returns-context?orderId=order_123` | `orders.view` | Existing return/refund/exchange read model for an order; also checks access to the order’s store. `data: {order,lines,refundable,paid,openReturns,pendingInspection,canStartReturn,canRefund,canExchange}`. |
+| `orders/exchange-draft?originalOrderId=order_123&selections=%5B%7B%22orderLineId%22%3A%22line_1%22%2C%22quantity%22%3A1%7D%5D` | `orders.create` and `exchanges.manage` | Validates the selected original delivered quantities and returns the existing replacement-order draft. Uses assigned-store and current return/exchange eligibility checks. `data` is the draft or `null` when the selection is no longer eligible. |
+| `returns?status=RETURN_PROCESSING&q=ORD-001` | `returns.manage` | Existing business-wide return list; supports `status` (`RETURN_PROCESSING`, `PARTIALLY_RECEIVED`, `RECEIVED`, `RESTOCKED`, `DAMAGED`, plus legacy inspection statuses) and `q`. `data` is the existing return-row array. |
+| `payments?page=1&pageSize=20&provider=steadfast&status=PAID&matching=unmatched&quick=WARNINGS&q=PMT-001` | `payments.view` | Courier-payment list/detail (`id=payment_123`), provider options, quick counts, and totals. Filters include `provider`, `status`, `method`, `matching=unmatched\|matched`, `discrepancy=any`, `quick`, `createdFrom`, `createdTo`, `paidFrom`, `paidTo`, `q`, paging. Payment data is business-wide, matching the existing payments screen. `data: {rows,total,providers,quickCounts,totals}` or payment detail. |
+| `payments/matchable-orders?q=ORD-001&limit=25` | `payments.view` and `payments.match` | Orders eligible for the Allocate dialog, with already matched/open amounts. `limit` defaults to 25 (max 100). Matches the existing page’s `payments.match` visibility. `data` is an array. |
+| `payments/summary` | `payments.view` | Existing aggregate matched/received settlement summary. `data: {matched,received}`. |
+| `payments/providers` | `payments.view` | Known courier-payment providers. `data` is a string array. |
+| `reports/catalogue` | `reports.view` | Report definitions, categories, and range presets. `data: {reports,categories,rangePresets}`. |
+| `reports/run?slug=sales-by-date&from=2026-12-01&to=2026-12-09&store=store_123` | `reports.view`; `reports.profit` also required for profit reports | Executes the existing report engine. `slug` defaults to `sales-by-date`; dates default to the configured current report range. Store selection is restricted to accessible stores (`store=all` is administrator-only). Other supported filters: `channel`, `categoryId`/`category`, `brandId`/`brand`, `status`, `stockStatus`, `movementType`, `supplierId`/`supplier`, `courier`, `paymentStatus`, `reason`, `groupBy`. The `purchase-costs` report additionally requires `costs.view`; inventory-valuation rows retain the existing cost redaction without it. `data` is the existing report definition, table, headline, and applied filters. |
+| `reports/order-profit?id=order_123` | `reports.profit` | Per-order profit/cost detail, using the existing profit calculation; also checks that the caller can access the order’s store. `reports.profit` is the financial-visibility gate for this result. `data: {order,lines,totals,refunds,...}`. |
+| `reports/options?store=store_123` | `reports.view` | Active report filter options, report definitions, statuses, and range presets. `data: {categories,brands,suppliers,stores,couriers,reports,reportCategories,rangePresets,orderStatuses,stockStatuses,paymentStatuses}`. |
+| `reports/exports` | `reports.view` | Latest export jobs visible to the caller (non-admins see their own; administrators see all). `data` is the export-job array. |
+| `admin/users` | `users.manage` | Users, roles, and stores used by account administration. `data: {users,roles,stores}`. |
+| `admin/roles` | `roles.manage` | Role definitions and permissions. `data` is the role array. |
+| `admin/employees` | `employees.manage` | Employee records and user choices. `data: {employees,users}`. |
+| `settings/general` | `settings.manage` | Existing general application settings. `data` is the settings object. |
+| `settings/catalogue` | `catalog_settings.manage` | Catalogue settings/read model. `data` is the existing catalogue-settings result. |
+| `settings/courier` | `settings.manage` | Courier settings (secrets masked by the service), recent courier events, and demo parcels awaiting an event. `data: {settings,events,demoParcels}`. |
+| `notifications?limit=20` | Authenticated; notification visibility is user/store/permission-scoped | Visible notifications for the current user. `limit` defaults to 20 and is capped at 100. `data` is the existing notification list. |
+
+## Versioned action routes
+
+All routes below are `POST /api/v1/actions/{action}` and take the JSON body shown. The permission column lists the entry permission; administrators bypass these checks. Actions use the existing feature schemas and services, so optional/default fields and additional domain rules remain those in the application. `…` in an example means include the other fields required by that feature schema; it is explanatory notation, not literal JSON. Successful `data` is the result listed or the exact feature-action result, including `null` for void actions.
+
+### Authentication, products, and pickers
+
+| Action | Permission | Request body example | Successful `data` / relevant rules |
+|---|---|---|---|
+| `auth/change-password` | Authenticated | `{"currentPassword":"OldPass123","newPassword":"NewPass456","confirmPassword":"NewPass456"}` | `null`. New password must be at least 8 characters, differ from the current password, and match confirmation; existing sessions are revoked. |
+| `products/create` | `products.create` | `{"title":"Classic Shoe","baseSku":"SHOE-001","productType":"REGULAR","categoryId":"cat_1","sellingPrice":"1000.00","purchaseCost":null,"variants":[]}` | `{id}`. Reuses product validation, SKU/slug rules, cost visibility, idempotency, and stock-item creation. |
+| `products/update` | `products.edit` | `{"productId":"product_1","expectedVersion":2,"title":"Classic Shoe","baseSku":"SHOE-001","productType":"REGULAR","categoryId":"cat_1","sellingPrice":"1000.00","purchaseCost":null,"variants":[]}` | `{id}`. Requires current version; existing variant/stock identities and cost rules are preserved. |
+| `products/archive` | `products.archive` | `{"productId":"product_1","reason":"Discontinued item"}` | `{id}`. Archives without deleting inventory/financial history. |
+| `products/restore` | `products.restore` | `{"productId":"product_1"}` | `{id}`. |
+| `products/set-cost` | `costs.view` | `{"productId":"product_1","stockItemId":"item_1","cost":"620.00","reason":"Supplier invoice update"}` | `{id}`. Optional `stockItemId` targets a particular variant/item; records cost history. |
+| `catalogue/search-stock-items` | `products.view`, `orders.create`, and `purchases.create` | `{"query":"SHOE","storeId":"store_1"}` | Array of matching items with prices and availability. API wrapper validates the selected store; omitted store uses the current context, and `storeId:"all"` is admin-only. |
+| `orders/search-products` | `products.view` and `orders.create` | `{"q":"shoe","categoryId":"cat_1","brandId":"brand_1","availability":"IN_STOCK","storeId":"store_1","page":1}` | `{rows,total,page,pageCount}`. `availability` is `IN_STOCK` or `OUT_OF_STOCK`; selected store is access-checked. |
+| `orders/product-detail` | `products.view` and `orders.create` | `{"productId":"product_1"}` | Product picker axes and variants, or `null`. |
+| `orders/picker-availability` | `products.view` and `orders.create` | `{"stockItemIds":["item_1","item_2"],"storeId":"store_1"}` | Map of stock-item IDs to available quantity (zero included). At most 200 IDs; selected store is access-checked. |
+| `purchases/search-products` | `products.view` and `purchases.create` | `{"q":"shoe","categoryId":"cat_1","brandId":"brand_1","page":1}` | `{rows,total,page,pageCount}`. Default unit costs are omitted without `costs.view`. |
+| `purchases/product-variants` | `products.view` and `purchases.create` | `{"productId":"product_1"}` | Product picker variant data or `null`; default costs are omitted without `costs.view`. |
+
+### Inventory, transfers, and purchases
+
+| Action | Permission | Request body example | Successful `data` / relevant rules |
+|---|---|---|---|
+| `inventory/adjustments/create` | `inventory.adjust`; `inventory.override` additionally required to permit a negative balance | `{"storeId":"store_1","stockItemId":"item_1","bucket":"SELLABLE","direction":-1,"quantity":1,"reasonKind":"STOCK_COUNT","reason":"Count correction","allowNegative":false,"idempotencyKey":"adj-0001"}` | `{id,code}`. The service enforces bucket/direction, stock, reason, override, store, audit, and idempotency rules. |
+| `inventory/transfers/create` | `transfers.create` | `{"fromStoreId":"store_1","toStoreId":"store_2","lines":[{"stockItemId":"item_1","quantity":2}],"note":"Branch transfer","idempotencyKey":"transfer-0001"}` | `{id,code}`. Draft holds no stock; both stores must be accessible and active. |
+| `inventory/transfers/update` | `transfers.create` | `{"transferId":"transfer_1","expectedVersion":0,"fromStoreId":"store_1","toStoreId":"store_2","lines":[{"stockItemId":"item_1","quantity":3}]}` | `{id}`. Draft-only; checks version, store access, and unique lines. |
+| `inventory/transfers/send` | `transfers.create` | `{"transferId":"transfer_1","expectedVersion":0,"sendNote":"Sent with driver"}` | `{id}`. Existing transfer transition/stock rules apply. |
+| `inventory/transfers/receive` | `transfers.receive` | `{"transferId":"transfer_1","expectedVersion":1,"receiveNote":"Received","lines":[{"lineId":"line_1","receivedQuantity":2}]}` | `{id}`. Omit or set `lines:null` to receive all in full; specify received quantities to record shortfalls. |
+| `inventory/transfers/cancel` | `transfers.create` | `{"transferId":"transfer_1","expectedVersion":0,"reason":"Duplicate transfer"}` | `{id}`. Existing draft/state and store rules apply. |
+| `purchases/create` | `purchases.create` | `{"storeId":"store_1","purchaseDate":"2026-12-09","supplierName":"ABC Supply","lines":[{"stockItemId":"item_1","quantity":5,"plannedUnitCost":"600.00"}],"idempotencyKey":"purchase-0001"}` | `{id,code}`. Cost input/visibility and store checks remain enforced; zero-quantity lines are discarded by the service. |
+| `purchases/update` | `purchases.edit` | `{"purchaseId":"purchase_1","expectedVersion":0,"purchaseDate":"2026-12-09","supplierName":"ABC Supply"}` | `{id}`. Updates purchase header; existing received/cancelled constraints and version check apply. |
+| `purchases/receive` | `purchases.receive`; `purchases.receive_over` additionally required for over-receipt | `{"purchaseId":"purchase_1","receivedAt":"2026-12-09","lines":[{"purchaseLineId":"line_1","quantity":5,"actualUnitCost":"610.00"}],"idempotencyKey":"receipt-0001"}` | `{receiptId,code,overReceived}`. Receipt, stock, actual cost, and cost history are committed together. |
+| `purchases/cancel` | `purchases.cancel` | `{"purchaseId":"purchase_1","reason":"Supplier cancelled"}` | `{id}`. Cannot cancel received/partially received stock. |
+
+### Orders, delivery, and courier
+
+| Action | Permission | Request body example | Successful `data` / relevant rules |
+|---|---|---|---|
+| `orders/create` | `orders.create` | `{"storeId":"store_1","channel":"IN_STORE","orderDate":"2026-12-09","customerName":"Walk-in","customerPhone":"","lines":[{"stockItemId":"item_1","quantity":1,"unitPrice":"1000.00"}]}` | `{id,code}`. Existing pricing, customer, reservation, stock, and idempotency rules apply. |
+| `orders/update` | `orders.edit`; `orders.edit_after_dispatch` additionally required for restricted progressed/booked orders | `{"orderId":"order_1","expectedVersion":1,"customerName":"Amina Rahman","customerPhone":"01712345678","deliveryAddress":"12 Example Road","deliveryDistrict":"Bogura","lines":[{"stockItemId":"item_1","quantity":1,"unitPrice":"1000.00"}]}` | `{id}`. Revalidates lifecycle, pricing, reservations, store, and version. |
+| `orders/change-status` | `orders.view` plus the permission for the requested transition; override requires `orders.status.override` | `{"orderId":"order_1","status":"CONFIRMED","reason":null,"override":false}` | `{status}`. Status matrix, stock override (`orders.stock_override`), reasons, and audits are enforced by existing logic. |
+| `orders/cancel` | `orders.cancel` | `{"orderId":"order_1","reason":"Customer cancelled"}` | `{id}`. Existing transition and reservation-release rules apply. |
+| `orders/delete-cancelled` | `orders.delete` | `{"orderId":"order_1","reason":"Duplicate record"}` | `{id}`. Existing cancelled-only/permanent-delete safeguards apply. |
+| `orders/stock-shortages` | `orders.view` | `{"orderId":"order_1"}` | `{shortages:[...]}`. Checks order-store visibility and current availability. |
+| `orders/change-line-status` | `orders.view`; delivery and return transitions additionally require the applicable `orders.dispatch` or `returns.manage` permission | `{"orderId":"order_1","expectedVersion":2,"idempotencyKey":"line-status-0001","reason":"Courier confirmed delivery","changes":[{"orderLineId":"line_1","quantity":1,"status":"DELIVERED"}]}` | `{orderId,units,changes,status,entryIds,returnCodes}`. Existing line transition, quantity, stock, audit, and idempotency rules apply. |
+| `orders/change-line-allocation` | `orders.view` plus the applicable `orders.dispatch`, `returns.manage`, or `exchanges.manage` permission | `{"orderId":"order_1","orderLineId":"line_1","expectedVersion":2,"idempotencyKey":"allocation-0001","quantity":1,"targetStatus":"DELIVERED","storeId":"store_1"}` | Existing allocation-transition result. Checks order/store access, target-specific permission, quantities, and version. |
+| `orders/resolve-delivery-attention` | `orders.view` and any of `orders.dispatch`, `returns.manage`, `returns.inspect` | `{"orderId":"order_1","reason":"Courier discrepancy reviewed"}` | `{orderId}`. Resolves only an accessible order’s current attention flag. |
+| `orders/record-collected` | `payments.match` and `orders.edit` | `{"orderId":"order_1","collectedAmount":"1000.00","note":"Cash received"}` | `{id}`. Records collection using existing order/payment rules. |
+| `orders/override-preview` | `orders.view` and `orders.status.override` | `{"orderId":"order_1","target":"DELIVERED"}` | Existing override preview; the override permission and workflow preview are enforced. |
+| `orders/bulk-status-preview` | `orders.view`; override preview additionally needs `orders.status.override` | `{"orderIds":["order_1"],"target":"CONFIRMED","override":false}` | Existing per-order eligibility preview. Maximum 100 IDs. |
+| `orders/bulk-change-status` | `orders.view` plus target transition permission; override requires `orders.status.override` | `{"orderIds":["order_1"],"target":"CONFIRMED","reason":null,"override":false}` | Existing bulk transition result. Maximum 100 IDs; cancellation/override reason and stock overrides remain enforced. |
+| `orders/bulk-book-courier` | `orders.courier` | `{"orderIds":["order_1"],"provider":"steadfast"}` | `{updated,failed}`. Existing store and courier-booking checks apply. |
+| `orders/bulk-book-confirmed` | `orders.courier` | `{"provider":"steadfast","filterQ":"","district":"Bogura","limit":100}` | Existing booking summary. Uses the active store context and existing upper bound (200). |
+| `orders/refresh-version` | `orders.view` | `{"orderId":"order_1"}` | `{version}`; the existing action returns `0` if the order ID is missing. |
+| `courier/save-account` | `settings.manage` | `{"provider":"steadfast","isActive":true,"isDefault":true,"apiKey":"<key>","secretKey":"<secret>","baseUrl":null,"webhookUrl":null,"webhookSecret":null,"paymentApiPath":null}` | `{id}`. Secrets remain masked in settings reads; provider configuration validation is unchanged. |
+| `courier/clear-account` | `settings.manage` | `{"provider":"steadfast"}` | `{id}`. Provider must be `steadfast`, `demo`, or `manual`. |
+| `courier/book-consignment` | `orders.courier` | `{"orderId":"order_1","provider":"steadfast","recipientName":"Amina Rahman","recipientPhone":"01712345678","recipientAddress":"12 Example Road, Bogura","codAmount":"1000.00"}` | Existing consignment result. Reuses provider integration, order/store checks, transactions, and activity logging. |
+| `courier/record-manual-tracking` | `orders.courier` | `{"orderId":"order_1","trackingCode":"TRACK-123","consignmentId":"C-123","reason":"Booked outside the integration"}` | `{id}`. Manual tracking requires a reason. |
+| `courier/cancel-consignment` | `orders.courier` | `{"orderId":"order_1","reason":"Courier booking duplicated"}` | `{id}`. Existing provider and status rules apply. |
+| `courier/sync-status` | `orders.courier` | `{"orderId":"order_1"}` | `{status,rawStatus,changed,needsSync,note,lastSyncedAt}`. Uses existing provider adapter. |
+| `courier/retry-webhook-event` | `settings.manage` | `{"eventId":"event_1"}` | `{orderId}`. Reprocesses an existing event via existing courier service. |
+| `courier/simulate-demo-tick` | `orders.courier` | `{"orderId":"order_1"}` | `{status,applied}`. Demo-provider behavior remains environment-gated. |
+
+### Customers, returns, exchanges, and refunds
+
+| Action | Permission | Request body example | Successful `data` / relevant rules |
+|---|---|---|---|
+| `customers/create` | `customers.create` | `{"name":"Amina Rahman","primaryPhone":"01712345678","addresses":[{"addressLine":"12 Example Road","district":"Bogura","isDefault":true}]}` | `{id,code}`. Phone matching never auto-merges customers. |
+| `customers/update` | `customers.edit` | `{"id":"customer_1","name":"Amina Rahman","primaryPhone":"01712345678","addresses":[]}` | `{id}`. Updates saved addresses using existing validation. |
+| `customers/archive` | `customers.archive` | `{"id":"customer_1","reason":"Requested by customer"}` | `{id}`. |
+| `customers/restore` | `customers.restore` | `{"id":"customer_1"}` | `{id}`. |
+| `customers/delete` | `customers.delete` | `{"id":"customer_1","reason":"Duplicate profile removed"}` | `{id}`. Existing order-history protections apply. |
+| `customers/bulk-status` | `customers.edit` | `{"ids":["customer_1"],"status":"INACTIVE","reason":"Review complete"}` | `{updated}`. Maximum 200 IDs; batch changes are transactional. |
+| `customers/lookup-by-phone` | Both `customers.view` and `orders.create` | `{"phone":"01712345678"}` | Array of matches; invalid lookup input follows the existing action behavior and returns an empty array. |
+| `customers/pending-orders-by-phone` | Both `customers.view` and `orders.create` | `{"phone":"01712345678","excludeOrderId":"order_1"}` | Existing pending-order matches; invalid search input returns an empty array. |
+| `customers/search` | Both `customers.view` and `orders.create` | `{"query":"01712345678"}` | Existing customer search results; invalid search input returns an empty array. |
+| `customers/get` | `customers.view` | `{"id":"customer_1"}` | Existing customer detail result, including order-history hints. |
+| `returns/record-refund` | `refunds.record`; `refunds.override` additionally required if cumulative refunds exceed collected | `{"orderId":"order_1","amount":"500.00","method":"CASH","reasonKind":"RETURNED_ITEM","idempotencyKey":"refund-0001"}` | `{id,code,amount,refundedTotal}`. Refund amount caps, override reason, collected amounts, audit, and idempotency remain enforced. |
+| `returns/create-exchange-order` | `orders.create` and `exchanges.manage` | `{"originalOrderId":"order_1","selections":[{"orderLineId":"line_1","quantity":1}],"storeId":"store_1","channel":"FACEBOOK","customerName":"Amina Rahman","customerPhone":"01712345678","deliveryAddress":"12 Example Road","deliveryDistrict":"Bogura","lines":[{"stockItemId":"item_2","quantity":1,"unitPrice":"1200.00","discountType":null}],"deliveryCharge":"0.00","idempotencyKey":"exchange-0001"}` | `{orderId,code,collectable,originalOrderId,originalOrderCode}`. Replacement order and links are committed together after eligibility is rechecked. |
+| `returns/cancel-exchange-link` | `exchanges.manage` | `{"exchangeLinkId":"exchange_1","reason":"Exchange request withdrawn"}` | `{id,orderId}`. Existing cancellation/stock rules apply. |
+| `returns/receive-return` | `returns.manage` | `{"storeId":"store_1","receipts":[{"returnEntryId":"return_1","quantity":1,"disposition":"RESTOCKED"}],"idempotencyKey":"return-receipt-0001"}` | `{orderId,units,storeName,entries}`. Receipt and restock/damage disposition are atomic; store and quantity checks remain enforced. |
+| `returns/cancel-exchange-order` | `exchanges.manage` | `{"exchangeOrderId":"order_2","reason":"Replacement cancelled"}` | `{orderId,restored,refundCreated,originalOrderId}`. Existing replacement-cancellation rules apply. |
+| `returns/receive-exchange-goods` | `exchanges.manage` | `{"storeId":"store_1","receipts":[{"exchangeLinkId":"exchange_1","quantity":1,"disposition":"DAMAGED"}],"idempotencyKey":"exchange-goods-0001"}` | `{orderId,relatedOrderIds,units,storeName}`. Receipt disposition is recorded through the existing transaction and inventory ledger. |
+
+### Payments and reports
+
+| Action | Permission | Request body example | Successful `data` / relevant rules |
+|---|---|---|---|
+| `payments/record-courier-payment` | `payments.create` | `{"provider":"steadfast","paymentId":"PMT-123","paidAt":"2026-12-09","amount":"5000.00","deliveryCharge":"100.00","idempotencyKey":"payment-0001"}` | `{id}`. Existing payment fields, idempotency, and audit apply. |
+| `payments/allocate-to-order` | `payments.match` | `{"paymentId":"payment_1","orderId":"order_1","amount":"1000.00","note":"Statement match"}` | `{paymentId}`. Cannot allocate beyond the payment’s remaining amount or order balance. |
+| `payments/unallocate` | `payments.match` | `{"associationId":"association_1","reason":"Courier corrected the statement"}` | `{id}`. Reverses a match and recalculates settlement/payment totals. |
+| `payments/sync-provider` | `payments.sync` | `{"provider":"steadfast"}` | Existing provider sync summary. |
+| `payments/import-provider-payment` | `payments.create` | `{"provider":"steadfast","paymentId":"PMT-123"}` | `{id,created,unmatched}`. Imports through the existing adapter and matching logic. |
+| `payments/verify-provider-payment` | `payments.create` | `{"paymentId":"payment_1"}` | `{verified,message}`. |
+| `payments/match-order` | `payments.match` | `{"paymentId":"payment_1","orderId":"order_1","replaceAssociation":false,"reason":"Corrected match"}` | `{replaced,previousPaymentId}`. Existing settlement and replacement checks apply. |
+| `payments/allocate-deduction` | `payments.match` | `{"paymentId":"payment_1","orderId":"order_1","amount":"100.00","reason":"Allocate courier fee"}` | `{paymentId}`. Deduction allocation is audited and validated by the service. |
+| `payments/search-matchable-orders` | Both `payments.view` and `orders.view` | `{"q":"ORD-001"}` | `{orders:[...]}`. Search text is trimmed/capped and uses existing matchable-order logic. |
+| `reports/queue-export` | `reports.export`; export execution also needs `reports.view`, profit reports need `reports.profit`, and `purchase-costs` needs `costs.view` | `{"slug":"sales-by-date","format":"csv","from":"2026-12-01","to":"2026-12-09","query":"storeIds=store_1"}` | `{token,queued}`. The v1 wrapper restricts requested store IDs to accessible active stores; omitted scope defaults to the current store for non-admins, while `storeIds=all` is administrator-only. Existing export queue, user ownership, report permissions, and notification behavior apply. |
+| `reports/process-export-queue` | `reports.export` | `{}` | `{processed}`. Runs the existing bounded queue drain; queued reports are still executed using each requester’s current permissions. |
+
+### Suppliers, settings, administration, notifications
+
+| Action | Permission | Request body example | Successful `data` / relevant rules |
+|---|---|---|---|
+| `suppliers/create` | `suppliers.manage` | `{"name":"ABC Supply","contactPerson":"Sam","phone":"01712345678","isActive":true}` | `{id,code}`. |
+| `suppliers/update` | `suppliers.manage` | `{"id":"supplier_1","name":"ABC Supply","isActive":true}` | `{id}`. Existing purchase snapshots are not rewritten. |
+| `suppliers/toggle-active` | `suppliers.manage` | `{"id":"supplier_1","isActive":false}` | `{id}`. |
+| `suppliers/delete` | `suppliers.manage` | `{"id":"supplier_1"}` | `{id}`. A supplier with purchase history cannot be deleted and must be archived. |
+| `settings/save-general` | `settings.manage` | `{"businessName":"ROMS","address":"Bogura","phone":"01712345678","email":"","logoUrl":"","dateFormat":"DD MMM YYYY","timeFormat":"12h","numberFormat":"en-IN","lowStockThreshold":5,"orderAttentionHours":24,"defaultDeliveryCharge":"80.00"}` | `{saved:true}`. Existing settings validation and defaults apply. |
+| `settings/create-category` | `catalog_settings.manage` | `{"name":"Footwear","parentId":null,"isActive":true}` | Existing category result. |
+| `settings/toggle-category` | `catalog_settings.manage` | `{"id":"category_1","isActive":false}` | `{id}`. |
+| `settings/create-brand` | `catalog_settings.manage` | `{"name":"Example Brand"}` | Existing brand result. |
+| `settings/toggle-brand` | `catalog_settings.manage` | `{"id":"brand_1","isActive":false}` | `{id}`. |
+| `settings/create-attribute` | `catalog_settings.manage` | `{"name":"Size","values":["40","41"]}` | Existing attribute result. |
+| `settings/add-attribute-value` | `catalog_settings.manage` | `{"attributeId":"attribute_1","value":"42"}` | Existing attribute-value result. |
+| `settings/toggle-attribute` | `catalog_settings.manage` | `{"id":"attribute_1","isActive":false}` | `{id}`. |
+| `settings/toggle-attribute-value` | `catalog_settings.manage` | `{"id":"value_1","isActive":false}` | `{id}`. |
+| `admin/create-user` | `users.manage` | `{"name":"Amina Staff","email":"amina@example.test","username":"amina.staff","roleId":"role_1","storeIds":["store_1"],"primaryStoreId":"store_1","password":"Welcome123","mustChangePassword":true}` | Existing user creation result. Validates role/stores, password rules, audit, and last-admin protections. |
+| `admin/update-user` | `users.manage` | `{"userId":"user_1","name":"Amina Staff","phone":null,"roleId":"role_1","storeIds":["store_1"],"isActive":true}` | `{id}`. Existing self-lockout/last-administrator rules apply. |
+| `admin/reset-user-password` | `users.manage` | `{"userId":"user_1","password":"Welcome456","mustChangePassword":true}` | `{id}`. Hashes password and revokes sessions using existing service. |
+| `admin/create-role` | `roles.manage` | `{"name":"Cashier","description":"Counter team","permissions":["orders.view","orders.create"]}` | Existing role result. Permission keys are normalized by the existing role service. |
+| `admin/update-role` | `roles.manage` | `{"roleId":"role_1","expectedVersion":1,"name":"Cashier","description":"Counter team","permissions":["orders.view"]}` | `{id}`. Administrator-role/version constraints remain enforced. |
+| `admin/save-employee` | `employees.manage` | `{"name":"Amina Rahman","phone":"01712345678","designation":"Sales","isActive":true}` | Existing employee result. |
+| `admin/toggle-employee` | `employees.manage` | `{"id":"employee_1","isActive":false}` | `{id}`. |
+| `notifications/mark-read` | Authenticated; notification visibility is user/store/permission-scoped | `{"id":"notification_1"}` | `null`; out-of-scope IDs are a no-op, matching the existing action. |
+| `notifications/mark-all-read` | Authenticated; only visible notifications are changed | `{}` | `{count}`. |
+
+## Existing non-versioned API routes (unchanged)
+
+These routes predate `/api/v1`, retain their existing response formats, and remain available for existing consumers. They do not use the v1 `{ok,data}` envelope unless their individual handler already does.
+
+| Route | Authentication / permission | Purpose and request/response |
+|---|---|---|
+| `GET, POST /api/auth/*` | Better Auth session/sign-in handlers | Existing Better Auth catch-all for authentication/session endpoints. Cookie sessions remain supported; the bearer plugin exposes a token header on successful sign-in. |
+| `GET /api/courier/status?trackingCode=...` | Public | Returns limited parcel status (`trackingCode`, `orderCode`, `provider`, `status`, `courierStatus`, `bookedAt`) or 400/404. |
+| `POST /api/courier/webhook/{provider}` | Public endpoint; provider-specific webhook signature is validated against the exact raw body | Receives JSON courier events; raw body is capped at 256 KiB. Returns `{accepted,duplicate,reason}` with the provider-processing status. |
+| `GET /api/reports/export?report=sales-by-date&format=csv&from=2026-12-01&to=2026-12-09` | Cookie/Bearer session via shared guard; requires `reports.view` and `reports.export`; `reports.profit` for profit reports | Streams CSV/XLSX/PDF, or returns 202 JSON with a queued export token for large reports. Honors current store scope and existing report filters. |
+| `GET /api/reports/download?token=...` | Requires `reports.view`; export owner or administrator | Streams a ready export as a download. The export token belongs to its requester except for administrator access. |
+| `POST /api/uploads` | Cookie/Bearer session; requires both `products.create` and `products.edit` | Multipart form field `file`; enforces the configured upload size (default 5 MiB) and image signature. Returns `{url,bytes}`. |
+| `GET /api/uploads/{path}` | Any authenticated user | Serves locally stored uploaded images with private immutable caching; invalid/missing paths return 404. |
+
+## Scope notes
+
+- Exposed business modules include catalogue/products, inventory adjustments and movements, inter-store transfers, purchases/receipts, orders and delivery/courier lifecycle, customers and suppliers, returns/inspection, exchanges, refunds, courier payments and reconciliation, reports/exports, settings, staff/roles/employees, and notifications.
+- Financial and cost visibility continues to use existing `costs.view`, `reports.profit`, refund/payment permissions, and feature-level checks. Purchase/product costs are explicitly redacted in the API read models where the existing UI does so.
+- No separate accounting API is listed because the repository has no independent accounting feature/read model; current accounting-related workflows are the existing payment reconciliation and financial report routes above.
+- There is no extra `/api/v1` route for arbitrary database access, theme changes, or file deletion. Existing auth, upload, report-export/download, courier callback, and public tracking routes are intentionally preserved rather than duplicated under v1.

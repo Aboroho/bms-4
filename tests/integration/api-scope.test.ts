@@ -1,0 +1,268 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PrismaClient } from '@prisma/client';
+import { serializeSignedCookie } from 'better-call';
+import { createTestClient } from './setup';
+import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createProduct } from '@/features/catalogue/service';
+import { handleApiV1Request } from '@/lib/api/v1/router';
+
+const testRequestContext = vi.hoisted(() => ({
+  headers: undefined as Headers | undefined,
+  selectedStoreId: null as string | null,
+}));
+
+vi.mock('next/headers', () => ({
+  headers: async () => testRequestContext.headers ?? new Headers(),
+  cookies: async () => ({
+    get: (name: string) =>
+      name === 'bms_store' && testRequestContext.selectedStoreId
+        ? { name, value: testRequestContext.selectedStoreId }
+        : undefined,
+  }),
+}));
+
+let prisma: PrismaClient;
+
+beforeAll(() => {
+  prisma = createTestClient();
+});
+
+afterAll(async () => {
+  await prisma.$disconnect();
+});
+
+beforeEach(async () => {
+  await resetDatabase(prisma);
+  testRequestContext.headers = undefined;
+  testRequestContext.selectedStoreId = null;
+});
+
+async function bearerFor(actor: Awaited<ReturnType<typeof createUserContext>>): Promise<string> {
+  const token = unique('api-scope-session');
+  await prisma.session.create({
+    data: { id: unique('session'), token, userId: actor.id, expiresAt: new Date(Date.now() + 60_000) },
+  });
+  const secret = process.env.BETTER_AUTH_SECRET;
+  expect(secret).toBeTruthy();
+  return (await serializeSignedCookie('', token, secret!)).replace('=', '');
+}
+
+async function queryApi(operation: string, bearer: string, search = '', selectedStoreId: string | null = null): Promise<Response> {
+  const authorization = `Bearer ${bearer}`;
+  testRequestContext.headers = new Headers({ authorization });
+  testRequestContext.selectedStoreId = selectedStoreId;
+  return handleApiV1Request(
+    new Request(`http://localhost/api/v1/queries/${operation}${search}`, { headers: { authorization } }),
+    ['queries', ...operation.split('/')],
+  );
+}
+
+async function makeProduct(admin: Awaited<ReturnType<typeof createUserContext>>) {
+  const category = await createCategory(prisma);
+  const { id } = await createProduct(admin, {
+    title: unique('API product'),
+    baseSku: unique('API-SKU').toUpperCase(),
+    productType: 'REGULAR',
+    categoryId: category.id,
+    brandId: null,
+    description: null,
+    sellingPrice: '100.00',
+    discountPrice: null,
+    purchaseCost: '40.00',
+    lowStockThreshold: null,
+    isFeatured: false,
+    primaryImage: null,
+    images: [],
+    seoTitle: null,
+    seoDescription: null,
+    attributeIds: [],
+    variants: [],
+  });
+  const stockItem = await prisma.stockItem.findFirstOrThrow({ where: { productId: id } });
+  return { id, stockItem };
+}
+
+async function makeOrder(storeId: string, stockItemId: string, customerId?: string | null) {
+  return prisma.order.create({
+    data: {
+      code: unique('API-ORDER').toUpperCase(),
+      storeId,
+      orderDate: new Date('2026-12-01T00:00:00.000Z'),
+      customerId: customerId ?? null,
+      customerName: 'API Test Customer',
+      customerPhone: '01712345678',
+      internalStatus: 'DELIVERED',
+      courierStatus: 'DELIVERED',
+      customerCollectable: '100.00',
+      amountPaid: '80.00',
+      collectedAmount: '80.00',
+      lines: {
+        create: {
+          stockItemId,
+          productTitle: 'API Test Product',
+          sku: unique('API-LINE-SKU').toUpperCase(),
+          productType: 'REGULAR',
+          listPrice: '100.00',
+          quantity: 1,
+          unitPrice: '100.00',
+          lineTotal: '100.00',
+          productCostSnapshot: '40.00',
+          status: 'DELIVERED',
+        },
+      },
+    },
+    select: { id: true, code: true },
+  });
+}
+
+describe('v1 query store and financial visibility', () => {
+  it('narrows product balances and movements to the selected store and redacts catalogue costs', async () => {
+    const storeA = await createStore(prisma, 'API Store A');
+    const storeB = await createStore(prisma, 'API Store B');
+    const admin = await createUserContext(prisma, { isAdministrator: true });
+    const product = await makeProduct(admin);
+
+    await prisma.inventoryStockBalance.createMany({
+      data: [
+        { stockItemId: product.stockItem.id, storeId: storeA.id, onHand: 2 },
+        { stockItemId: product.stockItem.id, storeId: storeB.id, onHand: 7 },
+      ],
+    });
+    await prisma.inventoryMovement.createMany({
+      data: [
+        { stockItemId: product.stockItem.id, storeId: storeA.id, quantity: 2, balanceAfter: 2, movementType: 'ADJUSTMENT_IN', reason: 'A movement' },
+        { stockItemId: product.stockItem.id, storeId: storeB.id, quantity: 7, balanceAfter: 7, movementType: 'ADJUSTMENT_IN', reason: 'B movement' },
+      ],
+    });
+
+    const actor = await createUserContext(prisma, { permissions: ['products.view'], storeIds: [storeA.id, storeB.id] });
+    const bearer = await bearerFor(actor);
+    const params = new URLSearchParams({ id: product.id, store: storeA.id });
+    const response = await queryApi('products', bearer, `?${params}`, storeA.id);
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    const data = body.data as {
+      product: { purchaseCost: string | null; costHistory: unknown[] };
+      balances: Array<{ storeId: string }>;
+      scopedBalances: Array<{ storeId: string }>;
+      totalStock: number;
+      movements: Array<{ reason: string | null }>;
+    };
+
+    expect(data.product.purchaseCost).toBeNull();
+    expect(data.product.costHistory).toEqual([]);
+    expect(data.balances.some((row) => row.storeId === storeA.id)).toBe(true);
+    expect(data.balances.some((row) => row.storeId === storeB.id)).toBe(false);
+    expect(data.scopedBalances.map((row) => row.storeId)).toEqual([storeA.id]);
+    expect(data.totalStock).toBe(2);
+    expect(data.movements.map((movement) => movement.reason)).toEqual(['A movement']);
+
+    const adminBearer = await bearerFor(admin);
+    const allStoresResponse = await queryApi('products', adminBearer, `?id=${product.id}&store=all`);
+    expect(allStoresResponse.status).toBe(200);
+    const allStoresData = (await allStoresResponse.json()).data as typeof data;
+    expect(allStoresData.balances.some((row) => row.storeId === storeA.id)).toBe(true);
+    expect(allStoresData.balances.some((row) => row.storeId === storeB.id)).toBe(true);
+    expect(allStoresData.totalStock).toBe(9);
+    expect(allStoresData.movements).toHaveLength(2);
+    expect(Number(allStoresData.product.purchaseCost)).toBe(40);
+    expect(allStoresData.product.costHistory).toHaveLength(1);
+  });
+
+  it('scopes customer order history and hides order-history summaries without orders.view', async () => {
+    const storeA = await createStore(prisma, 'Customer Store A');
+    const storeB = await createStore(prisma, 'Customer Store B');
+    const admin = await createUserContext(prisma, { isAdministrator: true });
+    const product = await makeProduct(admin);
+    const customer = await prisma.customer.create({ data: { code: unique('CUST').toUpperCase(), name: 'History Customer' } });
+    const orderA = await makeOrder(storeA.id, product.stockItem.id, customer.id);
+    await makeOrder(storeB.id, product.stockItem.id, customer.id);
+
+    const scopedActor = await createUserContext(prisma, {
+      permissions: ['customers.view', 'orders.view'],
+      storeIds: [storeA.id, storeB.id],
+    });
+    const scopedBearer = await bearerFor(scopedActor);
+    const params = new URLSearchParams({ id: customer.id, store: storeA.id });
+    const scopedResponse = await queryApi('customers', scopedBearer, `?${params}`, storeA.id);
+    expect(scopedResponse.status).toBe(200);
+    const scopedBody = await scopedResponse.json();
+    expect(scopedBody.data.orders.map((order: { id: string }) => order.id)).toEqual([orderA.id]);
+    expect(scopedBody.data.customer.orderCount).toBe(1);
+
+    const customerOnlyActor = await createUserContext(prisma, {
+      permissions: ['customers.view'],
+      storeIds: [storeA.id],
+    });
+    const customerOnlyBearer = await bearerFor(customerOnlyActor);
+    const privateResponse = await queryApi('customers', customerOnlyBearer, `?id=${customer.id}`, storeA.id);
+    expect(privateResponse.status).toBe(200);
+    const privateBody = await privateResponse.json();
+    expect(privateBody.data.orders).toEqual([]);
+    expect(privateBody.data.customer.orderCount).toBeNull();
+    expect(privateBody.data.customer.lastOrderAt).toBeNull();
+  });
+
+  it('checks store access for return and per-order profit detail, with costs gated by the appropriate permission', async () => {
+    const storeA = await createStore(prisma, 'Detail Store A');
+    const storeB = await createStore(prisma, 'Detail Store B');
+    const admin = await createUserContext(prisma, { isAdministrator: true });
+    const product = await makeProduct(admin);
+    const order = await makeOrder(storeB.id, product.stockItem.id);
+
+    const storeAActor = await createUserContext(prisma, {
+      permissions: ['orders.view', 'reports.profit'],
+      storeIds: [storeA.id],
+    });
+    const storeABearer = await bearerFor(storeAActor);
+    const deniedReturn = await queryApi('orders/returns-context', storeABearer, `?orderId=${order.id}`);
+    const deniedProfit = await queryApi('reports/order-profit', storeABearer, `?id=${order.id}`);
+    expect(deniedReturn.status).toBe(403);
+    expect(deniedProfit.status).toBe(403);
+
+    const storeBActor = await createUserContext(prisma, {
+      permissions: ['orders.view', 'reports.profit'],
+      storeIds: [storeB.id],
+    });
+    const storeBBearer = await bearerFor(storeBActor);
+    const returnResponse = await queryApi('orders/returns-context', storeBBearer, `?orderId=${order.id}`);
+    expect(returnResponse.status).toBe(200);
+    const returnData = (await returnResponse.json()).data;
+    expect(returnData.order.customerCollectable).toBe('100');
+    expect(returnData.order.lines[0].productCostSnapshot).toBeUndefined();
+    expect(returnData.lines[0].lineTotal).toBe('100');
+
+    // reports.profit is the explicit financial permission for this view; the
+    // unrelated catalogue costs.view permission is not required by the app.
+    const profitResponse = await queryApi('reports/order-profit', storeBBearer, `?id=${order.id}`);
+    expect(profitResponse.status).toBe(200);
+    const profitData = (await profitResponse.json()).data;
+    expect(Number(profitData.totals.productCost)).toBe(40);
+    expect(Number(profitData.lines[0].productCostSnapshot)).toBe(40);
+  });
+
+  it('requires payments.view before returning courier settlement amounts', async () => {
+    const store = await createStore(prisma, 'Payment Store');
+    const payment = await prisma.courierPayment.create({
+      data: {
+        provider: 'API-test',
+        paymentId: unique('PAYMENT').toUpperCase(),
+        status: 'PAID',
+        amount: '123.45',
+        unallocatedAmount: '123.45',
+        isVerified: true,
+      },
+    });
+
+    const restrictedActor = await createUserContext(prisma, { storeIds: [store.id] });
+    const restrictedBearer = await bearerFor(restrictedActor);
+    const denied = await queryApi('payments', restrictedBearer, `?id=${payment.id}`, store.id);
+    expect(denied.status).toBe(403);
+
+    const financeActor = await createUserContext(prisma, { permissions: ['payments.view'], storeIds: [store.id] });
+    const financeBearer = await bearerFor(financeActor);
+    const allowed = await queryApi('payments', financeBearer, `?id=${payment.id}`, store.id);
+    expect(allowed.status).toBe(200);
+    expect(Number((await allowed.json()).data.amount)).toBe(123.45);
+  });
+});

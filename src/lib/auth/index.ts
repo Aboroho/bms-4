@@ -3,6 +3,7 @@ import 'server-only';
 import { betterAuth } from 'better-auth';
 import { prismaAdapter } from 'better-auth/adapters/prisma';
 import { nextCookies } from 'better-auth/next-js';
+import { bearer } from 'better-auth/plugins/bearer';
 import { prisma } from '@/lib/db';
 
 /**
@@ -78,7 +79,7 @@ export const auth = betterAuth({
       '/forget-password': { window: 300, max: 5 },
     },
   },
-  plugins: [nextCookies()],
+  plugins: [bearer(), nextCookies()],
 });
 
 export type AuthSession = typeof auth.$Infer.Session;

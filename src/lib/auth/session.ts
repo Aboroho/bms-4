@@ -34,10 +34,11 @@ export type StoreContext = {
 
 /**
  * Loads the current user together with role permissions and store access.
- * Cached per request so layouts, pages and actions share one lookup.
+ * Cookie sessions and API bearer tokens use the same Better Auth validation and
+ * application-user lookup, so neither transport gets a different access profile.
  */
-export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
-  const session = await auth.api.getSession({ headers: await headers() });
+async function loadSessionUserFromHeaders(requestHeaders: Headers): Promise<SessionUser | null> {
+  const session = await auth.api.getSession({ headers: requestHeaders });
   if (!session?.user) return null;
 
   const user = await prisma.user.findUnique({
@@ -86,7 +87,17 @@ export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
     mustChangePassword: user.mustChangePassword,
     themePreference: user.themePreference,
   };
-});
+}
+
+/** Direct request-header lookup for Route Handlers (cookies or Bearer token). */
+export async function getApiSessionUser(requestHeaders: Headers): Promise<SessionUser | null> {
+  return loadSessionUserFromHeaders(requestHeaders);
+}
+
+/** Cached per-request lookup for layouts, pages and server actions. */
+export const getSessionUser = cache(async (): Promise<SessionUser | null> =>
+  loadSessionUserFromHeaders(await headers()),
+);
 
 export async function requireUser(): Promise<SessionUser> {
   const user = await getSessionUser();
