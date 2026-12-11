@@ -13,7 +13,7 @@ import { dec, money } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import { applyStockMovements } from '@/features/inventory/service';
-import { createOrder, rederiveOrderStatus, splitOrderLine } from '@/features/orders/service';
+import { createOrder, recordLineStatusChanges, rederiveOrderStatus, splitOrderLine } from '@/features/orders/service';
 import { statusHoldsReservation } from '@/features/orders/status';
 import type {
   CreateExchangeOrderInput,
@@ -138,6 +138,8 @@ async function syncLineReturnTotals(
         fromStatus: line.status,
         toStatus: nextStatus,
         scope: 'LINE',
+        orderLineId: line.id,
+        quantity: line.quantity,
         reason,
         actorId: user.id,
         actorName: user.name,
@@ -147,110 +149,65 @@ async function syncLineReturnTotals(
   return { fullyReturned, outstanding };
 }
 
-/** Starts a return by recording expected quantities only; receipt is a separate, combined receive-and-disposition action. */
-export async function createReturn(user: SessionUser, input: CreateReturnInput): Promise<{ id: string; code: string; entryIds: string[] }> {
-  return withTransaction(async (tx) => {
-    await reserveIdempotencyKey(tx, input.idempotencyKey, 'return.create');
-    const order = await tx.order.findUnique({
-      where: { id: input.orderId },
-      select: {
-        id: true,
-        code: true,
-        storeId: true,
-        internalStatus: true,
-        lines: {
-          select: {
-            id: true,
-            quantity: true,
-            returnedQuantity: true,
-            exchangedQuantity: true,
-            stockItemId: true,
-            productTitle: true,
-            status: true,
-          },
-        },
+/**
+ * Compatibility service for non-UI callers; all quantity changes go through
+ * Return & Delivery. `code` retains its legacy order-code meaning, while
+ * `returnCode` and `returnCodes` expose the generated return-entry document codes.
+ */
+export async function createReturn(user: SessionUser, input: CreateReturnInput): Promise<{ id: string; code: string; returnCode: string; entryIds: string[]; returnCodes: string[] }> {
+  if (input.lines.length === 0) throw new ValidationError('Pick at least one line to return.');
+  if (new Set(input.lines.map((line) => line.orderLineId)).size !== input.lines.length) {
+    throw new ValidationError('The same order line appears more than once.');
+  }
+  const order = await prisma.order.findUnique({
+    where: { id: input.orderId },
+    select: {
+      id: true,
+      code: true,
+      storeId: true,
+      internalStatus: true,
+      version: true,
+      lines: {
+        where: { id: { in: input.lines.map((line) => line.orderLineId) } },
+        select: { id: true, productTitle: true, quantity: true, status: true, returnedQuantity: true, exchangedQuantity: true },
       },
-    });
-    if (!order) throw new NotFoundError('Order');
-    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
-    if (new Set(input.lines.map((line) => line.orderLineId)).size !== input.lines.length) {
-      throw new ValidationError('The same order line appears more than once.');
-    }
-    if (!RETURN_HOME_STATUSES.includes(order.internalStatus)) {
-      throw new DomainError('A return can only be recorded once the order has been dispatched.', 'ORDER_NOT_DELIVERED');
-    }
-
-    for (const requested of input.lines) {
-      const line = order.lines.find((candidate) => candidate.id === requested.orderLineId);
-      if (!line) throw new ValidationError('That line is not part of this order.');
-      const available = line.quantity - line.returnedQuantity - line.exchangedQuantity;
-      if (requested.quantity > available) {
-        throw new DomainError(
-          `${line.productTitle}: only ${Math.max(available, 0)} unit(s) can still be returned.`,
-          'RETURN_EXCEEDS_QUANTITY',
-        );
-      }
-    }
-
-    const created: Array<{ id: string }> = [];
-    let units = 0;
-    for (const requested of input.lines) {
-      const sourceLine = order.lines.find((candidate) => candidate.id === requested.orderLineId)!;
-      let returnLineId = sourceLine.id;
-      if (requested.quantity < sourceLine.quantity) {
-        const split = await splitOrderLine(tx, {
-          lineId: sourceLine.id,
-          quantity: requested.quantity,
-          status: sourceLine.status,
-          label: `Return of ${requested.quantity} unit(s)`,
-        });
-        if (!split) throw new ConflictError('Could not separate the requested return quantity.');
-        returnLineId = split.newLineId;
-      }
-
-      const code = await nextDocumentNumber(tx, 'RETURN');
-      const entry = await tx.returnEntry.create({
-        data: {
-          code,
-          orderId: order.id,
-          orderLineId: returnLineId,
-          quantity: requested.quantity,
-          reasonKind: input.reasonKind,
-          note: input.note,
-          status: 'RETURN_PROCESSING',
-          actorId: user.id,
-          actorName: user.name,
-        },
-        select: { id: true },
-      });
-      created.push(entry);
-      units += requested.quantity;
-      await syncLineReturnTotals(tx, returnLineId, user, `Return processing started · ${requested.quantity} expected unit(s)`);
-    }
-
-    await tx.orderDeliveryLog.create({
-      data: {
-        orderId: order.id,
-        event: 'RETURN_STARTED',
-        detail: `${input.reasonKind.replaceAll('_', ' ').toLowerCase()} · ${units} expected unit(s)`,
-        actorId: user.id,
-        actorName: user.name,
-      },
-    });
-    await recordActivity(tx, user, {
-      module: 'returns',
-      action: 'RETURN_CREATED',
-      entityType: 'Order',
-      entityId: order.id,
-      entityRef: order.code,
-      storeId: order.storeId,
-      reason: input.reasonKind,
-      afterData: { lines: input.lines, expected: units },
-    });
-    await rederiveOrderStatus(tx, order.id, { user, reason: `Return processing started for ${units} unit(s)` });
-
-    return { id: created[0]?.id ?? '', code: order.code, entryIds: created.map((entry) => entry.id) };
+    },
   });
+  if (!order) throw new NotFoundError('Order');
+  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  if (!RETURN_HOME_STATUSES.includes(order.internalStatus)) {
+    throw new DomainError('A return can only be recorded once the order has been dispatched.', 'ORDER_NOT_DELIVERED');
+  }
+  if (order.lines.length !== input.lines.length) throw new ValidationError('That line is not part of this order.');
+  for (const requested of input.lines) {
+    const line = order.lines.find((candidate) => candidate.id === requested.orderLineId)!;
+    const available = line.quantity - line.returnedQuantity - line.exchangedQuantity;
+    if (requested.quantity > available) {
+      throw new DomainError(`${line.productTitle}: only ${Math.max(available, 0)} unit(s) can still be returned.`, 'RETURN_EXCEEDS_QUANTITY');
+    }
+    if (!['DISPATCHED', 'DELIVERED'].includes(line.status)) {
+      throw new DomainError(`${line.productTitle}: only a dispatched or delivered quantity can start a return.`, 'LINE_NOT_RETURNABLE');
+    }
+  }
+  const result = await recordLineStatusChanges(user, {
+    orderId: order.id,
+    expectedVersion: order.version,
+    idempotencyKey: input.idempotencyKey ?? `return-create-${randomUUID()}`,
+    reason: input.note?.trim() || `Return reason · ${input.reasonKind.replaceAll('_', ' ').toLowerCase()}`,
+    reasonKind: input.reasonKind,
+    changes: input.lines.map((line) => ({
+      orderLineId: line.orderLineId,
+      quantity: line.quantity,
+      status: 'RETURN_PROCESSING',
+    })),
+  });
+  return {
+    id: result.entryIds[0]!,
+    code: order.code,
+    returnCode: result.returnCodes[0]!,
+    entryIds: result.entryIds,
+    returnCodes: result.returnCodes,
+  };
 }
 
 /** Receives selected expected quantities and records their stock disposition atomically. */
@@ -280,7 +237,7 @@ export async function markReturned(
         restockedQuantity: true,
         damagedQuantity: true,
         orderLineId: true,
-        order: { select: { id: true, code: true, storeId: true } },
+        order: { select: { id: true, code: true, storeId: true, version: true } },
         orderLine: { select: { stockItemId: true } },
       },
     });
@@ -314,9 +271,16 @@ export async function markReturned(
       }
     }
 
+    const orderSnapshot = entries[0]!.order;
+    const claimedOrder = await tx.order.updateMany({
+      where: { id: orderSnapshot.id, version: orderSnapshot.version },
+      data: { version: { increment: 1 } },
+    });
+    if (claimedOrder.count !== 1) throw new VersionConflictError('order');
+
     const receivedAt = input.receivedDate ? parseBusinessDate(input.receivedDate) : new Date();
-    const orderId = entries[0]!.order.id;
-    const orderCode = entries[0]!.order.code;
+    const orderId = orderSnapshot.id;
+    const orderCode = orderSnapshot.code;
     let units = 0;
     const entryCodes: string[] = [];
 
@@ -686,6 +650,8 @@ export async function createExchangeOrder(
           fromStatus: 'DELIVERED',
           toStatus: 'EXCHANGE_PROCESSING',
           scope: 'LINE',
+          orderLineId: linkedLineId,
+          quantity: selection.quantity,
           reason: `Linked to exchange order ${created.code} · ${selection.quantity} unit(s)`,
           actorId: user.id,
           actorName: user.name,
@@ -871,6 +837,19 @@ export async function cancelExchangeOrder(
         data: { exchangedQuantity: { decrement: link.quantity }, status: 'DELIVERED' },
       });
       if (lineUpdated.count !== 1) throw new ConflictError('The original exchange quantity changed before cancellation.');
+      await tx.orderStatusHistory.create({
+        data: {
+          orderId: link.originalOrder.id,
+          fromStatus: 'EXCHANGE_PROCESSING',
+          toStatus: 'DELIVERED',
+          scope: 'LINE',
+          orderLineId: link.originalLineId,
+          quantity: link.quantity,
+          reason: `Replacement order ${exchangeOrder.code} cancelled · ${reason}`,
+          actorId: user.id,
+          actorName: user.name,
+        },
+      });
     }
 
     if (exchangeOrder.originalOrderId) {
@@ -966,9 +945,15 @@ export async function receiveExchangeGoods(
       }
     }
 
+    const claimedOrder = await tx.order.updateMany({
+      where: { id: originalOrder.id, version: originalOrder.version },
+      data: { version: { increment: 1 } },
+    });
+    if (claimedOrder.count !== 1) throw new VersionConflictError('original order');
+
     const receivedAt = input.receivedDate ? parseBusinessDate(input.receivedDate) : new Date();
-    const orderId = links[0]!.originalOrder.id;
-    const orderCode = links[0]!.originalOrder.code;
+    const orderId = originalOrder.id;
+    const orderCode = originalOrder.code;
     let units = 0;
     const receiptSummary: Array<{ exchangeLinkId: string; quantity: number; disposition: string }> = [];
 
@@ -1040,6 +1025,8 @@ export async function receiveExchangeGoods(
             fromStatus: 'EXCHANGE_PROCESSING',
             toStatus: 'EXCHANGED',
             scope: 'LINE',
+            orderLineId: link.originalLineId,
+            quantity: link.quantity,
             reason: `Original exchange goods physically received · ${link.quantity} unit(s)`,
             actorId: user.id,
             actorName: user.name,
@@ -1069,11 +1056,6 @@ export async function receiveExchangeGoods(
       reason: input.note ?? null,
       afterData: { units, receipts: receiptSummary },
     });
-    const versionClaim = await tx.order.updateMany({
-      where: { id: originalOrder.id, version: originalOrder.version },
-      data: { version: { increment: 1 } },
-    });
-    if (versionClaim.count !== 1) throw new VersionConflictError('order');
     await rederiveOrderStatus(tx, originalOrder.id, { user, reason: `${units} original exchange unit(s) physically received` });
     await tx.idempotencyKey.updateMany({
       where: { key: input.idempotencyKey, scope: 'exchange.goods.receive' },
@@ -1253,12 +1235,12 @@ export async function getReturnContext(orderId: string) {
             select: { id: true, storeId: true, quantity: true, disposition: true, note: true, receivedAt: true, receivedByName: true },
           },
           actorName: true,
-          originalLine: { select: { productTitle: true, variantLabel: true, sku: true, position: true } },
+          originalLine: { select: { productTitle: true, variantLabel: true, sku: true, position: true, status: true } },
           exchangeOrder: { select: { id: true, code: true, internalStatus: true, customerCollectable: true, orderDate: true } },
         },
       },
       exchangeOrders: { select: { id: true, code: true, internalStatus: true, customerCollectable: true, orderDate: true } },
-      originalOrder: { select: { id: true, code: true } },
+      originalOrder: { select: { id: true, code: true, internalStatus: true } },
       // On an exchange order this says which original quantities it covers (10.5).
       exchangeLinksAsNew: {
         select: {
@@ -1273,8 +1255,8 @@ export async function getReturnContext(orderId: string) {
             orderBy: { receivedAt: 'asc' },
             select: { id: true, storeId: true, quantity: true, disposition: true, note: true, receivedAt: true, receivedByName: true },
           },
-          originalOrder: { select: { id: true, code: true } },
-          originalLine: { select: { id: true, productTitle: true, variantLabel: true, sku: true, position: true } },
+          originalOrder: { select: { id: true, code: true, internalStatus: true } },
+          originalLine: { select: { id: true, productTitle: true, variantLabel: true, sku: true, position: true, status: true } },
         },
       },
     },
@@ -1335,6 +1317,7 @@ export async function getExchangeDraft(
       deliveryAddress: true,
       deliveryDistrict: true,
       deliveryUpazila: true,
+      deliveryNote: true,
       lines: {
         where: { id: { in: selections.map((selection) => selection.orderLineId) } },
         select: {
@@ -1375,6 +1358,7 @@ export async function getExchangeDraft(
       address: order.deliveryAddress ?? '',
       district: order.deliveryDistrict ?? '',
       upazila: order.deliveryUpazila ?? '',
+      note: order.deliveryNote ?? '',
     },
     selections: lines.map((selected) => ({
       orderLineId: selected!.orderLineId,

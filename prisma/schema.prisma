@@ -1067,19 +1067,23 @@ model OrderLine {
 }
 
 model OrderStatusHistory {
-  id         String   @id @default(cuid())
-  orderId    String
-  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  fromStatus String?  @db.VarChar(40)
-  toStatus   String   @db.VarChar(40)
-  scope      String   @db.VarChar(20) @default("ORDER")
-  reason     String?  @db.VarChar(500)
-  actorId    String?
-  actorName  String?  @db.VarChar(150)
-  isSystem   Boolean  @default(false)
-  createdAt  DateTime @default(now())
+  id           String   @id @default(cuid())
+  orderId      String
+  order        Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  fromStatus   String?  @db.VarChar(40)
+  toStatus     String   @db.VarChar(40)
+  scope        String   @db.VarChar(20) @default("ORDER")
+  /// Nullable on historical rows; new line-outcome changes identify the exact split quantity.
+  orderLineId  String?  @db.VarChar(30)
+  quantity     Int?
+  reason       String?  @db.VarChar(500)
+  actorId      String?
+  actorName    String?  @db.VarChar(150)
+  isSystem     Boolean  @default(false)
+  createdAt    DateTime @default(now())
 
   @@index([orderId, createdAt])
+  @@index([orderId, orderLineId, createdAt])
 }
 
 model OrderDeliveryLog {

@@ -11,12 +11,13 @@ import userEvent from '@testing-library/user-event';
  * and what it does next.
  */
 
-const { push, refresh, toastSuccess, toastError, createOrderAction, updateOrderAction } = vi.hoisted(() => ({
+const { push, refresh, toastSuccess, toastError, createOrderAction, createExchangeOrderAction, updateOrderAction } = vi.hoisted(() => ({
   push: vi.fn(),
   refresh: vi.fn(),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
   createOrderAction: vi.fn(),
+  createExchangeOrderAction: vi.fn(),
   updateOrderAction: vi.fn(),
 }));
 
@@ -41,7 +42,7 @@ vi.mock('@/features/customers/actions', () => ({
 }));
 
 vi.mock('@/features/returns/actions', () => ({
-  createExchangeOrderAction: vi.fn(),
+  createExchangeOrderAction: (...args: unknown[]) => createExchangeOrderAction(...args),
 }));
 
 /*
@@ -92,6 +93,7 @@ beforeEach(() => {
   toastSuccess.mockClear();
   toastError.mockClear();
   createOrderAction.mockReset();
+  createExchangeOrderAction.mockReset();
   updateOrderAction.mockReset();
 });
 
@@ -144,6 +146,54 @@ describe('create order', () => {
     expect(payload.lines).toHaveLength(1);
 
     await waitFor(() => expect(push).toHaveBeenCalledWith('/orders/order-42'));
+  });
+
+  it('prefills and keeps the normal replacement-order form editable for an exchange', async () => {
+    createExchangeOrderAction.mockResolvedValue({ ok: true, data: { orderId: 'replacement-7', code: 'ORD-000007' } });
+    const user = userEvent.setup();
+    const exchange = {
+      originalOrderId: 'original-3',
+      originalOrderCode: 'ORD-000003',
+      selections: [{ orderLineId: 'source-line-1', quantity: 1 }],
+      items: [{ productTitle: 'Original Shoe', variantLabel: null, sku: 'SRC-1', quantity: 1 }],
+      customer: {
+        id: 'customer-1',
+        name: 'Prefilled Buyer',
+        phone: '01712345678',
+        altPhone: '01812345678',
+        address: '22 Exchange Road',
+        district: 'Bogura',
+        upazila: 'Sadar',
+        note: 'Call on arrival',
+      },
+      channel: 'OTHER' as const,
+      storeId: 'store-2',
+    };
+    render(<OrderForm stores={[...stores, { id: 'store-2', name: 'Exchange Store' }]} activeStoreId="" exchange={exchange} />);
+
+    expect(screen.getAllByLabelText(/customer name/i)[0]).toHaveValue('Prefilled Buyer');
+    expect(screen.getAllByLabelText(/customer phone/i)[0]).toHaveValue('01712345678');
+    expect(screen.getAllByLabelText(/delivery address/i)[0]).toHaveValue('22 Exchange Road');
+    await user.click(screen.getAllByText('stub-add-item')[0]);
+    await press(user, /^create order$/i);
+
+    await waitFor(() => expect(createExchangeOrderAction).toHaveBeenCalledTimes(1));
+    const payload = createExchangeOrderAction.mock.calls[0][0] as Record<string, unknown>;
+    expect(payload).toMatchObject({
+      originalOrderId: 'original-3',
+      selections: [{ orderLineId: 'source-line-1', quantity: 1 }],
+      storeId: 'store-2',
+      channel: 'OTHER',
+      customerId: 'customer-1',
+      customerName: 'Prefilled Buyer',
+      customerPhone: '01712345678',
+      deliveryAddress: '22 Exchange Road',
+      deliveryDistrict: 'Bogura',
+      deliveryUpazila: 'Sadar',
+      deliveryNote: 'Call on arrival',
+    });
+    expect(payload.lines).toHaveLength(1);
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/orders/replacement-7'));
   });
 
   it('Save & Create New clears the form and stays on the page', async () => {

@@ -24,6 +24,10 @@ await pool.end();
 
 const testUrl = `mysql://${parsed.username}:${parsed.password}@${parsed.hostname}:${parsed.port ?? 3306}/${testDatabase}`;
 console.log(`Preparing test database ${testDatabase}`);
+execSync('node scripts/migrations/add-order-line-audit-fields.mjs', {
+  stdio: 'inherit',
+  env: { ...process.env, DATABASE_URL: testUrl },
+});
 execSync('bash scripts/with-engines.sh npx prisma db push --skip-generate', {
   stdio: 'inherit',
   env: { ...process.env, DATABASE_URL: testUrl },

@@ -129,7 +129,8 @@ describe('responsive layout', () => {
       'src/features/admin/components/role-editor.tsx',
       'src/features/courier/components/courier-panel.tsx',
       'src/features/payments/components/allocate-dialog.tsx',
-      'src/features/returns/components/returns-panel.tsx',
+      'src/features/returns/components/refunds-panel.tsx',
+      'src/features/orders/components/line-outcomes-panel.tsx',
     ]) {
       const source = read(file);
       expect(source, file).toContain('<ResponsiveDialog');
@@ -146,6 +147,38 @@ describe('responsive layout', () => {
       }
     }
     expect(offenders).toEqual([]);
+  });
+
+  it('keeps the ROMS order-detail tabs exact and separates their workflows', () => {
+    const page = read('src/app/(dashboard)/orders/[id]/page.tsx');
+    const tabList = page.match(/<TabsList[\s\S]*?<\/TabsList>/)?.[0] ?? '';
+    const tabs = [...tabList.matchAll(/<TabsTrigger value="([^"]+)">([^<]+)<\/TabsTrigger>/g)]
+      .map((match) => [match[1], match[2]]);
+    expect(tabs).toEqual([
+      ['line-items', 'Line Items'],
+      ['customer-courier', 'Customer &amp; Courier'],
+      ['return-delivery', 'Return &amp; Delivery'],
+      ['exchange', 'Exchange'],
+      ['related-activity', 'Related Activity'],
+      ['exchange-history', 'Exchange History'],
+    ]);
+    expect(page.match(/<RefundsPanel\b/g)).toHaveLength(1);
+    expect(page).not.toContain('ExchangeChainTimeline');
+    expect(page).not.toContain('getExchangeChainTimeline');
+    expect(page).toContain('left.createdAt.getTime() - right.createdAt.getTime()');
+
+    const lineItems = page.split('<TabsContent value="line-items"')[1]?.split('</TabsContent>')[0] ?? '';
+    expect(lineItems).toContain('Product image / SKU');
+    expect(lineItems).toContain('Persisted line status');
+    expect(lineItems).not.toContain('line.productTitle');
+    expect(lineItems).not.toContain('line.unitPrice');
+    expect(lineItems).toContain('Financial Summary');
+
+    const exchange = read('src/features/returns/components/exchange-panel.tsx');
+    expect(exchange).toContain('SelectExchangeDialog');
+    expect(exchange).not.toContain('StatusActions');
+    expect(exchange).not.toContain('receiveExchangeGoodsAction');
+    expect(read('src/features/returns/components/exchange-history-tab.tsx')).toContain('Direct parent and direct replacement orders only');
   });
 
   it('offers the expandable detail on a phone as well as the desktop table', () => {
@@ -170,10 +203,10 @@ describe('responsive layout', () => {
     expect(styles).toContain('text-overflow: clip');
   });
 
-  it('wraps full return notes instead of truncating them in the order history', () => {
-    const returns = read('src/features/returns/components/returns-exchanges-tab.tsx');
-    expect(returns).toContain('max-w-[220px] whitespace-normal break-words');
-    expect(returns).not.toContain('max-w-[220px] truncate');
+  it('wraps full return receipt notes instead of truncating the quantity history', () => {
+    const returns = read('src/features/returns/components/return-delivery-history.tsx');
+    expect(returns).toContain('break-words text-muted-foreground');
+    expect(returns).not.toContain('truncate');
   });
 
   it('keeps the identity column on the mobile card when a table starts with a checkbox', () => {

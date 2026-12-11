@@ -5,7 +5,7 @@ import { createCategory, createStore, createUserContext, resetDatabase, unique }
 import { createProduct } from '@/features/catalogue/service';
 import { withTransaction } from '@/lib/db-utils';
 import { applyStockMovements } from '@/features/inventory/service';
-import { changeInternalStatus, createOrder, recordCollectedAmount, recordDeliveryOutcomes } from '@/features/orders/service';
+import { changeInternalStatus, createOrder, recordCollectedAmount, recordLineStatusChanges } from '@/features/orders/service';
 import { bookConsignment } from '@/features/courier/service';
 import { createReturn, markReturned } from '@/features/returns/service';
 import { runReport, type ReportFilters } from '@/features/reports/engine';
@@ -82,12 +82,13 @@ async function advance(orderId: string, statuses: Array<'CONFIRMED' | 'DISPATCHE
         select: { version: true, lines: { where: { status: 'DISPATCHED' }, select: { id: true, quantity: true } } },
       });
       if (order.lines.length > 0) {
-        await recordDeliveryOutcomes(admin, {
+        await recordLineStatusChanges(admin, {
           orderId,
           expectedVersion: order.version,
           idempotencyKey: unique('report-delivery'),
           reason: `Test ${status}`,
-          allocations: order.lines.map((line) => ({ orderLineId: line.id, deliveredQuantity: line.quantity, returnProcessingQuantity: 0 })),
+          reasonKind: 'OTHER',
+          changes: order.lines.map((line) => ({ orderLineId: line.id, quantity: line.quantity, status: 'DELIVERED' as const })),
         });
       }
     }

@@ -3,6 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { PackageCheck, RotateCcw } from 'lucide-react';
+import { formatDateTime } from '@/lib/dates';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -21,6 +22,7 @@ export type ExchangeReceiptGroup = {
     outstanding: number;
     productTitle: string;
     sku: string;
+    receipts: Array<{ id: string; quantity: number; disposition: string; receivedAt: string; receivedByName: string | null; note: string | null }>;
   }>;
 };
 
@@ -116,15 +118,27 @@ export function ReceiveReturnedGoodsPanel({
                   ) : null}
                 </div>
                 {group.links.map((link) => (
-                  <div key={link.id} className="flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-xs">
-                    <span className="min-w-0">
-                      <span className="font-medium">{link.productTitle}</span>
-                      <span className="ml-1 font-mono text-muted-foreground">{link.sku}</span>
-                      <span className="ml-2 text-muted-foreground">×{link.quantity}</span>
-                    </span>
-                    <span className="tabular-nums text-muted-foreground">
-                      received {link.received} · restocked {link.restocked} · damaged {link.damaged} · outstanding {link.outstanding}
-                    </span>
+                  <div key={link.id} className="space-y-1 border-t pt-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="min-w-0">
+                        <span className="font-medium">{link.productTitle}</span>
+                        <span className="ml-1 font-mono text-muted-foreground">{link.sku}</span>
+                        <span className="ml-2 text-muted-foreground">×{link.quantity}</span>
+                      </span>
+                      <span className="tabular-nums text-muted-foreground">
+                        received {link.received} · restocked {link.restocked} · damaged {link.damaged} · outstanding {link.outstanding}
+                      </span>
+                    </div>
+                    {link.receipts.length > 0 ? (
+                      <ul className="space-y-1 border-l-2 pl-2 text-muted-foreground">
+                        {link.receipts.map((receipt) => (
+                          <li key={receipt.id} className="flex flex-wrap justify-between gap-2">
+                            <span>{receipt.quantity} · {receipt.disposition.replaceAll('_', ' ').toLowerCase()}{receipt.note ? ` · ${receipt.note}` : ''}</span>
+                            <span>{receipt.receivedByName ?? 'System'} · {formatDateTime(receipt.receivedAt)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
                   </div>
                 ))}
               </div>

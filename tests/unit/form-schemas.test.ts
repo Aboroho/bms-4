@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { bookConsignmentSchema, courierAccountSchema, manualTrackingSchema } from '@/features/courier/schemas';
 import { createReturnSchema, markReturnedSchema, recordRefundSchema } from '@/features/returns/schemas';
-import { createOrderSchema } from '@/features/orders/schemas';
+import { changeOrderStatusSchema, createOrderSchema, recordLineStatusChangesSchema } from '@/features/orders/schemas';
 import { recordCourierPaymentSchema } from '@/features/payments/schemas';
 import { createUserSchema } from '@/features/admin/schemas';
 
@@ -94,6 +94,26 @@ describe('form schemas accept cleared fields', () => {
       overrideReason: null,
     });
     expect(exchangeRefund.success).toBe(true);
+  });
+
+  it('keeps delivery, return, and exchange-derived statuses out of generic status changes', () => {
+    for (const status of ['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED', 'MIXED']) {
+      expect(changeOrderStatusSchema.safeParse({ orderId: 'order-1', status }).success).toBe(false);
+    }
+
+    const base = {
+      orderId: 'order-1',
+      expectedVersion: 2,
+      idempotencyKey: 'status-change-1',
+      reason: 'Customer received the parcel',
+      reasonKind: 'OTHER',
+    };
+    for (const status of ['EXCHANGE_PROCESSING', 'EXCHANGED']) {
+      expect(recordLineStatusChangesSchema.safeParse({
+        ...base,
+        changes: [{ orderLineId: 'line-1', quantity: 1, status }],
+      }).success).toBe(false);
+    }
   });
 
   it('requires a positive receipt quantity and an explicit disposition', () => {

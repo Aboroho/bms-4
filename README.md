@@ -53,8 +53,8 @@ demo-only.
 | **Inventory** | One stock identity per sellable SKU (`StockItem`). Ledger-based balances (sellable / damaged / pending inspection), reservations, adjustments with a document number, inter-store transfers with shortfalls. |
 | **Purchasing** | Supplier data as a per-purchase snapshot, partial and over-receipts (permission + reason), receipt costs recorded on the receipt without rewriting catalogue costs. |
 | **Customers** | Phone lookup that tolerates shared numbers and never merges; archive instead of delete when orders exist. |
-| **Orders** | Creation with live pricing preview and stock reservation. After dispatch, the internal header is re-derived transactionally from line outcomes (`Partially delivered`, `Partially exchanged`, or `Mixed outcomes`); bulk actions are blocked when quantities are ambiguous. Courier and settlement remain independent dimensions. Optimistic concurrency (`version`), idempotency keys, transition matrix with an administrator override. |
-| **Returns** | Expected returns and exchanges are tracked by quantity. Physical receipt immediately dispositions stock to sellable or damaged; attention cannot be cleared while linked return/exchange units still need receipt or disposition. Refunds are capped at collected money, with reasoned overrides; exchanges create a normal replacement order in the same transaction as their links. |
+| **Orders** | Creation with live pricing preview and stock reservation. After dispatch, the internal header is re-derived transactionally from persisted line quantities (`Partially delivered`, `Partially exchanged`, or `Mixed outcomes`); bulk actions are blocked when quantities are ambiguous. Courier and settlement remain independent dimensions. Optimistic concurrency (`version`), idempotency keys, and dedicated workflow transitions. |
+| **Returns** | Return & Delivery is the single quantity-status and physical-receipt workspace. Split-quantity status history records actor, time, quantity, status and reason; physical receipt dispositions stock through the ledger without deleting prior events. Refunds are managed only in Customer & Courier and capped at collected money unless a reasoned override is approved. Exchanges create a normal editable replacement order atomically with the direct links and source-quantity status changes. |
 | **Courier** | Provider interface with a live Steadfast adapter and a built-in demo simulator. Booking, cancel, status sync and webhooks from the order page; service-level permission/store checks and audited reasons protect restricted changes. Authenticated duplicate webhooks are idempotent, and stale/conflicting reports are retained without replacing the current courier status or changing internal line outcomes. The demo runs in development builds only and is the automatic fallback when no real courier is configured. |
 | **Payments** | Courier settlement batches with the courier's own charges kept separate, order matching (partial matches allowed), reversals, unmatched-amount tracking. |
 | **Reports** | Date-windowed order book, daily value chart, courier success rate, stock value, profitability behind `reports.profit`, CSV export. |
@@ -109,30 +109,44 @@ to `READY_TO_DISPATCH`; a manual Ready override is an audited, authorized action
 for a homogeneous Confirmed order and does not book a parcel. Bulk status actions
 cannot skip that workflow or dispatch orders with ambiguous line states.
 
-The order detail page has four tabs: **Customer & Delivery**, **Financial
-Summary**, **Returns & Exchanges**, and **Related & Activity**. Delivery outcome
-allocation is separate from courier status. A return records expected quantities
-first; the **Receive returned goods** panel records only physically received
-units and their sellable/damaged stock disposition in one transaction.
+The order detail page places exactly six tabs below the header and order timeline:
+**Line Items**, **Customer & Courier**, **Return & Delivery**, **Exchange**,
+**Related Activity**, and **Exchange History**. Line Items show image/SKU,
+quantity, and the persisted status of each quantity split (not a status inferred
+from exchanged counters); Financial Summary calculations remain in that tab.
+Customer & Courier retains customer, delivery, courier and settlement sections,
+and is the only place to record or review refunds. There is no duplicate refund
+workflow.
 
-Exchange item picks are temporary form/URL state. No exchange relationship or
-original-line quantity is written until the normal-priced replacement order saves;
-then the replacement, exact original quantities, link records, reservation, and
-history are committed atomically. Delivery of the replacement never marks the
-original goods received. Staff record that physical receipt separately in the
-returned-goods panel; partial receipt keeps the original quantity in exchange
-processing, while full receipt marks it Exchanged and commits the stock movement
-and audit/history. An outstanding-receipt warning is derived from the link's
-receipt counters and is independent of replacement delivery or courier attention.
-The Related & Activity tab shows exchange branches and shared chronology, with
-links to each order in the chain.
+Return & Delivery is the sole interface for delivery outcomes, expected returns,
+return receipt, and exchange-original receipt. Partial transitions split only the
+selected quantity; concurrent submissions use optimistic version checks and
+return/exchange quantity limits are revalidated in services. Reversals require
+confirmation, keep prior audit rows, and use compensating inventory-ledger
+movements when a received disposition changes. Return and exchange receipts
+remain separate from refunds. `EXCHANGE_PROCESSING` can only be created by the
+atomic exchange-order workflow, and `EXCHANGED` is reached only after physical
+receipt of the linked original goods.
+
+Exchange selection is temporary until the normal editable replacement-order
+form saves. The replacement, direct links, source-line splits/status changes,
+reservation and audit history commit atomically. Replacement cancellation restores
+only linked original quantities when no original goods have been received; a
+replacement order's own return remains handled by its ordinary Return & Delivery
+flow. Related Activity shows chronological order/status/audit events without a
+second chain visualization. Exchange History contains only the direct previous
+order and direct replacement orders, in separate sections with linked quantities,
+statuses, receipt/disposition counts and links to open each order.
 
 `npm run db:migrate` runs the idempotent, targeted cleanup for the obsolete
-`Order.lineResolutionNeeded` column and then applies the Prisma schema without
-`--accept-data-loss`. The cleanup checks only that one column and preserves order,
-line, stock, and activity history. Check the configured target database and the
-planned DDL before running it. `npm run db:reset` remains a destructive
-development/test utility and must not be used as a production schema migration.
+`Order.lineResolutionNeeded` column, adds nullable `OrderStatusHistory.orderLineId`
+and `quantity` fields plus their lookup index, then applies the Prisma schema
+without `--accept-data-loss`. Existing audit rows remain intact with null quantity
+references; new rows carry the split line and quantity. The cleanup and additive
+migration inspect only their named columns/index and preserve order, line, stock,
+and activity history. Check the configured target database and planned DDL before
+running it. `npm run db:reset` remains a destructive development/test utility
+and must not be used as a production schema migration.
 
 **Courier setup.** Settings → Courier stores credentials per provider. The
 effective courier is shown at the top of the screen; with nothing configured, a

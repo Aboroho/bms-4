@@ -72,6 +72,7 @@ export type ExchangeContext = {
     address: string;
     district: string;
     upazila: string;
+    note: string;
   };
   channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER';
   storeId: string;
@@ -181,14 +182,14 @@ export function OrderForm({
   const [checkingPending, setCheckingPending] = React.useState(false);
   const [pendingDialogOpen, setPendingDialogOpen] = React.useState(false);
   const [customer, setCustomer] = React.useState({
-    id: (initial?.customer.id ?? null) as string | null,
-    name: initial?.customer.name ?? '',
-    phone: initial?.customer.phone ?? '',
-    altPhone: initial?.customer.altPhone ?? '',
-    address: initial?.customer.address ?? '',
-    district: initial?.customer.district ?? '',
-    upazila: initial?.customer.upazila ?? '',
-    note: initial?.customer.note ?? '',
+    id: (initial?.customer.id ?? exchange?.customer.id ?? null) as string | null,
+    name: initial?.customer.name ?? exchange?.customer.name ?? '',
+    phone: initial?.customer.phone ?? exchange?.customer.phone ?? '',
+    altPhone: initial?.customer.altPhone ?? exchange?.customer.altPhone ?? '',
+    address: initial?.customer.address ?? exchange?.customer.address ?? '',
+    district: initial?.customer.district ?? exchange?.customer.district ?? '',
+    upazila: initial?.customer.upazila ?? exchange?.customer.upazila ?? '',
+    note: initial?.customer.note ?? exchange?.customer.note ?? '',
     saveCustomer: true,
   });
   // Keep the whole profile (not just its id) so the panel can show *which*
@@ -241,7 +242,7 @@ export function OrderForm({
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: {
-      storeId: activeStoreId || stores[0]?.id || '',
+      storeId: exchangeDefaults?.storeId ?? (activeStoreId || stores[0]?.id || ''),
       channel: initial?.channel ?? exchangeDefaults?.channel ?? 'FACEBOOK',
       orderDate: initial?.orderDate ?? toDateInputValue(new Date()),
       deliveryCharge: initial?.deliveryCharge ?? '',

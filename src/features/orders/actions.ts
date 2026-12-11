@@ -9,7 +9,7 @@ import {
   changeOrderStatusSchema,
   createOrderSchema,
   recordCollectedSchema,
-  recordDeliveryOutcomesSchema,
+  recordLineStatusChangesSchema,
   resolveDeliveryAttentionSchema,
   updateOrderSchema,
 } from '@/features/orders/schemas';
@@ -19,7 +19,7 @@ import {
   createOrder,
   deleteCancelledOrder,
   recordCollectedAmount,
-  recordDeliveryOutcomes,
+  recordLineStatusChanges,
   resolveDeliveryAttention,
   stockShortagesFor,
   updateOrder,
@@ -118,13 +118,14 @@ export const stockShortagesAction = guardedAction(
   async ({ input, user }) => ({ shortages: await stockShortagesFor(input.orderId, user) }),
 );
 
-export const recordDeliveryOutcomesAction = guardedAction(
-  { permissions: ['orders.view'], schema: recordDeliveryOutcomesSchema, module: 'orders', action: 'DELIVERY_OUTCOMES', entityType: 'Order' },
+export const recordLineStatusChangesAction = guardedAction(
+  { permissions: ['orders.view'], schema: recordLineStatusChangesSchema, module: 'orders', action: 'LINE_STATUS_CHANGE', entityType: 'Order' },
   async ({ input, user }) => {
-    const result = await recordDeliveryOutcomes(user, input);
+    const result = await recordLineStatusChanges(user, input);
     revalidatePath(`/orders/${input.orderId}`);
     revalidatePath('/orders');
     revalidatePath('/inventory');
+    revalidatePath('/returns');
     revalidatePath('/notifications');
     revalidatePath('/overview');
     return result;

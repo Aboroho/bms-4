@@ -16,7 +16,7 @@ import {
   getOrderDetail,
   listOrders,
   recordCollectedAmount,
-  recordDeliveryOutcomes,
+  recordLineStatusChanges,
   setCourierStatusFromProvider,
   stockShortagesFor,
   updateOrder,
@@ -679,16 +679,36 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
     expect(deriveOrderStatusFromLines([])).toBeNull();
   });
 
-  it('refuses delivery outcomes before dispatch and leaves the line untouched', async () => {
+  it('refuses derived delivery, return, and exchange states through generic status changes, including overrides', async () => {
+    const order = await createOrder(clerk, baseOrder());
+    const derivedStatuses = [
+      'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED',
+      'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED', 'MIXED',
+    ] as const;
+    for (const status of derivedStatuses) {
+      await expect(changeInternalStatus(admin, {
+        orderId: order.id,
+        status,
+        override: true,
+        reason: 'Attempt generic derived status',
+      })).rejects.toMatchObject({
+        code: status === 'DELIVERED' || status === 'PARTIALLY_DELIVERED' ? 'DELIVERY_QUANTITY_REQUIRED' : 'WORKFLOW_ACTION_REQUIRED',
+      });
+    }
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { internalStatus: true } })).internalStatus).toBe('PENDING');
+  });
+
+  it('refuses delivered quantity changes before dispatch and leaves the line untouched', async () => {
     const order = await createOrder(clerk, baseOrder());
     const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id }, select: { id: true } });
     const current = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { version: true } });
-    await expect(recordDeliveryOutcomes(clerk, {
+    await expect(recordLineStatusChanges(clerk, {
       orderId: order.id,
       expectedVersion: current.version,
       idempotencyKey: unique('premature-delivery'),
       reason: 'Not dispatched yet',
-      allocations: [{ orderLineId: line.id, deliveredQuantity: 1, returnProcessingQuantity: 0 }],
+      reasonKind: 'OTHER',
+      changes: [{ orderLineId: line.id, quantity: 1, status: 'DELIVERED' }],
     })).rejects.toMatchObject({ code: 'LINE_NOT_DISPATCHED' });
     const after = await prisma.orderLine.findUniqueOrThrow({ where: { id: line.id }, select: { status: true } });
     expect(after.status).toBe('PENDING');
@@ -710,14 +730,15 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
       select: { version: true, lines: { orderBy: { position: 'asc' }, select: { id: true } } },
     });
 
-    await recordDeliveryOutcomes(admin, {
+    await recordLineStatusChanges(admin, {
       orderId: order.id,
       expectedVersion: dispatched.version,
       idempotencyKey: unique('order-outcomes'),
       reason: 'One parcel item returned',
-      allocations: [
-        { orderLineId: dispatched.lines[0]!.id, deliveredQuantity: 1, returnProcessingQuantity: 0 },
-        { orderLineId: dispatched.lines[1]!.id, deliveredQuantity: 0, returnProcessingQuantity: 1 },
+      reasonKind: 'COURIER_RETURN',
+      changes: [
+        { orderLineId: dispatched.lines[0]!.id, quantity: 1, status: 'DELIVERED' },
+        { orderLineId: dispatched.lines[1]!.id, quantity: 1, status: 'RETURN_PROCESSING' },
       ],
     });
     const mixed = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { internalStatus: true, attentionNeeded: true } });
@@ -748,14 +769,21 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
 
     const firstSnapshot = await prisma.order.findUniqueOrThrow({
       where: { id: order.id },
-      select: { version: true, lines: { orderBy: { position: 'asc' }, select: { id: true } } },
+      select: { version: true, lines: { orderBy: { position: 'asc' }, select: { id: true, quantity: true } } },
     });
-    await recordDeliveryOutcomes(clerk, {
+    const dispatchHistory = await prisma.orderStatusHistory.findFirstOrThrow({
+      where: { orderId: order.id, orderLineId: firstSnapshot.lines[0]!.id, toStatus: 'DISPATCHED' },
+      select: { scope: true, quantity: true, actorId: true, actorName: true, reason: true, createdAt: true },
+    });
+    expect(dispatchHistory).toMatchObject({ scope: 'LINE', quantity: 1, actorId: clerk.id, actorName: clerk.name, reason: 'Order dispatched' });
+    expect(dispatchHistory.createdAt).toBeInstanceOf(Date);
+    await recordLineStatusChanges(clerk, {
       orderId: order.id,
       expectedVersion: firstSnapshot.version,
       idempotencyKey: unique('partial-delivery'),
       reason: 'First item delivered',
-      allocations: [{ orderLineId: firstSnapshot.lines[0]!.id, deliveredQuantity: 1, returnProcessingQuantity: 0 }],
+      reasonKind: 'OTHER',
+      changes: [{ orderLineId: firstSnapshot.lines[0]!.id, quantity: 1, status: 'DELIVERED' }],
     });
     const partial = await prisma.order.findUniqueOrThrow({
       where: { id: order.id },
@@ -763,17 +791,33 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
     });
     expect(partial.internalStatus).toBe('PARTIALLY_DELIVERED');
     expect(partial.lines.map((line) => line.status)).toEqual(['DELIVERED', 'DISPATCHED']);
+    const deliveryHistory = await prisma.orderStatusHistory.findFirstOrThrow({
+      where: { orderId: order.id, orderLineId: firstSnapshot.lines[0]!.id, toStatus: 'DELIVERED' },
+      select: { fromStatus: true, toStatus: true, scope: true, orderLineId: true, quantity: true, reason: true, actorId: true, actorName: true, createdAt: true },
+    });
+    expect(deliveryHistory).toMatchObject({
+      fromStatus: 'DISPATCHED',
+      toStatus: 'DELIVERED',
+      scope: 'LINE',
+      orderLineId: firstSnapshot.lines[0]!.id,
+      quantity: 1,
+      reason: 'First item delivered',
+      actorId: clerk.id,
+      actorName: clerk.name,
+    });
+    expect(deliveryHistory.createdAt).toBeInstanceOf(Date);
 
     const remaining = await prisma.order.findUniqueOrThrow({
       where: { id: order.id },
       select: { version: true, lines: { where: { status: 'DISPATCHED' }, select: { id: true, quantity: true } } },
     });
-    await recordDeliveryOutcomes(clerk, {
+    await recordLineStatusChanges(clerk, {
       orderId: order.id,
       expectedVersion: remaining.version,
       idempotencyKey: unique('complete-delivery'),
       reason: 'Remaining item delivered',
-      allocations: remaining.lines.map((line) => ({ orderLineId: line.id, deliveredQuantity: line.quantity, returnProcessingQuantity: 0 })),
+      reasonKind: 'OTHER',
+      changes: remaining.lines.map((line) => ({ orderLineId: line.id, quantity: line.quantity, status: 'DELIVERED' as const })),
     });
     expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { internalStatus: true } })).internalStatus).toBe('DELIVERED');
   });
@@ -1035,6 +1079,10 @@ describe('workflow boundary regressions', () => {
     const order = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
     expect(order.internalStatus).toBe('READY_TO_DISPATCH');
     expect(order.lines.every((line) => line.status === 'READY_TO_DISPATCH')).toBe(true);
+    expect(await prisma.orderStatusHistory.findFirstOrThrow({
+      where: { orderId: id, scope: 'LINE', toStatus: 'READY_TO_DISPATCH' },
+      select: { orderLineId: true, quantity: true, reason: true },
+    })).toMatchObject({ orderLineId: order.lines[0]!.id, quantity: order.lines[0]!.quantity, reason: 'Courier booking temporarily unavailable' });
     expect(order.courierStatus).toBe('NOT_BOOKED');
     expect(await prisma.courierConsignment.count({ where: { orderId: id } })).toBe(0);
     expect(await prisma.activityLog.findFirst({ where: { entityId: id, action: 'ORDER_READY_STATUS_OVERRIDE' } })).toMatchObject({

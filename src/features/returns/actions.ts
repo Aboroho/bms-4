@@ -6,7 +6,6 @@ import {
   cancelExchangeOrderSchema,
   cancelExchangeSchema,
   createExchangeOrderSchema,
-  createReturnSchema,
   markReturnedSchema,
   receiveExchangeGoodsSchema,
   recordRefundSchema,
@@ -15,7 +14,6 @@ import {
   cancelExchange,
   cancelExchangeOrder,
   createExchangeOrder,
-  createReturn,
   markReturned,
   receiveExchangeGoods,
   recordRefund,
@@ -28,15 +26,6 @@ const orderRefresh = (orderId: string) => {
   revalidatePath('/overview');
   revalidatePath('/inventory');
 };
-
-export const createReturnAction = guardedAction(
-  { permissions: ['returns.manage'], schema: createReturnSchema, module: 'returns', action: 'CREATE', entityType: 'ReturnEntry' },
-  async ({ input, user }) => {
-    const result = await createReturn(user, input);
-    orderRefresh(input.orderId);
-    return result;
-  },
-);
 
 export const recordRefundAction = guardedAction(
   { permissions: ['refunds.record'], schema: recordRefundSchema, module: 'refunds', action: 'CREATE', entityType: 'Refund' },

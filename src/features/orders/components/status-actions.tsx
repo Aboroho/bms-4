@@ -54,6 +54,7 @@ export function OrderStatusActions({
   // These moves have dedicated, audited workflows (booking, quantity-level
   // delivery, return receipt, exchange linking) and are not generic status edits.
   const derivedOnly = new Set<OrderInternalStatus>([
+    'DELIVERED',
     'PARTIALLY_DELIVERED',
     'RETURN_PROCESSING',
     'RETURNED',
@@ -63,10 +64,9 @@ export function OrderStatusActions({
     'EXCHANGED',
     'MIXED',
   ]);
-  const workflowOnly = new Set<OrderInternalStatus>(['DELIVERED', ...derivedOnly]);
   const allowed = rawAllowed.filter((status) =>
     status !== 'READY_TO_DISPATCH' &&
-    (!workflowOnly.has(status) || (status === 'DELIVERED' && currentStatus === 'DISPATCHED')) &&
+    !derivedOnly.has(status) &&
     !(isExchange && status === 'CANCELLED'),
   );
   const unavailable = allStatuses.filter(
@@ -75,8 +75,6 @@ export function OrderStatusActions({
       (status !== 'READY_TO_DISPATCH' || (canOverride && currentStatus === 'CONFIRMED')) &&
       !allowed.includes(status) &&
       !derivedOnly.has(status) &&
-      (status !== 'DELIVERED' || currentStatus === 'DISPATCHED') &&
-      !(currentStatus === 'DELIVERED' && status === 'EXCHANGE_PROCESSING') &&
       !(isExchange && status === 'CANCELLED'),
   );
   // Only an override needs a written reason. Moving an order through its normal
