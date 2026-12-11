@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import type { OrderInternalStatus, Prisma } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
-import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
+import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { nextDocumentNumber } from '@/lib/documents';
@@ -50,10 +50,10 @@ import type {
  * confirmed, ready to dispatch) is not. This used to also list DELIVERED-only
  * states, which silently blocked a return on an order the courier already had.
  */
-const RETURN_HOME_STATUSES: OrderInternalStatus[] = ['DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED'];
+const RETURN_HOME_STATUSES: OrderInternalStatus[] = ['DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'MIXED'];
 /* Exchange selection is allowed only in the delivered/exchange tail, never in transit or return-only states. */
-const EXCHANGEABLE_ORDER_STATUSES: OrderInternalStatus[] = ['DELIVERED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED'];
-const REFUNDABLE_ORDER_STATUSES = ['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGED', 'PARTIALLY_EXCHANGED'];
+const EXCHANGEABLE_ORDER_STATUSES: OrderInternalStatus[] = ['DELIVERED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'MIXED'];
+const REFUNDABLE_ORDER_STATUSES: OrderInternalStatus[] = ['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGED', 'PARTIALLY_EXCHANGED', 'MIXED'];
 
 type TxLike = Tx;
 
@@ -92,11 +92,18 @@ function returnReceiptProgress(entry: ReturnProgressSource) {
   };
 }
 
-async function syncLineReturnTotals(tx: TxLike, orderLineId: string): Promise<{ fullyReturned: boolean; outstanding: number }> {
+async function syncLineReturnTotals(
+  tx: TxLike,
+  orderLineId: string,
+  user: SessionUser,
+  reason: string,
+): Promise<{ fullyReturned: boolean; outstanding: number }> {
   const line = await tx.orderLine.findUniqueOrThrow({
     where: { id: orderLineId },
     select: {
       id: true,
+      orderId: true,
+      status: true,
       quantity: true,
       exchangedQuantity: true,
       returnEntries: {
@@ -113,20 +120,31 @@ async function syncLineReturnTotals(tx: TxLike, orderLineId: string): Promise<{ 
   const pending = outstanding + dispositionOutstanding;
   const fullyReturned = returned + line.exchangedQuantity >= line.quantity;
   const allDamaged = open.length > 0 && open.every((entry) => entry.status === 'DAMAGED' || entry.damagedQuantity >= entry.quantity);
+  const nextStatus = expectedReturn === 0
+    ? 'DELIVERED'
+    : pending > 0
+      ? 'RETURN_PROCESSING'
+      : allDamaged
+        ? 'DAMAGED'
+        : 'RETURNED';
 
   await tx.orderLine.update({
     where: { id: line.id },
-    data: {
-      returnedQuantity: returned,
-      status: expectedReturn === 0
-        ? 'DELIVERED'
-        : pending > 0
-          ? 'RETURN_PROCESSING'
-          : allDamaged
-            ? 'DAMAGED'
-            : 'RETURNED',
-    },
+    data: { returnedQuantity: returned, status: nextStatus },
   });
+  if (line.status !== nextStatus) {
+    await tx.orderStatusHistory.create({
+      data: {
+        orderId: line.orderId,
+        fromStatus: line.status,
+        toStatus: nextStatus,
+        scope: 'LINE',
+        reason,
+        actorId: user.id,
+        actorName: user.name,
+      },
+    });
+  }
   return { fullyReturned, outstanding };
 }
 
@@ -208,7 +226,7 @@ export async function createReturn(user: SessionUser, input: CreateReturnInput):
       });
       created.push(entry);
       units += requested.quantity;
-      await syncLineReturnTotals(tx, returnLineId);
+      await syncLineReturnTotals(tx, returnLineId, user, `Return processing started · ${requested.quantity} expected unit(s)`);
     }
 
     await tx.orderDeliveryLog.create({
@@ -230,6 +248,7 @@ export async function createReturn(user: SessionUser, input: CreateReturnInput):
       reason: input.reasonKind,
       afterData: { lines: input.lines, expected: units },
     });
+    await rederiveOrderStatus(tx, order.id, { user, reason: `Return processing started for ${units} unit(s)` });
 
     return { id: created[0]?.id ?? '', code: order.code, entryIds: created.map((entry) => entry.id) };
   });
@@ -242,6 +261,7 @@ export async function markReturned(
 ): Promise<{ orderId: string; units: number; storeName: string; entries: string[] }> {
   if (!canAccessStore(user, input.storeId)) throw new ForbiddenError('You do not have access to the selected return store.');
   return withTransaction(async (tx) => {
+    await reserveIdempotencyKey(tx, input.idempotencyKey, 'return.receive');
     const store = await tx.store.findFirst({
       where: { id: input.storeId, isActive: true },
       select: { id: true, name: true },
@@ -268,6 +288,7 @@ export async function markReturned(
     if (entries.length !== input.receipts.length) throw new NotFoundError('Return');
     const orderIds = new Set(entries.map((entry) => entry.order.id));
     if (orderIds.size !== 1) throw new ValidationError('Receive expected returns from one order at a time.');
+    if (!canAccessStore(user, entries[0]!.order.storeId)) throw new ForbiddenError('You do not have access to the return order.');
 
     for (const receipt of input.receipts) {
       const entry = entries.find((candidate) => candidate.id === receipt.returnEntryId)!;
@@ -388,29 +409,12 @@ export async function markReturned(
     }
 
     const lineIds = [...new Set(input.receipts.map((receipt) => entries.find((entry) => entry.id === receipt.returnEntryId)!.orderLineId))];
-    for (const lineId of lineIds) await syncLineReturnTotals(tx, lineId);
+    for (const lineId of lineIds) await syncLineReturnTotals(tx, lineId, user, `${units} unit(s) received and dispositioned`);
 
-    const lineStatuses = await tx.orderLine.findMany({ where: { orderId }, select: { status: true } });
-    const allReturnedOrDamaged = lineStatuses.length > 0 && lineStatuses.every((line) => line.status === 'RETURNED' || line.status === 'DAMAGED');
-    const targetStatus = allReturnedOrDamaged
-      ? (lineStatuses.every((line) => line.status === 'DAMAGED') ? 'DAMAGED' : 'RETURNED')
-      : 'RETURN_PROCESSING';
-    const currentOrder = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { internalStatus: true } });
-    if (currentOrder.internalStatus !== targetStatus && RETURN_HOME_STATUSES.includes(currentOrder.internalStatus)) {
-      await tx.order.update({ where: { id: orderId }, data: { internalStatus: targetStatus, version: { increment: 1 } } });
-      await tx.orderStatusHistory.create({
-        data: {
-          orderId,
-          fromStatus: currentOrder.internalStatus,
-          toStatus: targetStatus,
-          scope: 'ORDER',
-          reason: `${units} unit(s) received and dispositioned`,
-          actorId: user.id,
-          actorName: user.name,
-          isSystem: true,
-        },
-      });
-    }
+    // Only a homogeneous line outcome (or another explicitly mapped mixture)
+    // drives the internal header. Mixed delivery/return states keep the current
+    // status instead of making a global guess from a partial receipt.
+    await rederiveOrderStatus(tx, orderId, { user, reason: `${units} unit(s) received and dispositioned` });
 
     await tx.orderDeliveryLog.create({
       data: {
@@ -433,6 +437,10 @@ export async function markReturned(
         units,
         entries: input.receipts.map((receipt) => ({ code: entries.find((entry) => entry.id === receipt.returnEntryId)!.code, ...receipt })),
       },
+    });
+    await tx.idempotencyKey.updateMany({
+      where: { key: input.idempotencyKey, scope: 'return.receive' },
+      data: { resultRef: orderId },
     });
     return { orderId, units, storeName: store.name, entries: entryCodes };
   });
@@ -546,6 +554,7 @@ export async function linkExchange(user: SessionUser, input: LinkExchangeInput):
         id: true,
         code: true,
         storeId: true,
+        version: true,
         internalStatus: true,
         lines: { select: { id: true, quantity: true, returnedQuantity: true, exchangedQuantity: true, productTitle: true, status: true } },
       },
@@ -555,21 +564,34 @@ export async function linkExchange(user: SessionUser, input: LinkExchangeInput):
     if (new Set(input.lines.map((line) => line.orderLineId)).size !== input.lines.length) {
       throw new ValidationError('The same order line appears more than once.');
     }
+    const linesById = new Map(order.lines.map((line) => [line.id, line]));
+    // Report an exhausted quantity before the order-level status gate. A return
+    // already in progress consumes its expected units, so this gives staff the
+    // useful quantity error instead of masking it with ORDER_NOT_DELIVERED.
+    for (const requested of input.lines) {
+      const line = linesById.get(requested.orderLineId);
+      if (!line) continue;
+      const used = line.returnedQuantity + line.exchangedQuantity;
+      if (requested.quantity + used > line.quantity) {
+        throw new DomainError(`${line.productTitle}: only ${line.quantity - used} unit(s) can still be exchanged.`, 'EXCHANGE_EXCEEDS_QUANTITY');
+      }
+    }
     // A second exchange on the same order is normal (spec 10.4): the first one
     // leaves it Partially Exchanged while the remaining units stay delivered.
     if (!EXCHANGEABLE_ORDER_STATUSES.includes(order.internalStatus)) {
       throw new DomainError('An exchange can only start from a delivered order.', 'ORDER_NOT_DELIVERED');
     }
 
-    const linkIds: string[] = [];
+    const selectedLines: Array<{ requested: LinkExchangeInput['lines'][number]; line: (typeof order.lines)[number] }> = [];
     for (const requested of input.lines) {
-      const line = order.lines.find((candidate) => candidate.id === requested.orderLineId);
+      const line = linesById.get(requested.orderLineId);
       if (!line) throw new ValidationError('That line is not part of this order.');
-      const used = line.returnedQuantity + line.exchangedQuantity;
-      if (requested.quantity + used > line.quantity) {
-        throw new DomainError(`${line.productTitle}: only ${line.quantity - used} unit(s) can still be exchanged.`, 'EXCHANGE_EXCEEDS_QUANTITY');
-      }
       if (line.status !== 'DELIVERED') throw new DomainError(`${line.productTitle} is not currently Delivered.`, 'LINE_NOT_DELIVERED');
+      selectedLines.push({ requested, line });
+    }
+
+    const linkIds: string[] = [];
+    for (const { requested, line } of selectedLines) {
       const link = await tx.exchangeLink.create({
         data: {
           originalOrderId: order.id,
@@ -611,6 +633,11 @@ export async function linkExchange(user: SessionUser, input: LinkExchangeInput):
       storeId: order.storeId,
       afterData: { lines: input.lines },
     });
+    const versionClaim = await tx.order.updateMany({
+      where: { id: order.id, version: order.version },
+      data: { version: { increment: 1 } },
+    });
+    if (versionClaim.count !== 1) throw new VersionConflictError('order');
     return { linkIds };
   });
 }
@@ -654,71 +681,90 @@ export async function createExchangeOrder(
   if (new Set(input.linkIds).size !== input.linkIds.length) throw new ValidationError('The same exchange item was selected more than once.');
   if (!canAccessStore(user, input.storeId)) throw new ForbiddenError('You do not have access to the selected exchange store.');
 
-  const links = await prisma.exchangeLink.findMany({
-    where: { id: { in: input.linkIds } },
-    select: {
-      id: true,
-      quantity: true,
-      status: true,
-      exchangeOrderId: true,
-      originalLineId: true,
-      originalOrder: { select: { id: true, code: true, storeId: true } },
-      originalLine: { select: { id: true, quantity: true, returnedQuantity: true, exchangedQuantity: true, status: true, productTitle: true } },
-    },
-  });
-  if (links.length !== input.linkIds.length) throw new NotFoundError('Exchange link');
-  const originalOrderId = links[0]!.originalOrder.id;
-  if (links.some((link) => link.originalOrder.id !== originalOrderId)) {
-    throw new ValidationError('All links must belong to the same original order.');
-  }
-  for (const link of links) {
-    if (link.exchangeOrderId) throw new ConflictError('One of these items already has an exchange order.');
-    if (link.status === 'CANCELLED') throw new ConflictError('One of these exchanges was cancelled.');
-    if (link.status === 'EXCHANGED') throw new ConflictError('One of these items was already exchanged.');
-  }
-
-  const original = links[0]!.originalOrder;
-  if (!canAccessStore(user, original.storeId)) throw new ForbiddenError('You do not have access to the original order.');
-  const created = await createOrder(
-    user,
-    {
-      storeId: input.storeId,
-      channel: input.channel,
-      orderDate: input.orderDate ?? '',
-      customerId: input.customerId,
-      customerName: input.customerName,
-      customerPhone: input.customerPhone,
-      customerAltPhone: input.customerAltPhone,
-      saveCustomer: input.saveCustomer,
-      internalNote: input.internalNote ?? `Exchange for ${original.code}`,
-      courierNote: input.courierNote,
-      deliveryAddress: input.deliveryAddress,
-      deliveryDistrict: input.deliveryDistrict,
-      deliveryUpazila: input.deliveryUpazila,
-      deliveryNote: input.deliveryNote,
-      lines: input.lines,
-      deliveryCharge: input.deliveryCharge,
-      orderDiscountType: input.orderDiscountType,
-      orderDiscountValue: input.orderDiscountValue,
-      amountPaid: input.amountPaid,
-      // The order flow treats a supplied key as the caller's guard; the UI
-      // generates one per submission so a double click cannot create two orders.
-      idempotencyKey: input.idempotencyKey ?? `exchange-${randomUUID()}`,
-    },
-  );
-
-  await withTransaction(async (tx) => {
+  return withTransaction(async (tx) => {
+    const links = await tx.exchangeLink.findMany({
+      where: { id: { in: input.linkIds } },
+      select: {
+        id: true,
+        quantity: true,
+        status: true,
+        exchangeOrderId: true,
+        originalLineId: true,
+        originalOrder: { select: { id: true, code: true, storeId: true } },
+        originalLine: { select: { id: true, status: true, productTitle: true } },
+      },
+    });
+    if (links.length !== input.linkIds.length) throw new NotFoundError('Exchange link');
+    const originalOrderId = links[0]!.originalOrder.id;
+    if (links.some((link) => link.originalOrder.id !== originalOrderId)) {
+      throw new ValidationError('All links must belong to the same original order.');
+    }
+    if (new Set(links.map((link) => link.originalLineId)).size !== links.length) {
+      throw new ValidationError('Select only one active exchange link per original quantity line.');
+    }
     for (const link of links) {
-      await tx.exchangeLink.update({
-        where: { id: link.id },
+      if (link.exchangeOrderId) throw new ConflictError('One of these items already has an exchange order.');
+      if (link.status === 'CANCELLED') throw new ConflictError('One of these exchanges was cancelled.');
+      if (link.status === 'EXCHANGED') throw new ConflictError('One of these items was already exchanged.');
+      if (link.originalLine.status !== 'DELIVERED') throw new DomainError(`${link.originalLine.productTitle} is no longer Delivered.`, 'LINE_NOT_DELIVERED');
+    }
+
+    const original = links[0]!.originalOrder;
+    if (!canAccessStore(user, original.storeId)) throw new ForbiddenError('You do not have access to the original order.');
+    const created = await createOrder(
+      user,
+      {
+        storeId: input.storeId,
+        channel: input.channel,
+        orderDate: input.orderDate ?? '',
+        customerId: input.customerId,
+        customerName: input.customerName,
+        customerPhone: input.customerPhone,
+        customerAltPhone: input.customerAltPhone,
+        saveCustomer: input.saveCustomer,
+        internalNote: input.internalNote ?? `Exchange for ${original.code}`,
+        courierNote: input.courierNote,
+        deliveryAddress: input.deliveryAddress,
+        deliveryDistrict: input.deliveryDistrict,
+        deliveryUpazila: input.deliveryUpazila,
+        deliveryNote: input.deliveryNote,
+        lines: input.lines,
+        deliveryCharge: input.deliveryCharge,
+        orderDiscountType: input.orderDiscountType,
+        orderDiscountValue: input.orderDiscountValue,
+        amountPaid: input.amountPaid,
+        // The normal create path reserves the key in this same transaction, so
+        // retries cannot leave an unlinked replacement order behind.
+        idempotencyKey: input.idempotencyKey ?? `exchange-${randomUUID()}`,
+      },
+      tx,
+    );
+
+    for (const link of links) {
+      const claimed = await tx.exchangeLink.updateMany({
+        where: { id: link.id, exchangeOrderId: null, status: { in: ['PROCESSING', 'RECEIVED_BACK'] } },
         data: { exchangeOrderId: created.id, actorId: user.id, actorName: user.name },
       });
-      // The units now wait for the replacement; the split line (if any) carries
-      // exactly the quantity being exchanged.
-      await tx.orderLine.update({ where: { id: link.originalLineId }, data: { status: 'EXCHANGE_PROCESSING' } });
+      if (claimed.count !== 1) throw new ConflictError('This exchange link was already attached to another replacement order.');
+      const moved = await tx.orderLine.updateMany({
+        where: { id: link.originalLineId, status: 'DELIVERED' },
+        data: { status: 'EXCHANGE_PROCESSING' },
+      });
+      if (moved.count !== 1) throw new ConflictError('The original line changed before the exchange order was linked.');
+      await tx.orderStatusHistory.create({
+        data: {
+          orderId: original.id,
+          fromStatus: 'DELIVERED',
+          toStatus: 'EXCHANGE_PROCESSING',
+          scope: 'LINE',
+          reason: `Linked to exchange order ${created.code}`,
+          actorId: user.id,
+          actorName: user.name,
+        },
+      });
     }
+
     await tx.order.update({ where: { id: created.id }, data: { isExchange: true, originalOrderId: original.id } });
-    await tx.order.update({ where: { id: original.id }, data: { version: { increment: 1 } } });
     await rederiveOrderStatus(tx, original.id, { user, reason: `Exchange order ${created.code} created` });
     await tx.orderDeliveryLog.create({
       data: { orderId: original.id, event: 'EXCHANGE_ORDER_CREATED', detail: created.code, actorId: user.id, actorName: user.name },
@@ -732,16 +778,19 @@ export async function createExchangeOrder(
       storeId: original.storeId,
       afterData: { original: original.code, links: links.map((link) => link.id) },
     });
-  });
 
-  const order = await prisma.order.findUniqueOrThrow({ where: { id: created.id }, select: { customerCollectable: true, code: true } });
-  return {
-    orderId: created.id,
-    code: order.code,
-    collectable: order.customerCollectable.toFixed(2),
-    originalOrderId: original.id,
-    originalOrderCode: original.code,
-  };
+    // An in-store replacement is already delivered by the ordinary create path;
+    // complete its links now rather than leaving a processing exchange behind.
+    if (input.channel === 'IN_STORE') await completeExchangeOnDelivery(tx, user, created.id);
+    const order = await tx.order.findUniqueOrThrow({ where: { id: created.id }, select: { customerCollectable: true, code: true } });
+    return {
+      orderId: created.id,
+      code: order.code,
+      collectable: order.customerCollectable.toFixed(2),
+      originalOrderId: original.id,
+      originalOrderCode: original.code,
+    };
+  });
 }
 
 /**
@@ -954,24 +1003,6 @@ export async function completeExchangeOnDelivery(
     });
   }
   await rederiveOrderStatus(tx, order.originalOrderId, { user, reason: `Exchange order ${order.code} delivered` });
-  const remaining = await tx.orderLine.findMany({ where: { orderId: order.originalOrderId }, select: { status: true } });
-  const anyExchanged = remaining.some((line) => line.status === 'EXCHANGED');
-  const allExchanged = remaining.every((line) => line.status === 'EXCHANGED');
-  const target = allExchanged ? 'EXCHANGED' : anyExchanged ? 'PARTIALLY_EXCHANGED' : null;
-  if (target) {
-    await tx.order.update({ where: { id: order.originalOrderId }, data: { internalStatus: target, version: { increment: 1 } } });
-    await tx.orderStatusHistory.create({
-      data: {
-        orderId: order.originalOrderId,
-        toStatus: target,
-        scope: 'ORDER',
-        reason: `Exchange order ${order.code} delivered`,
-        actorId: user?.id ?? null,
-        actorName: user?.name ?? null,
-        isSystem: true,
-      },
-    });
-  }
   await tx.orderDeliveryLog.create({
     data: { orderId: order.originalOrderId, event: 'EXCHANGE_COMPLETED', detail: order.code },
   });
@@ -985,6 +1016,7 @@ export async function receiveExchangeGoods(
 ): Promise<{ orderId: string; units: number; storeName: string }> {
   if (!canAccessStore(user, input.storeId)) throw new ForbiddenError('You do not have access to the selected return store.');
   return withTransaction(async (tx) => {
+    await reserveIdempotencyKey(tx, input.idempotencyKey, 'exchange.goods.receive');
     const store = await tx.store.findFirst({
       where: { id: input.storeId, isActive: true },
       select: { id: true, name: true },
@@ -1003,13 +1035,15 @@ export async function receiveExchangeGoods(
         goodsReceivedById: true,
         goodsReceivedByName: true,
         originalLineId: true,
-        originalOrder: { select: { id: true, code: true } },
+        originalOrder: { select: { id: true, code: true, storeId: true, version: true } },
         originalLine: { select: { stockItemId: true } },
       },
     });
     if (links.length !== input.receipts.length) throw new NotFoundError('Exchange link');
     const orderIds = new Set(links.map((link) => link.originalOrder.id));
     if (orderIds.size !== 1) throw new ValidationError('Receive exchange goods from one original order at a time.');
+    const originalOrder = links[0]!.originalOrder;
+    if (!canAccessStore(user, originalOrder.storeId)) throw new ForbiddenError('You do not have access to the original exchange order.');
 
     for (const receipt of input.receipts) {
       const link = links.find((candidate) => candidate.id === receipt.exchangeLinkId)!;
@@ -1112,6 +1146,15 @@ export async function receiveExchangeGoods(
       reason: input.note ?? null,
       afterData: { units, receipts: receiptSummary },
     });
+    const versionClaim = await tx.order.updateMany({
+      where: { id: originalOrder.id, version: originalOrder.version },
+      data: { version: { increment: 1 } },
+    });
+    if (versionClaim.count !== 1) throw new VersionConflictError('order');
+    await tx.idempotencyKey.updateMany({
+      where: { key: input.idempotencyKey, scope: 'exchange.goods.receive' },
+      data: { resultRef: orderId },
+    });
     return { orderId, units, storeName: store.name };
   });
 }
@@ -1147,28 +1190,7 @@ export async function cancelExchange(user: SessionUser, exchangeLinkId: string, 
       where: { id: link.originalLineId },
       data: { exchangedQuantity: Math.max(0, line.exchangedQuantity - link.quantity), status: 'DELIVERED' },
     });
-    if (link.originalOrder.internalStatus === 'EXCHANGE_PROCESSING') {
-      const activeLinks = await tx.exchangeLink.count({
-        where: { originalOrderId: link.originalOrderId, status: { in: ['PROCESSING', 'RECEIVED_BACK'] } },
-      });
-      if (activeLinks === 0) {
-        const allLines = await tx.orderLine.findMany({ where: { orderId: link.originalOrderId }, select: { status: true } });
-        const hasExchanged = allLines.some((candidate) => candidate.status === 'EXCHANGED');
-        const target = hasExchanged ? 'PARTIALLY_EXCHANGED' : 'DELIVERED';
-        await tx.order.update({ where: { id: link.originalOrderId }, data: { internalStatus: target, version: { increment: 1 } } });
-        await tx.orderStatusHistory.create({
-          data: {
-            orderId: link.originalOrderId,
-            fromStatus: 'EXCHANGE_PROCESSING',
-            toStatus: target,
-            scope: 'ORDER',
-            reason,
-            actorId: user.id,
-            actorName: user.name,
-          },
-        });
-      }
-    }
+    await rederiveOrderStatus(tx, link.originalOrderId, { user, reason: `Exchange cancelled: ${reason}` });
     await recordActivity(tx, user, {
       module: 'exchanges',
       action: 'EXCHANGE_CANCELLED',

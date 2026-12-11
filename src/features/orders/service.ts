@@ -2,13 +2,14 @@ import 'server-only';
 
 import { Prisma } from '@prisma/client';
 import { runExchangeCompletion } from '@/features/orders/exchange-hooks';
-import type { OrderInternalStatus, OrderLineStatus, PrismaClient } from '@prisma/client';
+import type { CourierStatus, OrderInternalStatus, OrderLineStatus, PrismaClient } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
 import { availableOf, lockStockBalances, withTransaction } from '@/lib/db-utils';
 import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { nextDocumentNumber } from '@/lib/documents';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
+import { raiseNotificationTx, resolveNotificationTx } from '@/lib/notifications';
 import { dec, money } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 import { normalizePhone } from '@/lib/validation/phone';
@@ -59,6 +60,7 @@ const ORDER_LIST_SELECT = {
   isExchange: true,
   originalOrderId: true,
   lineResolutionNeeded: true,
+  attentionNeeded: true,
   courierSyncStatus: true,
   consignment: { select: { consignmentId: true, trackingCode: true, provider: true } },
   /*
@@ -81,6 +83,8 @@ const ORDER_LIST_SELECT = {
       lineTotal: true,
       status: true,
       returnedQuantity: true,
+      restockedQuantity: true,
+      damagedQuantity: true,
       exchangedQuantity: true,
       inspectionStatus: true,
       pendingInspectionQuantity: true,
@@ -104,6 +108,10 @@ export type OrderListRow = Prisma.OrderGetPayload<{ select: typeof ORDER_LIST_SE
 
 const LINE_STATUSES: OrderLineStatus[] = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED', 'CANCELLED'];
 const STOCK_ACTIVE_LINE_STATUSES: OrderLineStatus[] = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'];
+const DERIVABLE_ORDER_STATUSES: OrderInternalStatus[] = [
+  'DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED',
+  'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED', 'MIXED',
+];
 
 function lineMirrorStatus(status: OrderInternalStatus): OrderLineStatus {
   return LINE_STATUSES.includes(status as OrderLineStatus) ? (status as OrderLineStatus) : 'PENDING';
@@ -239,11 +247,11 @@ async function stockShortForCreate(
   }).length;
 }
 
-export async function createOrder(user: SessionUser, rawInput: CreateOrderInput): Promise<{ id: string; code: string }> {
+export async function createOrder(user: SessionUser, rawInput: CreateOrderInput, transaction?: Tx): Promise<{ id: string; code: string }> {
   requireChannelDetails(rawInput);
   // Official district spelling, and an upazila only when it belongs to it.
   const input = normalizeDeliveryLocation(rawInput);
-  return withTransaction(async (tx) => {
+  const create = async (tx: Tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'order.create');
     const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, name: true } });
     if (!store || !store.isActive) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
@@ -505,7 +513,8 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput)
       },
     });
     return order;
-  });
+  };
+  return transaction ? create(transaction) : withTransaction(create);
 }
 
 /**
@@ -526,21 +535,38 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput)
  */
 const STAFF_EDITABLE_STATUSES = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'] as const;
 
-export async function assertOrderEditable(isAdministrator: boolean, staffMayEdit: boolean, orderId: string): Promise<void> {
-  if (isAdministrator) return;
-  const order = await prisma.order.findUnique({ where: { id: orderId }, select: { internalStatus: true } });
+export async function assertOrderEditable(user: SessionUser, orderId: string): Promise<void> {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: {
+      storeId: true,
+      internalStatus: true,
+      courierStatus: true,
+      settlementStatus: true,
+      consignment: { select: { id: true } },
+    },
+  });
   if (!order) throw new NotFoundError('Order');
-  if (!staffMayEdit) {
-    throw new DomainError('You need the "orders.edit" permission to change this order.', 'FORBIDDEN');
+  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  if (!user.isAdministrator && !user.permissions.has('orders.edit')) {
+    throw new ForbiddenError('You need the "orders.edit" permission to change this order.');
   }
-  if ((STAFF_EDITABLE_STATUSES as readonly string[]).includes(order.internalStatus)) return;
+  const afterDispatchRestricted =
+    !(STAFF_EDITABLE_STATUSES as readonly string[]).includes(order.internalStatus) ||
+    order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment) ||
+    order.settlementStatus === 'SETTLED';
+  if (!afterDispatchRestricted || user.isAdministrator || user.permissions.has('orders.edit_after_dispatch')) return;
   throw new DomainError(
-    `A ${order.internalStatus.replaceAll('_', ' ').toLowerCase()} order can only be edited with the "orders.edit_after_dispatch" permission.`,
+    `A ${order.internalStatus.replaceAll('_', ' ').toLowerCase()} order or courier-booked order can only be edited with the "orders.edit_after_dispatch" permission.`,
     'EDIT_REQUIRES_ADMIN',
   );
 }
 
-export async function updateOrder(canEditAfterDispatch: boolean, user: SessionUser, rawInput: UpdateOrderInput): Promise<void> {
+export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput): Promise<void> {
+  if (!user.isAdministrator && !user.permissions.has('orders.edit')) {
+    throw new ForbiddenError('You need the "orders.edit" permission to change this order.');
+  }
+  const canEditAfterDispatch = user.isAdministrator || user.permissions.has('orders.edit_after_dispatch');
   const input = normalizeDeliveryLocation(rawInput);
   await withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, `order.update.${input.orderId}`);
@@ -556,11 +582,20 @@ export async function updateOrder(canEditAfterDispatch: boolean, user: SessionUs
         courierStatus: true,
         settlementStatus: true,
         customerId: true,
-        lines: { select: { id: true, stockItemId: true, quantity: true, status: true } },
+        lines: {
+          select: {
+            id: true, stockItemId: true, quantity: true, status: true, productTitle: true, variantLabel: true,
+            sku: true, imageUrl: true, productType: true, listPrice: true, unitPrice: true, isPriceOverridden: true,
+            discountType: true, discountValue: true, lineDiscount: true, lineTotal: true, productCostSnapshot: true, costSnapshotAt: true,
+            returnedQuantity: true, restockedQuantity: true, damagedQuantity: true, exchangedQuantity: true,
+            returnEntries: { select: { id: true } }, exchangeLinks: { select: { id: true } }, refunds: { select: { id: true } },
+          },
+        },
         consignment: { select: { id: true } },
       },
     });
     if (!order) throw new NotFoundError('Order');
+    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
     if (order.version !== input.expectedVersion) throw new VersionConflictError('order');
     const dispatchLocked = !(STAFF_EDITABLE_STATUSES as readonly string[]).includes(order.internalStatus);
     // Dispatch is the point where stock has physically left: the reservation was
@@ -578,6 +613,9 @@ export async function updateOrder(canEditAfterDispatch: boolean, user: SessionUs
     }
     if (order.settlementStatus === 'SETTLED' && !canEditAfterDispatch) {
       throw new DomainError('Settled orders cannot be edited.', 'SETTLED_LOCKED');
+    }
+    if ((dispatchLocked || order.courierStatus !== 'NOT_BOOKED' || order.consignment || order.settlementStatus === 'SETTLED') && (input.reason?.trim().length ?? 0) < 5) {
+      throw new ValidationError('An edit after dispatch, courier booking, or settlement requires a reason of at least 5 characters.', { reason: ['Required'] });
     }
 
     const existingByStockItem = new Map(order.lines.map((line) => [line.stockItemId, line]));
@@ -602,6 +640,239 @@ export async function updateOrder(canEditAfterDispatch: boolean, user: SessionUs
       },
     });
     if (items.length !== requestedIds.length) throw new ValidationError('One or more items are no longer available.');
+
+    const hasCourierStatus = order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment);
+    const editableLineStatuses = new Set<OrderLineStatus>(['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED']);
+    const lineGroups = new Map<string, typeof order.lines>();
+    for (const line of order.lines) lineGroups.set(line.stockItemId, [...(lineGroups.get(line.stockItemId) ?? []), line]);
+    const requestedByStockItem = new Map(input.lines.map((line) => [line.stockItemId, line]));
+    const allStockIds = new Set([...lineGroups.keys(), ...requestedByStockItem.keys()]);
+    const sameAmount = (left: unknown, right: unknown) => {
+      if (left === null || left === undefined || left === '') return right === null || right === undefined || right === '';
+      if (right === null || right === undefined || right === '') return false;
+      return dec(left as string | number).equals(dec(right as string | number));
+    };
+    const lineItemsChanged = [...allStockIds].some((stockItemId) => {
+      const group = lineGroups.get(stockItemId) ?? [];
+      const requested = requestedByStockItem.get(stockItemId);
+      const quantity = group.reduce((sum, line) => sum + line.quantity, 0);
+      if (!requested || requested.quantity !== quantity) return true;
+      if (group.length === 0) return true;
+      const type = group[0]!.discountType;
+      const currentDiscount = type === 'PERCENT'
+        ? group[0]!.discountValue
+        : type === 'FIXED'
+          ? group.reduce((sum, line) => sum.plus(dec(line.discountValue ?? 0)), dec(0))
+          : null;
+      return group.some((line) => line.discountType !== type || !dec(line.unitPrice).equals(dec(requested.unitPrice))) ||
+        (requested.discountType ?? null) !== (type as 'FIXED' | 'PERCENT' | null) ||
+        !sameAmount(currentDiscount, requested.discountValue ?? null);
+    });
+
+    // A courier booking is not rewritten by an internal line correction. Admin
+    // edits reconcile reservations before dispatch or stock movements after it;
+    // outcome/history rows are retained and can never be edited out of existence.
+    if (hasCourierStatus || dispatchLocked) {
+      if (lineItemsChanged && hasCourierStatus && !user.isAdministrator) {
+        throw new ForbiddenError('Only an administrator may edit line items after a courier status exists.');
+      }
+      if (lineItemsChanged && !hasCourierStatus && !canEditAfterDispatch) {
+        throw new DomainError('This dispatched order requires orders.edit_after_dispatch to change line items.', 'EDIT_AFTER_DISPATCH');
+      }
+      if (lineItemsChanged && hasCourierStatus && (input.reason?.trim().length ?? 0) < 5) {
+        throw new ValidationError('A line-item edit after courier booking requires a reason of at least 5 characters.', { reason: ['Required'] });
+      }
+
+      const isHistorical = (line: (typeof order.lines)[number]) =>
+        !editableLineStatuses.has(line.status) || line.returnEntries.length > 0 || line.exchangeLinks.length > 0 || line.refunds.length > 0 ||
+        line.returnedQuantity > 0 || line.restockedQuantity > 0 || line.damagedQuantity > 0 || line.exchangedQuantity > 0;
+      const historyQuantityByStock = new Map<string, number>();
+      for (const line of order.lines) {
+        if (isHistorical(line)) historyQuantityByStock.set(line.stockItemId, (historyQuantityByStock.get(line.stockItemId) ?? 0) + line.quantity);
+      }
+      for (const stockItemId of allStockIds) {
+        const requested = requestedByStockItem.get(stockItemId);
+        const historyQuantity = historyQuantityByStock.get(stockItemId) ?? 0;
+        if ((requested?.quantity ?? 0) < historyQuantity) {
+          const historicalLines = (lineGroups.get(stockItemId) ?? []).filter(isHistorical);
+          throw new DomainError(
+            `${historicalLines[0]?.productTitle ?? 'This item'} has ${historyQuantity} unit(s) with delivery, return, damage, exchange or refund history and cannot be reduced below that quantity.`,
+            'OUTCOME_QUANTITY_LOCKED',
+          );
+        }
+      }
+      for (const stockItemId of historyQuantityByStock.keys()) {
+        const requested = requestedByStockItem.get(stockItemId);
+        const historicalLines = (lineGroups.get(stockItemId) ?? []).filter(isHistorical);
+        if (!requested || historicalLines.some((line) =>
+          !dec(line.unitPrice).equals(dec(requested.unitPrice)) ||
+          line.discountType !== (requested.discountType ?? null),
+        )) {
+          throw new DomainError('Prices and discounts on quantities with delivery, return, damage, exchange or refund history cannot be changed.', 'HISTORICAL_LINE_LOCKED');
+        }
+        const historicalFixedDiscount = historicalLines
+          .filter((line) => line.discountType === 'FIXED')
+          .reduce((sum, line) => sum.plus(dec(line.discountValue ?? 0)), dec(0));
+        if (requested.discountType === 'FIXED' && dec(requested.discountValue ?? 0).lessThan(historicalFixedDiscount)) {
+          throw new DomainError('The discount cannot be reduced below the amount already allocated to historical quantities.', 'HISTORICAL_LINE_LOCKED');
+        }
+      }
+
+      const requestedItemById = new Map(items.map((item) => [item.id, item]));
+      const pricingRows: Array<{
+        stockItemId: string;
+        quantity: number;
+        unitPrice: string;
+        discountType: 'FIXED' | 'PERCENT' | null;
+        discountValue: string | null;
+        historicalLine?: (typeof order.lines)[number];
+        item?: (typeof items)[number];
+        editableQuantity?: number;
+      }> = [];
+      for (const line of order.lines.filter(isHistorical)) {
+        pricingRows.push({
+          stockItemId: line.stockItemId, quantity: line.quantity, unitPrice: line.unitPrice.toString(),
+          discountType: (line.discountType as 'FIXED' | 'PERCENT' | null) ?? null,
+          discountValue: line.discountValue?.toString() ?? null, historicalLine: line,
+        });
+      }
+      for (const [stockItemId, requested] of requestedByStockItem) {
+        const group = lineGroups.get(stockItemId) ?? [];
+        const history = group.filter(isHistorical);
+        const historyQuantity = history.reduce((sum, line) => sum + line.quantity, 0);
+        const editableQuantity = requested.quantity - historyQuantity;
+        if (editableQuantity <= 0) continue;
+        const historicalFixedDiscount = history.filter((line) => line.discountType === 'FIXED')
+          .reduce((sum, line) => sum.plus(dec(line.discountValue ?? 0)), dec(0));
+        const editableDiscountValue = requested.discountType === 'FIXED'
+          ? dec(requested.discountValue ?? 0).minus(historicalFixedDiscount).toString()
+          : requested.discountValue ?? null;
+        pricingRows.push({
+          stockItemId, quantity: editableQuantity, unitPrice: requested.unitPrice,
+          discountType: requested.discountType ?? null, discountValue: editableDiscountValue,
+          item: requestedItemById.get(stockItemId), editableQuantity,
+        });
+      }
+      const reconciledTotals = priceOrder({
+        lines: pricingRows.map((row) => ({ quantity: row.quantity, unitPrice: row.unitPrice, discountType: row.discountType, discountValue: row.discountValue })),
+        deliveryCharge: input.deliveryCharge,
+        orderDiscountType: input.orderDiscountType ?? null,
+        orderDiscountValue: input.orderDiscountValue ?? null,
+      });
+
+      const holdsReservation = order.stockReservationHeld ?? statusHoldsReservation(order.internalStatus);
+      const currentQuantityByStock = new Map<string, number>();
+      for (const line of order.lines) currentQuantityByStock.set(line.stockItemId, (currentQuantityByStock.get(line.stockItemId) ?? 0) + line.quantity);
+      const inventoryDeltas = [...allStockIds].map((stockItemId) => ({
+        stockItemId,
+        quantity: (requestedByStockItem.get(stockItemId)?.quantity ?? 0) - (currentQuantityByStock.get(stockItemId) ?? 0),
+      })).filter((change) => change.quantity !== 0);
+      if (holdsReservation) {
+        const increases = inventoryDeltas.filter((change) => change.quantity > 0);
+        const decreases = inventoryDeltas.filter((change) => change.quantity < 0);
+        if (increases.length > 0) await applyStockMovements(tx, reservationMovements(increases, order.storeId, 1, order), { actorId: user.id, actorName: user.name, referenceLabel: order.code });
+        if (decreases.length > 0) await applyStockMovements(tx, reservationMovements(decreases.map((change) => ({ ...change, quantity: Math.abs(change.quantity) })), order.storeId, -1, order), { actorId: user.id, actorName: user.name, referenceLabel: order.code });
+      } else if (inventoryDeltas.length > 0) {
+        await applyStockMovements(tx, inventoryDeltas.map((change) => ({
+          stockItemId: change.stockItemId,
+          storeId: order.storeId,
+          bucket: 'SELLABLE' as const,
+          quantity: change.quantity > 0 ? -change.quantity : Math.abs(change.quantity),
+          type: change.quantity > 0 ? 'SALE' as const : 'SALE_RETURN' as const,
+          referenceType: 'Order',
+          referenceId: order.id,
+          referenceNumber: order.code,
+          reason: input.reason ?? 'Administrator corrected dispatched order quantities',
+          note: change.quantity > 0 ? 'Additional quantity recorded after courier booking' : 'Quantity returned to sellable inventory after order correction',
+        })), { actorId: user.id, actorName: user.name, referenceLabel: order.code });
+      }
+
+      const pricingIndexByLineId = new Map<string, number>();
+      const pricingIndexByStockItem = new Map<string, number>();
+      pricingRows.forEach((row, index) => {
+        if (row.historicalLine) pricingIndexByLineId.set(row.historicalLine.id, index);
+        else pricingIndexByStockItem.set(row.stockItemId, index);
+      });
+      for (const line of order.lines.filter(isHistorical)) {
+        const index = pricingIndexByLineId.get(line.id)!;
+        const priced = reconciledTotals.lines[index]!;
+        await tx.orderLine.update({ where: { id: line.id }, data: { lineDiscount: priced.lineDiscount, lineTotal: priced.lineTotal } });
+      }
+      let position = order.lines.length;
+      for (const stockItemId of allStockIds) {
+        const group = lineGroups.get(stockItemId) ?? [];
+        const editable = group.filter((line) => !isHistorical(line));
+        const requested = requestedByStockItem.get(stockItemId);
+        const historyQuantity = historyQuantityByStock.get(stockItemId) ?? 0;
+        const editableQuantity = requested ? requested.quantity - historyQuantity : 0;
+        if (editableQuantity <= 0) {
+          for (const line of editable) await tx.orderLine.delete({ where: { id: line.id } });
+          continue;
+        }
+        const item = requestedItemById.get(stockItemId)!;
+        const rowIndex = pricingIndexByStockItem.get(stockItemId)!;
+        const priced = reconciledTotals.lines[rowIndex]!;
+        const row = pricingRows[rowIndex]!;
+        const discountValue = row.discountValue ? dec(row.discountValue) : null;
+        const data = {
+          position: position++, quantity: editableQuantity, unitPrice: dec(row.unitPrice), lineDiscount: priced.lineDiscount,
+          lineTotal: priced.lineTotal, discountType: row.discountType,
+          discountValue,
+          productTitle: item.product.title, variantLabel: item.variantLabel, sku: item.sku, imageUrl: item.imageUrl,
+          productType: item.product.productType, listPrice: item.listPrice,
+          attributesSnapshot: item.variant ? item.variant.attributes.map((attribute) => attribute.attributeValue.value) : [],
+          productCostSnapshot: item.variant?.purchaseCost ?? item.product.purchaseCost ?? null, costSnapshotAt: new Date(),
+          isPriceOverridden: !dec(row.unitPrice).equals(dec(item.discountPrice ?? item.sellingPrice)),
+          status: holdsReservation ? lineMirrorStatus(order.internalStatus) : 'DISPATCHED' as OrderLineStatus,
+        };
+        if (editable.length > 0) {
+          await tx.orderLine.update({ where: { id: editable[0]!.id }, data });
+          for (const duplicate of editable.slice(1)) await tx.orderLine.delete({ where: { id: duplicate.id } });
+        } else {
+          await tx.orderLine.create({ data: { ...data, orderId: order.id, stockItemId, isPriceOverridden: !dec(row.unitPrice).equals(dec(item.discountPrice ?? item.sellingPrice)), productCostSnapshot: item.variant?.purchaseCost ?? item.product.purchaseCost ?? null } });
+        }
+      }
+
+      if (order.customerId) await syncCustomerAddress(tx, order.customerId, input);
+      const claimed = await tx.order.updateMany({ where: { id: order.id, version: input.expectedVersion }, data: { version: { increment: 1 } } });
+      if (claimed.count !== 1) throw new VersionConflictError('order');
+      await tx.order.update({
+        where: { id: order.id },
+        data: {
+          customerName: input.customerName,
+          customerPhone: normalizePhone(input.customerPhone) ?? input.customerPhone,
+          customerAltPhone: input.customerAltPhone,
+          deliveryAddress: input.deliveryAddress,
+          deliveryDistrict: input.deliveryDistrict,
+          deliveryUpazila: input.deliveryUpazila,
+          deliveryNote: input.deliveryNote,
+          internalNote: input.internalNote,
+          courierNote: input.courierNote ?? null,
+          grossAmount: reconciledTotals.grossAmount,
+          lineDiscountTotal: reconciledTotals.lineDiscountTotal,
+          orderDiscountType: input.orderDiscountType ?? null,
+          orderDiscountValue: input.orderDiscountValue ? dec(input.orderDiscountValue) : null,
+          orderDiscountAmount: reconciledTotals.orderDiscountAmount,
+          deliveryCharge: reconciledTotals.deliveryCharge,
+          customerCollectable: reconciledTotals.customerCollectable,
+          isPriceOverridden: input.lines.some((line) => line.discountType === 'FIXED' && dec(line.discountValue ?? 0).greaterThan(0)),
+          hasIncompleteCost: pricingRows.some((row) => row.historicalLine ? !row.historicalLine.productCostSnapshot : !row.item?.variant?.purchaseCost && !row.item?.product.purchaseCost),
+        },
+      });
+      if (lineItemsChanged) {
+        await tx.orderDeliveryLog.create({ data: { orderId: order.id, event: 'ADMIN_LINE_ITEMS_EDITED', detail: input.reason!.trim(), actorId: user.id, actorName: user.name } });
+        await rederiveOrderStatus(tx, order.id, { user, reason: 'Reconciled internal order status after administrator line-item edit' });
+      }
+      await recordActivity(tx, user, {
+        module: 'orders', action: lineItemsChanged ? 'ORDER_LINE_ITEMS_EDITED_AFTER_COURIER' : 'ORDER_EDITED_AFTER_DISPATCH',
+        entityType: 'Order', entityId: order.id, entityRef: order.code, storeId: order.storeId,
+        reason: input.reason ?? null,
+        beforeData: { status: order.internalStatus, lineItems: order.lines.map((line) => ({ stockItemId: line.stockItemId, quantity: line.quantity, status: line.status })) },
+        afterData: { lineItems: input.lines.map((line) => ({ stockItemId: line.stockItemId, quantity: line.quantity })), customerCollectable: reconciledTotals.customerCollectable.toString() },
+      });
+      if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey, scope: `order.update.${input.orderId}` }, data: { resultRef: order.id } });
+      return;
+    }
 
     // Reconcile stock: release lines that disappeared / shrank, reserve growth.
     const holdsReservation = order.stockReservationHeld ?? statusHoldsReservation(order.internalStatus);
@@ -886,15 +1157,58 @@ export async function changeInternalStatus(
     const from = order.internalStatus;
     if (from === input.status) return { status: from, cancelCourier: false };
 
-    // Exchange processing is a business operation with selected original lines
-    // and linked replacements; a status-only edit cannot initiate one. A partial
-    // delivery is also derived only from delivered line quantities, never set by
-    // typing a header status.
-    if (input.status === 'PARTIALLY_DELIVERED' || input.status === 'DELIVERED') {
-      throw new DomainError('Record delivered quantities on the order lines; delivery status is derived from the physical quantities.', 'DELIVERY_QUANTITY_REQUIRED');
+    // A manual Dispatched → Delivered action is an explicit instruction to
+    // deliver every remaining dispatched quantity. Other delivery outcomes must
+    // go through the quantity workflow and cannot be typed into the header.
+    if (input.status === 'PARTIALLY_DELIVERED') {
+      throw new DomainError('Partially Delivered is derived from recorded delivery quantities.', 'DELIVERY_QUANTITY_REQUIRED');
+    }
+    if (input.status === 'DELIVERED') {
+      if (from !== 'DISPATCHED') {
+        throw new DomainError('Record delivered quantities from the Return and Delivery workflow.', 'DELIVERY_QUANTITY_REQUIRED');
+      }
+      if (input.override) {
+        if (!user.isAdministrator && !hasOrderStatusOverride(user.permissions)) {
+          throw new ForbiddenError('You do not have permission to override order status.');
+        }
+        if ((input.reason?.trim().length ?? 0) < 5) throw new ValidationError('A status override requires a reason of at least 5 characters.', { reason: ['Required'] });
+      }
+      const allowed = canTransitionInternal(from, 'DELIVERED');
+      if (!allowed && !input.override) throw new DomainError(`Cannot move an order from ${from} to Delivered.`, 'INVALID_TRANSITION');
+      const applicableLines = order.lines.filter((line) => line.status !== 'CANCELLED');
+      if (applicableLines.length === 0 || applicableLines.some((line) => line.status !== 'DISPATCHED')) {
+        throw new DomainError('This order has mixed quantity outcomes. Record only the applicable quantities in the Delivery workflow.', 'MIXED_QUANTITY_STATUS');
+      }
+      const dispatched = applicableLines;
+      await tx.orderLine.updateMany({ where: { orderId: order.id, status: 'DISPATCHED' }, data: { status: 'DELIVERED' } });
+      for (let index = 0; index < dispatched.length; index += 1) {
+        await writeStatusHistory(tx, { orderId: order.id, from: 'DISPATCHED', to: 'DELIVERED', scope: 'LINE', reason: input.reason ?? 'Manually marked delivered', user });
+      }
+      const derived = await rederiveOrderStatus(tx, order.id, {
+        user,
+        reason: input.reason ?? 'All remaining dispatched quantities marked delivered',
+      });
+      if (derived !== 'DELIVERED') throw new ConflictError('The order status could not be derived from its delivered quantities.');
+      await tx.orderDeliveryLog.create({
+        data: { orderId: order.id, event: 'MANUAL_DELIVERY_RECORDED', detail: `${dispatched.reduce((sum, line) => sum + line.quantity, 0)} dispatched unit(s) marked delivered`, actorId: user.id, actorName: user.name },
+      });
+      await recordActivity(tx, user, {
+        module: 'orders', action: 'ORDER_DELIVERY_RECORDED', entityType: 'Order', entityId: order.id,
+        entityRef: order.code, storeId: order.storeId, reason: input.reason ?? null,
+        beforeData: { status: from, dispatchedLines: dispatched.length },
+        afterData: { status: 'DELIVERED', deliveredQuantity: dispatched.reduce((sum, line) => sum + line.quantity, 0) },
+      });
+      await runExchangeCompletion(tx, user, order.id);
+      return { status: 'DELIVERED' as OrderInternalStatus, cancelCourier: false };
+    }
+    if (input.status === 'READY_TO_DISPATCH' && !user.isAdministrator) {
+      throw new ForbiddenError('Only an administrator may manually set Ready to Dispatch.');
     }
     if (from === 'DELIVERED' && input.status === 'EXCHANGE_PROCESSING') {
       throw new DomainError('Start an exchange from the Exchange section so the selected quantities are linked.', 'EXCHANGE_WORKFLOW_REQUIRED');
+    }
+    if (['PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED', 'MIXED'].includes(input.status)) {
+      throw new DomainError('Use the delivery, return, or exchange workflow to derive this status from its linked quantities.', 'WORKFLOW_ACTION_REQUIRED');
     }
 
     if (input.override) {
@@ -926,15 +1240,15 @@ export async function changeInternalStatus(
           version: { increment: 1 },
         },
       });
+      if (input.status === 'READY_TO_DISPATCH') {
+        const readyLines = order.lines.filter((line) => ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'].includes(line.status));
+        await tx.orderLine.updateMany({ where: { orderId: order.id, status: { in: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'] } }, data: { status: 'READY_TO_DISPATCH' } });
+        for (const line of readyLines) {
+          if (line.status !== 'READY_TO_DISPATCH') await writeStatusHistory(tx, { orderId: order.id, from: line.status, to: 'READY_TO_DISPATCH', scope: 'LINE', reason, user });
+        }
+      }
       await writeStatusHistory(tx, { orderId: order.id, from, to: input.status, scope: 'ORDER', reason, user });
       return { status: input.status, cancelCourier: false };
-    }
-
-    if (input.status === 'READY_TO_DISPATCH') {
-      throw new DomainError('Book the order with a courier first. A successful booking moves it to Ready to Dispatch.', 'COURIER_BOOKING_REQUIRED');
-    }
-    if (['PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED'].includes(input.status)) {
-      throw new DomainError('Use the delivery, return, or exchange workflow to record this status.', 'WORKFLOW_ACTION_REQUIRED');
     }
 
     // A pre-order may not leave that state for a fulfillment or holding status
@@ -982,10 +1296,15 @@ export async function changeInternalStatus(
     const willHold = statusHoldsReservation(input.status);
     const activeLines = order.lines.filter((line) => line.status !== 'CANCELLED');
 
-    // Dispatch consumes any held reservation and records the sale. If a
-    // status-only override left this order unreserved, the same movement path
-    // checks available stock before it allows the physical dispatch.
+    // Dispatch consumes any held reservation and records the sale. A whole-order
+    // move is only safe while every applicable quantity has the same source
+    // status; mixed outcomes stay in the quantity workflow.
     if (input.status === 'DISPATCHED') {
+      const dispatchableStatuses = new Set<OrderLineStatus>(['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH']);
+      const sourceStatuses = new Set(activeLines.map((line) => line.status));
+      if (activeLines.length === 0 || sourceStatuses.size !== 1 || !dispatchableStatuses.has(activeLines[0]!.status)) {
+        throw new DomainError('This order has mixed or non-dispatchable quantity statuses. Resolve it in the appropriate quantity workflow first.', 'MIXED_QUANTITY_STATUS');
+      }
       await applyStockMovements(
         tx,
         activeLines.flatMap((line) => [
@@ -1021,6 +1340,16 @@ export async function changeInternalStatus(
         where: { orderId: order.id, status: { in: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'] } },
         data: { status: 'DISPATCHED' },
       });
+      for (const line of activeLines) {
+        await writeStatusHistory(tx, {
+          orderId: order.id,
+          from: line.status,
+          to: 'DISPATCHED',
+          scope: 'LINE',
+          reason: input.reason ?? 'Order dispatched',
+          user,
+        });
+      }
     }
 
     // Any move that leaves the reservation-holding set releases the reservation.
@@ -1172,42 +1501,13 @@ export async function setLineStatus(
       await tx.orderLine.update({ where: { id: line.id }, data: { status: next } });
     }
 
-    // Re-derive the order status from its lines (BP-47). While the order is
-    // still being prepared the header leads and there is nothing to derive;
-    // once goods are out, the lines are the truth.
-    const linesAfter = await tx.orderLine.findMany({ where: { orderId: line.order.id }, select: { status: true } });
-    const derived = deriveOrderStatusFromLines(linesAfter.map((entry) => entry.status));
-    const postDispatch = ['DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED'];
-    const headerMoves = derived !== null && derived !== line.order.internalStatus && postDispatch.includes(line.order.internalStatus);
-    // "Line resolution needed" flags a line that moved out of step with the
-    // order while other lines had not: the header no longer explains the goods.
-    // It clears once every line is back in a consistent state.
-    const lineStatuses = linesAfter.map((entry) => entry.status);
-    const uniqueLineStatuses = new Set(lineStatuses);
-    const deliveredCount = lineStatuses.filter((entry) => entry === 'DELIVERED').length;
-    const mixed = uniqueLineStatuses.size > 1 && deliveredCount > 0 && deliveredCount < lineStatuses.length;
-    await tx.order.update({
-      where: { id: line.order.id },
-      data: {
-        version: { increment: 1 },
-        ...(headerMoves
-          ? { internalStatus: derived, ...(derived === 'DELIVERED' ? { deliveredAt: new Date() } : {}) }
-          : {}),
-        lineResolutionNeeded: mixed,
-      },
+    // The centralized recalculation keeps the header, line-resolution flag,
+    // status history, and activity record in this same transaction.
+    const derived = await rederiveOrderStatus(tx, line.order.id, {
+      user,
+      reason: `Derived from delivered quantities after recording ${deliveredQuantity} unit(s)`,
     });
-    if (headerMoves) {
-      await writeStatusHistory(tx, {
-        orderId: line.order.id,
-        from: line.order.internalStatus,
-        to: derived,
-        scope: 'ORDER',
-        reason: `Derived from delivered quantities after recording ${deliveredQuantity} unit(s)`,
-        user,
-        isSystem: true,
-      });
-      if (derived === 'DELIVERED') await runExchangeCompletion(tx, user, line.order.id);
-    }
+    if (derived === 'DELIVERED') await runExchangeCompletion(tx, user, line.order.id);
     await writeStatusHistory(tx, {
       orderId: line.order.id,
       from: line.status,
@@ -1226,6 +1526,233 @@ export async function setLineStatus(
       beforeData: { status: line.status, quantity: line.quantity },
       afterData: { status: input.status, quantity: deliveredQuantity },
     });
+  });
+}
+
+/** Records dispatched line quantities as Delivered or Return Processing. */
+export async function recordDeliveryOutcomes(
+  user: SessionUser,
+  input: {
+    orderId: string;
+    expectedVersion: number;
+    idempotencyKey: string;
+    reason?: string | null;
+    allocations: Array<{ orderLineId: string; deliveredQuantity: number; returnProcessingQuantity: number }>;
+  },
+): Promise<{ orderId: string; delivered: number; returnProcessing: number }> {
+  const deliveredByLine = input.allocations.some((allocation) => allocation.deliveredQuantity > 0);
+  const returnsByLine = input.allocations.some((allocation) => allocation.returnProcessingQuantity > 0);
+  if (deliveredByLine && !user.isAdministrator && !user.permissions.has('orders.dispatch')) {
+    throw new ForbiddenError('You need the orders.dispatch permission to record delivered quantities.');
+  }
+  if (returnsByLine && !user.isAdministrator && !user.permissions.has('returns.manage')) {
+    throw new ForbiddenError('You need the returns.manage permission to start return processing.');
+  }
+
+  return withTransaction(async (tx) => {
+    await reserveIdempotencyKey(tx, input.idempotencyKey, `order.delivery.${input.orderId}`);
+    const order = await tx.order.findUnique({
+      where: { id: input.orderId },
+      select: {
+        id: true, code: true, storeId: true, internalStatus: true, version: true,
+        lines: { select: { id: true, quantity: true, status: true, productTitle: true, sku: true } },
+      },
+    });
+    if (!order) throw new NotFoundError('Order');
+    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to this order.');
+    if (order.version !== input.expectedVersion) throw new VersionConflictError('order');
+
+    const allocations = input.allocations.filter((allocation) => allocation.deliveredQuantity + allocation.returnProcessingQuantity > 0);
+    for (const allocation of allocations) {
+      const line = order.lines.find((candidate) => candidate.id === allocation.orderLineId);
+      if (!line) throw new ValidationError('A selected line does not belong to this order.');
+      if (line.status !== 'DISPATCHED') throw new DomainError(`${line.productTitle} no longer has dispatched quantity available.`, 'LINE_NOT_DISPATCHED');
+      const allocated = allocation.deliveredQuantity + allocation.returnProcessingQuantity;
+      if (!Number.isInteger(allocated) || allocated <= 0 || allocated > line.quantity) {
+        throw new DomainError(`${line.productTitle}: outcome quantities must total between 1 and ${line.quantity}.`, 'OUTCOME_EXCEEDS_QUANTITY');
+      }
+    }
+
+    const claimed = await tx.order.updateMany({
+      where: { id: order.id, version: input.expectedVersion },
+      data: { version: { increment: 1 } },
+    });
+    if (claimed.count !== 1) throw new VersionConflictError('order');
+
+    let delivered = 0;
+    let returnProcessing = 0;
+    const entryCodes: string[] = [];
+    for (const allocation of allocations) {
+      const sourceLine = order.lines.find((candidate) => candidate.id === allocation.orderLineId)!;
+      let remainingLineId = sourceLine.id;
+      let remainingQuantity = sourceLine.quantity;
+      const moves = [
+        { quantity: allocation.deliveredQuantity, status: 'DELIVERED' as const },
+        { quantity: allocation.returnProcessingQuantity, status: 'RETURN_PROCESSING' as const },
+      ];
+      for (const move of moves) {
+        if (move.quantity === 0) continue;
+        let outcomeLineId = remainingLineId;
+        if (move.quantity < remainingQuantity) {
+          const split = await splitOrderLine(tx, {
+            lineId: remainingLineId,
+            quantity: move.quantity,
+            status: move.status,
+            label: `${move.status.replaceAll('_', ' ').toLowerCase()} · ${input.reason?.trim() || 'courier outcome'}`,
+          });
+          if (!split) throw new ConflictError('Could not allocate the requested outcome quantity.');
+          outcomeLineId = split.newLineId;
+          remainingLineId = split.keptLineId;
+          remainingQuantity -= move.quantity;
+        } else {
+          await tx.orderLine.update({ where: { id: remainingLineId }, data: { status: move.status } });
+          remainingQuantity = 0;
+        }
+
+        await writeStatusHistory(tx, {
+          orderId: order.id, from: 'DISPATCHED', to: move.status, scope: 'LINE',
+          reason: input.reason ?? `${move.quantity} unit(s) recorded as ${move.status.replaceAll('_', ' ').toLowerCase()}`,
+          user,
+        });
+        if (move.status === 'DELIVERED') {
+          delivered += move.quantity;
+        } else {
+          const code = await nextDocumentNumber(tx, 'RETURN');
+          await tx.returnEntry.create({
+            data: {
+              code, orderId: order.id, orderLineId: outcomeLineId, quantity: move.quantity,
+              reasonKind: 'COURIER_RETURN', note: input.reason ?? null, status: 'RETURN_PROCESSING',
+              actorId: user.id, actorName: user.name,
+            },
+          });
+          await tx.orderLine.update({ where: { id: outcomeLineId }, data: { returnedQuantity: move.quantity, status: 'RETURN_PROCESSING' } });
+          entryCodes.push(code);
+          returnProcessing += move.quantity;
+        }
+      }
+    }
+
+    const detail = [
+      delivered > 0 ? `${delivered} delivered` : null,
+      returnProcessing > 0 ? `${returnProcessing} in return processing${entryCodes.length ? ` (${entryCodes.join(', ')})` : ''}` : null,
+    ].filter(Boolean).join(' · ');
+    await tx.orderDeliveryLog.create({
+      data: { orderId: order.id, event: 'DELIVERY_OUTCOMES_RECORDED', detail, actorId: user.id, actorName: user.name },
+    });
+    await recordActivity(tx, user, {
+      module: 'orders', action: 'DELIVERY_OUTCOMES_RECORDED', entityType: 'Order', entityId: order.id,
+      entityRef: order.code, storeId: order.storeId, reason: input.reason ?? null,
+      beforeData: { outcomes: 'DISPATCHED' }, afterData: { delivered, returnProcessing, returnEntries: entryCodes },
+    });
+    const derived = await rederiveOrderStatus(tx, order.id, {
+      user,
+      reason: `Derived from recorded delivery outcomes: ${detail}`,
+    });
+    if (derived === 'DELIVERED') await runExchangeCompletion(tx, user, order.id);
+    await tx.idempotencyKey.updateMany({
+      where: { key: input.idempotencyKey, scope: `order.delivery.${input.orderId}` },
+      data: { resultRef: order.id },
+    });
+    return { orderId: order.id, delivered, returnProcessing };
+  });
+}
+
+type LinkedReceiptRequirements = { returnUnits: number; exchangeUnits: number };
+
+async function linkedReceiptRequirements(tx: Tx, orderId: string): Promise<LinkedReceiptRequirements> {
+  const returns = await tx.returnEntry.findMany({
+    where: { orderId, status: { not: 'CANCELLED' } },
+    select: { quantity: true, receivedQuantity: true, receivedAt: true, status: true, restockedQuantity: true, damagedQuantity: true },
+  });
+  const returnUnits = returns.reduce((total, entry) => {
+    const legacyReceived = Boolean(
+      entry.receivedAt && entry.receivedQuantity === 0 && ['PENDING_INSPECTION', 'PARTIALLY_INSPECTED', 'INSPECTED', 'DAMAGED'].includes(entry.status),
+    );
+    const received = entry.receivedQuantity > 0
+      ? Math.min(entry.quantity, entry.receivedQuantity)
+      : legacyReceived
+        ? entry.quantity
+        : 0;
+    const outstanding = Math.max(0, entry.quantity - received);
+    const dispositioned = Math.min(entry.quantity, entry.restockedQuantity + entry.damagedQuantity);
+    const dispositionOutstanding = legacyReceived && ['PENDING_INSPECTION', 'PARTIALLY_INSPECTED'].includes(entry.status)
+      ? Math.max(0, entry.quantity - dispositioned)
+      : legacyReceived
+        ? 0
+        : Math.max(0, received - dispositioned);
+    return total + outstanding + dispositionOutstanding;
+  }, 0);
+
+  const links = await tx.exchangeLink.findMany({
+    where: { status: { not: 'CANCELLED' }, OR: [{ originalOrderId: orderId }, { exchangeOrderId: orderId }] },
+    select: { quantity: true, goodsReceivedQuantity: true, goodsReceivedAt: true },
+  });
+  const exchangeUnits = links.reduce((total, link) => {
+    const received = link.goodsReceivedAt && link.goodsReceivedQuantity === 0 ? link.quantity : link.goodsReceivedQuantity;
+    return total + Math.max(0, link.quantity - received);
+  }, 0);
+  return { returnUnits, exchangeUnits };
+}
+
+/** Resolves the independent courier-delivery attention flag with an audited reason. */
+export async function resolveDeliveryAttention(user: SessionUser, orderId: string, reason: string): Promise<void> {
+  if (reason.trim().length < 5) throw new ValidationError('A resolution reason of at least 5 characters is required.', { reason: ['Required'] });
+  if (!user.isAdministrator && !(['orders.dispatch', 'returns.manage', 'returns.inspect'] as const).some((permission) => user.permissions.has(permission))) {
+    throw new ForbiddenError('You need delivery or return permissions to resolve this attention flag.');
+  }
+  await withTransaction(async (tx) => {
+    const order = await tx.order.findUnique({
+      where: { id: orderId },
+      select: { id: true, code: true, storeId: true, attentionNeeded: true, courierStatus: true, version: true },
+    });
+    if (!order) throw new NotFoundError('Order');
+    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to this order.');
+    if (!order.attentionNeeded) return;
+
+    const unresolvedOutcomeLines = await tx.orderLine.count({
+      where: {
+        orderId: order.id,
+        status: { in: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED'] },
+      },
+    });
+    if (unresolvedOutcomeLines > 0 && ['DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED'].includes(order.courierStatus)) {
+      throw new DomainError(
+        `Dispatch the parcel and record outcomes for all unresolved quantities in the Delivery workflow before resolving this attention flag (${unresolvedOutcomeLines} line(s) still unresolved).`,
+        'DELIVERY_OUTCOMES_OUTSTANDING',
+      );
+    }
+    const outstanding = await linkedReceiptRequirements(tx, order.id);
+    if (outstanding.returnUnits > 0 || outstanding.exchangeUnits > 0) {
+      throw new DomainError(
+        `Resolve linked receipts before clearing this flag (${outstanding.returnUnits} return unit(s), ${outstanding.exchangeUnits} exchange unit(s) outstanding).`,
+        'LINKED_RECEIPTS_OUTSTANDING',
+      );
+    }
+
+    const resolvedAt = new Date();
+    const changed = await tx.order.updateMany({
+      where: { id: order.id, attentionNeeded: true, version: order.version },
+      data: {
+        attentionNeeded: false,
+        attentionNeededResolvedAt: resolvedAt,
+        attentionNeededResolvedById: user.id,
+        attentionNeededResolution: reason,
+        version: { increment: 1 },
+      },
+    });
+    if (changed.count !== 1) throw new ConflictError('This delivery attention flag was resolved by another staff member.');
+    await tx.orderStatusHistory.create({
+      data: { orderId: order.id, fromStatus: 'true', toStatus: 'false', scope: 'ATTENTION', reason, actorId: user.id, actorName: user.name, isSystem: false },
+    });
+    await tx.orderDeliveryLog.create({
+      data: { orderId: order.id, event: 'DELIVERY_ATTENTION_RESOLVED', detail: reason, actorId: user.id, actorName: user.name, isSystem: false },
+    });
+    await recordActivity(tx, user, {
+      module: 'orders', action: 'DELIVERY_ATTENTION_RESOLVED', entityType: 'Order', entityId: order.id,
+      entityRef: order.code, storeId: order.storeId, reason,
+      beforeData: { attentionNeeded: true }, afterData: { attentionNeeded: false },
+    });
+    await resolveNotificationTx(tx, 'COURIER_DELIVERY_ATTENTION', order.id);
   });
 }
 
@@ -1364,38 +1891,71 @@ async function prismaActivity(
 }
 
 /**
- * Re-derives the order header from its lines after a physical movement
- * (spec 7.5). Only a dispatched-or-later order derives: before dispatch the
- * header leads and the lines follow it.
+ * Re-derives the order header from quantity-level line outcomes in the caller's
+ * transaction. Before dispatch the header leads; after dispatch the lines are
+ * the source of truth. Header history, the resolution indicator, and activity
+ * are written atomically with the underlying outcome changes.
  */
 export async function rederiveOrderStatus(
   tx: Tx,
   orderId: string,
   options: { user?: SessionUser | null; reason: string },
 ): Promise<OrderInternalStatus | null> {
-  const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { id: true, code: true, internalStatus: true } });
-  const lines = await tx.orderLine.findMany({ where: { orderId }, select: { status: true } });
-  const derived = deriveOrderStatusFromLines(lines.map((line) => line.status));
-  const postDispatch: OrderInternalStatus[] = ['DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED'];
-  if (derived === null || derived === order.internalStatus || !postDispatch.includes(order.internalStatus)) return null;
+  const order = await tx.order.findUniqueOrThrow({
+    where: { id: orderId },
+    select: { id: true, code: true, storeId: true, internalStatus: true, version: true, lineResolutionNeeded: true, deliveredAt: true },
+  });
+  if (!DERIVABLE_ORDER_STATUSES.includes(order.internalStatus)) return null;
 
+  const lines = await tx.orderLine.findMany({ where: { orderId }, select: { status: true } });
   const lineStatuses = lines.map((line) => line.status);
-  const delivered = lineStatuses.filter((status) => status === 'DELIVERED').length;
-  const mixed = new Set(lineStatuses).size > 1 && delivered > 0 && delivered < lineStatuses.length;
-  await tx.order.update({ where: { id: orderId }, data: { internalStatus: derived, lineResolutionNeeded: mixed, version: { increment: 1 } } });
-  await tx.orderStatusHistory.create({
+  const derived = deriveOrderStatusFromLines(lineStatuses);
+  if (derived === null) return null;
+
+  const lineResolutionNeeded = new Set(lineStatuses.filter((status) => status !== 'CANCELLED')).size > 1;
+  const statusChanged = derived !== order.internalStatus;
+  const resolutionChanged = lineResolutionNeeded !== order.lineResolutionNeeded;
+  const addDeliveryTimestamp = derived === 'DELIVERED' && order.deliveredAt === null;
+
+  // This function is called only alongside a committed line/outcome mutation;
+  // bump the aggregate version even when its displayed status remains the same.
+  const changed = await tx.order.updateMany({
+    where: { id: order.id, version: order.version },
     data: {
-      orderId,
-      fromStatus: order.internalStatus,
-      toStatus: derived,
-      scope: 'ORDER',
-      reason: options.reason,
-      actorId: options.user?.id ?? null,
-      actorName: options.user?.name ?? null,
-      isSystem: true,
+      ...(statusChanged ? { internalStatus: derived } : {}),
+      ...(resolutionChanged ? { lineResolutionNeeded } : {}),
+      ...(addDeliveryTimestamp ? { deliveredAt: new Date() } : {}),
+      version: { increment: 1 },
     },
   });
-  return derived;
+  if (changed.count !== 1) throw new VersionConflictError('order');
+
+  if (statusChanged) {
+    await tx.orderStatusHistory.create({
+      data: {
+        orderId,
+        fromStatus: order.internalStatus,
+        toStatus: derived,
+        scope: 'ORDER',
+        reason: options.reason,
+        actorId: options.user?.id ?? null,
+        actorName: options.user?.name ?? 'System',
+        isSystem: true,
+      },
+    });
+    await recordActivity(tx, options.user ?? null, {
+      module: 'orders',
+      action: 'ORDER_STATUS_DERIVED',
+      entityType: 'Order',
+      entityId: order.id,
+      entityRef: order.code,
+      storeId: order.storeId,
+      reason: options.reason,
+      beforeData: { status: order.internalStatus, lineResolutionNeeded: order.lineResolutionNeeded },
+      afterData: { status: derived, lineResolutionNeeded },
+    });
+  }
+  return statusChanged ? derived : null;
 }
 
 export async function getOrderDetail(id: string) {
@@ -1442,6 +2002,11 @@ export async function getOrderDetail(id: string) {
       courierDeductionReturn: true,
       isPriceOverridden: true,
       lineResolutionNeeded: true,
+      attentionNeeded: true,
+      attentionNeededAt: true,
+      attentionNeededResolvedAt: true,
+      attentionNeededResolvedById: true,
+      attentionNeededResolution: true,
       courierSyncStatus: true,
       version: true,
       isExchange: true,
@@ -1513,6 +2078,7 @@ type OrderListFilters = {
   q?: string;
   status?: OrderInternalStatus | 'ALL';
   statuses?: OrderInternalStatus[];
+  lineStatus?: OrderLineStatus;
   courierStatus?: string;
   settlement?: string;
   storeId?: string | null;
@@ -1567,6 +2133,14 @@ async function orderListConditions(params: OrderListFilters, includeStatus: bool
   if (includeStatus) {
     if (params.statuses && params.statuses.length > 0) conditions.push({ internalStatus: { in: params.statuses } });
     else if (params.status && params.status !== 'ALL') conditions.push({ internalStatus: params.status });
+  }
+  if (params.lineStatus) {
+    const quantityMatch: Prisma.OrderLineWhereInput = params.lineStatus === 'RETURNED'
+      ? { OR: [{ status: 'RETURNED' }, { restockedQuantity: { gt: 0 } }] }
+      : params.lineStatus === 'DAMAGED'
+        ? { OR: [{ status: 'DAMAGED' }, { damagedQuantity: { gt: 0 } }] }
+        : { status: params.lineStatus };
+    conditions.push({ lines: { some: quantityMatch } });
   }
   if (params.courierStatus) conditions.push({ courierStatus: params.courierStatus as never });
   if (params.settlement) conditions.push({ settlementStatus: params.settlement as never });
@@ -1633,6 +2207,9 @@ async function orderListConditions(params: OrderListFilters, includeStatus: bool
       break;
     case 'pending_inspection':
       conditions.push({ lines: { some: { inspectionStatus: { in: ['PENDING', 'PARTIALLY_INSPECTED'] } } } });
+      break;
+    case 'delivery_attention':
+      conditions.push({ attentionNeeded: true });
       break;
     default:
       break;
@@ -1785,25 +2362,129 @@ export async function recordCollectedAmount(user: SessionUser, orderId: string, 
   });
 }
 
+/** Records a courier delivery report without changing internal or line outcomes. */
+export async function applyCourierDeliveryPolicy(
+  tx: Tx,
+  orderId: string,
+  courierStatus: 'DELIVERED' | 'PARTIAL_DELIVERED' | 'RETURNED',
+  detail: { providerName: string; rawStatus: string; note?: string | null },
+): Promise<void> {
+  const order = await tx.order.findUnique({
+    where: { id: orderId },
+    select: {
+      id: true,
+      code: true,
+      storeId: true,
+      internalStatus: true,
+      attentionNeeded: true,
+      version: true,
+      lines: { select: { status: true } },
+    },
+  });
+  if (!order) throw new NotFoundError('Order');
+
+  const lineStatuses = order.lines.filter((line) => line.status !== 'CANCELLED').map((line) => line.status);
+  const uniqueStatuses = new Set(lineStatuses);
+  const outcomesMatch = courierStatus === 'DELIVERED'
+    ? lineStatuses.length > 0 && lineStatuses.every((status) => status === 'DELIVERED')
+    : courierStatus === 'PARTIAL_DELIVERED'
+      ? uniqueStatuses.size === 2 && uniqueStatuses.has('DELIVERED') && uniqueStatuses.has('DISPATCHED')
+      : lineStatuses.length > 0 && lineStatuses.every((status) => status === 'RETURNED' || status === 'DAMAGED');
+  const receipts = await linkedReceiptRequirements(tx, order.id);
+  const hasOutstandingReceipts = receipts.returnUnits > 0 || receipts.exchangeUnits > 0;
+  const needsReview = !outcomesMatch || hasOutstandingReceipts;
+  const reason = needsReview
+    ? `${detail.providerName} reports ${courierStatus.replaceAll('_', ' ').toLowerCase()}, but quantity outcomes or linked receipts still need review${hasOutstandingReceipts ? ` (${receipts.returnUnits} return, ${receipts.exchangeUnits} exchange unit(s) outstanding)` : ''}.`
+    : `${detail.providerName} reports ${courierStatus.replaceAll('_', ' ').toLowerCase()}; recorded quantity outcomes match.`;
+
+  if (needsReview && !order.attentionNeeded) {
+    const changed = await tx.order.updateMany({
+      where: { id: order.id, attentionNeeded: false, version: order.version },
+      data: {
+        attentionNeeded: true,
+        attentionNeededAt: new Date(),
+        attentionNeededResolvedAt: null,
+        attentionNeededResolvedById: null,
+        attentionNeededResolution: null,
+        version: { increment: 1 },
+      },
+    });
+    if (changed.count !== 1) throw new VersionConflictError('order');
+    await tx.orderStatusHistory.create({
+      data: { orderId: order.id, fromStatus: 'false', toStatus: 'true', scope: 'ATTENTION', reason, actorName: detail.providerName, isSystem: true },
+    });
+    await tx.orderDeliveryLog.create({
+      data: { orderId: order.id, event: 'DELIVERY_ATTENTION_RAISED', detail: reason, actorName: detail.providerName, isSystem: true },
+    });
+  }
+
+  const notification = {
+    code: 'COURIER_DELIVERY_ATTENTION',
+    title: `Review courier delivery · ${order.code}`,
+    body: reason,
+    severity: 'WARNING' as const,
+    storeId: order.storeId,
+    orderId: order.id,
+    entityType: 'Order',
+    entityId: order.id,
+    link: `/orders/${order.id}`,
+  };
+  if (needsReview) {
+    for (const requiredPermission of ['orders.dispatch', 'returns.manage', 'returns.inspect']) {
+      await raiseNotificationTx(tx, { ...notification, requiredPermission });
+    }
+  }
+
+  await tx.orderDeliveryLog.create({
+    data: {
+      orderId: order.id,
+      event: 'COURIER_DELIVERY_RECONCILIATION',
+      detail: `${detail.rawStatus}${detail.note ? ` · ${detail.note}` : ''}`.slice(0, 1000),
+      actorName: detail.providerName,
+      isSystem: true,
+    },
+  });
+  await recordActivity(tx, null, {
+    module: 'orders',
+    action: 'COURIER_DELIVERY_RECONCILIATION',
+    entityType: 'Order',
+    entityId: order.id,
+    entityRef: order.code,
+    storeId: order.storeId,
+    reason,
+    beforeData: { internalStatus: order.internalStatus, attentionNeeded: order.attentionNeeded },
+    afterData: {
+      internalStatus: order.internalStatus,
+      attentionNeeded: order.attentionNeeded || needsReview,
+      courierStatus,
+      lineOutcomesChanged: false,
+      linkedReceiptsOutstanding: receipts,
+    },
+  });
+}
+
 /** Used by courier webhooks & sync: apply the courier status without touching internal status. */
 export async function setCourierStatusFromProvider(
   tx: Tx | PrismaClient,
   orderId: string,
-  courierStatus: string,
+  courierStatus: CourierStatus,
   detail: { note?: string | null; actorName?: string; isSystem?: boolean; trackingCode?: string | null; consignmentStatus?: string | null },
 ): Promise<{ changed: boolean; needsSync: boolean }> {
   const order = await tx.order.findUnique({ where: { id: orderId }, select: { id: true, code: true, courierStatus: true, internalStatus: true } });
   if (!order) throw new NotFoundError('Order');
-  const next = courierStatus as never;
+  const next = courierStatus;
   const changed = order.courierStatus !== next;
-  // The courier dimension never completes the internal one. Two situations need
-  // a human to reconcile them, and both raise the sync flag:
-  //  - the courier reached a terminal state (delivered / partial / returned) while
-  //    the internal workflow is still open, and
-  //  - the provider moved an order that the business already closed.
-  const courierTerminal = ['DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED'].includes(String(courierStatus));
-  const internalClosed = ['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURNED', 'CANCELLED'].includes(order.internalStatus);
-  const needsSync = changed && (courierTerminal || internalClosed);
+  // The courier dimension never completes the internal one. Flag only when
+  // the reported courier state conflicts with the business's current outcome;
+  // a matched Delivered/Delivered pair needs no reconciliation warning.
+  const courierFinal = ['DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED', 'CANCELLED'].includes(courierStatus);
+  const internalClosed = ['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURNED', 'DAMAGED', 'EXCHANGED', 'PARTIALLY_EXCHANGED', 'CANCELLED'].includes(order.internalStatus);
+  const courierMatchesInternal =
+    (courierStatus === 'DELIVERED' && order.internalStatus === 'DELIVERED') ||
+    (courierStatus === 'PARTIAL_DELIVERED' && order.internalStatus === 'PARTIALLY_DELIVERED') ||
+    (courierStatus === 'RETURNED' && ['RETURNED', 'DAMAGED'].includes(order.internalStatus)) ||
+    (courierStatus === 'CANCELLED' && order.internalStatus === 'CANCELLED');
+  const needsSync = changed && (courierFinal ? !courierMatchesInternal : internalClosed);
   await tx.order.update({
     where: { id: orderId },
     data: {

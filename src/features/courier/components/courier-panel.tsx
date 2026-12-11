@@ -79,6 +79,7 @@ export function CourierPanel({
   const [note, setNote] = React.useState('');
   const [trackingCode, setTrackingCode] = React.useState('');
   const [consignmentId, setConsignmentId] = React.useState('');
+  const [manualReason, setManualReason] = React.useState('');
   const [reason, setReason] = React.useState('');
 
   const act = (task: () => Promise<void>) => {
@@ -104,10 +105,11 @@ export function CourierPanel({
   const recordManual = (event: React.FormEvent) => {
     event.preventDefault();
     act(async () => {
-      const result = await recordManualConsignmentAction({ orderId, trackingCode, consignmentId, note });
+      const result = await recordManualConsignmentAction({ orderId, trackingCode, consignmentId, note, reason: manualReason.trim() });
       if (result.ok) {
         toast.success('Tracking code recorded.');
         setDialog(null);
+        setManualReason('');
       } else {
         toast.error(result.fieldErrors ? (Object.values(result.fieldErrors).flat()[0] ?? result.error) : result.error);
       }
@@ -155,7 +157,7 @@ export function CourierPanel({
 
   const isDemo = consignment?.provider === 'demo';
   const finished = ['DELIVERED', 'RETURNED', 'PARTIAL_DELIVERED'].includes(courierStatus);
-  const canBookNow = canBook && !consignment && orderConfirmed;
+  const canBookNow = canBook && !consignment && orderConfirmed && courierStatus === 'NOT_BOOKED';
   /** The order has physically gone to a courier, with or without a consignment row. */
   const sentToCourier =
     Boolean(consignment) ||
@@ -209,7 +211,7 @@ export function CourierPanel({
         <div className="flex flex-wrap gap-2">
           {canBookNow ? (
             <Button size="sm" onClick={() => setDialog('book')} disabled={pending}>
-              <Send className="size-3.5" /> Book with courier
+              <Send className="size-3.5" /> Send to Courier
             </Button>
           ) : null}
 
@@ -356,7 +358,7 @@ export function CourierPanel({
             <Button type="button" variant="outline" onClick={() => setDialog(null)} disabled={pending}>
               Cancel
             </Button>
-            <Button type="submit" form="courier-manual-form" loading={pending}>
+            <Button type="submit" form="courier-manual-form" loading={pending} disabled={manualReason.trim().length < 5}>
               Save tracking
             </Button>
           </>
@@ -372,8 +374,12 @@ export function CourierPanel({
             <Input id="consignment-id" value={consignmentId} onChange={(event) => setConsignmentId(event.target.value)} maxLength={80} />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="manual-note">Note (optional)</Label>
+            <Label htmlFor="manual-note">Courier note (optional)</Label>
             <Input id="manual-note" value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="manual-reason">Reason for recording this booking</Label>
+            <Textarea id="manual-reason" value={manualReason} onChange={(event) => setManualReason(event.target.value)} rows={3} maxLength={500} required />
           </div>
         </form>
       </ResponsiveDialog>

@@ -269,6 +269,17 @@ describe('booking', () => {
     expect(await prisma.orderDeliveryLog.count({ where: { orderId: order.id, detail: { contains: result.trackingCode! } } })).toBeGreaterThan(0);
   });
 
+  it('enforces courier permissions inside booking and cancellation services', async () => {
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
+    const viewer = await createUserContext(prisma, { permissions: ['orders.view'], storeIds: [storeId] });
+
+    await expect(bookConsignment(viewer, bookInput(order.id))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await bookConsignment(admin, bookInput(order.id));
+    await expect(cancelConsignment(viewer, { orderId: order.id, reason: 'Customer changed mind' }))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
   it('rejects a second booking and an unconfirmed order', async () => {
     const order = await makeOrder();
     await expect(bookConsignment(admin, bookInput(order.id))).rejects.toMatchObject({ code: 'ORDER_NOT_CONFIRMED' });
@@ -288,7 +299,7 @@ describe('booking', () => {
      * code here would make an untraceable order look traceable.
      */
     await expect(
-      recordManualConsignment(admin, { orderId: order.id, trackingCode: 'MANUAL-EARLY', consignmentId: null, note: null }),
+      recordManualConsignment(admin, { orderId: order.id, trackingCode: 'MANUAL-EARLY', consignmentId: null, note: null, reason: 'Carrier booking check' }),
     ).rejects.toMatchObject({ code: 'NOT_BOOKED_TO_COURIER' });
     expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(0);
   });
@@ -300,7 +311,7 @@ describe('booking', () => {
     // A courier that never returns the code at booking time.
     await prisma.courierConsignment.update({ where: { orderId: order.id }, data: { trackingCode: null } });
 
-    await recordManualConsignment(admin, { orderId: order.id, trackingCode: 'MANUAL-123', consignmentId: null, note: 'Issued over the phone' });
+    await recordManualConsignment(admin, { orderId: order.id, trackingCode: 'MANUAL-123', consignmentId: null, note: 'Issued over the phone', reason: 'Carrier provided the code' });
     const consignment = await prisma.courierConsignment.findUniqueOrThrow({ where: { orderId: order.id } });
     expect(consignment.trackingCode).toBe('MANUAL-123');
     // The same parcel, not a second one.
@@ -308,7 +319,7 @@ describe('booking', () => {
 
     // And it cannot be overwritten once it is there.
     await expect(
-      recordManualConsignment(admin, { orderId: order.id, trackingCode: 'MANUAL-456', consignmentId: null, note: null }),
+      recordManualConsignment(admin, { orderId: order.id, trackingCode: 'MANUAL-456', consignmentId: null, note: null, reason: 'Attempted code correction' }),
     ).rejects.toMatchObject({ code: 'TRACKING_ALREADY_RECORDED' });
 
     const second = await makeOrder();
@@ -316,7 +327,7 @@ describe('booking', () => {
     await bookConsignment(admin, bookInput(second.id));
     await prisma.courierConsignment.update({ where: { orderId: second.id }, data: { trackingCode: null } });
     await expect(
-      recordManualConsignment(admin, { orderId: second.id, trackingCode: 'MANUAL-123', consignmentId: null, note: null }),
+      recordManualConsignment(admin, { orderId: second.id, trackingCode: 'MANUAL-123', consignmentId: null, note: null, reason: 'Carrier provided the code' }),
     ).rejects.toMatchObject({ code: 'TRACKING_IN_USE' });
   });
 });
@@ -418,12 +429,54 @@ describe('webhooks', () => {
     await expect(retryCourierWebhookEvent(admin, event.id)).rejects.toMatchObject({ code: 'WEBHOOK_ALREADY_PROCESSED' });
   });
 
+  it('preserves and audits stale courier events after a newer status has been applied', async () => {
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
+    const { trackingCode } = await bookConsignment(admin, bookInput(order.id));
+
+    const transitAt = '2026-12-01T09:00:00.000Z';
+    const deliveredAt = '2026-12-01T10:00:00.000Z';
+    const first = await processCourierWebhook({
+      provider: 'demo',
+      ...signedDemoRequest(demoWebhookPayload(trackingCode!, 'in_transit', 'In transit', transitAt)),
+    });
+    expect(first.accepted).toBe(true);
+    await processCourierWebhook({
+      provider: 'demo',
+      ...signedDemoRequest(demoWebhookPayload(trackingCode!, 'delivered', 'Delivered', deliveredAt)),
+    });
+
+    const stalePayload = demoWebhookPayload(trackingCode!, 'in_transit', 'Late transit report', '2026-12-01T08:00:00.000Z');
+    const stale = await processCourierWebhook({ provider: 'demo', ...signedDemoRequest(stalePayload) });
+    expect(stale).toMatchObject({ accepted: true, duplicate: false });
+    const duplicate = await processCourierWebhook({ provider: 'demo', ...signedDemoRequest(stalePayload) });
+    expect(duplicate).toMatchObject({ accepted: true, duplicate: true });
+
+    const saved = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(saved.courierStatus).toBe('DELIVERED');
+    expect(saved.internalStatus).toBe('READY_TO_DISPATCH');
+    expect(saved.courierSyncStatus).toBe('REQUIRED');
+    const staleEvent = await prisma.courierEvent.findUniqueOrThrow({
+      where: {
+        provider_providerEventId: {
+          provider: 'demo',
+          providerEventId: `${trackingCode}:in_transit:2026-12-01T08:00:00.000Z`,
+        },
+      },
+    });
+    expect(staleEvent).toMatchObject({ processed: true, normalizedStatus: 'IN_TRANSIT', orderId: order.id });
+    expect(staleEvent.processingResult).toContain('Out-of-order courier event stored but not applied');
+    expect(await prisma.activityLog.count({ where: { entityId: order.id, action: 'COURIER_WEBHOOK_OUT_OF_ORDER' } })).toBe(1);
+    expect(await prisma.orderStatusHistory.count({ where: { orderId: order.id, scope: 'COURIER' } })).toBe(3);
+  });
+
   it('flags a conflicting status instead of forcing an impossible courier move', async () => {
     const order = await makeOrder();
     await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'CONFIRMED' } });
     const { trackingCode } = await bookConsignment(admin, bookInput(order.id));
 
-    // NOT_BOOKED cannot follow BOOKED: the workflow must not be silently rewound.
+    // IN_TRANSIT cannot follow DELIVERED under the matrix; the report is audited,
+    // but it must not overwrite the current courier status.
     await prisma.order.update({ where: { id: order.id }, data: { courierStatus: 'DELIVERED' } });
     const body = demoWebhookPayload(trackingCode!, 'in_transit', 'Out of the hub', new Date().toISOString());
     const result = await processCourierWebhook({ provider: 'demo', ...signedDemoRequest(body) });
@@ -464,13 +517,16 @@ describe('demo simulator and tracking', () => {
     const expected = demoTrackingAt(trackingCode!, bookedAt);
     expect(expected.status).not.toBe('booked');
 
-    const result = await simulateDemoCourierTick(order.id);
+    const result = await simulateDemoCourierTick(admin, order.id);
     expect(result.status).toBe(expected.status);
     const saved = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
     expect(saved.courierStatus).toBe(toCourierStatus(expected.status));
-    // Booking moved the order to READY_TO_DISPATCH; tracking a parcel is a
-    // courier-dimension event and must not push the internal workflow by itself.
+    // Courier reports stay on the courier dimension. Staff record actual
+    // delivered/returned quantities separately; a mismatch raises attention.
     expect(saved.internalStatus).toBe('READY_TO_DISPATCH');
+    expect(saved.attentionNeeded).toBe(['delivered', 'partial_delivered', 'returned'].includes(expected.status));
+    const lineStatuses = await prisma.orderLine.findMany({ where: { orderId: order.id }, select: { status: true } });
+    expect(lineStatuses.every((line) => line.status === 'READY_TO_DISPATCH')).toBe(true);
     // One event per reached stop (in transit, then the final status) — all through
     // the signed webhook path, never a direct database write.
     expect(await prisma.courierEvent.count({ where: { provider: 'demo', orderId: order.id } })).toBe(demoTrackingAt(trackingCode!, bookedAt).events.length - 1);

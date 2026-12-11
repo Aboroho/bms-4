@@ -8,8 +8,9 @@ import {
   cancelOrderSchema,
   changeOrderStatusSchema,
   createOrderSchema,
-  lineStatusSchema,
   recordCollectedSchema,
+  recordDeliveryOutcomesSchema,
+  resolveDeliveryAttentionSchema,
   updateOrderSchema,
 } from '@/features/orders/schemas';
 import {
@@ -18,7 +19,8 @@ import {
   createOrder,
   deleteCancelledOrder,
   recordCollectedAmount,
-  setLineStatus,
+  recordDeliveryOutcomes,
+  resolveDeliveryAttention,
   stockShortagesFor,
   updateOrder,
 } from '@/features/orders/service';
@@ -47,10 +49,8 @@ export const updateOrderAction = guardedAction(
     // orders. Staff may correct an order up to "ready to dispatch"; anything
     // later (dispatched, delivered, returns, cancelled) additionally needs
     // orders.edit_after_dispatch because stock or money has already moved.
-    const staffMayEdit = user.permissions.has('orders.edit');
-    const canEditAfterDispatch = user.isAdministrator || user.permissions.has('orders.edit_after_dispatch');
-    await assertOrderEditable(user.isAdministrator, staffMayEdit, input.orderId);
-    await updateOrder(canEditAfterDispatch, user, input);
+    await assertOrderEditable(user, input.orderId);
+    await updateOrder(user, input);
     revalidatePath('/orders');
     revalidatePath(`/orders/${input.orderId}`);
     revalidatePath('/inventory');
@@ -118,12 +118,28 @@ export const stockShortagesAction = guardedAction(
   async ({ input, user }) => ({ shortages: await stockShortagesFor(input.orderId, user) }),
 );
 
-export const setLineStatusAction = guardedAction(
-  { permissions: ['orders.line_status'], schema: lineStatusSchema, module: 'orders', action: 'LINE_STATUS', entityType: 'OrderLine' },
+export const recordDeliveryOutcomesAction = guardedAction(
+  { permissions: ['orders.view'], schema: recordDeliveryOutcomesSchema, module: 'orders', action: 'DELIVERY_OUTCOMES', entityType: 'Order' },
   async ({ input, user }) => {
-    await setLineStatus(user, input);
+    const result = await recordDeliveryOutcomes(user, input);
     revalidatePath(`/orders/${input.orderId}`);
-    return { id: input.lineId };
+    revalidatePath('/orders');
+    revalidatePath('/inventory');
+    revalidatePath('/notifications');
+    revalidatePath('/overview');
+    return result;
+  },
+);
+
+export const resolveDeliveryAttentionAction = guardedAction(
+  { permissions: ['orders.view'], schema: resolveDeliveryAttentionSchema, module: 'orders', action: 'RESOLVE_DELIVERY_ATTENTION', entityType: 'Order' },
+  async ({ input, user }) => {
+    await resolveDeliveryAttention(user, input.orderId, input.reason);
+    revalidatePath(`/orders/${input.orderId}`);
+    revalidatePath('/orders');
+    revalidatePath('/notifications');
+    revalidatePath('/overview');
+    return { orderId: input.orderId };
   },
 );
 
@@ -140,7 +156,7 @@ const bulkIds = z.array(z.string().min(1)).min(1, 'Select at least one order').m
 const orderStatusEnum = z.enum([
   'PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED', 'DELIVERED',
   'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING',
-  'PARTIALLY_EXCHANGED', 'EXCHANGED', 'CANCELLED',
+  'PARTIALLY_EXCHANGED', 'EXCHANGED', 'MIXED', 'CANCELLED',
 ]);
 
 /**

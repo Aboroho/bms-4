@@ -7,6 +7,7 @@ import { AlertTriangle, Check, PackageSearch, Pencil, Plus, Trash2 } from 'lucid
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
+import { Textarea } from '@/components/ui/textarea';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { OrderProductPicker, type PickedOrderLine } from '@/features/orders/components/order-product-picker';
 import { updateOrderAction } from '@/features/orders/actions';
@@ -46,6 +47,7 @@ export function OrderLineEditor({
   orderDiscountValue,
   amountPaid,
   canEdit,
+  requiresReason = false,
   categories,
   brands,
   storeId,
@@ -61,6 +63,7 @@ export function OrderLineEditor({
   orderDiscountValue: string | null;
   amountPaid: string | null;
   canEdit: boolean;
+  requiresReason?: boolean;
   categories: Array<{ id: string; name: string }>;
   brands: Array<{ id: string; name: string }>;
   storeId: string;
@@ -84,6 +87,7 @@ export function OrderLineEditor({
   const [discountValue, setDiscountValue] = React.useState(orderDiscountValue ?? '');
   const [pending, setPending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [reason, setReason] = React.useState('');
 
   if (!canEdit) return null;
 
@@ -93,6 +97,7 @@ export function OrderLineEditor({
     setDiscountType(orderDiscountType ?? 'FIXED');
     setDiscountValue(orderDiscountValue ?? '');
     setError(null);
+    setReason('');
     setOpen(true);
   };
 
@@ -112,6 +117,10 @@ export function OrderLineEditor({
   const save = async () => {
     if (lines.length === 0) {
       setError('An order needs at least one line. Cancel the order instead.');
+      return;
+    }
+    if (requiresReason && reason.trim().length < 5) {
+      setError('This restricted order edit needs a reason of at least 5 characters.');
       return;
     }
     setPending(true);
@@ -138,6 +147,7 @@ export function OrderLineEditor({
       deliveryCharge: inStore ? '0' : delivery || '0',
       orderDiscountType: discountValue ? discountType : null,
       orderDiscountValue: discountValue || null,
+      reason: reason.trim() || null,
       idempotencyKey: crypto.randomUUID(),
     });
     setPending(false);
@@ -160,7 +170,9 @@ export function OrderLineEditor({
         open={open}
         onOpenChange={setOpen}
         title="Edit items"
-        description="Add, remove or change the quantity. Saving re-prices the order and reconciles stock reservations."
+        description={requiresReason
+          ? 'A reason is required for this restricted edit after dispatch, courier booking, or settlement. Line changes reconcile inventory but never rewrite the courier booking.'
+          : 'Add, remove or change the quantity. Saving re-prices the order and reconciles stock reservations.'}
         maxWidth="max-w-2xl"
         className="flex flex-col"
         footer={
@@ -168,7 +180,7 @@ export function OrderLineEditor({
             <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
               Close
             </Button>
-            <Button type="button" onClick={() => void save()} loading={pending} disabled={pending || lines.length === 0}>
+            <Button type="button" onClick={() => void save()} loading={pending} disabled={pending || lines.length === 0 || (requiresReason && reason.trim().length < 5)}>
               <Check className="size-4" /> Save items
             </Button>
           </>
@@ -188,6 +200,13 @@ export function OrderLineEditor({
             <p className="rounded-md border border-destructive/40 bg-destructive/5 px-2.5 py-2 text-xs text-destructive" role="alert">
               {error}
             </p>
+          ) : null}
+
+          {requiresReason ? (
+            <label className="block space-y-1.5 text-xs font-medium">
+              <span>Reason for this restricted edit (required)</span>
+              <Textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={2} maxLength={500} placeholder="Why are the order lines being corrected?" />
+            </label>
           ) : null}
 
           <ul className="divide-y rounded-lg border">

@@ -40,7 +40,16 @@ Prisma + MySQL/MariaDB, with feature-first modules under `src/features`.
   business services never contain Steadfast payloads. Resolution order is
   order-pinned provider → default active account → demo simulator (development
   builds only, no credentials needed) → refusal. Production never fakes a
-  courier: with nothing configured, booking raises `NO_COURIER`.
+  courier: with nothing configured, booking raises `NO_COURIER`. Courier webhooks
+  update only the courier dimension; duplicate event IDs are idempotent, and stale
+  or impossible transitions are preserved in the audit trail without overwriting
+  the current courier status or line-level delivery outcomes.
+- **ROMS outcome derivation**: after physical dispatch, internal order status is
+  derived in the same transaction as quantity-level delivery, return, and exchange
+  changes. Known mixtures map to `PARTIALLY_DELIVERED` / `PARTIALLY_EXCHANGED`; other
+  heterogeneous outcomes become `MIXED`. Bulk status operations reject ambiguous
+  line states, and delivery attention cannot be cleared until dispatched quantities
+  and linked return/exchange receipts are reconciled.
 - **Demo courier**: a scripted journey derived from the tracking code (stable,
   repeatable), events replaying through the same signed webhook path a real
   courier uses, so booking/tracking/sync logic is exercised end to end without

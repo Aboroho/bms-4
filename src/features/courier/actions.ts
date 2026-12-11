@@ -100,8 +100,8 @@ export const retryCourierWebhookEventAction = guardedAction(
 
 export const simulateDemoTickAction = guardedAction(
   { permissions: ['orders.courier'], schema: syncCourierSchema, module: 'orders', action: 'DEMO_TICK', entityType: 'Order' },
-  async ({ input }) => {
-    const result = await simulateDemoCourierTick(input.orderId);
+  async ({ input, user }) => {
+    const result = await simulateDemoCourierTick(user, input.orderId);
     refreshOrder(input.orderId);
     return result;
   },

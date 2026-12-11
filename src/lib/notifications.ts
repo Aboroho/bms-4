@@ -1,5 +1,7 @@
 import 'server-only';
 
+import type { Prisma } from '@prisma/client';
+import type { SessionUser } from '@/lib/auth/session';
 import type { Tx } from '@/lib/db';
 import { prisma } from '@/lib/db';
 
@@ -20,11 +22,18 @@ export type NotificationInput = {
   entityType?: string | null;
   entityId?: string | null;
   link?: string | null;
+  /** Limits visibility to users holding this permission; null is a store-scoped broadcast. */
+  requiredPermission?: string | null;
 };
 
 export async function raiseNotification(input: NotificationInput): Promise<void> {
   const existing = await prisma.notification.findFirst({
-    where: { code: input.code, entityId: input.entityId ?? null, isResolved: false },
+    where: {
+      code: input.code,
+      entityId: input.entityId ?? null,
+      requiredPermission: input.requiredPermission ?? null,
+      isResolved: false,
+    },
     select: { id: true },
   });
   if (existing) {
@@ -42,6 +51,7 @@ export async function raiseNotification(input: NotificationInput): Promise<void>
       severity: input.severity ?? 'WARNING',
       storeId: input.storeId ?? null,
       orderId: input.orderId ?? null,
+      requiredPermission: input.requiredPermission ?? null,
       entityType: input.entityType ?? null,
       entityId: input.entityId ?? null,
       link: input.link ?? null,
@@ -51,7 +61,12 @@ export async function raiseNotification(input: NotificationInput): Promise<void>
 
 export async function raiseNotificationTx(tx: Tx, input: NotificationInput): Promise<void> {
   const existing = await tx.notification.findFirst({
-    where: { code: input.code, entityId: input.entityId ?? null, isResolved: false },
+    where: {
+      code: input.code,
+      entityId: input.entityId ?? null,
+      requiredPermission: input.requiredPermission ?? null,
+      isResolved: false,
+    },
     select: { id: true },
   });
   if (existing) {
@@ -69,6 +84,7 @@ export async function raiseNotificationTx(tx: Tx, input: NotificationInput): Pro
       severity: input.severity ?? 'WARNING',
       storeId: input.storeId ?? null,
       orderId: input.orderId ?? null,
+      requiredPermission: input.requiredPermission ?? null,
       entityType: input.entityType ?? null,
       entityId: input.entityId ?? null,
       link: input.link ?? null,
@@ -90,23 +106,26 @@ export async function resolveNotificationTx(tx: Tx, code: string, entityId: stri
   });
 }
 
-export async function listNotifications(userStoreIds: string[] | null, limit = 20) {
+export function notificationVisibilityWhere(user: Pick<SessionUser, 'isAdministrator' | 'storeIds' | 'permissions'>): Prisma.NotificationWhereInput {
+  if (user.isAdministrator) return {};
+  return {
+    AND: [
+      { OR: [{ storeId: null }, { storeId: { in: user.storeIds } }] },
+      { OR: [{ requiredPermission: null }, { requiredPermission: { in: [...user.permissions] } }] },
+    ],
+  };
+}
+
+export async function listNotifications(user: SessionUser, limit = 20) {
   return prisma.notification.findMany({
-    where: {
-      isResolved: false,
-      ...(userStoreIds ? { OR: [{ storeId: null }, { storeId: { in: userStoreIds } }] } : {}),
-    },
+    where: { isResolved: false, ...notificationVisibilityWhere(user) },
     orderBy: [{ severity: 'desc' }, { createdAt: 'desc' }],
     take: limit,
   });
 }
 
-export async function unreadNotificationCount(userStoreIds: string[] | null): Promise<number> {
+export async function unreadNotificationCount(user: SessionUser): Promise<number> {
   return prisma.notification.count({
-    where: {
-      isRead: false,
-      isResolved: false,
-      ...(userStoreIds ? { OR: [{ storeId: null }, { storeId: { in: userStoreIds } }] } : {}),
-    },
+    where: { isRead: false, isResolved: false, ...notificationVisibilityWhere(user) },
   });
 }

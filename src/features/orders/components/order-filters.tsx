@@ -37,6 +37,7 @@ export function OrderFilters({
   preorderAvailability,
   flag,
   statuses,
+  lineStatus,
   couriers,
   activeCount,
 }: {
@@ -53,6 +54,7 @@ export function OrderFilters({
   preorderAvailability: string;
   flag: string;
   statuses: string[];
+  lineStatus: string;
   couriers: Array<{ provider: { id: string; name: string } }>;
   activeCount: number;
 }) {
@@ -77,13 +79,14 @@ export function OrderFilters({
     if (preorderAvailability) params.set('preorderAvailability', preorderAvailability);
     if (flag) params.set('flag', flag);
     statuses.forEach((status) => params.append('status', status));
+    if (lineStatus) params.set('lineStatus', lineStatus);
     return params;
-  }, [q, from, to, channel, courier, settlement, paymentStatus, district, product, isExchange, preorderAvailability, flag, statuses]);
+  }, [q, from, to, channel, courier, settlement, paymentStatus, district, product, isExchange, preorderAvailability, flag, statuses, lineStatus]);
   const [open, setOpen] = React.useState(false);
   const [term, setTerm] = React.useState(q);
   const [searching, setSearching] = React.useState(false);
   const [applying, setApplying] = React.useState(false);
-  const hasAdvanced = Boolean(channel || settlement || paymentStatus || district || product || isExchange || preorderAvailability || courier);
+  const hasAdvanced = Boolean(channel || settlement || paymentStatus || district || product || isExchange || preorderAvailability || courier || lineStatus);
   const clearHref = flag ? `/orders?flag=${flag}` : '/orders';
 
   // The bar reflects the URL, so Back and a cleared filter do not leave stale text.
@@ -115,7 +118,7 @@ export function OrderFilters({
   // Filters also show progress: they are a server round-trip like any other.
   React.useEffect(() => {
     setApplying(false);
-  }, [channel, settlement, paymentStatus, district, product, isExchange, preorderAvailability, courier, from, to, flag]);
+  }, [channel, settlement, paymentStatus, district, product, isExchange, preorderAvailability, courier, from, to, flag, lineStatus]);
 
   return (
     <div className="space-y-2">
@@ -264,6 +267,21 @@ export function OrderFilters({
                         <SelectItem value="any">Any</SelectItem>
                         <SelectItem value="AVAILABLE">Available now</SelectItem>
                         <SelectItem value="UNAVAILABLE">Still short</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </FilterField>
+                  <FilterField label="Line-item outcome">
+                    <Select name="lineStatus" defaultValue={lineStatus || 'any'}>
+                      <SelectTrigger className="h-8" aria-label="Line-item outcome">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="any">Any outcome</SelectItem>
+                        {['DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED'].map((status) => (
+                          <SelectItem key={status} value={status}>
+                            {status.replaceAll('_', ' ').toLowerCase().replace(/^./, (letter) => letter.toUpperCase())}
+                          </SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                   </FilterField>

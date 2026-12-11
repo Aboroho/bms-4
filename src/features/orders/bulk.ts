@@ -45,7 +45,22 @@ const WORKFLOW_ONLY_BULK_TARGETS = new Set<OrderInternalStatus>([
   'EXCHANGE_PROCESSING',
   'PARTIALLY_EXCHANGED',
   'EXCHANGED',
+  'MIXED',
 ]);
+
+const DERIVED_ONLY_BULK_TARGETS = new Set<OrderInternalStatus>([
+  'DELIVERED',
+  'PARTIALLY_DELIVERED',
+  'RETURN_PROCESSING',
+  'RETURNED',
+  'DAMAGED',
+  'EXCHANGE_PROCESSING',
+  'PARTIALLY_EXCHANGED',
+  'EXCHANGED',
+  'MIXED',
+]);
+
+const PRE_DISPATCH_LINE_STATUSES = new Set(['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH']);
 
 export function commonTargets(statuses: OrderInternalStatus[]): OrderInternalStatus[] {
   if (statuses.length === 0) return [];
@@ -73,6 +88,9 @@ async function blockReasonFor(
   }
   if (from === 'DELIVERED' && target === 'EXCHANGE_PROCESSING') {
     return `${order.code}: initiate an exchange from the Exchange section so original quantities are linked.`;
+  }
+  if (DERIVED_ONLY_BULK_TARGETS.has(target)) {
+    return `${order.code}: ${STATUS_FLOW_LABEL(target)} is derived from line quantities; use the delivery, return, or exchange workflow.`;
   }
   if (target === 'CANCELLED' && order.isExchange) {
     return `${order.code}: use the exchange cancellation workflow so linked original units and replacement stock are reconciled.`;
@@ -181,7 +199,30 @@ export async function previewBulkStatus(
       blocked.push({ orderId, code: order.code, reason: `You do not have access to ${order.code}'s store.`, from: order.internalStatus });
       continue;
     }
-    const reason = await blockReasonFor(order, input.target, Boolean(input.override), allowStockOverride);
+    const override = Boolean(input.override);
+    const activeStatuses = order.lines.filter((line) => line.status !== 'CANCELLED').map((line) => line.status);
+    let reason = await blockReasonFor(order, input.target, override, allowStockOverride);
+    if (!reason && !override && activeStatuses.length > 0 && new Set(activeStatuses).size > 1) {
+      reason = `${order.code} has mixed line quantity states; bulk status changes are blocked until the quantities are resolved individually.`;
+    }
+    const resetsToPreDispatch = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'].includes(input.target);
+    const restoringCancelled = order.internalStatus === 'CANCELLED' && input.target === 'PENDING' &&
+      order.lines.length > 0 && order.lines.every((line) => line.status === 'CANCELLED');
+    if (!reason && !override && resetsToPreDispatch && !restoringCancelled &&
+      activeStatuses.some((status) => !PRE_DISPATCH_LINE_STATUSES.has(status))) {
+      reason = `${order.code} has delivered, dispatched, return, damage, or exchange quantities; use a quantity workflow instead of a bulk header change.`;
+    }
+    if (!reason && input.target === 'DISPATCHED' && !override) {
+      if (activeStatuses.length === 0 || new Set(activeStatuses).size !== 1 ||
+        activeStatuses.some((status) => !PRE_DISPATCH_LINE_STATUSES.has(status))) {
+        reason = `${order.code} contains mixed or non-dispatchable line quantities; resolve them in the order workflow first.`;
+      }
+    }
+    if (!reason && input.target === 'CANCELLED' && !override) {
+      if (activeStatuses.length === 0 || activeStatuses.some((status) => !PRE_DISPATCH_LINE_STATUSES.has(status))) {
+        reason = `${order.code} has line quantities outside the cancellable pre-dispatch states.`;
+      }
+    }
     if (reason) blocked.push({ orderId: order.id, code: order.code, reason, from: order.internalStatus });
     else eligible.push({ orderId: order.id, code: order.code, from: order.internalStatus });
   }

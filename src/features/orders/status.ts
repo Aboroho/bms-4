@@ -78,19 +78,28 @@ export function canTransitionLine(from: OrderLineStatus, to: OrderLineStatus): b
 }
 
 /**
- * The order status implied by its lines (BP-47).
+ * The order status implied by quantity-level line outcomes.
  *
- * Only the post-dispatch tail is derived: while an order is still being
- * prepared, the header drives the lines, not the other way round. Returns null
- * when the lines disagree (some delivered, some in transit) and the caller
- * should decide — which is exactly when line resolution is needed.
+ * A homogeneous set has one truthful common status. A mix of Delivered and
+ * Dispatched units is specifically Partially Delivered; a mix of Delivered and
+ * Exchanged units retains the established Partially Exchanged label. Every
+ * other heterogeneous outcome is explicitly Mixed instead of retaining a
+ * stale header. The caller still lets the header lead before physical dispatch.
  */
 export function deriveOrderStatusFromLines(statuses: OrderLineStatus[]): OrderInternalStatus | null {
   if (statuses.length === 0) return null;
-  const unique = new Set(statuses);
+  const applicable = statuses.filter((status) => status !== 'CANCELLED');
+  if (applicable.length === 0) return 'CANCELLED';
+  const unique = new Set(applicable);
   if (unique.size === 1) {
-    const only = [...unique][0]!;
-    const map: Partial<Record<OrderLineStatus, OrderInternalStatus>> = {
+    const common = [...unique][0]!;
+    if (['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'].includes(common)) return null;
+    const lineToOrder: Record<OrderLineStatus, OrderInternalStatus> = {
+      PENDING: 'PENDING',
+      PRE_ORDER: 'PRE_ORDER',
+      ON_HOLD: 'ON_HOLD',
+      CONFIRMED: 'CONFIRMED',
+      READY_TO_DISPATCH: 'READY_TO_DISPATCH',
       DISPATCHED: 'DISPATCHED',
       DELIVERED: 'DELIVERED',
       RETURN_PROCESSING: 'RETURN_PROCESSING',
@@ -100,25 +109,16 @@ export function deriveOrderStatusFromLines(statuses: OrderLineStatus[]): OrderIn
       EXCHANGED: 'EXCHANGED',
       CANCELLED: 'CANCELLED',
     };
-    return map[only] ?? null;
+    return lineToOrder[common];
   }
-  // Workflow outcomes take precedence over delivery mixture. A line in an
-  // exchange workflow is not an undelivered parcel, and a returned unit is not
-  // a partial-delivery shortfall.
-  if (statuses.includes('EXCHANGE_PROCESSING')) return 'EXCHANGE_PROCESSING';
-  if (statuses.includes('RETURN_PROCESSING')) return 'RETURN_PROCESSING';
-  if (statuses.every((status) => status === 'RETURNED' || status === 'DAMAGED')) {
-    return statuses.every((status) => status === 'DAMAGED') ? 'DAMAGED' : 'RETURNED';
-  }
-  if (statuses.includes('EXCHANGED') && statuses.includes('DELIVERED')) return 'PARTIALLY_EXCHANGED';
-  if (statuses.includes('RETURNED') || statuses.includes('DAMAGED')) return 'RETURN_PROCESSING';
 
-  // Partially Delivered describes only a mixture of physically delivered lines
-  // and lines that are still dispatched/in transit.
-  const delivered = statuses.filter((status) => status === 'DELIVERED').length;
-  const stillDispatched = statuses.filter((status) => status === 'DISPATCHED').length;
-  if (delivered > 0 && stillDispatched > 0) return 'PARTIALLY_DELIVERED';
-  return null;
+  if (unique.size === 2 && unique.has('DELIVERED') && unique.has('DISPATCHED')) {
+    return 'PARTIALLY_DELIVERED';
+  }
+  if (unique.size === 2 && unique.has('DELIVERED') && unique.has('EXCHANGED')) {
+    return 'PARTIALLY_EXCHANGED';
+  }
+  return 'MIXED';
 }
 
 /**
@@ -132,7 +132,7 @@ export function permissionForTransition(to: OrderInternalStatus, override = fals
   if (override) return 'orders.status.override';
   if (to === 'CANCELLED') return 'orders.cancel';
   if (to === 'ON_HOLD') return 'orders.hold';
-  if (to === 'DISPATCHED') return 'orders.dispatch';
+  if (to === 'DISPATCHED' || to === 'DELIVERED' || to === 'PARTIALLY_DELIVERED') return 'orders.dispatch';
   return 'orders.confirm';
 }
 

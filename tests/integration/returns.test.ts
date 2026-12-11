@@ -5,7 +5,7 @@ import { createCategory, createStore, createUserContext, resetDatabase, unique }
 import { createProduct } from '@/features/catalogue/service';
 import { withTransaction } from '@/lib/db-utils';
 import { applyStockMovements, getAvailability } from '@/features/inventory/service';
-import { changeInternalStatus, createOrder, recordCollectedAmount, setLineStatus } from '@/features/orders/service';
+import { changeInternalStatus, createOrder, recordCollectedAmount, resolveDeliveryAttention, setLineStatus } from '@/features/orders/service';
 import { previewBulkStatus } from '@/features/orders/bulk';
 import { bookConsignment } from '@/features/courier/service';
 import {
@@ -265,8 +265,9 @@ describe('createReturn', () => {
     expect(returnLine.returnedQuantity).toBe(1);
     expect(returnLine.status).toBe('RETURN_PROCESSING');
     expect(returnLine.pendingInspectionQuantity).toBe(0);
-    // Creating an expected return does not imply the parcel has arrived.
-    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).internalStatus).toBe('DELIVERED');
+    // The unreturned units remain Delivered while the expected return is still
+    // processing; the aggregate is mixed until the parcel is received.
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).internalStatus).toBe('MIXED');
   });
   it('refuses more units than were delivered', async () => {
     const order = await makeOrder(1);
@@ -409,6 +410,69 @@ describe('combined return receipt and disposition', () => {
       receivedDate: null,
       note: null,
     })).rejects.toBeTruthy();
+  });
+});
+
+describe('delivery-attention receipt gate', () => {
+  it('blocks resolution while a terminal courier report still has unallocated order quantities', async () => {
+    const order = await makeOrder(1);
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { internalStatus: 'READY_TO_DISPATCH', courierStatus: 'DELIVERED', attentionNeeded: true, attentionNeededAt: new Date() },
+    });
+    await prisma.orderLine.updateMany({ where: { orderId: order.id }, data: { status: 'READY_TO_DISPATCH' } });
+
+    await expect(resolveDeliveryAttention(admin, order.id, 'Courier report reviewed'))
+      .rejects.toMatchObject({ code: 'DELIVERY_OUTCOMES_OUTSTANDING' });
+  });
+
+  it('keeps a courier attention flag open until expected return goods are received and dispositioned', async () => {
+    const order = await makeOrder(1);
+    await deliver(order.id);
+    const created = await createReturn(admin, {
+      orderId: order.id,
+      lines: [{ orderLineId: order.lineId, quantity: 1 }],
+      reasonKind: 'COURIER_RETURN',
+      note: null,
+    });
+    await prisma.order.update({ where: { id: order.id }, data: { attentionNeeded: true, attentionNeededAt: new Date() } });
+
+    await expect(resolveDeliveryAttention(admin, order.id, 'Courier report reviewed'))
+      .rejects.toMatchObject({ code: 'LINKED_RECEIPTS_OUTSTANDING' });
+    await markReturned(admin, {
+      storeId,
+      receipts: [{ returnEntryId: created.entryIds[0]!, quantity: 1, disposition: 'RESTOCKED' }],
+      receivedDate: null,
+      note: null,
+      idempotencyKey: unique('return-receipt'),
+    });
+    await resolveDeliveryAttention(admin, order.id, 'Return received and reconciled');
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).attentionNeeded).toBe(false);
+  });
+
+  it('also waits for linked exchange-original receipts', async () => {
+    const order = await makeOrder(1);
+    await deliver(order.id);
+    const linked = await linkExchange(admin, {
+      orderId: order.id,
+      lines: [{ orderLineId: order.lineId, quantity: 1 }],
+      note: null,
+      idempotencyKey: undefined,
+    });
+    await createExchangeOrder(admin, exchangeOrderInput(linked.linkIds));
+    await prisma.order.update({ where: { id: order.id }, data: { attentionNeeded: true, attentionNeededAt: new Date() } });
+
+    await expect(resolveDeliveryAttention(admin, order.id, 'Courier report reviewed'))
+      .rejects.toMatchObject({ code: 'LINKED_RECEIPTS_OUTSTANDING' });
+    await receiveExchangeGoods(admin, {
+      storeId,
+      receipts: [{ exchangeLinkId: linked.linkIds[0]!, quantity: 1, disposition: 'RESTOCKED' }],
+      receivedDate: null,
+      note: null,
+      idempotencyKey: unique('exchange-receipt'),
+    });
+    await resolveDeliveryAttention(admin, order.id, 'Exchange goods received and reconciled');
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).attentionNeeded).toBe(false);
   });
 });
 

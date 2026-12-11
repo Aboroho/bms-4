@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { AlertTriangle, Plus, ShoppingBag } from 'lucide-react';
-import type { OrderInternalStatus } from '@prisma/client';
+import type { OrderInternalStatus, OrderLineStatus } from '@prisma/client';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
@@ -10,6 +10,7 @@ import { OrderExpandedRow } from '@/features/orders/components/order-expanded-ro
 import { Pagination } from '@/components/shared/pagination';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 import { listOrders, orderStatusCountsFor, type OrderListRow } from '@/features/orders/service';
 import { INTERNAL_STATUS_LABELS, allowedInternalTransitions } from '@/features/orders/status';
 import { OrderBulkBar } from '@/features/orders/components/order-bulk-bar';
@@ -30,6 +31,7 @@ export const metadata: Metadata = { title: 'Orders' };
 const PAGE_SIZE = 25;
 
 const CHANNELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other' };
+const LINE_OUTCOME_FILTERS: OrderLineStatus[] = ['DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED'];
 
 /** Every internal status, in workflow order, for the quick filters and indicators. */
 
@@ -40,6 +42,7 @@ const FLAGS: Array<{ key: string; label: string }> = [
   { key: 'courier_conflict', label: 'Courier conflict' },
   { key: 'exchange_not_received', label: 'Exchanged goods not received' },
   { key: 'pending_inspection', label: 'Pending inspection' },
+  { key: 'delivery_attention', label: 'Courier delivery needs review' },
 ];
 
 export default async function OrdersPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
@@ -51,6 +54,8 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
 
   const q = first('q');
   const statuses = many('status').filter((value): value is OrderInternalStatus => STATUS_ORDER.includes(value as OrderInternalStatus));
+  const lineStatusValue = first('lineStatus');
+  const lineStatus = LINE_OUTCOME_FILTERS.includes(lineStatusValue as OrderLineStatus) ? lineStatusValue as OrderLineStatus : undefined;
   const courier = first('courier');
   const settlement = first('settlement');
   const preorderAvailabilityValue = first('preorderAvailability');
@@ -76,6 +81,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const filters = {
     q: q || undefined,
     statuses: statuses.length > 0 ? statuses : undefined,
+    lineStatus,
     courierStatus: courier || undefined,
     settlement: settlement || undefined,
     preorderAvailability,
@@ -123,6 +129,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     const base: Record<string, string | string[] | undefined> = {
       q,
       status: statuses,
+      lineStatus,
       courier,
       settlement,
       preorderAvailability,
@@ -260,6 +267,34 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       ),
     },
     {
+      key: 'outcomes',
+      header: 'Quantity outcomes',
+      cell: (row) => {
+        const totals = row.lines.reduce((summary, line) => {
+          if (line.status === 'DISPATCHED') summary.dispatched += line.quantity;
+          if (line.status === 'DELIVERED') summary.delivered += line.quantity;
+          if (line.status === 'RETURN_PROCESSING') summary.returnProcessing += Math.max(0, line.returnedQuantity - line.restockedQuantity - line.damagedQuantity);
+          summary.returned += line.restockedQuantity;
+          summary.damaged += line.damagedQuantity || (line.status === 'DAMAGED' ? line.quantity : 0);
+          summary.exchanged += line.exchangedQuantity;
+          return summary;
+        }, { dispatched: 0, delivered: 0, returnProcessing: 0, returned: 0, damaged: 0, exchanged: 0 });
+        const entries = [
+          ['Dispatched', totals.dispatched],
+          ['Delivered', totals.delivered],
+          ['Return processing', totals.returnProcessing],
+          ['Returned', totals.returned],
+          ['Damaged', totals.damaged],
+          ['Exchanged', totals.exchanged],
+        ].filter(([, quantity]) => Number(quantity) > 0);
+        return entries.length === 0 ? <span className="text-xs text-muted-foreground">—</span> : (
+          <div className="flex max-w-[230px] flex-wrap gap-1" aria-label="Line-item quantity outcomes">
+            {entries.map(([label, quantity]) => <Badge key={label} variant="outline" className="whitespace-nowrap text-[10px]">{label} {quantity}</Badge>)}
+          </div>
+        );
+      },
+    },
+    {
       key: 'courier',
       header: 'Courier',
       hideOnMobile: true,
@@ -305,6 +340,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         if (row.courierSyncStatus === 'REQUIRED') warnings.push('Courier Sync Required');
         if (row.courierStatus === 'UNKNOWN') warnings.push('Courier conflict');
         if (row.lineResolutionNeeded) warnings.push('Line Resolution Needed');
+        if (row.attentionNeeded) warnings.push('Courier delivery needs review');
         if (row.isExchange && ['DELIVERED', 'PARTIALLY_DELIVERED'].includes(row.internalStatus))
           warnings.push('Exchanged goods not received');
         if (row.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED'))
@@ -362,13 +398,14 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         settlement={settlement}
         preorderAvailability={preorderAvailability ?? ''}
         statuses={statuses}
+        lineStatus={lineStatus ?? ''}
         paymentStatus={paymentStatus}
         district={district}
         product={product}
         isExchange={isExchange ?? ''}
         flag={flag}
         couriers={couriers}
-        activeCount={[channel, settlement, preorderAvailability, paymentStatus, district, product, isExchange, courierProvider].filter(Boolean).length}
+        activeCount={[channel, settlement, preorderAvailability, paymentStatus, district, product, isExchange, courierProvider, lineStatus].filter(Boolean).length}
       />
 
       {/* Persistent-warning toggles: operational alarms, not filters. */}
@@ -504,6 +541,7 @@ function rowWarnings(row: OrderListRow): string[] {
   if (row.courierSyncStatus === 'REQUIRED') warnings.push('Courier sync required');
   if (row.courierStatus === 'UNKNOWN') warnings.push('Courier conflict');
   if (row.lineResolutionNeeded) warnings.push('Line resolution needed');
+  if (row.attentionNeeded) warnings.push('Courier delivery needs review');
   if (row.isExchange && ['DELIVERED', 'PARTIALLY_DELIVERED'].includes(row.internalStatus)) warnings.push('Exchanged goods not received');
   if (row.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED'))
     warnings.push('Pending inspection');

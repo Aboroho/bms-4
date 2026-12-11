@@ -9,16 +9,14 @@ import { Card, CardContent } from '@/components/ui/card';
 import { formatRelative } from '@/lib/dates';
 import { BellRing, CheckCircle2 } from 'lucide-react';
 import { NotificationActions } from '@/features/notifications/components/notification-actions';
+import { notificationVisibilityWhere } from '@/lib/notifications';
 
 export const metadata: Metadata = { title: 'Notifications' };
 
 export default async function NotificationsPage() {
   const user = await requireUser();
   const notifications = await prisma.notification.findMany({
-    where: {
-      isResolved: false,
-      ...(user.isAdministrator ? {} : { OR: [{ storeId: null }, { storeId: { in: user.storeIds } }] }),
-    },
+    where: { isResolved: false, ...notificationVisibilityWhere(user) },
     orderBy: [{ severity: 'desc' }, { createdAt: 'desc' }],
     take: 100,
     select: { id: true, title: true, body: true, severity: true, link: true, code: true, createdAt: true, isRead: true },

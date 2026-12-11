@@ -42,6 +42,7 @@ export function OrderCustomerEditor({
   orderDiscountValue,
   notes,
   canEdit,
+  requiresReason = false,
 }: {
   orderId: string;
   version: number;
@@ -52,6 +53,7 @@ export function OrderCustomerEditor({
   orderDiscountValue: string | null;
   notes: { internal: string | null; courier: string | null };
   canEdit: boolean;
+  requiresReason?: boolean;
 }) {
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
@@ -59,6 +61,7 @@ export function OrderCustomerEditor({
   const [pending, setPending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
+  const [reason, setReason] = React.useState('');
 
   if (!canEdit) return null;
 
@@ -66,6 +69,7 @@ export function OrderCustomerEditor({
     setForm(initial);
     setError(null);
     setFieldErrors({});
+    setReason('');
     setOpen(true);
   };
 
@@ -81,6 +85,10 @@ export function OrderCustomerEditor({
     if (form.district.trim().length < 2) next.deliveryDistrict = 'Choose the district';
     setFieldErrors(next);
     if (Object.keys(next).length > 0) return;
+    if (requiresReason && reason.trim().length < 5) {
+      setError('This restricted order edit needs a reason of at least 5 characters.');
+      return;
+    }
 
     setPending(true);
     setError(null);
@@ -100,6 +108,7 @@ export function OrderCustomerEditor({
       deliveryCharge,
       orderDiscountType,
       orderDiscountValue,
+      reason: reason.trim() || null,
       idempotencyKey: crypto.randomUUID(),
     });
     setPending(false);
@@ -122,14 +131,16 @@ export function OrderCustomerEditor({
         open={open}
         onOpenChange={setOpen}
         title="Edit customer & delivery"
-        description="Changes apply to this order. Saved addresses on the customer profile are updated to match."
+        description={requiresReason
+          ? 'Changes apply to this order. A reason is required for restricted edits after dispatch, courier booking, or settlement.'
+          : 'Changes apply to this order. Saved addresses on the customer profile are updated to match.'}
         maxWidth="max-w-xl"
         footer={
           <>
             <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
               Cancel
             </Button>
-            <Button type="button" onClick={() => void save()} loading={pending} disabled={pending}>
+            <Button type="button" onClick={() => void save()} loading={pending} disabled={pending || (requiresReason && reason.trim().length < 5)}>
               <Check className="size-4" /> Save details
             </Button>
           </>
@@ -140,6 +151,12 @@ export function OrderCustomerEditor({
             <p className="rounded-md border border-destructive/40 bg-destructive/5 px-2.5 py-2 text-xs text-destructive" role="alert">
               {error}
             </p>
+          ) : null}
+          {requiresReason ? (
+            <label className="block space-y-1.5 text-xs font-medium">
+              <span>Reason for this restricted edit (required)</span>
+              <Textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={2} maxLength={500} placeholder="Why are these customer or delivery details being corrected?" />
+            </label>
           ) : null}
           <div className="grid gap-3 sm:grid-cols-2">
             <FormField id="edit-customer-name" label="Customer name" required error={fieldErrors.customerName} className="sm:col-span-2">

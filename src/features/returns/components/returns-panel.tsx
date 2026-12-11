@@ -235,7 +235,7 @@ export function ReturnsPanel({
                 entries={outstandingEntries}
                 trigger={
                   <Button size="sm" variant="outline" disabled={pending}>
-                    <PackageCheck className="size-3.5" /> Receive returned goods
+                    <PackageCheck className="size-3.5" /> Mark as Returned
                   </Button>
                 }
               />
@@ -378,7 +378,7 @@ export function ReturnsPanel({
                       }]}
                       trigger={
                         <Button size="sm" variant="outline" disabled={pending}>
-                          <PackageCheck className="size-3.5" /> {dispositionPending > 0 ? 'Disposition' : 'Receive'}
+                          <PackageCheck className="size-3.5" /> {dispositionPending > 0 ? 'Disposition' : 'Mark as Returned'}
                         </Button>
                       }
                     />

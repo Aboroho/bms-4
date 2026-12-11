@@ -48,6 +48,7 @@ export function MarkReturnedDialog({
   const [storeId, setStoreId] = React.useState(defaultStoreId);
   const [receivedDate, setReceivedDate] = React.useState(toDateInputValue(new Date()));
   const [note, setNote] = React.useState('');
+  const [idempotencyKey, setIdempotencyKey] = React.useState('');
   const formId = React.useId();
 
   const openDialog = () => {
@@ -65,6 +66,7 @@ export function MarkReturnedDialog({
     setStoreId(defaultStoreId);
     setReceivedDate(toDateInputValue(new Date()));
     setNote('');
+    setIdempotencyKey(crypto.randomUUID());
     setOpen(true);
   };
 
@@ -89,6 +91,7 @@ export function MarkReturnedDialog({
         })),
         receivedDate,
         note: note.trim() || null,
+        idempotencyKey,
       });
       if (result.ok) {
         toast.success(`${result.data.units} unit(s) received and dispositioned at ${result.data.storeName}.`);
@@ -108,8 +111,8 @@ export function MarkReturnedDialog({
       <ResponsiveDialog
         open={open}
         onOpenChange={setOpen}
-        title="Receive returned goods"
-        description="Record actual quantities received and their stock disposition. Legacy receipts still awaiting disposition are also listed here."
+        title="Mark as Returned"
+        description="Record the quantity physically received, even when only part of an expected return arrived, and choose its sellable or damaged stock disposition. Legacy receipts still awaiting disposition are also listed here."
         maxWidth="max-w-2xl"
         footer={
           <>
@@ -117,7 +120,7 @@ export function MarkReturnedDialog({
               Cancel
             </Button>
             <Button form={formId} type="submit" loading={pending} disabled={chosen.length === 0 || !validQuantities || !storeId}>
-              <PackageCheck className="size-4" /> {chosen.length > 0 && chosen.every((entry) => entry.legacyDisposition) ? 'Disposition' : 'Receive'} {units || ''} unit(s)
+              <PackageCheck className="size-4" /> {chosen.length > 0 && chosen.every((entry) => entry.legacyDisposition) ? 'Disposition' : 'Mark as Returned'} {units || ''} unit(s)
             </Button>
           </>
         }

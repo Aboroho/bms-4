@@ -4,6 +4,7 @@ import {
   allowedInternalTransitions,
   canTransitionCourier,
   canTransitionInternal,
+  deriveOrderStatusFromLines,
   settlementApplicable,
   statusHoldsReservation,
 } from '@/features/orders/status';
@@ -48,6 +49,17 @@ describe('order internal status matrix', () => {
   });
 });
 
+describe('quantity-derived order status', () => {
+  it('derives known partial outcomes and marks other heterogeneous outcomes as Mixed', () => {
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'DISPATCHED'])).toBe('PARTIALLY_DELIVERED');
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'EXCHANGED'])).toBe('PARTIALLY_EXCHANGED');
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'RETURN_PROCESSING'])).toBe('MIXED');
+    expect(deriveOrderStatusFromLines(['PENDING', 'PENDING'])).toBeNull();
+    expect(deriveOrderStatusFromLines(['CANCELLED', 'DELIVERED'])).toBe('DELIVERED');
+    expect(deriveOrderStatusFromLines(['CANCELLED', 'CANCELLED'])).toBe('CANCELLED');
+  });
+});
+
 describe('courier status matrix', () => {
   it('moves with Steadfast lifecycle but never resurrects a cancelled consignment', () => {
     expect(canTransitionCourier('NOT_BOOKED', 'BOOKED')).toBe(true);
@@ -70,7 +82,7 @@ describe('settlement dimension', () => {
   });
 
   it('labels every status (no colour-only communication)', () => {
-    expect(Object.keys(INTERNAL_STATUS_LABELS)).toHaveLength(15);
+    expect(Object.keys(INTERNAL_STATUS_LABELS)).toHaveLength(16);
     for (const label of Object.values(INTERNAL_STATUS_LABELS)) expect(label.length).toBeGreaterThan(2);
   });
 });

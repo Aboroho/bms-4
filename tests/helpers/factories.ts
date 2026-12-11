@@ -16,14 +16,14 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
   await prisma.$executeRawUnsafe('UPDATE `Category` SET parentId = NULL');
   // Child-first deletion keeps FK constraints satisfied.
   const tables = [
-    'OrderPaymentAssociation', 'CourierPayment', 'CourierEvent', 'CourierStatusOverride', 'CourierConsignment',
+    'OrderPaymentAssociation', 'CourierPayment', 'CourierEvent', 'CourierStatusOverride', 'CourierConsignment', 'Notification',
     'Refund', 'ExchangeLink', 'ReturnInspection', 'ReturnEntry', 'OrderDeliveryLog', 'OrderStatusHistory',
     'OrderLine',
     'Order', 'PurchaseReceiptLine', 'PurchaseReceipt', 'PurchaseLine', 'Purchase', 'Supplier',
     'TransferLine', 'Transfer', 'InventoryAdjustment', 'InventoryMovement', 'InventoryStockBalance',
     'PurchaseCostHistory', 'ProductImage', 'ProductVariantAttribute', 'ProductAttributeValue',
     'ProductAttribute', 'StockItem', 'ProductVariant', 'Product', 'AttributeValue', 'Attribute',
-    'Category', 'Brand', 'CustomerAddress', 'Customer', 'Notification', 'CourierAccount',
+    'Category', 'Brand', 'CustomerAddress', 'Customer', 'CourierAccount',
     'IdempotencyKey', 'DocumentSequence', 'ActivityLog', 'AppSetting', 'Employee', 'UserStore',
     'User', 'Role', 'Permission', 'Session', 'Account', 'Verification', 'Store',
   ];

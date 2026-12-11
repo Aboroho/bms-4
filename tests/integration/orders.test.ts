@@ -16,6 +16,7 @@ import {
   getOrderDetail,
   listOrders,
   recordCollectedAmount,
+  recordDeliveryOutcomes,
   setCourierStatusFromProvider,
   setLineStatus,
   stockShortagesFor,
@@ -127,7 +128,7 @@ beforeEach(async () => {
   stockItemId = await makeProduct(unique('Order item'));
   secondStockItemId = await makeProduct(unique('Order item B'));
   clerk = await createUserContext(prisma, {
-    permissions: ['orders.view', 'orders.create', 'orders.confirm', 'orders.cancel', 'orders.dispatch', 'orders.collect'],
+    permissions: ['orders.view', 'orders.create', 'orders.edit', 'orders.confirm', 'orders.cancel', 'orders.dispatch', 'orders.collect'],
     storeIds: [storeId],
   });
   await stockIn(10);
@@ -362,19 +363,24 @@ describe('changeInternalStatus', () => {
 });
 
 describe('assertOrderEditable (spec 7.7)', () => {
-  it('lets an order editor rewrite every status up to ready to dispatch', async () => {
+  it('allows preparation edits but requires after-dispatch permission once a courier parcel is booked', async () => {
     const { id } = await createOrder(clerk, baseOrder());
-    await expect(assertOrderEditable(false, true, id)).resolves.toBeUndefined();
+    await expect(assertOrderEditable(clerk, id)).resolves.toBeUndefined();
     await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
-    await expect(assertOrderEditable(false, true, id)).resolves.toBeUndefined();
+    await expect(assertOrderEditable(clerk, id)).resolves.toBeUndefined();
     await bookOrder(id);
-    await expect(assertOrderEditable(false, true, id)).resolves.toBeUndefined();
+    await expect(assertOrderEditable(clerk, id)).rejects.toMatchObject({ code: 'EDIT_REQUIRES_ADMIN' });
+    const courierEditor = await createUserContext(prisma, {
+      permissions: ['orders.edit', 'orders.edit_after_dispatch'],
+      storeIds: [storeId],
+    });
+    await expect(assertOrderEditable(courierEditor, id)).resolves.toBeUndefined();
   });
 
   it('treats on hold and pre-order as ordinary editable work', async () => {
     const { id } = await createOrder(clerk, baseOrder());
     await changeInternalStatus(clerk, { orderId: id, status: 'ON_HOLD' });
-    await expect(assertOrderEditable(false, true, id)).resolves.toBeUndefined();
+    await expect(assertOrderEditable(clerk, id)).resolves.toBeUndefined();
   });
 
   it('locks dispatched orders to the after-dispatch permission', async () => {
@@ -382,15 +388,18 @@ describe('assertOrderEditable (spec 7.7)', () => {
     await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
     await bookOrder(id);
     await changeInternalStatus(clerk, { orderId: id, status: 'DISPATCHED' });
-    await expect(assertOrderEditable(false, true, id)).rejects.toMatchObject({ code: 'EDIT_REQUIRES_ADMIN' });
-    // An administrator bypasses the status check entirely; the action layer
-    // then requires orders.edit_after_dispatch for the in-transaction guard.
-    await expect(assertOrderEditable(true, false, id)).resolves.toBeUndefined();
+    await expect(assertOrderEditable(clerk, id)).rejects.toMatchObject({ code: 'EDIT_REQUIRES_ADMIN' });
+    const afterDispatchEditor = await createUserContext(prisma, {
+      permissions: ['orders.edit', 'orders.edit_after_dispatch'],
+      storeIds: [storeId],
+    });
+    await expect(assertOrderEditable(afterDispatchEditor, id)).resolves.toBeUndefined();
   });
 
   it('rejects a user without orders.edit even on an editable order', async () => {
     const { id } = await createOrder(clerk, baseOrder());
-    await expect(assertOrderEditable(false, false, id)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    const viewer = await createUserContext(prisma, { permissions: ['orders.view'], storeIds: [storeId] });
+    await expect(assertOrderEditable(viewer, id)).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });
 
@@ -398,7 +407,7 @@ describe('updateOrder', () => {
   it('applies a reservation delta and enforces the expected version', async () => {
     const { id } = await createOrder(clerk, baseOrder());
     const before = await prisma.order.findUniqueOrThrow({ where: { id } });
-    await updateOrder(false, clerk, {
+await updateOrder(clerk, {
       orderId: id,
       expectedVersion: before.version,
       customerName: before.customerName,
@@ -418,7 +427,7 @@ describe('updateOrder', () => {
     });
     expect(await balanceOf()).toMatchObject({ onHand: 10, reserved: 5, available: 5 });
 
-    const stale = await updateOrder(false, clerk, {
+    const stale = await updateOrder(clerk, {
       orderId: id,
       expectedVersion: before.version,
       customerName: before.customerName,
@@ -439,14 +448,14 @@ describe('updateOrder', () => {
     expect(stale.code).toBe('VERSION_CONFLICT');
   });
 
-  it('is blocked after dispatch unless edit-after-dispatch is granted', async () => {
+  it('allows an authorized details-only edit after dispatch when line items are unchanged', async () => {
     const { id } = await createOrder(clerk, baseOrder());
     await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
     await bookOrder(id);
     await changeInternalStatus(clerk, { orderId: id, status: 'DISPATCHED' });
     const order = await prisma.order.findUniqueOrThrow({ where: { id } });
-    const edit = (after: boolean) =>
-      updateOrder(after, clerk, {
+    const edit = (editor: typeof clerk, reason: string | null = 'Correcting a typo') =>
+      updateOrder(editor, {
         orderId: id,
         expectedVersion: order.version,
         customerName: order.customerName,
@@ -461,11 +470,43 @@ describe('updateOrder', () => {
         deliveryCharge: '60.00',
         orderDiscountType: null,
         orderDiscountValue: null,
-        reason: 'Correcting a typo',
+        reason,
         idempotencyKey: unique('order-update'),
       });
-    await expect(edit(false)).rejects.toMatchObject({ code: 'EDIT_AFTER_DISPATCH' });
-    await expect(edit(true)).resolves.toBeUndefined();
+    await expect(edit(admin, null)).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(edit(clerk)).rejects.toMatchObject({ code: 'EDIT_AFTER_DISPATCH' });
+    await expect(edit(admin)).resolves.toBeUndefined();
+  });
+
+  it('requires an administrator to change line items after courier booking', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
+    await bookOrder(id);
+    await changeInternalStatus(clerk, { orderId: id, status: 'DISPATCHED' });
+    const order = await prisma.order.findUniqueOrThrow({ where: { id } });
+
+    const courierLineEditor = await createUserContext(prisma, {
+      permissions: ['orders.edit', 'orders.edit_after_dispatch'],
+      storeIds: [storeId],
+    });
+    await expect(updateOrder(courierLineEditor, {
+      orderId: id,
+      expectedVersion: order.version,
+      customerName: order.customerName,
+      customerPhone: order.customerPhone ?? '01712345678',
+      customerAltPhone: null,
+      deliveryAddress: '12 Test Road',
+      deliveryDistrict: 'Bogura',
+      deliveryUpazila: 'Sadar',
+      deliveryNote: null,
+      internalNote: order.internalNote,
+      lines: [{ stockItemId, quantity: 1, unitPrice: '1000.00', discountType: null, discountValue: null }],
+      deliveryCharge: '60.00',
+      orderDiscountType: null,
+      orderDiscountValue: null,
+      reason: 'Correcting the shipped quantity',
+      idempotencyKey: unique('order-update'),
+    })).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });
 
@@ -591,7 +632,8 @@ describe('bulk order actions (spec 7.2)', () => {
 
   it('refuses courier booking for orders that are not confirmed', async () => {
     const order = await createOrder(clerk, baseOrder());
-    const result = await bulkBookCourier(clerk, { orderIds: [order.id] });
+    const courierClerk = await createUserContext(prisma, { permissions: ['orders.courier'], storeIds: [storeId] });
+    const result = await bulkBookCourier(courierClerk, { orderIds: [order.id] });
     expect(result.updated).toHaveLength(0);
     expect(result.failed[0]?.reason).toContain('Must be Confirmed before courier booking');
   });
@@ -630,6 +672,9 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
     expect(deriveOrderStatusFromLines(['RETURNED', 'RETURNED'])).toBe('RETURNED');
     // One delivered, one still out: partially delivered.
     expect(deriveOrderStatusFromLines(['DELIVERED', 'DISPATCHED'])).toBe('PARTIALLY_DELIVERED');
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'RETURN_PROCESSING'])).toBe('MIXED');
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'EXCHANGED'])).toBe('PARTIALLY_EXCHANGED');
+    expect(deriveOrderStatusFromLines(['CANCELLED', 'DELIVERED'])).toBe('DELIVERED');
     // Preparation-stage lines do not drive the header.
     expect(deriveOrderStatusFromLines(['PENDING', 'PENDING'])).toBeNull();
     expect(deriveOrderStatusFromLines([])).toBeNull();
@@ -643,6 +688,46 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
     );
     const after = await prisma.orderLine.findUniqueOrThrow({ where: { id: line.id }, select: { status: true } });
     expect(after.status).toBe('PENDING');
+  });
+
+  it('derives Mixed for different physical outcomes and blocks an ambiguous bulk dispatch', async () => {
+    const order = await createOrder(clerk, {
+      ...baseOrder(),
+      lines: [
+        { stockItemId, quantity: 1, unitPrice: '1000.00', discountType: null, discountValue: null },
+        { stockItemId: secondStockItemId, quantity: 1, unitPrice: '1500.00', discountType: null, discountValue: null },
+      ],
+    });
+    await changeInternalStatus(clerk, { orderId: order.id, status: 'CONFIRMED' });
+    await bookOrder(order.id);
+    await changeInternalStatus(clerk, { orderId: order.id, status: 'DISPATCHED' });
+    const dispatched = await prisma.order.findUniqueOrThrow({
+      where: { id: order.id },
+      select: { version: true, lines: { orderBy: { position: 'asc' }, select: { id: true } } },
+    });
+
+    await recordDeliveryOutcomes(admin, {
+      orderId: order.id,
+      expectedVersion: dispatched.version,
+      idempotencyKey: unique('order-outcomes'),
+      reason: 'One parcel item returned',
+      allocations: [
+        { orderLineId: dispatched.lines[0]!.id, deliveredQuantity: 1, returnProcessingQuantity: 0 },
+        { orderLineId: dispatched.lines[1]!.id, deliveredQuantity: 0, returnProcessingQuantity: 1 },
+      ],
+    });
+    const mixed = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { internalStatus: true, lineResolutionNeeded: true } });
+    expect(mixed).toEqual({ internalStatus: 'MIXED', lineResolutionNeeded: true });
+
+    // Simulate a stale legacy header that would otherwise make bulk dispatch
+    // appear reachable. The line-level guard still blocks it with an explanation.
+    await prisma.order.update({ where: { id: order.id }, data: { internalStatus: 'READY_TO_DISPATCH' } });
+    const preview = await previewBulkStatus(admin, { orderIds: [order.id], target: 'DISPATCHED' });
+    expect(preview.eligible).toHaveLength(0);
+    expect(preview.blocked[0]?.reason).toContain('mixed line quantity states');
+    const result = await bulkChangeStatus(admin, { orderIds: [order.id], target: 'DISPATCHED' });
+    expect(result.updated).toHaveLength(0);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).internalStatus).toBe('READY_TO_DISPATCH');
   });
 
   it('flags line resolution when lines disagree and clears it when they agree', async () => {
@@ -665,7 +750,7 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
 
     // Lines now disagree, so the order needs resolution rather than a guess.
     const mixed = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { lineResolutionNeeded: true, internalStatus: true } });
-    expect(mixed.lineResolutionNeeded).toBe(true);
+    expect(mixed).toMatchObject({ lineResolutionNeeded: true, internalStatus: 'PARTIALLY_DELIVERED' });
 
     // Deliver the rest: the lines agree again and the flag clears itself.
     for (const line of lines.slice(1)) {

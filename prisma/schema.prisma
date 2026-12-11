@@ -53,6 +53,7 @@ enum OrderInternalStatus {
   EXCHANGE_PROCESSING
   PARTIALLY_EXCHANGED
   EXCHANGED
+  MIXED
   CANCELLED
 }
 
@@ -957,6 +958,12 @@ model Order {
 
   hasPreorderShortfall Boolean        @default(false)
   lineResolutionNeeded Boolean        @default(false)
+  /// Independent flag for courier delivery reports that conflict with recorded line outcomes.
+  attentionNeeded Boolean             @default(false)
+  attentionNeededAt DateTime?
+  attentionNeededResolvedAt DateTime?
+  attentionNeededResolvedById String? @db.VarChar(60)
+  attentionNeededResolution String?   @db.VarChar(500)
   courierSyncStatus CourierSyncStatus @default(OK)
   courierSyncNote String?             @db.VarChar(1000)
   hasIncompleteCost Boolean            @default(false)
@@ -1433,6 +1440,8 @@ model Notification {
   body       String?              @db.VarChar(1000)
   link       String?              @db.VarChar(300)
   code       String?              @db.VarChar(80)
+  /// Permission required to see this notification; null keeps the legacy store-scoped broadcast behavior.
+  requiredPermission String?       @db.VarChar(100)
   entityType String?              @db.VarChar(40)
   entityId   String?              @db.VarChar(60)
   isRead     Boolean              @default(false)

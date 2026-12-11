@@ -39,7 +39,7 @@ describe('form schemas accept cleared fields', () => {
       }).success,
     ).toBe(true);
 
-    const manual = manualTrackingSchema.safeParse({ orderId: 'order-1', trackingCode: 'TRK-1', consignmentId: null, note: null });
+    const manual = manualTrackingSchema.safeParse({ orderId: 'order-1', trackingCode: 'TRK-1', consignmentId: null, note: null, reason: 'Carrier issued this tracking code' });
     expect(manual.success).toBe(true);
   });
 

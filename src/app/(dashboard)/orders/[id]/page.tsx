@@ -13,7 +13,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Separator } from '@/components/ui/separator';
 import { OrderStatusActions } from '@/features/orders/components/status-actions';
-import { OrderLineActions } from '@/features/orders/components/order-line-actions';
 import { CourierPanel } from '@/features/courier/components/courier-panel';
 import { courierConfigurationSummary, isCourierDemoAllowed } from '@/integrations/courier';
 import { ReturnsPanel } from '@/features/returns/components/returns-panel';
@@ -25,6 +24,8 @@ import { getOrderDetail, stockShortagesFor } from '@/features/orders/service';
 import { DomainError } from '@/lib/errors';
 import { formatMoney, dec, money } from '@/lib/money';
 import { OrderLineEditor } from '@/features/orders/components/order-line-editor';
+import { DeliveryOutcomesPanel } from '@/features/orders/components/delivery-outcomes-panel';
+import { ResolveAttentionButton } from '@/features/orders/components/resolve-attention-button';
 import { OrderCustomerEditor } from '@/features/orders/components/order-customer-editor';
 import { OrderLifecycleActions } from '@/features/orders/components/order-lifecycle-actions';
 import { getCatalogueOptions } from '@/features/catalogue/queries';
@@ -60,20 +61,35 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     user.isAdministrator ||
     ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.dispatch'].some((permission) => user.permissions.has(permission as never));
   const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
-  const canSetLineStatus = user.isAdministrator || user.permissions.has('orders.line_status');
   const refunded = order.refundedAmount;
   const canManageCourier = user.isAdministrator || user.permissions.has('orders.courier');
   const preOrderAvailable = order.internalStatus === 'PRE_ORDER' ? (await stockShortagesFor(order.id, user)).length === 0 : false;
   const can = (permission: string) => user.isAdministrator || user.permissions.has(permission as never);
-  // Spec 7.7: orders.edit covers everything up to "ready to dispatch". Later
-  // statuses have already moved stock or money and need the separate
-  // edit-after-dispatch permission.
+  // Spec 7.7: orders.edit covers ordinary preparation. Once stock has left,
+  // money is settled, or a courier parcel is live, details edits also need the
+  // dedicated after-dispatch permission and an audited reason.
   const EDITABLE_STATUSES = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'];
-  const canEditOrder =
-    user.isAdministrator || (can('orders.edit') && (EDITABLE_STATUSES.includes(order.internalStatus) || can('orders.edit_after_dispatch')));
+  const hasCourierStatus = order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment);
+  const hasDispatchedHistory = hasCourierStatus || Boolean(order.dispatchedAt);
+  const requiresEditReason = hasDispatchedHistory || order.settlementStatus === 'SETTLED';
+  const requiresAfterDispatchPermission = requiresEditReason || !EDITABLE_STATUSES.includes(order.internalStatus);
+  const canEditOrder = user.isAdministrator || (
+    can('orders.edit') &&
+    (!requiresAfterDispatchPermission || can('orders.edit_after_dispatch'))
+  );
+  // Courier-booked lines are administrator-only; manually dispatched orders can
+  // also be corrected by staff who hold the explicit after-dispatch permission.
+  const canEditLineItems = hasCourierStatus ? user.isAdministrator : canEditOrder;
+  const canResolveAttention = user.isAdministrator || ['orders.dispatch', 'returns.manage', 'returns.inspect'].some((permission) => user.permissions.has(permission as never));
+  const canRecordDelivery = user.isAdministrator || user.permissions.has('orders.dispatch');
+  const canStartReturn = user.isAdministrator || user.permissions.has('returns.manage');
+  const showReturnDeliveryTab = Boolean(order.dispatchedAt || order.attentionNeeded) || ['DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED', 'MIXED'].includes(order.internalStatus);
+  // Use the focused editor for booked orders; the full form is intentionally
+  // hidden because it cannot preserve a live courier booking.
+  const showFullOrderEdit = canEditOrder && !hasDispatchedHistory;
   // The line editor's picker needs the same options the create form uses; only
-  // fetch them when the order can actually be edited.
-  const catalogueOptions = canEditOrder ? await getCatalogueOptions() : { categories: [], brands: [] };
+  // fetch them when the current user is allowed to edit these lines.
+  const catalogueOptions = canEditLineItems ? await getCatalogueOptions() : { categories: [], brands: [] };
   const returns = await getReturnContext(order.id);
   const exchangeReceiptLinks = [...returns.order.exchangeLinks, ...returns.order.exchangeLinksAsNew];
   const outstandingExchangeGoods = exchangeReceiptLinks
@@ -108,6 +124,29 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       order.consignment.provider)
     : '';
   const defaultRecipientAddress = [order.deliveryAddress, order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ');
+  const editorLinesByStock = new Map<string, {
+    id: string; stockItemId: string; sku: string; productTitle: string; variantLabel: string | null; imageUrl: string | null;
+    quantity: number; unitPrice: string; listPrice: string; discountType: 'FIXED' | 'PERCENT' | null; discountValue: string | null;
+  }>();
+  for (const line of order.lines) {
+    const existing = editorLinesByStock.get(line.stockItemId);
+    const discountType = (line.discountType as 'FIXED' | 'PERCENT' | null) ?? null;
+    const lineDiscountValue = line.discountValue?.toString() ?? null;
+    if (!existing) {
+      editorLinesByStock.set(line.stockItemId, {
+        id: line.id, stockItemId: line.stockItemId, sku: line.sku, productTitle: line.productTitle,
+        variantLabel: line.variantLabel, imageUrl: line.imageUrl ?? null, quantity: line.quantity,
+        unitPrice: line.unitPrice.toString(), listPrice: (line.listPrice ?? line.unitPrice).toString(),
+        discountType, discountValue: lineDiscountValue,
+      });
+    } else {
+      existing.quantity += line.quantity;
+      if (discountType === 'FIXED' && lineDiscountValue) {
+        existing.discountValue = (Number(existing.discountValue ?? 0) + Number(lineDiscountValue)).toFixed(2);
+      }
+    }
+  }
+  const orderEditorLines = [...editorLinesByStock.values()];
   /*
    * Money actually kept. Collected is whatever has come in — the advance at
    * booking, or the full amount when the courier reports delivery — minus every
@@ -123,6 +162,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   if (order.courierSyncStatus === 'REQUIRED') warnings.push('Courier Sync Required');
   if (order.courierStatus === 'UNKNOWN') warnings.push('Courier conflict');
   if (order.lineResolutionNeeded) warnings.push('Line Resolution Needed');
+  if (order.attentionNeeded) warnings.push('Courier delivery outcome needs review');
   // Spec 10.3: the alarm is that the exchanged goods have not arrived yet — it
   // never blocks the exchange from completing.
   if (
@@ -179,7 +219,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 canDelete={can('orders.delete')}
               />
             ) : null}
-            {canEditOrder ? (
+            {showFullOrderEdit ? (
               <Button asChild variant="outline">
                 <Link href={`/orders/${order.id}/edit`}>
                   <Pencil className="size-4" /> Edit order
@@ -199,8 +239,10 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               canOverride={canOverride}
               canChangeStatus={canChangeStatus}
               canOverrideStock={can('orders.stock_override')}
+              isAdministrator={user.isAdministrator}
               isExchange={order.isExchange}
             />
+            {order.attentionNeeded ? <ResolveAttentionButton orderId={order.id} canResolve={canResolveAttention} /> : null}
           </>
         }
       />
@@ -283,26 +325,15 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 <OrderLineEditor
                   orderId={order.id}
                   version={order.version}
-                  canEdit={canEditOrder}
+                  canEdit={canEditLineItems}
+                  requiresReason={requiresEditReason}
                   storeId={order.storeId}
                   inStore={order.channel === 'IN_STORE'}
                   deliveryCharge={order.deliveryCharge.toString()}
                   orderDiscountType={(order.orderDiscountType as 'FIXED' | 'PERCENT' | null) ?? null}
                   orderDiscountValue={order.orderDiscountValue?.toString() ?? null}
                   amountPaid={order.amountPaid?.toString() ?? null}
-                  lines={order.lines.map((line) => ({
-                    id: line.id,
-                    stockItemId: line.stockItemId,
-                    sku: line.sku,
-                    productTitle: line.productTitle,
-                    variantLabel: line.variantLabel,
-                    imageUrl: line.imageUrl ?? null,
-                    quantity: line.quantity,
-                    unitPrice: line.unitPrice.toString(),
-                    listPrice: line.listPrice?.toString() ?? line.unitPrice.toString(),
-                    discountType: (line.discountType as 'FIXED' | 'PERCENT' | null) ?? null,
-                    discountValue: line.discountValue?.toString() ?? null,
-                  }))}
+                  lines={orderEditorLines}
                   categories={catalogueOptions.categories}
                   brands={catalogueOptions.brands}
                   customer={{
@@ -343,9 +374,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                         </p>
                         <p className="truncate font-mono text-xs text-muted-foreground">{line.sku}</p>
                       </div>
-                      {canSetLineStatus ? (
-                        <OrderLineActions orderId={order.id} lineId={line.id} status={line.status} productTitle={line.productTitle} lineQuantity={line.quantity} />
-                      ) : null}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <StatusBadge status={line.status} />
@@ -401,7 +429,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                       <TableHead>Delivery status</TableHead>
                       <TableHead>Legacy receipt</TableHead>
                       {showCosts ? <TableHead className="text-right">Unit cost at sale</TableHead> : null}
-                      {canSetLineStatus ? <TableHead className="w-10" /> : null}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -453,11 +480,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                             {line.productCostSnapshot ? `${formatMoney(line.productCostSnapshot)}` : '—'}
                           </TableCell>
                         ) : null}
-                        {canSetLineStatus ? (
-                          <TableCell>
-                            <OrderLineActions orderId={order.id} lineId={line.id} status={line.status} productTitle={line.productTitle} lineQuantity={line.quantity} />
-                          </TableCell>
-                        ) : null}
                       </TableRow>
                     ))}
                   </TableBody>
@@ -474,6 +496,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             <TabsList className="flex w-full flex-wrap justify-start">
               <TabsTrigger value="customer">Customer &amp; Delivery</TabsTrigger>
               <TabsTrigger value="financial">Financial Summary</TabsTrigger>
+              {showReturnDeliveryTab ? <TabsTrigger value="delivery">Return &amp; Delivery</TabsTrigger> : null}
               <TabsTrigger value="returns">Returns &amp; Exchanges</TabsTrigger>
               <TabsTrigger value="related">Related Orders</TabsTrigger>
               <TabsTrigger value="history">Activity History ({order.statusHistory.length})</TabsTrigger>
@@ -499,15 +522,16 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                         note: order.deliveryNote ?? '',
                       }}
                       notes={{ internal: order.internalNote ?? null, courier: order.courierNote ?? null }}
+                      requiresReason={requiresEditReason}
                       deliveryCharge={order.deliveryCharge.toString()}
                       orderDiscountType={(order.orderDiscountType as 'FIXED' | 'PERCENT' | null) ?? null}
                       orderDiscountValue={order.orderDiscountValue?.toString() ?? null}
-                      lines={order.lines.map((line) => ({
+                      lines={orderEditorLines.map((line) => ({
                         stockItemId: line.stockItemId,
                         quantity: line.quantity,
-                        unitPrice: line.unitPrice.toString(),
-                        discountType: (line.discountType as 'FIXED' | 'PERCENT' | null) ?? null,
-                        discountValue: line.discountValue?.toString() ?? null,
+                        unitPrice: line.unitPrice,
+                        discountType: line.discountType,
+                        discountValue: line.discountValue,
                       }))}
                     />
                   </div>
@@ -608,54 +632,26 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               </div>
             </TabsContent>
 
-            <TabsContent value="returns" className="mt-3">
-              <ReturnsExchangesTab
-                returns={returnsView.returns.map((entry) => ({
-                  id: entry.id,
-                  code: entry.code,
-                  productTitle: entry.productTitle,
-                  variantLabel: entry.variantLabel,
-                  sku: entry.sku,
-                  quantity: entry.quantity,
-                  received: entry.received,
-                  restocked: entry.restockedQuantity,
-                  damaged: entry.damagedQuantity,
-                  outstanding: entry.outstanding,
-                  dispositionOutstanding: entry.dispositionOutstanding,
-                  reasonKind: entry.reasonKind,
-                  note: entry.note,
-                  startedByName: entry.actorName,
-                  startedAt: entry.createdAt.toISOString(),
-                  receivedAt: entry.receivedAt?.toISOString() ?? null,
-                  outcome: entry.outcome,
-                }))}
-                exchanges={returnsView.exchanges.map((link) => ({
-                  id: link.id,
-                  quantity: link.quantity,
-                  received: link.goodsReceivedQuantity,
-                  restocked: link.goodsRestockedQuantity,
-                  damaged: link.goodsDamagedQuantity,
-                  outstanding: link.goodsOutstandingQuantity,
-                  status: link.status,
-                  productTitle: link.originalLine.productTitle,
-                  variantLabel: link.originalLine.variantLabel,
-                  sku: link.originalLine.sku,
-                  startedByName: link.actorName,
-                  goodsReceivedAt: link.goodsReceivedAt?.toISOString() ?? null,
-                  exchangeOrder: link.exchangeOrder
-                    ? { id: link.exchangeOrder.id, code: link.exchangeOrder.code, internalStatus: link.exchangeOrder.internalStatus }
-                    : null,
-                }))}
-              />
-
-              {/*
-                The operations live in this tab, next to the history they act on.
-                They used to sit below the tab strip in the page body: starting a
-                return meant scrolling past every other card, and the tab that
-                summarised returns had no way to do anything with them.
-              */}
-              {can('returns.manage') || can('refunds.record') || can('exchanges.manage') ? (
-                <div className="space-y-4">
+            {showReturnDeliveryTab ? (
+              <TabsContent value="delivery" className="mt-3 space-y-4">
+                <DeliveryOutcomesPanel
+                  orderId={order.id}
+                  version={order.version}
+                  canRecordDelivery={canRecordDelivery}
+                  canStartReturn={canStartReturn}
+                  lines={order.lines.map((line) => ({
+                    id: line.id,
+                    productTitle: line.productTitle,
+                    variantLabel: line.variantLabel,
+                    sku: line.sku,
+                    quantity: line.quantity,
+                    status: line.status,
+                    returnedQuantity: line.returnedQuantity,
+                    restockedQuantity: line.restockedQuantity,
+                    damagedQuantity: line.damagedQuantity,
+                  }))}
+                />
+                {can('returns.manage') || can('refunds.record') ? (
                   <ReturnsPanel
                     orderId={order.id}
                     orderCode={order.code}
@@ -710,6 +706,58 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                     canStartReturn={returns.canStartReturn && can('returns.manage')}
                     canRefundOrder={returns.canRefund}
                   />
+                ) : null}
+              </TabsContent>
+            ) : null}
+
+            <TabsContent value="returns" className="mt-3">
+              <ReturnsExchangesTab
+                returns={returnsView.returns.map((entry) => ({
+                  id: entry.id,
+                  code: entry.code,
+                  productTitle: entry.productTitle,
+                  variantLabel: entry.variantLabel,
+                  sku: entry.sku,
+                  quantity: entry.quantity,
+                  received: entry.received,
+                  restocked: entry.restockedQuantity,
+                  damaged: entry.damagedQuantity,
+                  outstanding: entry.outstanding,
+                  dispositionOutstanding: entry.dispositionOutstanding,
+                  reasonKind: entry.reasonKind,
+                  note: entry.note,
+                  startedByName: entry.actorName,
+                  startedAt: entry.createdAt.toISOString(),
+                  receivedAt: entry.receivedAt?.toISOString() ?? null,
+                  outcome: entry.outcome,
+                }))}
+                exchanges={returnsView.exchanges.map((link) => ({
+                  id: link.id,
+                  quantity: link.quantity,
+                  received: link.goodsReceivedQuantity,
+                  restocked: link.goodsRestockedQuantity,
+                  damaged: link.goodsDamagedQuantity,
+                  outstanding: link.goodsOutstandingQuantity,
+                  status: link.status,
+                  productTitle: link.originalLine.productTitle,
+                  variantLabel: link.originalLine.variantLabel,
+                  sku: link.originalLine.sku,
+                  startedByName: link.actorName,
+                  goodsReceivedAt: link.goodsReceivedAt?.toISOString() ?? null,
+                  exchangeOrder: link.exchangeOrder
+                    ? { id: link.exchangeOrder.id, code: link.exchangeOrder.code, internalStatus: link.exchangeOrder.internalStatus }
+                    : null,
+                }))}
+              />
+
+              {/*
+                The operations live in this tab, next to the history they act on.
+                They used to sit below the tab strip in the page body: starting a
+                return meant scrolling past every other card, and the tab that
+                summarised returns had no way to do anything with them.
+              */}
+              {can('returns.manage') || can('refunds.record') || can('exchanges.manage') ? (
+                <div className="space-y-4">
                   <ExchangePanel
                     orderId={order.id}
                     orderCode={order.code}

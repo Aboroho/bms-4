@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { canonicalDistrict, isKnownDistrict, upazilasOf } from '@/lib/geo/bd-locations';
-import { dateInput, idempotencyKey, optionalMoney, optionalPhoneField, optionalText, phoneField, positiveInt, reasonField, requiredMoney } from '@/lib/validation/primitives';
+import { dateInput, idempotencyKey, nonNegativeInt, optionalMoney, optionalPhoneField, optionalText, phoneField, positiveInt, reasonField, requiredMoney } from '@/lib/validation/primitives';
 
 export const orderLineSchema = z.object({
   stockItemId: z.string().min(1, 'Choose an item'),
@@ -120,6 +120,7 @@ export const changeOrderStatusSchema = z.object({
     'EXCHANGE_PROCESSING',
     'PARTIALLY_EXCHANGED',
     'EXCHANGED',
+    'MIXED',
     'CANCELLED',
   ]),
   reason: z.string().trim().max(500).nullish().transform((value) => (value ? value : null)),
@@ -152,6 +153,29 @@ export const lineStatusSchema = z.object({
     'CANCELLED',
   ]),
   reason: z.string().trim().min(5, 'Provide a reason').max(500),
+});
+
+export const recordDeliveryOutcomesSchema = z.object({
+  orderId: z.string().min(1),
+  expectedVersion: z.coerce.number().int().min(0),
+  idempotencyKey: z.string().min(8).max(120),
+  reason: optionalText(500),
+  allocations: z.array(z.object({
+    orderLineId: z.string().min(1),
+    deliveredQuantity: nonNegativeInt.default(0),
+    returnProcessingQuantity: nonNegativeInt.default(0),
+  })).min(1).max(100).refine(
+    (allocations) => allocations.some((allocation) => allocation.deliveredQuantity + allocation.returnProcessingQuantity > 0),
+    'Record at least one delivered or return-processing unit.',
+  ).refine(
+    (allocations) => new Set(allocations.map((allocation) => allocation.orderLineId)).size === allocations.length,
+    'The same order line may only appear once.',
+  ),
+});
+
+export const resolveDeliveryAttentionSchema = z.object({
+  orderId: z.string().min(1),
+  reason: reasonField,
 });
 
 export const recordCollectedSchema = z.object({

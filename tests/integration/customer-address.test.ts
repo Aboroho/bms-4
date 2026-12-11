@@ -158,7 +158,7 @@ describe('customer address capture during order entry', () => {
     const customerId = created.customerId!;
 
     const edit = baseOrder();
-    await updateOrder(true, admin, {
+    await updateOrder(admin, {
       orderId: id,
       expectedVersion: created.version,
       deliveryAddress: edit.deliveryAddress,

@@ -24,6 +24,7 @@ export const STATUS_ORDER: OrderInternalStatus[] = [
   'EXCHANGE_PROCESSING',
   'PARTIALLY_EXCHANGED',
   'EXCHANGED',
+  'MIXED',
   'CANCELLED',
 ];
 
@@ -42,6 +43,7 @@ export const INTERNAL_STATUS_LABELS: Record<OrderInternalStatus, string> = {
   EXCHANGE_PROCESSING: 'Exchange processing',
   PARTIALLY_EXCHANGED: 'Partially exchanged',
   EXCHANGED: 'Exchanged',
+  MIXED: 'Mixed outcomes',
   CANCELLED: 'Cancelled',
 };
 
@@ -87,6 +89,8 @@ export const INTERNAL_TRANSITIONS: Record<OrderInternalStatus, OrderInternalStat
   DAMAGED: ['RETURNED', 'EXCHANGE_PROCESSING'],
   EXCHANGE_PROCESSING: ['EXCHANGED', 'PARTIALLY_EXCHANGED', 'RETURNED', 'DELIVERED'],
   PARTIALLY_EXCHANGED: ['EXCHANGED', 'EXCHANGE_PROCESSING'],
+  // Mixed is calculated from quantity outcomes and is never a manual target.
+  MIXED: [],
   // Terminal for normal work. Reconciliation of late original goods is handled
   // by the receipt workflow, not by reopening this status.
   EXCHANGED: [],
@@ -158,6 +162,7 @@ export const INTERNAL_STATUS_TONES: Record<OrderInternalStatus, StatusTone> = {
   EXCHANGE_PROCESSING: 'warning',
   PARTIALLY_EXCHANGED: 'warning',
   EXCHANGED: 'success',
+  MIXED: 'warning',
   CANCELLED: 'danger',
 };
 

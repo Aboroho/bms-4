@@ -22,6 +22,9 @@ export default async function EditOrderPage({ params }: { params: Promise<{ id: 
   const user = await requireUser();
   const context = await getStoreContext();
   const order = await getOrderDetail(id);
+  // Split delivery/return lines and a live courier booking are edited only from
+  // the focused, audited line editor on the order detail page.
+  if (order.courierStatus !== 'NOT_BOOKED' || order.consignment || order.dispatchedAt) notFound();
 
   // Pending and Confirmed orders stay editable for anyone who can take an order.
   // Everything past that point moves stock and money, so it is an administrator

@@ -334,6 +334,25 @@ async function withConnection(url, fn) {
 
 const SQL_TYPE_OF = (col) => col.COLUMN_TYPE;
 
+function enumValues(sqlType) {
+  const match = /^enum\((.*)\)$/i.exec(String(sqlType));
+  if (!match) return null;
+  return [...match[1].matchAll(/'((?:[^'\\]|\\.|'')*)'/g)].map((entry) => entry[1].replace(/''/g, "'").replace(/\\\\/g, '\\'));
+}
+
+function isAdditiveEnumChange(currentType, desiredType) {
+  const current = enumValues(currentType);
+  const desired = enumValues(desiredType);
+  if (!current || !desired || desired.length <= current.length) return false;
+  let previousIndex = -1;
+  for (const value of current) {
+    const index = desired.indexOf(value, previousIndex + 1);
+    if (index < 0) return false;
+    previousIndex = index;
+  }
+  return true;
+}
+
 function dmmfColumns(dmmf) {
   const models = [];
   for (const model of dmmf.datamodel.models) {
@@ -388,6 +407,9 @@ async function applySchema({ url, dmmf, acceptDataLoss }) {
         if (!info) {
           warnings.push(`Added column ${table}.${col}`);
           statements.push(`ALTER TABLE \`${table}\` ADD COLUMN \`${col}\` ${definition.type} ${nullable}${defaultSql};`);
+        } else if (isAdditiveEnumChange(info.COLUMN_TYPE, definition.type)) {
+          warnings.push(`Extended enum values for ${table}.${col}`);
+          statements.push(`ALTER TABLE \`${table}\` MODIFY COLUMN \`${col}\` ${definition.type} ${nullable}${defaultSql};`);
         } else if (definition.nullable && info.IS_NULLABLE === 'NO') {
           // The old shim inferred nullability from the SQL type name (e.g.
           // VARCHAR(80)), accidentally creating optional fields as NOT NULL.

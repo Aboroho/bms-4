@@ -41,6 +41,7 @@ export const manualTrackingSchema = z.object({
   trackingCode: z.string().trim().min(3, 'Enter the courier tracking code').max(80),
   consignmentId: optionalSecret(80),
   note: optionalSecret(500),
+  reason: z.string().trim().min(5, 'Give a reason (5+ characters)').max(500),
 });
 
 export const cancelConsignmentSchema = z.object({

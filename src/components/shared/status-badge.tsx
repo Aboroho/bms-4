@@ -29,6 +29,7 @@ const TONE_BY_STATUS: Record<string, StatusTone> = {
   EXCHANGE_PROCESSING: 'warning',
   PARTIALLY_EXCHANGED: 'warning',
   EXCHANGED: 'success',
+  MIXED: 'warning',
   CANCELLED: 'destructive',
 
   // Courier statuses

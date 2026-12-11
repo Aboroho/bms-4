@@ -25,6 +25,7 @@ export function OrderStatusActions({
   canOverride,
   canChangeStatus,
   canOverrideStock,
+  isAdministrator = false,
   isExchange = false,
 }: {
   orderId: string;
@@ -33,6 +34,7 @@ export function OrderStatusActions({
   canOverride: boolean;
   canChangeStatus: boolean;
   canOverrideStock?: boolean;
+  isAdministrator?: boolean;
   isExchange?: boolean;
 }) {
   const router = useRouter();
@@ -53,24 +55,29 @@ export function OrderStatusActions({
   const rawAllowed = allowedInternalTransitions(currentStatus);
   // These moves have dedicated, audited workflows (booking, quantity-level
   // delivery, return receipt, exchange linking) and are not generic status edits.
-  const workflowOnly = new Set<OrderInternalStatus>([
-    'READY_TO_DISPATCH',
+  const derivedOnly = new Set<OrderInternalStatus>([
     'PARTIALLY_DELIVERED',
-    'DELIVERED',
     'RETURN_PROCESSING',
     'RETURNED',
     'DAMAGED',
     'EXCHANGE_PROCESSING',
     'PARTIALLY_EXCHANGED',
     'EXCHANGED',
+    'MIXED',
   ]);
-  const allowed = rawAllowed.filter((status) => !workflowOnly.has(status) && !(isExchange && status === 'CANCELLED'));
+  const workflowOnly = new Set<OrderInternalStatus>(['DELIVERED', ...derivedOnly]);
+  const allowed = rawAllowed.filter((status) =>
+    (!workflowOnly.has(status) || (status === 'DELIVERED' && currentStatus === 'DISPATCHED')) &&
+    !(status === 'READY_TO_DISPATCH' && !isAdministrator) &&
+    !(isExchange && status === 'CANCELLED'),
+  );
   const unavailable = allStatuses.filter(
     (status) =>
       status !== currentStatus &&
+      (status !== 'READY_TO_DISPATCH' || isAdministrator) &&
       !allowed.includes(status) &&
-      status !== 'PARTIALLY_DELIVERED' &&
-      status !== 'DELIVERED' &&
+      !derivedOnly.has(status) &&
+      (status !== 'DELIVERED' || currentStatus === 'DISPATCHED') &&
       !(currentStatus === 'DELIVERED' && status === 'EXCHANGE_PROCESSING') &&
       !(isExchange && status === 'CANCELLED'),
   );

@@ -188,6 +188,7 @@ export function ReceiveExchangeGoodsDialog({
   const [storeId, setStoreId] = React.useState(defaultStoreId);
   const [receivedDate, setReceivedDate] = React.useState(toDateInputValue(new Date()));
   const [note, setNote] = React.useState('');
+  const [idempotencyKey, setIdempotencyKey] = React.useState('');
   const formId = React.useId();
   const openLinks = links.filter((link) => link.outstanding > 0);
 
@@ -206,6 +207,7 @@ export function ReceiveExchangeGoodsDialog({
     setStoreId(defaultStoreId);
     setReceivedDate(toDateInputValue(new Date()));
     setNote('');
+    setIdempotencyKey(crypto.randomUUID());
     setOpen(true);
   };
 
@@ -229,6 +231,7 @@ export function ReceiveExchangeGoodsDialog({
         })),
         receivedDate,
         note: note.trim() || null,
+        idempotencyKey,
       });
       if (result.ok) {
         toast.success(`${result.data.units} original unit(s) received and dispositioned at ${result.data.storeName}.`);

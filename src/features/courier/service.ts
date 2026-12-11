@@ -8,7 +8,7 @@ import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/l
 import { recordActivity } from '@/lib/activity';
 import { money } from '@/lib/money';
 import { payableAfterAdvance } from '@/features/orders/pricing';
-import { setCourierStatusFromProvider } from '@/features/orders/service';
+import { applyCourierDeliveryPolicy, setCourierStatusFromProvider } from '@/features/orders/service';
 import { canTransitionCourier } from '@/features/orders/status';
 import {
   courierConfigurationSummary,
@@ -44,6 +44,12 @@ import { normalizePhone } from '@/lib/validation/phone';
  */
 
 export type CourierSettingsView = Awaited<ReturnType<typeof courierConfigurationSummary>>;
+
+function requireCourierPermission(user: SessionUser): void {
+  if (!user.isAdministrator && !user.permissions.has('orders.courier')) {
+    throw new ForbiddenError('You need the orders.courier permission to manage courier bookings.');
+  }
+}
 
 export async function getCourierSettings(user: SessionUser) {
   const summary = await courierConfigurationSummary();
@@ -255,6 +261,7 @@ async function prepareCourierBooking(
     note?: string | null;
   },
 ): Promise<PreparedBooking> {
+  requireCourierPermission(user);
   const order = await loadBookingOrder(input.orderId);
   if (!order) throw new NotFoundError('Order');
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
@@ -470,6 +477,7 @@ export async function bookConsignmentsBulk(
   orderIds: string[],
   providerId?: string,
 ): Promise<{ updated: Array<{ orderId: string; code: string }>; failed: Array<{ orderId: string; code: string; reason: string }> }> {
+  requireCourierPermission(user);
   if (orderIds.length === 0) return { updated: [], failed: [] };
   if (orderIds.length > 200) throw new ValidationError('Select at most 200 orders for one courier booking request.');
   const updated: Array<{ orderId: string; code: string }> = [];
@@ -562,8 +570,10 @@ export async function resolveSpecific(providerId: string): Promise<ResolvedCouri
  */
 export async function recordManualConsignment(
   user: SessionUser,
-  input: { orderId: string; trackingCode: string; consignmentId: string | null; note: string | null },
+  input: { orderId: string; trackingCode: string; consignmentId: string | null; note: string | null; reason: string },
 ): Promise<void> {
+  requireCourierPermission(user);
+  if (input.reason.trim().length < 5) throw new ValidationError('A reason of at least 5 characters is required.', { reason: ['Required'] });
   const order = await prisma.order.findUnique({
     where: { id: input.orderId },
     select: {
@@ -582,6 +592,7 @@ export async function recordManualConsignment(
     },
   });
   if (!order) throw new NotFoundError('Order');
+  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
   /*
    * A tracking code is the courier's receipt for a parcel in their hands. It only
    * exists once the order has actually gone to them, so until then there is
@@ -623,7 +634,7 @@ export async function recordManualConsignment(
         },
       });
       await tx.orderDeliveryLog.create({
-        data: { orderId: order.id, event: 'TRACKING_CODE_RECORDED', detail: input.trackingCode, actorId: user.id, actorName: user.name },
+        data: { orderId: order.id, event: 'TRACKING_CODE_RECORDED', detail: `${input.trackingCode} · ${input.reason.trim()}`, actorId: user.id, actorName: user.name },
       });
       await tx.order.update({ where: { id: order.id }, data: { version: { increment: 1 } } });
       await recordActivity(tx, user, {
@@ -633,6 +644,7 @@ export async function recordManualConsignment(
         entityId: order.id,
         entityRef: order.code,
         storeId: order.storeId,
+        reason: input.reason.trim(),
         afterData: { trackingCode: input.trackingCode },
       });
       return;
@@ -668,14 +680,14 @@ export async function recordManualConsignment(
           fromStatus: 'CONFIRMED',
           toStatus: 'READY_TO_DISPATCH',
           scope: 'ORDER',
-          reason: 'External courier booking recorded',
+          reason: `External courier booking recorded · ${input.reason.trim()}`,
           actorId: user.id,
           actorName: user.name,
         },
       });
     }
     await tx.orderDeliveryLog.create({
-      data: { orderId: order.id, event: 'COURIER_BOOKED_MANUAL', detail: input.trackingCode, actorId: user.id, actorName: user.name },
+      data: { orderId: order.id, event: 'COURIER_BOOKED_MANUAL', detail: `${input.trackingCode} · ${input.reason.trim()}`, actorId: user.id, actorName: user.name },
     });
     await setCourierStatusFromProvider(tx, order.id, 'BOOKED', {
       note: 'Booked manually',
@@ -690,6 +702,7 @@ export async function recordManualConsignment(
       entityId: order.id,
       entityRef: order.code,
       storeId: order.storeId,
+      reason: input.reason.trim(),
       afterData: { trackingCode: input.trackingCode, provider: 'manual' },
     });
   });
@@ -793,6 +806,8 @@ export async function attemptCourierCancellationForOrderCancellation(
 }
 
 export async function cancelConsignment(user: SessionUser, input: { orderId: string; reason: string }): Promise<void> {
+  requireCourierPermission(user);
+  if (input.reason.trim().length < 5) throw new ValidationError('A cancellation reason of at least 5 characters is required.', { reason: ['Required'] });
   const order = await prisma.order.findUnique({
     where: { id: input.orderId },
     select: {
@@ -804,6 +819,7 @@ export async function cancelConsignment(user: SessionUser, input: { orderId: str
     },
   });
   if (!order) throw new NotFoundError('Order');
+  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
   if (!order.consignment) throw new DomainError('This order has no consignment to cancel.', 'NO_CONSIGNMENT');
   if (order.consignment.cancelledAt) throw new DomainError('This consignment was already cancelled.', 'ALREADY_CANCELLED');
   if (['DELIVERED', 'RETURNED', 'PARTIAL_DELIVERED'].includes(order.courierStatus)) {
@@ -851,6 +867,7 @@ export async function syncCourierStatus(
   user: SessionUser,
   orderId: string,
 ): Promise<{ status: string; rawStatus: string; changed: boolean; needsSync: boolean; note: string | null; lastSyncedAt: string | null }> {
+  requireCourierPermission(user);
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     select: {
@@ -1111,14 +1128,23 @@ async function processStoredCourierEvent(input: {
       throw new DomainError('Webhook processing is already in progress. Retry this event.', 'WEBHOOK_RETRY');
     }
 
-    const consignment = await findWebhookConsignment(tx, input.providerId, input.event);
+    const matchedConsignment = await findWebhookConsignment(tx, input.providerId, input.event);
     const nextStatus = input.event.status ? toCourierStatus(input.event.status) : null;
     let result = `Recorded ${input.event.eventType} notification.`;
     let orderId: string | null = null;
     let processed = true;
     const eventKind = input.event.eventType.trim().toLowerCase();
 
-    if (consignment) {
+    if (matchedConsignment) {
+      // Different provider event IDs can arrive concurrently. Lock the parcel
+      // and order before reading the saved timestamp/status so a stale event is
+      // checked against the latest committed webhook, not a racing snapshot.
+      await tx.$queryRaw`SELECT id FROM CourierConsignment WHERE id = ${matchedConsignment.id} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM \`Order\` WHERE id = ${matchedConsignment.orderId} FOR UPDATE`;
+      const consignment = await tx.courierConsignment.findUniqueOrThrow({
+        where: { id: matchedConsignment.id },
+        select: { id: true, orderId: true, status: true, metadata: true },
+      });
       orderId = consignment.orderId;
       const order = await tx.order.findUnique({
         where: { id: consignment.orderId },
@@ -1127,48 +1153,88 @@ async function processStoredCourierEvent(input: {
       if (eventKind === 'delivery_status' && order && input.event.status && nextStatus) {
         const rawPayload = eventMetadata(input.event.payload);
         const metadata = eventMetadata(consignment.metadata);
+        const incomingAt = webhookTimestamp(input.event.occurredAt);
+        const previousAt = typeof metadata.latestDeliveryStatusAt === 'string'
+          ? webhookTimestamp(metadata.latestDeliveryStatusAt)
+          : null;
+        const sameTimeDifferentStatus = Boolean(
+          incomingAt && previousAt && incomingAt.getTime() === previousAt.getTime() &&
+          typeof metadata.rawStatus === 'string' && metadata.rawStatus !== input.event.status,
+        );
+        const ambiguousTerminalCorrectionWithoutTime = !incomingAt &&
+          ['DELIVERED', 'RETURNED'].includes(order.courierStatus) &&
+          ['DELIVERED', 'RETURNED'].includes(nextStatus) && order.courierStatus !== nextStatus;
+        const outOfOrder = Boolean(
+          (incomingAt && previousAt && incomingAt.getTime() < previousAt.getTime()) ||
+          sameTimeDifferentStatus || ambiguousTerminalCorrectionWithoutTime,
+        );
+        const allowed = canTransitionCourier(order.courierStatus, nextStatus);
+        const applied = !outOfOrder && allowed && order.courierStatus !== nextStatus
+          ? await setCourierStatusFromProvider(tx, order.id, nextStatus, {
+              note: input.event.note,
+              actorName: input.provider.info.name,
+              isSystem: true,
+              trackingCode: input.event.trackingCode,
+              consignmentStatus: input.event.status,
+            })
+          : { changed: false, needsSync: false };
         const codAmount = rawPayload.cod_amount;
         const deliveryCharge = rawPayload.delivery_charge;
-        const nextMetadata = {
-          ...metadata,
-          invoice: input.event.invoice ?? metadata.invoice ?? order.code,
-          rawStatus: input.event.status,
-          latestDeliveryStatusAt: input.event.occurredAt,
-          ...(codAmount !== undefined ? { reportedCodAmount: codAmount } : {}),
-          ...(deliveryCharge !== undefined ? { reportedDeliveryCharge: deliveryCharge } : {}),
-          ...(rawPayload.return_status !== undefined ? { returnStatus: rawPayload.return_status } : {}),
-        };
+        const nextMetadata = outOfOrder
+          ? {
+              ...metadata,
+              lastOutOfOrderDeliveryReport: { status: input.event.status, occurredAt: input.event.occurredAt },
+            }
+          : {
+              ...metadata,
+              invoice: input.event.invoice ?? metadata.invoice ?? order.code,
+              rawStatus: input.event.status,
+              latestDeliveryStatusAt: input.event.occurredAt,
+              ...(codAmount !== undefined ? { reportedCodAmount: codAmount } : {}),
+              ...(deliveryCharge !== undefined ? { reportedDeliveryCharge: deliveryCharge } : {}),
+              ...(rawPayload.return_status !== undefined ? { returnStatus: rawPayload.return_status } : {}),
+            };
         await tx.courierConsignment.update({
           where: { id: consignment.id },
-          data: { status: input.event.status, metadata: nextMetadata as Prisma.InputJsonValue },
+          data: {
+            ...(!outOfOrder ? { status: input.event.status } : {}),
+            metadata: nextMetadata as Prisma.InputJsonValue,
+          },
         });
-        const allowed = canTransitionCourier(order.courierStatus, nextStatus);
-        if (!allowed) {
-          const conflict = `${input.provider.info.name} reports ${input.event.status}; the courier workflow does not allow it from ${order.courierStatus}.`;
-          await tx.order.update({ where: { id: order.id }, data: { courierSyncStatus: 'REQUIRED', courierSyncNote: conflict } });
-          result = `Status ${input.event.status} saved verbatim; courier workflow conflict flagged for review.`;
+
+        if (outOfOrder || !allowed) {
+          const conflict = outOfOrder
+            ? `${input.provider.info.name} sent a stale or unordered delivery event (${input.event.status} at ${input.event.occurredAt ?? 'unknown time'}); the current courier status ${order.courierStatus} was preserved.`
+            : `${input.provider.info.name} reports ${input.event.status}; the courier workflow does not allow it from ${order.courierStatus}. The current courier status was preserved.`;
+          await tx.order.update({
+            where: { id: order.id },
+            data: { courierSyncStatus: 'REQUIRED', courierSyncNote: conflict, version: { increment: 1 } },
+          });
+          result = outOfOrder
+            ? `Out-of-order courier event stored but not applied; ${order.courierStatus} remains current.`
+            : `Courier transition conflict stored but not applied; ${order.courierStatus} remains current.`;
           await recordActivity(tx, input.actor ?? null, {
             module: 'orders',
-            action: 'COURIER_SYNC_CONFLICT',
+            action: outOfOrder ? 'COURIER_WEBHOOK_OUT_OF_ORDER' : 'COURIER_SYNC_CONFLICT',
             entityType: 'Order',
             entityId: order.id,
             entityRef: order.code,
             storeId: order.storeId,
             reason: conflict,
             beforeData: { courierStatus: order.courierStatus },
-            afterData: { reported: nextStatus, rawStatus: input.event.status },
+            afterData: { courierStatus: order.courierStatus, reportedStatus: nextStatus, rawStatus: input.event.status, occurredAt: input.event.occurredAt },
           });
-        } else if (order.courierStatus === nextStatus) {
+        } else if (!applied.changed) {
           result = `Status ${input.event.status} recorded; no courier status change was needed.`;
         } else {
-          await setCourierStatusFromProvider(tx, order.id, nextStatus, {
-            note: input.event.note,
-            actorName: input.provider.info.name,
-            isSystem: true,
-            trackingCode: input.event.trackingCode,
-            consignmentStatus: input.event.status,
-          });
           result = `Courier status moved to ${nextStatus}; external status is ${input.event.status}.`;
+        }
+        if (!outOfOrder && allowed && ['PARTIAL_DELIVERED', 'DELIVERED', 'RETURNED'].includes(nextStatus)) {
+          await applyCourierDeliveryPolicy(tx, order.id, nextStatus as 'DELIVERED' | 'PARTIAL_DELIVERED' | 'RETURNED', {
+            providerName: input.provider.info.name,
+            rawStatus: input.event.status,
+            note: input.event.note,
+          });
         }
       } else if (eventKind === 'tracking_update') {
         const metadata = eventMetadata(consignment.metadata);
@@ -1323,13 +1389,15 @@ export async function processCourierWebhook(input: {
  * to the elapsed point and posts the resulting event through the same webhook
  * processor, so the demo exercises the real path end to end.
  */
-export async function simulateDemoCourierTick(orderId: string): Promise<{ status: CourierProviderStatus; applied: string | null }> {
+export async function simulateDemoCourierTick(user: SessionUser, orderId: string): Promise<{ status: CourierProviderStatus; applied: string | null }> {
+  requireCourierPermission(user);
   if (!isCourierDemoAllowed()) throw new DomainError('The demo courier only runs in development builds.', 'DEMO_FORBIDDEN');
   const consignment = await prisma.courierConsignment.findFirst({
     where: { orderId, provider: 'demo' },
-    select: { trackingCode: true, submittedAt: true, orderId: true },
+    select: { trackingCode: true, submittedAt: true, orderId: true, order: { select: { storeId: true } } },
   });
   if (!consignment?.trackingCode) throw new DomainError('This order has no demo consignment.', 'NO_CONSIGNMENT');
+  if (!canAccessStore(user, consignment.order.storeId)) throw new ForbiddenError('You do not have access to that order.');
   const snapshot = demoTrackingAt(consignment.trackingCode, consignment.submittedAt.toISOString());
 
   // Replay every reached stop in order, the way a courier would deliver them, so
@@ -1402,6 +1470,9 @@ export async function courierWebhookReviewPayload(eventId: string) {
 
 /** Retry a previously authenticated event after staff have linked its parcel. */
 export async function retryCourierWebhookEvent(user: SessionUser, eventId: string): Promise<{ orderId: string | null }> {
+  if (!user.isAdministrator && !user.permissions.has('settings.manage')) {
+    throw new ForbiddenError('You need the settings.manage permission to retry courier webhooks.');
+  }
   const stored = await getCourierWebhookEvent(eventId);
   if (!stored) throw new NotFoundError('Courier event');
   if (!stored.signatureValid) throw new DomainError('An event without valid authentication cannot be replayed.', 'WEBHOOK_UNTRUSTED');

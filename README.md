@@ -53,9 +53,9 @@ demo-only.
 | **Inventory** | One stock identity per sellable SKU (`StockItem`). Ledger-based balances (sellable / damaged / pending inspection), reservations, adjustments with a document number, inter-store transfers with shortfalls. |
 | **Purchasing** | Supplier data as a per-purchase snapshot, partial and over-receipts (permission + reason), receipt costs recorded on the receipt without rewriting catalogue costs. |
 | **Customers** | Phone lookup that tolerates shared numbers and never merges; archive instead of delete when orders exist. |
-| **Orders** | Creation with live pricing preview, stock reservation, dispatch that consumes the reservation, cancel/hold that releases it. Three independent status dimensions — internal, courier, settlement. Optimistic concurrency (`version`), idempotency keys, transition matrix with an administrator override. |
-| **Returns** | Returns received into inspection (never straight back on the shelf), per-line inspection splitting sellable from damaged stock, refunds capped at collected money with a reasoned override, and exchanges that create a normal replacement order. |
-| **Courier** | Provider interface with a live Steadfast adapter and a built-in demo simulator. Booking, cancel, status sync and webhooks from the order page; a settings screen manages per-courier credentials (masked) and the default account. The demo runs in development builds only and is the automatic fallback when no real courier is configured. |
+| **Orders** | Creation with live pricing preview and stock reservation. After dispatch, the internal header is re-derived transactionally from line outcomes (`Partially delivered`, `Partially exchanged`, or `Mixed outcomes`); bulk actions are blocked when quantities are ambiguous. Courier and settlement remain independent dimensions. Optimistic concurrency (`version`), idempotency keys, transition matrix with an administrator override. |
+| **Returns** | Expected returns and exchanges are tracked by quantity. Physical receipt immediately dispositions stock to sellable or damaged; attention cannot be cleared while linked return/exchange units still need receipt or disposition. Refunds are capped at collected money, with reasoned overrides; exchanges create a normal replacement order in the same transaction as their links. |
+| **Courier** | Provider interface with a live Steadfast adapter and a built-in demo simulator. Booking, cancel, status sync and webhooks from the order page; service-level permission/store checks and audited reasons protect restricted changes. Authenticated duplicate webhooks are idempotent, and stale/conflicting reports are retained without replacing the current courier status or changing internal line outcomes. The demo runs in development builds only and is the automatic fallback when no real courier is configured. |
 | **Payments** | Courier settlement batches with the courier's own charges kept separate, order matching (partial matches allowed), reversals, unmatched-amount tracking. |
 | **Reports** | Date-windowed order book, daily value chart, courier success rate, stock value, profitability behind `reports.profit`, CSV export. |
 | **Administration** | Staff accounts, roles with a grouped permission picker, employee directory, catalogue vocabulary, general settings, append-only activity log. |
@@ -91,8 +91,14 @@ retries are safe.
 
 **Status dimensions.** An order has an internal workflow, a courier status and a
 settlement status. Changing one never implies another: a courier "delivered" webhook
-does not complete the order, and settlement only moves when money is matched. The
-`courierSyncStatus` flag surfaces any conflict for a human to resolve.
+records only the provider report, does not change line quantities or complete the
+internal order, and settlement only moves when money is matched. Internal outcomes
+are re-derived from quantity-level lines in the same transaction; heterogeneous
+outcomes become `MIXED` unless they have a defined partial status. Duplicate webhook
+IDs are applied once, while stale or impossible transitions remain auditable and
+preserve the current courier status. `courierSyncStatus` and the separate delivery
+attention flag surface reconciliation work; attention cannot be cleared while
+physical delivery quantities or linked return/exchange receipts remain outstanding.
 
 **Courier setup.** Settings → Courier stores credentials per provider. The
 effective courier is shown at the top of the screen; with nothing configured, a

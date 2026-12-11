@@ -62,6 +62,7 @@ export const markReturnedSchema = z
       .max(40)
       .nullish()
       .transform((value) => (value ? value : null)),
+    idempotencyKey,
   })
   .refine((value) => new Set(value.receipts.map((receipt) => receipt.returnEntryId)).size === value.receipts.length, {
     message: 'The same return appears twice',
@@ -153,6 +154,7 @@ export const receiveExchangeGoodsSchema = z
       .max(40)
       .nullish()
       .transform((value) => (value ? value : null)),
+    idempotencyKey,
   })
   .refine((value) => new Set(value.receipts.map((receipt) => receipt.exchangeLinkId)).size === value.receipts.length, {
     message: 'The same exchange line appears twice',
