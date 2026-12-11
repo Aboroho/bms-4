@@ -25,7 +25,6 @@ export function OrderStatusActions({
   canOverride,
   canChangeStatus,
   canOverrideStock,
-  isAdministrator = false,
   isExchange = false,
 }: {
   orderId: string;
@@ -34,7 +33,6 @@ export function OrderStatusActions({
   canOverride: boolean;
   canChangeStatus: boolean;
   canOverrideStock?: boolean;
-  isAdministrator?: boolean;
   isExchange?: boolean;
 }) {
   const router = useRouter();
@@ -67,14 +65,14 @@ export function OrderStatusActions({
   ]);
   const workflowOnly = new Set<OrderInternalStatus>(['DELIVERED', ...derivedOnly]);
   const allowed = rawAllowed.filter((status) =>
+    status !== 'READY_TO_DISPATCH' &&
     (!workflowOnly.has(status) || (status === 'DELIVERED' && currentStatus === 'DISPATCHED')) &&
-    !(status === 'READY_TO_DISPATCH' && !isAdministrator) &&
     !(isExchange && status === 'CANCELLED'),
   );
   const unavailable = allStatuses.filter(
     (status) =>
       status !== currentStatus &&
-      (status !== 'READY_TO_DISPATCH' || isAdministrator) &&
+      (status !== 'READY_TO_DISPATCH' || (canOverride && currentStatus === 'CONFIRMED')) &&
       !allowed.includes(status) &&
       !derivedOnly.has(status) &&
       (status !== 'DELIVERED' || currentStatus === 'DISPATCHED') &&
@@ -208,7 +206,9 @@ export function OrderStatusActions({
             </DialogTitle>
             <DialogDescription>
               {overrideMode
-                ? 'This changes only the internal status. Stock, courier, settlement, line quantities, receipts and timestamps stay unchanged.'
+                ? target === 'READY_TO_DISPATCH'
+                  ? 'Administrative status override only. It does not create or verify a courier booking; use the Courier workflow for normal dispatch readiness.'
+                  : 'This changes only the internal status. Stock, courier, settlement, line quantities, receipts and timestamps stay unchanged.'
                 : target
                   ? stockEffect(target)
                   : ''}

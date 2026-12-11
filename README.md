@@ -100,6 +100,40 @@ preserve the current courier status. `courierSyncStatus` and the separate delive
 attention flag surface reconciliation work; attention cannot be cleared while
 physical delivery quantities or linked return/exchange receipts remain outstanding.
 
+**Order, courier, returns, and exchange workflow.** Order outcome status is
+re-derived from line quantities after dispatch; the old derived line-resolution
+flag is not stored. `MIXED` and the partial outcomes describe the actual line
+outcomes, while courier sync/conflict and delivery-attention warnings remain
+separate, live conditions. Booking a courier is the normal path from `CONFIRMED`
+to `READY_TO_DISPATCH`; a manual Ready override is an audited, authorized action
+for a homogeneous Confirmed order and does not book a parcel. Bulk status actions
+cannot skip that workflow or dispatch orders with ambiguous line states.
+
+The order detail page has four tabs: **Customer & Delivery**, **Financial
+Summary**, **Returns & Exchanges**, and **Related & Activity**. Delivery outcome
+allocation is separate from courier status. A return records expected quantities
+first; the **Receive returned goods** panel records only physically received
+units and their sellable/damaged stock disposition in one transaction.
+
+Exchange item picks are temporary form/URL state. No exchange relationship or
+original-line quantity is written until the normal-priced replacement order saves;
+then the replacement, exact original quantities, link records, reservation, and
+history are committed atomically. Delivery of the replacement never marks the
+original goods received. Staff record that physical receipt separately in the
+returned-goods panel; partial receipt keeps the original quantity in exchange
+processing, while full receipt marks it Exchanged and commits the stock movement
+and audit/history. An outstanding-receipt warning is derived from the link's
+receipt counters and is independent of replacement delivery or courier attention.
+The Related & Activity tab shows exchange branches and shared chronology, with
+links to each order in the chain.
+
+`npm run db:migrate` runs the idempotent, targeted cleanup for the obsolete
+`Order.lineResolutionNeeded` column and then applies the Prisma schema without
+`--accept-data-loss`. The cleanup checks only that one column and preserves order,
+line, stock, and activity history. Check the configured target database and the
+planned DDL before running it. `npm run db:reset` remains a destructive
+development/test utility and must not be used as a production schema migration.
+
 **Courier setup.** Settings → Courier stores credentials per provider. The
 effective courier is shown at the top of the screen; with nothing configured, a
 development build uses the demo simulator automatically. In production nothing is

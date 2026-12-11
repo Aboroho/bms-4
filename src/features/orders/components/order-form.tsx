@@ -56,7 +56,7 @@ const CHANNELS = [
 export type ExchangeContext = {
   originalOrderId: string;
   originalOrderCode: string;
-  linkIds: string[];
+  selections: Array<{ orderLineId: string; quantity: number }>;
   /** The selected original quantities, shown read-only for reference. */
   items: Array<{
     productTitle: string;
@@ -566,7 +566,8 @@ export function OrderForm({
       : exchange
         ? createExchangeOrderAction({
             ...shared,
-            linkIds: exchange.linkIds,
+            originalOrderId: exchange.originalOrderId,
+            selections: exchange.selections,
             storeId: values.storeId,
             channel: values.channel,
             orderDate: values.orderDate,

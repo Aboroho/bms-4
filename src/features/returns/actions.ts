@@ -7,7 +7,6 @@ import {
   cancelExchangeSchema,
   createExchangeOrderSchema,
   createReturnSchema,
-  linkExchangeSchema,
   markReturnedSchema,
   receiveExchangeGoodsSchema,
   recordRefundSchema,
@@ -17,7 +16,6 @@ import {
   cancelExchangeOrder,
   createExchangeOrder,
   createReturn,
-  linkExchange,
   markReturned,
   receiveExchangeGoods,
   recordRefund,
@@ -49,17 +47,8 @@ export const recordRefundAction = guardedAction(
   },
 );
 
-export const linkExchangeAction = guardedAction(
-  { permissions: ['exchanges.manage'], schema: linkExchangeSchema, module: 'exchanges', action: 'LINK', entityType: 'ExchangeLink' },
-  async ({ input, user }) => {
-    const result = await linkExchange(user, input);
-    orderRefresh(input.orderId);
-    return result;
-  },
-);
-
 export const createExchangeOrderAction = guardedAction(
-  { permissions: ['exchanges.manage'], schema: createExchangeOrderSchema, module: 'exchanges', action: 'CREATE_ORDER', entityType: 'Order' },
+  { permissions: ['orders.create', 'exchanges.manage'], schema: createExchangeOrderSchema, module: 'exchanges', action: 'CREATE_ORDER', entityType: 'Order' },
   async ({ input, user }) => {
     const result = await createExchangeOrder(user, input);
     orderRefresh(result.originalOrderId);
@@ -77,9 +66,9 @@ export const cancelExchangeAction = guardedAction(
     entityType: 'ExchangeLink',
   },
   async ({ input, user }) => {
-    await cancelExchange(user, input.exchangeLinkId, input.reason);
-    revalidatePath('/returns');
-    return { id: input.exchangeLinkId };
+    const result = await cancelExchange(user, input.exchangeLinkId, input.reason);
+    orderRefresh(result.orderId);
+    return { id: input.exchangeLinkId, orderId: result.orderId };
   },
 );
 
@@ -121,7 +110,7 @@ export const receiveExchangeGoodsAction = guardedAction(
   },
   async ({ input, user }) => {
     const result = await receiveExchangeGoods(user, input);
-    orderRefresh(result.orderId);
+    for (const relatedOrderId of result.relatedOrderIds) orderRefresh(relatedOrderId);
     return result;
   },
 );

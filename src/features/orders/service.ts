@@ -1,7 +1,6 @@
 import 'server-only';
 
 import { Prisma } from '@prisma/client';
-import { runExchangeCompletion } from '@/features/orders/exchange-hooks';
 import type { CourierStatus, OrderInternalStatus, OrderLineStatus, PrismaClient } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
 import { availableOf, lockStockBalances, withTransaction } from '@/lib/db-utils';
@@ -18,7 +17,6 @@ import { applyStockMovements, getAvailability } from '@/features/inventory/servi
 import { priceOrder } from '@/features/orders/pricing';
 import {
   canTransitionInternal,
-  canTransitionLine,
   deriveOrderStatusFromLines,
   statusHoldsReservation,
 } from '@/features/orders/status';
@@ -59,8 +57,9 @@ const ORDER_LIST_SELECT = {
   createdAt: true,
   isExchange: true,
   originalOrderId: true,
-  lineResolutionNeeded: true,
   attentionNeeded: true,
+  exchangeLinks: { select: { quantity: true, status: true, exchangeOrderId: true, goodsReceivedQuantity: true, goodsReceivedAt: true } },
+  exchangeLinksAsNew: { select: { quantity: true, status: true, exchangeOrderId: true, goodsReceivedQuantity: true, goodsReceivedAt: true } },
   courierSyncStatus: true,
   consignment: { select: { consignmentId: true, trackingCode: true, provider: true } },
   /*
@@ -1156,6 +1155,12 @@ export async function changeInternalStatus(
     }
     const from = order.internalStatus;
     if (from === input.status) return { status: from, cancelCourier: false };
+    if (input.status === 'CANCELLED' && !order.isExchange) {
+      const activeExchangeLinks = await tx.exchangeLink.count({ where: { originalOrderId: order.id, status: { not: 'CANCELLED' } } });
+      if (activeExchangeLinks > 0) {
+        throw new DomainError('Resolve or cancel the linked replacement orders before cancelling this original order.', 'EXCHANGE_RELATIONSHIP_ACTIVE');
+      }
+    }
 
     // A manual Dispatched → Delivered action is an explicit instruction to
     // deliver every remaining dispatched quantity. Other delivery outcomes must
@@ -1198,11 +1203,22 @@ export async function changeInternalStatus(
         beforeData: { status: from, dispatchedLines: dispatched.length },
         afterData: { status: 'DELIVERED', deliveredQuantity: dispatched.reduce((sum, line) => sum + line.quantity, 0) },
       });
-      await runExchangeCompletion(tx, user, order.id);
       return { status: 'DELIVERED' as OrderInternalStatus, cancelCourier: false };
     }
-    if (input.status === 'READY_TO_DISPATCH' && !user.isAdministrator) {
-      throw new ForbiddenError('Only an administrator may manually set Ready to Dispatch.');
+    if (input.status === 'READY_TO_DISPATCH') {
+      if (!input.override) {
+        throw new DomainError('Ready to Dispatch is reached by successful courier booking. Use the courier booking workflow.', 'COURIER_BOOKING_REQUIRED');
+      }
+      if (!user.isAdministrator && !hasOrderStatusOverride(user.permissions)) {
+        throw new ForbiddenError('You do not have permission to override order status.');
+      }
+      if ((input.reason?.trim().length ?? 0) < 5) {
+        throw new ValidationError('A Ready to Dispatch override requires a reason of at least 5 characters.', { reason: ['Required'] });
+      }
+      const activeLines = order.lines.filter((line) => line.status !== 'CANCELLED');
+      if (from !== 'CONFIRMED' || activeLines.length === 0 || activeLines.some((line) => line.status !== 'CONFIRMED')) {
+        throw new DomainError('A manual Ready to Dispatch override is allowed only for a homogeneous Confirmed order.', 'MIXED_QUANTITY_STATUS');
+      }
     }
     if (from === 'DELIVERED' && input.status === 'EXCHANGE_PROCESSING') {
       throw new DomainError('Start an exchange from the Exchange section so the selected quantities are linked.', 'EXCHANGE_WORKFLOW_REQUIRED');
@@ -1227,9 +1243,9 @@ export async function changeInternalStatus(
           throw new ValidationError(`This pre-order cannot be advanced until every line has sufficient available stock. ${details}`, { stock: [details] });
         }
       }
-      // An override deliberately changes only Order.internalStatus and its
-      // audit row. It must not mirror line states, move stock, call a courier,
-      // change timestamps, or run any return/exchange completion hook.
+      // An override never books a courier or moves stock. The only line mirror
+      // is the explicitly validated administrative Ready override; all other
+      // overrides change only the order header and its audit record.
       await tx.order.update({
         where: { id: order.id },
         data: {
@@ -1248,6 +1264,17 @@ export async function changeInternalStatus(
         }
       }
       await writeStatusHistory(tx, { orderId: order.id, from, to: input.status, scope: 'ORDER', reason, user });
+      await recordActivity(tx, user, {
+        module: 'orders',
+        action: input.status === 'READY_TO_DISPATCH' ? 'ORDER_READY_STATUS_OVERRIDE' : 'ORDER_STATUS_OVERRIDE',
+        entityType: 'Order',
+        entityId: order.id,
+        entityRef: order.code,
+        storeId: order.storeId,
+        reason,
+        beforeData: { status: from },
+        afterData: { status: input.status, override: true, courierBookingPerformed: false },
+      });
       return { status: input.status, cancelCourier: false };
     }
 
@@ -1444,91 +1471,6 @@ export async function changeInternalStatus(
   return { status: result.status };
 }
 
-/** Per-line resolution used for partial deliveries, returns and exchanges. */
-export async function setLineStatus(
-  user: SessionUser,
-  input: { orderId: string; lineId: string; status: string; quantity?: number; reason: string },
-): Promise<void> {
-  await withTransaction(async (tx) => {
-    const line = await tx.orderLine.findFirst({
-      where: { id: input.lineId, orderId: input.orderId },
-      select: { id: true, status: true, quantity: true, returnedQuantity: true, order: { select: { id: true, code: true, storeId: true, internalStatus: true } } },
-    });
-    if (!line) throw new NotFoundError('Order line');
-    if (!canAccessStore(user, line.order.storeId)) throw new ForbiddenError('You do not have access to that order.');
-    const next = input.status as OrderLineStatus;
-    // Returns, damage and exchanges have stock/receipt workflows of their own;
-    // this generic line action records delivery only.
-    if (next !== 'DELIVERED') {
-      throw new DomainError('Use the return or exchange workflow for non-delivery outcomes.', 'WORKFLOW_ACTION_REQUIRED');
-    }
-    // Spec 7.5: a delivery is a physical outcome, so only a dispatched line can
-    // reach it. Anything else is a bug or a stale screen, not a legitimate move.
-    if (!canTransitionLine(line.status, next)) {
-      throw new DomainError(
-        `${line.status.replaceAll('_', ' ').toLowerCase()} lines cannot become ${next.replaceAll('_', ' ').toLowerCase()}.`,
-        'INVALID_TRANSITION',
-      );
-    }
-    if (line.order.internalStatus === 'PRE_ORDER' && !['PRE_ORDER', 'CANCELLED'].includes(next)) {
-      const activeLines = await tx.orderLine.findMany({
-        where: { orderId: line.order.id, status: { in: STOCK_ACTIVE_LINE_STATUSES } },
-        select: { id: true, stockItemId: true, sku: true, productTitle: true, quantity: true },
-      });
-      const shortages = await lockedStockShortages(tx, line.order.storeId, activeLines, statusHoldsReservation(line.order.internalStatus));
-      if (shortages.length > 0) {
-        const details = describeShortages(shortages);
-        throw new ValidationError(`This pre-order line cannot move to ${next.replaceAll('_', ' ').toLowerCase()} until every active line has enough available stock. ${details}`, {
-          stock: [details],
-        });
-      }
-    }
-    const deliveredQuantity = input.quantity ?? line.quantity;
-    if (!Number.isInteger(deliveredQuantity) || deliveredQuantity <= 0 || deliveredQuantity > line.quantity) {
-      throw new ValidationError(`Enter a delivered quantity between 1 and ${line.quantity}.`);
-    }
-    let changedLineId = line.id;
-    if (deliveredQuantity < line.quantity) {
-      const split = await splitOrderLine(tx, {
-        lineId: line.id,
-        quantity: deliveredQuantity,
-        status: 'DELIVERED',
-        label: `Partial delivery of ${deliveredQuantity} unit${deliveredQuantity === 1 ? '' : 's'}`,
-      });
-      if (!split) throw new ConflictError('The delivered quantity could not be split from the line.');
-      changedLineId = split.newLineId;
-    } else {
-      await tx.orderLine.update({ where: { id: line.id }, data: { status: next } });
-    }
-
-    // The centralized recalculation keeps the header, line-resolution flag,
-    // status history, and activity record in this same transaction.
-    const derived = await rederiveOrderStatus(tx, line.order.id, {
-      user,
-      reason: `Derived from delivered quantities after recording ${deliveredQuantity} unit(s)`,
-    });
-    if (derived === 'DELIVERED') await runExchangeCompletion(tx, user, line.order.id);
-    await writeStatusHistory(tx, {
-      orderId: line.order.id,
-      from: line.status,
-      to: input.status,
-      scope: 'LINE',
-      reason: input.reason,
-      user,
-    });
-    await recordActivity(tx, user, {
-      module: 'orders',
-      action: 'ORDER_LINE_STATUS_CHANGED',
-      entityType: 'OrderLine',
-      entityId: changedLineId,
-      entityRef: line.order.code,
-      reason: input.reason,
-      beforeData: { status: line.status, quantity: line.quantity },
-      afterData: { status: input.status, quantity: deliveredQuantity },
-    });
-  });
-}
-
 /** Records dispatched line quantities as Delivered or Return Processing. */
 export async function recordDeliveryOutcomes(
   user: SessionUser,
@@ -1644,11 +1586,10 @@ export async function recordDeliveryOutcomes(
       entityRef: order.code, storeId: order.storeId, reason: input.reason ?? null,
       beforeData: { outcomes: 'DISPATCHED' }, afterData: { delivered, returnProcessing, returnEntries: entryCodes },
     });
-    const derived = await rederiveOrderStatus(tx, order.id, {
+    await rederiveOrderStatus(tx, order.id, {
       user,
       reason: `Derived from recorded delivery outcomes: ${detail}`,
     });
-    if (derived === 'DELIVERED') await runExchangeCompletion(tx, user, order.id);
     await tx.idempotencyKey.updateMany({
       where: { key: input.idempotencyKey, scope: `order.delivery.${input.orderId}` },
       data: { resultRef: order.id },
@@ -1893,8 +1834,8 @@ async function prismaActivity(
 /**
  * Re-derives the order header from quantity-level line outcomes in the caller's
  * transaction. Before dispatch the header leads; after dispatch the lines are
- * the source of truth. Header history, the resolution indicator, and activity
- * are written atomically with the underlying outcome changes.
+ * the source of truth. Header history and activity are written atomically with
+ * outcome changes; courier attention remains an independent flag.
  */
 export async function rederiveOrderStatus(
   tx: Tx,
@@ -1903,7 +1844,7 @@ export async function rederiveOrderStatus(
 ): Promise<OrderInternalStatus | null> {
   const order = await tx.order.findUniqueOrThrow({
     where: { id: orderId },
-    select: { id: true, code: true, storeId: true, internalStatus: true, version: true, lineResolutionNeeded: true, deliveredAt: true },
+    select: { id: true, code: true, storeId: true, internalStatus: true, version: true, deliveredAt: true },
   });
   if (!DERIVABLE_ORDER_STATUSES.includes(order.internalStatus)) return null;
 
@@ -1912,9 +1853,7 @@ export async function rederiveOrderStatus(
   const derived = deriveOrderStatusFromLines(lineStatuses);
   if (derived === null) return null;
 
-  const lineResolutionNeeded = new Set(lineStatuses.filter((status) => status !== 'CANCELLED')).size > 1;
   const statusChanged = derived !== order.internalStatus;
-  const resolutionChanged = lineResolutionNeeded !== order.lineResolutionNeeded;
   const addDeliveryTimestamp = derived === 'DELIVERED' && order.deliveredAt === null;
 
   // This function is called only alongside a committed line/outcome mutation;
@@ -1923,7 +1862,6 @@ export async function rederiveOrderStatus(
     where: { id: order.id, version: order.version },
     data: {
       ...(statusChanged ? { internalStatus: derived } : {}),
-      ...(resolutionChanged ? { lineResolutionNeeded } : {}),
       ...(addDeliveryTimestamp ? { deliveredAt: new Date() } : {}),
       version: { increment: 1 },
     },
@@ -1951,8 +1889,8 @@ export async function rederiveOrderStatus(
       entityRef: order.code,
       storeId: order.storeId,
       reason: options.reason,
-      beforeData: { status: order.internalStatus, lineResolutionNeeded: order.lineResolutionNeeded },
-      afterData: { status: derived, lineResolutionNeeded },
+      beforeData: { status: order.internalStatus },
+      afterData: { status: derived },
     });
   }
   return statusChanged ? derived : null;
@@ -2001,7 +1939,6 @@ export async function getOrderDetail(id: string) {
       courierDeductionOther: true,
       courierDeductionReturn: true,
       isPriceOverridden: true,
-      lineResolutionNeeded: true,
       attentionNeeded: true,
       attentionNeededAt: true,
       attentionNeededResolvedAt: true,
@@ -2125,6 +2062,23 @@ async function preOrderIdsByAvailability(availability: 'AVAILABLE' | 'UNAVAILABL
   return rows.map((row) => row.id);
 }
 
+/** Orders on either side of an active exchange with original goods outstanding. */
+async function outstandingExchangeOrderIds(): Promise<string[]> {
+  const links = await prisma.exchangeLink.findMany({
+    where: { status: { not: 'CANCELLED' }, exchangeOrderId: { not: null } },
+    select: { originalOrderId: true, exchangeOrderId: true, quantity: true, goodsReceivedQuantity: true, goodsReceivedAt: true },
+  });
+  const ids = new Set<string>();
+  for (const link of links) {
+    // Historical receipts used the timestamp alone as a full receipt.
+    const received = link.goodsReceivedAt && link.goodsReceivedQuantity === 0 ? link.quantity : link.goodsReceivedQuantity;
+    if (received >= link.quantity) continue;
+    ids.add(link.originalOrderId);
+    if (link.exchangeOrderId) ids.add(link.exchangeOrderId);
+  }
+  return [...ids];
+}
+
 /** Shared predicate so the list and its status counts can never diverge. */
 async function orderListConditions(params: OrderListFilters, includeStatus: boolean): Promise<Prisma.OrderWhereInput[]> {
   const conditions: Prisma.OrderWhereInput[] = [];
@@ -2194,16 +2148,13 @@ async function orderListConditions(params: OrderListFilters, includeStatus: bool
   }
   switch (params.flag) {
     case 'courier_sync':
-      conditions.push({ courierSyncStatus: 'REQUIRED', internalStatus: { notIn: ['DELIVERED', 'CANCELLED'] } });
+      conditions.push({ courierSyncStatus: 'REQUIRED' });
       break;
     case 'courier_conflict':
-      conditions.push({ courierStatus: 'UNKNOWN', internalStatus: { notIn: ['DELIVERED', 'CANCELLED'] } });
-      break;
-    case 'line_resolution':
-      conditions.push({ lineResolutionNeeded: true });
+      conditions.push({ courierStatus: 'UNKNOWN' });
       break;
     case 'exchange_not_received':
-      conditions.push({ isExchange: true, internalStatus: { in: ['DELIVERED', 'PARTIALLY_DELIVERED'] } });
+      conditions.push({ id: { in: await outstandingExchangeOrderIds() } });
       break;
     case 'pending_inspection':
       conditions.push({ lines: { some: { inspectionStatus: { in: ['PENDING', 'PARTIALLY_INSPECTED'] } } } });

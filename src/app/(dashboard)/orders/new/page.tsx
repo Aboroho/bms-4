@@ -23,12 +23,20 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
   // Spec 10.2: arriving from an exchange selection opens the normal create form
   // prefilled from the original order, with the selected quantities read-only.
   const exchangeOrderId = first('exchange');
-  const linkIds = first('links')
+  if (exchangeOrderId) await requirePermission('exchanges.manage');
+  const rawSelections = first('selections');
+  const selections = rawSelections
     .split(',')
-    .map((value) => value.trim())
-    .filter(Boolean);
-  const draft = exchangeOrderId && linkIds.length > 0 ? await getExchangeDraft(exchangeOrderId, linkIds) : null;
-  if (exchangeOrderId && draft && draft.links.length !== linkIds.length) notFound();
+    .map((part) => {
+      const separator = part.lastIndexOf(':');
+      if (separator <= 0) return null;
+      const orderLineId = part.slice(0, separator).trim();
+      const quantity = Number(part.slice(separator + 1));
+      return orderLineId && Number.isInteger(quantity) && quantity > 0 ? { orderLineId, quantity } : null;
+    })
+    .filter((selection): selection is { orderLineId: string; quantity: number } => selection !== null);
+  const draft = exchangeOrderId && selections.length > 0 ? await getExchangeDraft(user, exchangeOrderId, selections) : null;
+  if (exchangeOrderId && (!draft || draft.selections.length !== selections.length)) notFound();
 
   return (
     <div className="space-y-5">
@@ -61,14 +69,14 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
           <CardContent className="space-y-2">
             <p className="text-xs text-muted-foreground">Items being exchanged — read-only. Go back to the order to change the selection.</p>
             <div className="space-y-1">
-              {draft.links.map((link) => (
-                <div key={link.id} className="flex items-center justify-between gap-3 rounded-md border bg-card px-2.5 py-1.5 text-xs">
+              {draft.selections.map((selection) => (
+                <div key={selection.orderLineId} className="flex items-center justify-between gap-3 rounded-md border bg-card px-2.5 py-1.5 text-xs">
                   <span className="min-w-0 truncate">
-                    {link.productTitle}
-                    {link.variantLabel ? <span className="text-muted-foreground"> · {link.variantLabel}</span> : null}
-                    <span className="ml-1.5 font-mono text-[11px] text-muted-foreground">{link.sku}</span>
+                    {selection.productTitle}
+                    {selection.variantLabel ? <span className="text-muted-foreground"> · {selection.variantLabel}</span> : null}
+                    <span className="ml-1.5 font-mono text-[11px] text-muted-foreground">{selection.sku}</span>
                   </span>
-                  <span className="tabular-nums">×{link.quantity}</span>
+                  <span className="tabular-nums">×{selection.quantity}</span>
                 </div>
               ))}
             </div>
@@ -86,12 +94,12 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
             ? {
                 originalOrderId: draft.originalOrder.id,
                 originalOrderCode: draft.originalOrder.code,
-                linkIds: draft.links.map((link) => link.id),
-                items: draft.links.map((link) => ({
-                  productTitle: link.productTitle,
-                  variantLabel: link.variantLabel,
-                  sku: link.sku,
-                  quantity: link.quantity,
+                selections: draft.selections.map(({ orderLineId, quantity }) => ({ orderLineId, quantity })),
+                items: draft.selections.map((selection) => ({
+                  productTitle: selection.productTitle,
+                  variantLabel: selection.variantLabel,
+                  sku: selection.sku,
+                  quantity: selection.quantity,
                 })),
                 customer: draft.customer,
                 channel: draft.channel,

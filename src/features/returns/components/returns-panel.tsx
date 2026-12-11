@@ -21,7 +21,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { recordRefundAction } from '@/features/returns/actions';
-import { MarkReturnedDialog } from '@/features/returns/components/mark-returned-dialog';
 import { StartReturnDialog, type ReturnableLine } from '@/features/returns/components/start-return-dialog';
 import { formatMoney } from '@/lib/money';
 import { formatDateTime } from '@/lib/dates';
@@ -98,16 +97,13 @@ function isLegacyReceipt(entry: Entry): boolean {
  * All return work happens here, on the original order:
  *
  *   Start Return   — line menu, or Return Entire Order for the whole parcel (9.1)
- *   Receive goods  — select actual quantities, a return store, and disposition them
- *                    straight to sellable or damaged stock.
- *
- * Refunds stay a separate decision, recorded against collected money.
+ * Physical receiving and sellable/damaged disposition live in the dedicated
+ * ReceiveReturnedGoodsPanel. Refunds stay a separate decision against collected
+ * money and never happen implicitly when goods are received.
  */
 export function ReturnsPanel({
   orderId,
   orderCode,
-  defaultStoreId,
-  stores,
   lines,
   entries,
   refunds,
@@ -122,8 +118,6 @@ export function ReturnsPanel({
 }: {
   orderId: string;
   orderCode: string;
-  defaultStoreId: string;
-  stores: Array<{ id: string; name: string }>;
   lines: Line[];
   entries: Entry[];
   refunds: Refund[];
@@ -154,37 +148,6 @@ export function ReturnsPanel({
       sku: line.sku,
       returnable: line.returnable,
       quantity: line.quantity,
-    }));
-
-  const outstandingEntries = entries
-    .map((entry) => {
-      const received = receivedCount(entry);
-      const legacyReceipt = isLegacyReceipt(entry);
-      const dispositionPending = legacyReceipt && ['PENDING_INSPECTION', 'PARTIALLY_INSPECTED'].includes(entry.status)
-        ? Math.max(0, entry.quantity - entry.restockedQuantity - entry.damagedQuantity)
-        : 0;
-      const outstanding = Math.max(0, entry.quantity - received);
-      return {
-        entry,
-        received,
-        outstanding,
-        dispositionPending,
-        actionQuantity: legacyReceipt ? dispositionPending : outstanding,
-      };
-    })
-    .filter(({ entry, actionQuantity }) => entry.status !== 'CANCELLED' && actionQuantity > 0)
-    .map(({ entry, received, outstanding, dispositionPending, actionQuantity }) => ({
-      id: entry.id,
-      code: entry.code,
-      expected: entry.quantity,
-      received,
-      restocked: entry.restockedQuantity,
-      damaged: entry.damagedQuantity,
-      outstanding,
-      dispositionPending,
-      actionQuantity,
-      legacyDisposition: dispositionPending > 0,
-      productTitle: lines.find((line) => line.id === entry.orderLineId)?.productTitle ?? 'item',
     }));
 
   const returnable = lines.filter((line) => line.returnable > 0);
@@ -228,18 +191,6 @@ export function ReturnsPanel({
         <CardTitle className="flex flex-wrap items-center gap-2 text-base">
           <RotateCcw className="size-4" /> Returns
           <span className="ml-auto flex flex-wrap gap-1.5">
-            {canManageReturns && outstandingEntries.length > 0 ? (
-              <MarkReturnedDialog
-                defaultStoreId={defaultStoreId}
-                stores={stores}
-                entries={outstandingEntries}
-                trigger={
-                  <Button size="sm" variant="outline" disabled={pending}>
-                    <PackageCheck className="size-3.5" /> Mark as Returned
-                  </Button>
-                }
-              />
-            ) : null}
             {canReturnEntireOrder ? (
               <StartReturnDialog
                 orderId={orderId}
@@ -336,7 +287,6 @@ export function ReturnsPanel({
                 ? Math.max(0, entry.quantity - entry.restockedQuantity - entry.damagedQuantity)
                 : 0;
               const outstanding = Math.max(0, entry.quantity - received);
-              const actionQuantity = legacyReceipt ? dispositionPending : outstanding;
               const line = lines.find((candidate) => candidate.id === entry.orderLineId);
               return (
                 <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2 text-xs">
@@ -359,30 +309,6 @@ export function ReturnsPanel({
                     </p>
                     {entry.note ? <p className="break-words text-[11px] text-muted-foreground">Note: {entry.note}</p> : null}
                   </div>
-                  {actionQuantity > 0 && canManageReturns ? (
-                    <MarkReturnedDialog
-                      defaultStoreId={defaultStoreId}
-                      stores={stores}
-                      entries={[{
-                        id: entry.id,
-                        code: entry.code,
-                        expected: entry.quantity,
-                        received,
-                        restocked: entry.restockedQuantity,
-                        damaged: entry.damagedQuantity,
-                        outstanding,
-                        dispositionPending,
-                        actionQuantity,
-                        legacyDisposition: dispositionPending > 0,
-                        productTitle: line?.productTitle ?? 'item',
-                      }]}
-                      trigger={
-                        <Button size="sm" variant="outline" disabled={pending}>
-                          <PackageCheck className="size-3.5" /> {dispositionPending > 0 ? 'Disposition' : 'Mark as Returned'}
-                        </Button>
-                      }
-                    />
-                  ) : null}
                 </div>
               );
             })

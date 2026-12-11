@@ -15,6 +15,11 @@ import { allowedInternalTransitions, INTERNAL_STATUS_LABELS } from '@/features/o
 import type { OrderInternalStatus } from '@prisma/client';
 import type { BulkPreview, BulkResult } from '@/features/orders/bulk';
 
+const BULK_WORKFLOW_ONLY_TARGETS = new Set<OrderInternalStatus>([
+  'READY_TO_DISPATCH', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED',
+  'DAMAGED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED', 'MIXED',
+]);
+
 /**
  * Bulk order bar (spec 7.2).
  *
@@ -145,7 +150,7 @@ export function OrderBulkBar({
     if (selectedStatuses.length === 0) return [] as OrderInternalStatus[];
     const [first, ...rest] = selectedStatuses;
     return allowedInternalTransitions(first).filter(
-      (status) => status !== first && rest.every((from) => allowedInternalTransitions(from).includes(status)),
+      (status) => status !== first && !BULK_WORKFLOW_ONLY_TARGETS.has(status) && rest.every((from) => allowedInternalTransitions(from).includes(status)),
     );
   }, [selected, currentStatuses]);
 
@@ -316,7 +321,7 @@ export function OrderBulkBar({
                   <SelectValue placeholder="Choose any status" />
                 </SelectTrigger>
                 <SelectContent>
-                  {(Object.keys(INTERNAL_STATUS_LABELS) as OrderInternalStatus[]).map((status) => (
+                  {(Object.keys(INTERNAL_STATUS_LABELS) as OrderInternalStatus[]).filter((status) => !BULK_WORKFLOW_ONLY_TARGETS.has(status) && status !== 'DISPATCHED').map((status) => (
                     <SelectItem key={status} value={status}>
                       {INTERNAL_STATUS_LABELS[status]}
                     </SelectItem>

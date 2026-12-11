@@ -42,7 +42,6 @@ export type PermissionKey =
   | 'orders.delete'
   | 'orders.courier'
   | 'orders.dispatch'
-  | 'orders.line_status'
   | 'orders.status.override'
   /** Legacy database key retained for existing role grants; new grants use the dotted key. */
   | 'orders.status_override'
@@ -124,7 +123,6 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'orders.delete', label: 'Permanently delete cancelled orders', group: 'Orders', adminOnly: false },
   { key: 'orders.courier', label: 'Send orders to courier', group: 'Orders', adminOnly: false },
   { key: 'orders.dispatch', label: 'Mark orders dispatched', group: 'Orders', adminOnly: false },
-  { key: 'orders.line_status', label: 'Resolve line statuses', group: 'Orders', adminOnly: false },
   { key: 'orders.status.override', label: 'Override internal order status', group: 'Orders', adminOnly: false },
   { key: 'orders.edit_after_dispatch', label: 'Edit orders after dispatch', group: 'Orders', adminOnly: true },
   { key: 'orders.stock_override', label: 'Confirm orders despite stock shortage', group: 'Orders', adminOnly: true },

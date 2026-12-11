@@ -5,7 +5,7 @@ import { createCategory, createStore, createUserContext, resetDatabase, unique }
 import { createProduct } from '@/features/catalogue/service';
 import { withTransaction } from '@/lib/db-utils';
 import { applyStockMovements } from '@/features/inventory/service';
-import { changeInternalStatus, createOrder, recordCollectedAmount, setLineStatus } from '@/features/orders/service';
+import { changeInternalStatus, createOrder, recordCollectedAmount, recordDeliveryOutcomes } from '@/features/orders/service';
 import { bookConsignment } from '@/features/courier/service';
 import { createReturn, markReturned } from '@/features/returns/service';
 import { runReport, type ReportFilters } from '@/features/reports/engine';
@@ -77,9 +77,18 @@ async function advance(orderId: string, statuses: Array<'CONFIRMED' | 'DISPATCHE
       });
       await changeInternalStatus(admin, { orderId, status, reason: `Test ${status}` });
     } else {
-      const lines = await prisma.orderLine.findMany({ where: { orderId, status: 'DISPATCHED' }, select: { id: true, quantity: true } });
-      for (const line of lines) {
-        await setLineStatus(admin, { orderId, lineId: line.id, status: 'DELIVERED', quantity: line.quantity, reason: `Test ${status}` });
+      const order = await prisma.order.findUniqueOrThrow({
+        where: { id: orderId },
+        select: { version: true, lines: { where: { status: 'DISPATCHED' }, select: { id: true, quantity: true } } },
+      });
+      if (order.lines.length > 0) {
+        await recordDeliveryOutcomes(admin, {
+          orderId,
+          expectedVersion: order.version,
+          idempotencyKey: unique('report-delivery'),
+          reason: `Test ${status}`,
+          allocations: order.lines.map((line) => ({ orderLineId: line.id, deliveredQuantity: line.quantity, returnProcessingQuantity: 0 })),
+        });
       }
     }
   }

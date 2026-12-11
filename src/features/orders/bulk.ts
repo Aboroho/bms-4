@@ -83,6 +83,12 @@ async function blockReasonFor(
   allowStockOverride: boolean,
 ): Promise<string | null> {
   const from = order.internalStatus;
+  if (override && target === 'DISPATCHED') {
+    return `${order.code}: bulk Dispatch must use the stock-aware standard workflow, not the status-only override.`;
+  }
+  if (target === 'READY_TO_DISPATCH') {
+    return `${order.code}: Ready to Dispatch is reached through individual courier booking, never through a bulk status change.`;
+  }
   if (target === 'DELIVERED' || target === 'PARTIALLY_DELIVERED') {
     return `${order.code}: record delivered quantities on the lines; delivery status is derived from those quantities.`;
   }
@@ -202,17 +208,20 @@ export async function previewBulkStatus(
     const override = Boolean(input.override);
     const activeStatuses = order.lines.filter((line) => line.status !== 'CANCELLED').map((line) => line.status);
     let reason = await blockReasonFor(order, input.target, override, allowStockOverride);
-    if (!reason && !override && activeStatuses.length > 0 && new Set(activeStatuses).size > 1) {
+    const restoringCancelled = order.internalStatus === 'CANCELLED' && input.target === 'PENDING' &&
+      order.lines.length > 0 && order.lines.every((line) => line.status === 'CANCELLED');
+    if (!reason && activeStatuses.length === 0 && !restoringCancelled) {
+      reason = `${order.code} has no active quantities eligible for this bulk status change.`;
+    }
+    if (!reason && activeStatuses.length > 0 && new Set(activeStatuses).size > 1) {
       reason = `${order.code} has mixed line quantity states; bulk status changes are blocked until the quantities are resolved individually.`;
     }
     const resetsToPreDispatch = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'].includes(input.target);
-    const restoringCancelled = order.internalStatus === 'CANCELLED' && input.target === 'PENDING' &&
-      order.lines.length > 0 && order.lines.every((line) => line.status === 'CANCELLED');
-    if (!reason && !override && resetsToPreDispatch && !restoringCancelled &&
+    if (!reason && resetsToPreDispatch && !restoringCancelled &&
       activeStatuses.some((status) => !PRE_DISPATCH_LINE_STATUSES.has(status))) {
       reason = `${order.code} has delivered, dispatched, return, damage, or exchange quantities; use a quantity workflow instead of a bulk header change.`;
     }
-    if (!reason && input.target === 'DISPATCHED' && !override) {
+    if (!reason && input.target === 'DISPATCHED') {
       if (activeStatuses.length === 0 || new Set(activeStatuses).size !== 1 ||
         activeStatuses.some((status) => !PRE_DISPATCH_LINE_STATUSES.has(status))) {
         reason = `${order.code} contains mixed or non-dispatchable line quantities; resolve them in the order workflow first.`;

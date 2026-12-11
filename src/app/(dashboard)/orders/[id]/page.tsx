@@ -18,7 +18,10 @@ import { courierConfigurationSummary, isCourierDemoAllowed } from '@/integration
 import { ReturnsPanel } from '@/features/returns/components/returns-panel';
 import { ExchangePanel } from '@/features/returns/components/exchange-panel';
 import { ReturnsExchangesTab } from '@/features/returns/components/returns-exchanges-tab';
+import { ReceiveReturnedGoodsPanel } from '@/features/returns/components/receive-returned-goods-panel';
+import { ExchangeChainTimeline } from '@/features/returns/components/exchange-chain-timeline';
 import { getReturnContext, exchangeCoverage, returnsAndExchanges } from '@/features/returns/service';
+import { getExchangeChainTimeline } from '@/features/returns/exchange-chain';
 import { CancelExchangeOrderButton } from '@/features/returns/components/cancel-exchange-order-button';
 import { getOrderDetail, stockShortagesFor } from '@/features/orders/service';
 import { DomainError } from '@/lib/errors';
@@ -83,7 +86,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const canResolveAttention = user.isAdministrator || ['orders.dispatch', 'returns.manage', 'returns.inspect'].some((permission) => user.permissions.has(permission as never));
   const canRecordDelivery = user.isAdministrator || user.permissions.has('orders.dispatch');
   const canStartReturn = user.isAdministrator || user.permissions.has('returns.manage');
-  const showReturnDeliveryTab = Boolean(order.dispatchedAt || order.attentionNeeded) || ['DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED', 'MIXED'].includes(order.internalStatus);
   // Use the focused editor for booked orders; the full form is intentionally
   // hidden because it cannot preserve a live courier booking.
   const showFullOrderEdit = canEditOrder && !hasDispatchedHistory;
@@ -114,6 +116,140 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // Spec 9.5 / 10.5: the tab tables and the exchange coverage on an exchange order.
   const returnsView = returnsAndExchanges(returns);
   const coverage = exchangeCoverage(returns);
+  const exchangeChainTimeline = returns.order.exchangeLinks.length > 0 || returns.order.exchangeLinksAsNew.length > 0
+    ? await getExchangeChainTimeline(order.id, user)
+    : null;
+  const returnPanelLines = returns.lines.map((line) => ({
+    id: line.id,
+    productTitle: line.productTitle,
+    variantLabel: line.variantLabel,
+    sku: line.sku,
+    quantity: line.quantity,
+    unitPrice: line.unitPrice.toFixed(2),
+    returnedQuantity: line.returnedQuantity,
+    restockedQuantity: line.restockedQuantity,
+    damagedQuantity: line.damagedQuantity,
+    exchangedQuantity: line.exchangedQuantity,
+    returnable: line.returnable,
+    splitFromPosition: line.splitFromPosition,
+  }));
+  const returnPanelEntries = returns.order.returnEntries.map((entry) => ({
+    id: entry.id,
+    code: entry.code,
+    orderLineId: entry.orderLineId,
+    quantity: entry.quantity,
+    reasonKind: entry.reasonKind,
+    status: entry.status,
+    receivedAt: entry.receivedAt?.toISOString() ?? null,
+    receivedQuantity: entry.receivedQuantity,
+    restockedQuantity: entry.restockedQuantity,
+    damagedQuantity: entry.damagedQuantity,
+    note: entry.note,
+    createdAt: entry.createdAt.toISOString(),
+    actorName: entry.actorName,
+  }));
+  const refundPanelEntries = returns.order.refunds.map((refund) => ({
+    id: refund.id,
+    code: refund.code,
+    amount: refund.amount.toFixed(2),
+    method: refund.method,
+    reasonKind: refund.reasonKind,
+    refundDate: refund.refundDate.toISOString(),
+    isOverride: refund.isOverride,
+    note: refund.note,
+    actorName: refund.actorName,
+  }));
+  const exchangeEligibleLines = returns.lines
+    .filter((line) => line.status === 'DELIVERED' && line.returnable > 0)
+    .map((line) => ({
+      id: line.id,
+      productTitle: line.productTitle,
+      variantLabel: line.variantLabel,
+      sku: line.sku,
+      eligible: line.returnable,
+    }));
+  const exchangePanelLinks = returnsView.exchanges.map((link) => ({
+    id: link.id,
+    quantity: link.quantity,
+    status: link.status,
+    originalLineId: link.originalLineId,
+    productTitle: link.originalLine.productTitle,
+    sku: link.originalLine.sku,
+    goodsReceivedQuantity: link.goodsReceivedQuantity,
+    goodsRestockedQuantity: link.goodsRestockedQuantity,
+    goodsDamagedQuantity: link.goodsDamagedQuantity,
+    outstanding: link.goodsOutstandingQuantity,
+    goodsReceivedAt: link.goodsReceivedAt?.toISOString() ?? null,
+    exchangeOrder: link.exchangeOrder
+      ? { id: link.exchangeOrder.id, code: link.exchangeOrder.code, internalStatus: link.exchangeOrder.internalStatus }
+      : null,
+  }));
+  const returnHistoryRows = returnsView.returns.map((entry) => ({
+    id: entry.id,
+    code: entry.code,
+    productTitle: entry.productTitle,
+    variantLabel: entry.variantLabel,
+    sku: entry.sku,
+    quantity: entry.quantity,
+    received: entry.received,
+    restocked: entry.restockedQuantity,
+    damaged: entry.damagedQuantity,
+    outstanding: entry.outstanding,
+    dispositionOutstanding: entry.dispositionOutstanding,
+    reasonKind: entry.reasonKind,
+    note: entry.note,
+    startedByName: entry.actorName,
+    startedAt: entry.createdAt.toISOString(),
+    receivedAt: entry.receivedAt?.toISOString() ?? null,
+    outcome: entry.outcome,
+  }));
+  const exchangeHistoryRows = returnsView.exchanges.map((link) => ({
+    id: link.id,
+    quantity: link.quantity,
+    received: link.goodsReceivedQuantity,
+    restocked: link.goodsRestockedQuantity,
+    damaged: link.goodsDamagedQuantity,
+    outstanding: link.goodsOutstandingQuantity,
+    status: link.status,
+    productTitle: link.originalLine.productTitle,
+    variantLabel: link.originalLine.variantLabel,
+    sku: link.originalLine.sku,
+    startedByName: link.actorName,
+    goodsReceivedAt: link.goodsReceivedAt?.toISOString() ?? null,
+    exchangeOrder: link.exchangeOrder
+      ? { id: link.exchangeOrder.id, code: link.exchangeOrder.code, internalStatus: link.exchangeOrder.internalStatus }
+      : null,
+  }));
+  const returnReceiptEntries = returnsView.returns.map((entry) => ({
+    id: entry.id,
+    code: entry.code,
+    expected: entry.quantity,
+    received: entry.received,
+    restocked: entry.restockedQuantity,
+    damaged: entry.damagedQuantity,
+    outstanding: entry.outstanding,
+    dispositionPending: entry.dispositionOutstanding,
+    actionQuantity: entry.status === 'CANCELLED' ? 0 : Math.max(entry.outstanding, entry.dispositionOutstanding),
+    legacyDisposition: entry.dispositionOutstanding > 0,
+    productTitle: entry.productTitle,
+  }));
+  const activeExchangeReceiptLinks = returnsView.exchanges.filter((link) => link.status !== 'CANCELLED');
+  const exchangeReceiptGroups = activeExchangeReceiptLinks.length > 0
+    ? [{
+        originalOrderId: order.id,
+        originalOrderCode: order.code,
+        links: activeExchangeReceiptLinks.map((link) => ({
+          id: link.id,
+          quantity: link.quantity,
+          received: link.goodsReceivedQuantity,
+          restocked: link.goodsRestockedQuantity,
+          damaged: link.goodsDamagedQuantity,
+          outstanding: link.goodsOutstandingQuantity,
+          productTitle: link.originalLine.productTitle,
+          sku: link.originalLine.sku,
+        })),
+      }]
+    : [];
   const courierOptions = canManageCourier
     ? (await courierConfigurationSummary())
         .filter((entry) => entry.provider.id !== 'manual' && entry.effective)
@@ -161,7 +297,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const warnings: string[] = [];
   if (order.courierSyncStatus === 'REQUIRED') warnings.push('Courier Sync Required');
   if (order.courierStatus === 'UNKNOWN') warnings.push('Courier conflict');
-  if (order.lineResolutionNeeded) warnings.push('Line Resolution Needed');
   if (order.attentionNeeded) warnings.push('Courier delivery outcome needs review');
   // Spec 10.3: the alarm is that the exchanged goods have not arrived yet — it
   // never blocks the exchange from completing.
@@ -239,7 +374,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               canOverride={canOverride}
               canChangeStatus={canChangeStatus}
               canOverrideStock={can('orders.stock_override')}
-              isAdministrator={user.isAdministrator}
               isExchange={order.isExchange}
             />
             {order.attentionNeeded ? <ResolveAttentionButton orderId={order.id} canResolve={canResolveAttention} /> : null}
@@ -261,19 +395,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         </div>
       ) : null}
 
-      {order.lineResolutionNeeded ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-info/40 bg-info/5 px-3 py-2 text-sm">
-          <span className="flex items-center gap-2">
-            <AlertTriangle className="size-4 text-info" />
-            Line Resolution Needed — a line&apos;s delivered, returned or exchanged quantity no longer adds up to what was sold.
-          </span>
-          <span className="flex gap-1.5">
-            <Badge variant="info">Delivered</Badge>
-            <Badge variant="muted">Return processing</Badge>
-            <span className="text-xs text-muted-foreground">Resolve per line under Items.</span>
-          </span>
-        </div>
-      ) : null}
 
       {/*
         The order's dates, promoted to their own band above the tabs. They were
@@ -496,14 +617,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             <TabsList className="flex w-full flex-wrap justify-start">
               <TabsTrigger value="customer">Customer &amp; Delivery</TabsTrigger>
               <TabsTrigger value="financial">Financial Summary</TabsTrigger>
-              {showReturnDeliveryTab ? <TabsTrigger value="delivery">Return &amp; Delivery</TabsTrigger> : null}
               <TabsTrigger value="returns">Returns &amp; Exchanges</TabsTrigger>
-              <TabsTrigger value="related">Related Orders</TabsTrigger>
-              <TabsTrigger value="history">Activity History ({order.statusHistory.length})</TabsTrigger>
-              <TabsTrigger value="courier">Courier</TabsTrigger>
+              <TabsTrigger value="activity">Related &amp; Activity</TabsTrigger>
             </TabsList>
 
-            <TabsContent value="customer" className="mt-3">
+            <TabsContent value="customer" className="mt-3 space-y-4">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-2 rounded-lg border bg-card p-3 text-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -561,6 +679,86 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   <p className="text-xs text-muted-foreground">Channel · {order.channel.replaceAll('_', ' ').toLowerCase()}</p>
                 </div>
               </div>
+
+              <DeliveryOutcomesPanel
+                orderId={order.id}
+                version={order.version}
+                canRecordDelivery={canRecordDelivery}
+                canStartReturn={canStartReturn}
+                lines={order.lines.map((line) => ({
+                  id: line.id,
+                  productTitle: line.productTitle,
+                  variantLabel: line.variantLabel,
+                  sku: line.sku,
+                  quantity: line.quantity,
+                  status: line.status,
+                  returnedQuantity: line.returnedQuantity,
+                  restockedQuantity: line.restockedQuantity,
+                  damagedQuantity: line.damagedQuantity,
+                }))}
+              />
+              {!canManageCourier && order.consignment ? (
+                <div className="space-y-2 rounded-lg border bg-card p-3 text-sm">
+                  <p className="flex items-center justify-between gap-2">
+                    <span className="font-medium">{order.consignment.provider}</span>
+                    <StatusBadge status={order.consignment.status} />
+                  </p>
+                  {/* Each identifier carries its own copy control so neither has to
+                      be picked out of the middle of a combined string. */}
+                  <p className="flex flex-wrap items-center gap-1 font-mono text-xs text-muted-foreground">
+                    <span>{order.consignment.consignmentId ?? 'no id'}</span>
+                    <CopyButton value={order.consignment.consignmentId} label="Consignment ID" />
+                    <span>·</span>
+                    <span>{order.consignment.trackingCode ?? 'no tracking code'}</span>
+                    <CopyButton value={order.consignment.trackingCode} label="Tracking code" />
+                  </p>
+                  <p className="flex justify-between">
+                    <span className="text-muted-foreground">COD amount</span>
+                    <span className="tabular-nums">{formatMoney(order.consignment.codAmount)}</span>
+                  </p>
+                  <p className="flex justify-between">
+                    <span className="text-muted-foreground">Submitted</span>
+                    <span>{formatDateTime(order.consignment.submittedAt)}</span>
+                  </p>
+                </div>
+              ) : null}
+
+              {canManageCourier ? (
+                <CourierPanel
+                  orderId={order.id}
+                  orderCode={order.code}
+                  orderConfirmed={order.internalStatus === 'CONFIRMED'}
+                  courierStatus={order.courierStatus}
+                  internalStatus={order.internalStatus}
+                  consignment={
+                    order.consignment
+                      ? {
+                          provider: order.consignment.provider,
+                          providerName,
+                          trackingCode: order.consignment.trackingCode,
+                          consignmentId: order.consignment.consignmentId,
+                          trackingUrl: order.consignment.trackingUrl,
+                          status: order.consignment.status,
+                          cancelledAt: order.consignment.cancelledAt?.toISOString() ?? null,
+                          submittedAt: order.consignment.submittedAt.toISOString(),
+                          note: order.consignment.note,
+                          codAmount: order.consignment.codAmount.toFixed(2),
+                        }
+                      : null
+                  }
+                  defaults={{
+                    recipientName: order.customerName,
+                    recipientPhone: order.customerPhone ?? '',
+                    recipientAddress: defaultRecipientAddress,
+                    codAmount: codDue.toFixed(2),
+                  }}
+                  providerOptions={courierOptions}
+                  demoAllowed={isCourierDemoAllowed()}
+                  canBook={canManageCourier}
+                  canSync={canManageCourier}
+                />
+              ) : null}
+
             </TabsContent>
 
             <TabsContent value="financial" className="mt-3">
@@ -630,177 +828,53 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   </p>
                 </div>
               </div>
+
             </TabsContent>
 
-            {showReturnDeliveryTab ? (
-              <TabsContent value="delivery" className="mt-3 space-y-4">
-                <DeliveryOutcomesPanel
+            <TabsContent value="returns" className="mt-3 space-y-4">
+              {can('returns.manage') || can('refunds.record') ? (
+                <ReturnsPanel
                   orderId={order.id}
-                  version={order.version}
-                  canRecordDelivery={canRecordDelivery}
-                  canStartReturn={canStartReturn}
-                  lines={order.lines.map((line) => ({
-                    id: line.id,
-                    productTitle: line.productTitle,
-                    variantLabel: line.variantLabel,
-                    sku: line.sku,
-                    quantity: line.quantity,
-                    status: line.status,
-                    returnedQuantity: line.returnedQuantity,
-                    restockedQuantity: line.restockedQuantity,
-                    damagedQuantity: line.damagedQuantity,
-                  }))}
+                  orderCode={order.code}
+                  lines={returnPanelLines}
+                  entries={returnPanelEntries}
+                  refunds={refundPanelEntries}
+                  paid={returns.paid.toFixed(2)}
+                  refunded={order.refundedAmount.toFixed(2)}
+                  refundable={returns.refundable.toFixed(2)}
+                  canManageReturns={can('returns.manage')}
+                  canRefund={can('refunds.record')}
+                  canOverrideRefund={can('refunds.override')}
+                  canStartReturn={returns.canStartReturn && can('returns.manage')}
+                  canRefundOrder={returns.canRefund}
                 />
-                {can('returns.manage') || can('refunds.record') ? (
-                  <ReturnsPanel
-                    orderId={order.id}
-                    orderCode={order.code}
-                    defaultStoreId={defaultReturnStoreId}
-                    stores={returnStores}
-                    lines={returns.lines.map((line) => ({
-                      id: line.id,
-                      productTitle: line.productTitle,
-                      variantLabel: line.variantLabel,
-                      sku: line.sku,
-                      quantity: line.quantity,
-                      unitPrice: line.unitPrice.toFixed(2),
-                      returnedQuantity: line.returnedQuantity,
-                      restockedQuantity: line.restockedQuantity,
-                      damagedQuantity: line.damagedQuantity,
-                      exchangedQuantity: line.exchangedQuantity,
-                      returnable: line.returnable,
-                      splitFromPosition: line.splitFromPosition,
-                    }))}
-                    entries={returns.order.returnEntries.map((entry) => ({
-                      id: entry.id,
-                      code: entry.code,
-                      orderLineId: entry.orderLineId,
-                      quantity: entry.quantity,
-                      reasonKind: entry.reasonKind,
-                      status: entry.status,
-                      receivedAt: entry.receivedAt?.toISOString() ?? null,
-                      receivedQuantity: entry.receivedQuantity,
-                      restockedQuantity: entry.restockedQuantity,
-                      damagedQuantity: entry.damagedQuantity,
-                      note: entry.note,
-                      createdAt: entry.createdAt.toISOString(),
-                      actorName: entry.actorName,
-                    }))}
-                    refunds={returns.order.refunds.map((refund) => ({
-                      id: refund.id,
-                      code: refund.code,
-                      amount: refund.amount.toFixed(2),
-                      method: refund.method,
-                      reasonKind: refund.reasonKind,
-                      refundDate: refund.refundDate.toISOString(),
-                      isOverride: refund.isOverride,
-                      note: refund.note,
-                      actorName: refund.actorName,
-                    }))}
-                    paid={returns.paid.toFixed(2)}
-                    refunded={order.refundedAmount.toFixed(2)}
-                    refundable={returns.refundable.toFixed(2)}
-                    canManageReturns={can('returns.manage')}
-                    canRefund={can('refunds.record')}
-                    canOverrideRefund={can('refunds.override')}
-                    canStartReturn={returns.canStartReturn && can('returns.manage')}
-                    canRefundOrder={returns.canRefund}
-                  />
-                ) : null}
-              </TabsContent>
-            ) : null}
+              ) : null}
 
-            <TabsContent value="returns" className="mt-3">
-              <ReturnsExchangesTab
-                returns={returnsView.returns.map((entry) => ({
-                  id: entry.id,
-                  code: entry.code,
-                  productTitle: entry.productTitle,
-                  variantLabel: entry.variantLabel,
-                  sku: entry.sku,
-                  quantity: entry.quantity,
-                  received: entry.received,
-                  restocked: entry.restockedQuantity,
-                  damaged: entry.damagedQuantity,
-                  outstanding: entry.outstanding,
-                  dispositionOutstanding: entry.dispositionOutstanding,
-                  reasonKind: entry.reasonKind,
-                  note: entry.note,
-                  startedByName: entry.actorName,
-                  startedAt: entry.createdAt.toISOString(),
-                  receivedAt: entry.receivedAt?.toISOString() ?? null,
-                  outcome: entry.outcome,
-                }))}
-                exchanges={returnsView.exchanges.map((link) => ({
-                  id: link.id,
-                  quantity: link.quantity,
-                  received: link.goodsReceivedQuantity,
-                  restocked: link.goodsRestockedQuantity,
-                  damaged: link.goodsDamagedQuantity,
-                  outstanding: link.goodsOutstandingQuantity,
-                  status: link.status,
-                  productTitle: link.originalLine.productTitle,
-                  variantLabel: link.originalLine.variantLabel,
-                  sku: link.originalLine.sku,
-                  startedByName: link.actorName,
-                  goodsReceivedAt: link.goodsReceivedAt?.toISOString() ?? null,
-                  exchangeOrder: link.exchangeOrder
-                    ? { id: link.exchangeOrder.id, code: link.exchangeOrder.code, internalStatus: link.exchangeOrder.internalStatus }
-                    : null,
-                }))}
+              <ReceiveReturnedGoodsPanel
+                defaultStoreId={defaultReturnStoreId}
+                stores={returnStores}
+                returnEntries={returnReceiptEntries}
+                exchangeGroups={exchangeReceiptGroups}
+                canReceiveReturns={can('returns.manage')}
+                canReceiveExchanges={can('exchanges.manage')}
               />
 
-              {/*
-                The operations live in this tab, next to the history they act on.
-                They used to sit below the tab strip in the page body: starting a
-                return meant scrolling past every other card, and the tab that
-                summarised returns had no way to do anything with them.
-              */}
               {can('returns.manage') || can('refunds.record') || can('exchanges.manage') ? (
-                <div className="space-y-4">
-                  <ExchangePanel
-                    orderId={order.id}
-                    orderCode={order.code}
-                    defaultStoreId={defaultReturnStoreId}
-                    stores={returnStores}
-                    lines={returns.lines
-                      // Spec 10.1: only Delivered units not already in an exchange qualify.
-                      .filter((line) => line.status === 'DELIVERED' && line.returnable > 0)
-                      .map((line) => ({
-                        id: line.id,
-                        productTitle: line.productTitle,
-                        variantLabel: line.variantLabel,
-                        sku: line.sku,
-                        eligible: line.returnable,
-                      }))}
-                    links={returnsView.exchanges.map((link) => ({
-                      id: link.id,
-                      quantity: link.quantity,
-                      status: link.status,
-                      originalLineId: link.originalLineId,
-                      productTitle: link.originalLine.productTitle,
-                      sku: link.originalLine.sku,
-                      goodsReceivedQuantity: link.goodsReceivedQuantity,
-                      goodsRestockedQuantity: link.goodsRestockedQuantity,
-                      goodsDamagedQuantity: link.goodsDamagedQuantity,
-                      outstanding: link.goodsOutstandingQuantity,
-                      goodsReceivedAt: link.goodsReceivedAt?.toISOString() ?? null,
-                      exchangeOrder: link.exchangeOrder
-                        ? {
-                            id: link.exchangeOrder.id,
-                            code: link.exchangeOrder.code,
-                            internalStatus: link.exchangeOrder.internalStatus,
-                          }
-                        : null,
-                    }))}
-                    canManageExchanges={can('exchanges.manage')}
-                    canStartExchange={returns.canExchange && can('exchanges.manage')}
-                  />
-                </div>
+                <ExchangePanel
+                  orderId={order.id}
+                  orderCode={order.code}
+                  lines={exchangeEligibleLines}
+                  links={exchangePanelLinks}
+                  canManageExchanges={can('exchanges.manage')}
+                  canStartExchange={returns.canExchange && can('exchanges.manage') && can('orders.create')}
+                />
               ) : null}
+
+              <ReturnsExchangesTab returns={returnHistoryRows} exchanges={exchangeHistoryRows} />
             </TabsContent>
 
-            <TabsContent value="related" className="mt-3">
+            <TabsContent value="activity" className="mt-3 space-y-4">
+              {exchangeChainTimeline ? <ExchangeChainTimeline timeline={exchangeChainTimeline} /> : null}
               {order.originalOrder || order.exchangeOrders.length > 0 ? (
                 <div className="space-y-2">
                   {order.originalOrder ? (
@@ -865,9 +939,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   No related orders — this order stands alone.
                 </p>
               )}
-            </TabsContent>
 
-            <TabsContent value="history" className="mt-3">
               <div className="space-y-1.5">
                 {order.statusHistory.map((entry) => (
                   <div
@@ -888,169 +960,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   </div>
                 ))}
               </div>
-            </TabsContent>
 
-            <TabsContent value="courier" className="mt-3">
-              {!canManageCourier && order.consignment ? (
-                <div className="space-y-2 rounded-lg border bg-card p-3 text-sm">
-                  <p className="flex items-center justify-between gap-2">
-                    <span className="font-medium">{order.consignment.provider}</span>
-                    <StatusBadge status={order.consignment.status} />
-                  </p>
-                  {/* Each identifier carries its own copy control so neither has to
-                      be picked out of the middle of a combined string. */}
-                  <p className="flex flex-wrap items-center gap-1 font-mono text-xs text-muted-foreground">
-                    <span>{order.consignment.consignmentId ?? 'no id'}</span>
-                    <CopyButton value={order.consignment.consignmentId} label="Consignment ID" />
-                    <span>·</span>
-                    <span>{order.consignment.trackingCode ?? 'no tracking code'}</span>
-                    <CopyButton value={order.consignment.trackingCode} label="Tracking code" />
-                  </p>
-                  <p className="flex justify-between">
-                    <span className="text-muted-foreground">COD amount</span>
-                    <span className="tabular-nums">{formatMoney(order.consignment.codAmount)}</span>
-                  </p>
-                  <p className="flex justify-between">
-                    <span className="text-muted-foreground">Submitted</span>
-                    <span>{formatDateTime(order.consignment.submittedAt)}</span>
-                  </p>
-                </div>
-              ) : null}
-
-              {canManageCourier ? (
-                <CourierPanel
-                  orderId={order.id}
-                  orderCode={order.code}
-                  orderConfirmed={order.internalStatus === 'CONFIRMED'}
-                  courierStatus={order.courierStatus}
-                  internalStatus={order.internalStatus}
-                  consignment={
-                    order.consignment
-                      ? {
-                          provider: order.consignment.provider,
-                          providerName,
-                          trackingCode: order.consignment.trackingCode,
-                          consignmentId: order.consignment.consignmentId,
-                          trackingUrl: order.consignment.trackingUrl,
-                          status: order.consignment.status,
-                          cancelledAt: order.consignment.cancelledAt?.toISOString() ?? null,
-                          submittedAt: order.consignment.submittedAt.toISOString(),
-                          note: order.consignment.note,
-                          codAmount: order.consignment.codAmount.toFixed(2),
-                        }
-                      : null
-                  }
-                  defaults={{
-                    recipientName: order.customerName,
-                    recipientPhone: order.customerPhone ?? '',
-                    recipientAddress: defaultRecipientAddress,
-                    codAmount: codDue.toFixed(2),
-                  }}
-                  providerOptions={courierOptions}
-                  demoAllowed={isCourierDemoAllowed()}
-                  canBook={canManageCourier}
-                  canSync={canManageCourier}
-                />
-              ) : null}
             </TabsContent>
           </Tabs>
 
-          {can('returns.manage') || can('refunds.record') || can('exchanges.manage') ? (
-            <div className="space-y-4">
-              <ReturnsPanel
-                orderId={order.id}
-                orderCode={order.code}
-                defaultStoreId={defaultReturnStoreId}
-                stores={returnStores}
-                lines={returns.lines.map((line) => ({
-                  id: line.id,
-                  productTitle: line.productTitle,
-                  variantLabel: line.variantLabel,
-                  sku: line.sku,
-                  quantity: line.quantity,
-                  unitPrice: line.unitPrice.toFixed(2),
-                  returnedQuantity: line.returnedQuantity,
-                  restockedQuantity: line.restockedQuantity,
-                  damagedQuantity: line.damagedQuantity,
-                  exchangedQuantity: line.exchangedQuantity,
-                  returnable: line.returnable,
-                  splitFromPosition: line.splitFromPosition,
-                }))}
-                entries={returns.order.returnEntries.map((entry) => ({
-                  id: entry.id,
-                  code: entry.code,
-                  orderLineId: entry.orderLineId,
-                  quantity: entry.quantity,
-                  reasonKind: entry.reasonKind,
-                  status: entry.status,
-                  receivedAt: entry.receivedAt?.toISOString() ?? null,
-                  receivedQuantity: entry.receivedQuantity,
-                  restockedQuantity: entry.restockedQuantity,
-                  damagedQuantity: entry.damagedQuantity,
-                  note: entry.note,
-                  createdAt: entry.createdAt.toISOString(),
-                  actorName: entry.actorName,
-                }))}
-                refunds={returns.order.refunds.map((refund) => ({
-                  id: refund.id,
-                  code: refund.code,
-                  amount: refund.amount.toFixed(2),
-                  method: refund.method,
-                  reasonKind: refund.reasonKind,
-                  refundDate: refund.refundDate.toISOString(),
-                  isOverride: refund.isOverride,
-                  note: refund.note,
-                  actorName: refund.actorName,
-                }))}
-                paid={returns.paid.toFixed(2)}
-                refunded={order.refundedAmount.toFixed(2)}
-                refundable={returns.refundable.toFixed(2)}
-                canManageReturns={can('returns.manage')}
-                canRefund={can('refunds.record')}
-                canOverrideRefund={can('refunds.override')}
-                canStartReturn={returns.canStartReturn && can('returns.manage')}
-                canRefundOrder={returns.canRefund}
-              />
-              <ExchangePanel
-                orderId={order.id}
-                orderCode={order.code}
-                defaultStoreId={defaultReturnStoreId}
-                stores={returnStores}
-                lines={returns.lines
-                  // Spec 10.1: only Delivered units not already in an exchange qualify.
-                  .filter((line) => line.status === 'DELIVERED' && line.returnable > 0)
-                  .map((line) => ({
-                    id: line.id,
-                    productTitle: line.productTitle,
-                    variantLabel: line.variantLabel,
-                    sku: line.sku,
-                    eligible: line.returnable,
-                  }))}
-                links={returnsView.exchanges.map((link) => ({
-                  id: link.id,
-                  quantity: link.quantity,
-                  status: link.status,
-                  originalLineId: link.originalLineId,
-                  productTitle: link.originalLine.productTitle,
-                  sku: link.originalLine.sku,
-                  goodsReceivedQuantity: link.goodsReceivedQuantity,
-                  goodsRestockedQuantity: link.goodsRestockedQuantity,
-                  goodsDamagedQuantity: link.goodsDamagedQuantity,
-                  outstanding: link.goodsOutstandingQuantity,
-                  goodsReceivedAt: link.goodsReceivedAt?.toISOString() ?? null,
-                  exchangeOrder: link.exchangeOrder
-                    ? {
-                        id: link.exchangeOrder.id,
-                        code: link.exchangeOrder.code,
-                        internalStatus: link.exchangeOrder.internalStatus,
-                      }
-                    : null,
-                }))}
-                canManageExchanges={can('exchanges.manage')}
-                canStartExchange={returns.canExchange && can('exchanges.manage')}
-              />
-            </div>
-          ) : null}
+
         </div>
 
         <div className="space-y-4">

@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { linkExchangeAction, receiveExchangeGoodsAction } from '@/features/returns/actions';
+import { receiveExchangeGoodsAction } from '@/features/returns/actions';
 import { toDateInputValue } from '@/lib/dates';
 
 export type ExchangeEligibleLine = {
@@ -26,11 +26,11 @@ export type ExchangeEligibleLine = {
  * Select the original items for an exchange (spec 10.1).
  *
  * Only Delivered units that are not already committed to an exchange can be
- * picked. A partial selection splits the line so the committed quantity gets its
- * own record and the rest stays Delivered.
+ * picked. The selection remains temporary while staff choose replacement items.
  *
- * Next hands over to the normal order form; the server re-checks eligibility when
- * that order is created, so two clerks cannot exchange the same unit.
+ * The normal order form receives the selection in its URL state; the server
+ * re-checks eligibility and creates the relationship only in the replacement
+ * order's transaction, so a failed save leaves the original unchanged.
  */
 export function SelectExchangeDialog({
   orderId,
@@ -46,7 +46,6 @@ export function SelectExchangeDialog({
   const router = useRouter();
   const eligible = lines.filter((line) => line.eligible > 0);
   const [open, setOpen] = React.useState(false);
-  const [pending, startTransition] = React.useTransition();
   const [checked, setChecked] = React.useState<Record<string, boolean>>({});
   const [quantities, setQuantities] = React.useState<Record<string, number>>({});
   const formId = React.useId();
@@ -69,20 +68,18 @@ export function SelectExchangeDialog({
   const next = (event: React.FormEvent) => {
     event.preventDefault();
     if (selected.length === 0) return toast.error('Pick at least one item to exchange.');
-    startTransition(async () => {
-      const result = await linkExchangeAction({
-        orderId,
-        lines: selected.map((line) => ({ orderLineId: line.id, quantity: Math.min(quantities[line.id] ?? 1, line.eligible) })),
-        note: null,
-      });
-      if (!result.ok) {
-        toast.error(result.error);
-        return;
-      }
-      setOpen(false);
-      // The normal create form opens prefilled for this exchange (10.2).
-      router.push(`/orders/new?exchange=${orderId}&links=${result.data.linkIds.join(',')}`);
+    const selections = selected.map((line) => ({
+      orderLineId: line.id,
+      quantity: Math.min(quantities[line.id] ?? 1, line.eligible),
+    }));
+    const query = new URLSearchParams({
+      exchange: orderId,
+      selections: selections.map((selection) => `${selection.orderLineId}:${selection.quantity}`).join(','),
     });
+    setOpen(false);
+    // The pick stays in the URL/form state only. ExchangeLink rows and original
+    // line changes are written together only if the replacement order saves.
+    router.push(`/orders/new?${query.toString()}`);
   };
 
   return (
@@ -94,14 +91,14 @@ export function SelectExchangeDialog({
         open={open}
         onOpenChange={setOpen}
         title={`Exchange items from ${orderCode}`}
-        description="Choose what the customer is sending back. Only delivered units that are not already being exchanged can be picked."
+        description="Choose the original units. This selection is temporary and does not change the order until the replacement order saves successfully."
         maxWidth="max-w-xl"
         footer={
           <>
-            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button form={formId} type="submit" loading={pending} disabled={units === 0}>
+            <Button form={formId} type="submit" disabled={units === 0}>
               <ArrowLeftRight className="size-4" /> Next
             </Button>
           </>

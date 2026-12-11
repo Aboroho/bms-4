@@ -69,26 +69,19 @@ export const markReturnedSchema = z
     path: ['receipts'],
   });
 
-export const linkExchangeSchema = z
-  .object({
-    orderId: z.string().min(1),
-    lines: z
-      .array(z.object({ orderLineId: z.string().min(1), quantity: positiveInt }))
-      .min(1, 'Pick at least one line to exchange'),
-    note: optionalText(500),
-    idempotencyKey,
-  })
-  .refine((value) => new Set(value.lines.map((line) => line.orderLineId)).size === value.lines.length, {
-    message: 'The same line appears twice',
-    path: ['lines'],
-  });
+/**
+ * Selection is browser state until replacement-order creation succeeds. No
+ * ExchangeLink or line reservation is written by the selection dialog.
+ */
+const exchangeSelectionSchema = z.object({ orderLineId: z.string().min(1), quantity: positiveInt });
 
 /**
- * The exchange order is a normal order (spec 10.2): the form carries everything
- * the standard create form does, plus the links it discharges.
+ * The replacement order and exact original-line relationships are committed in
+ * one transaction. The selected quantities are validated again at submission.
  */
 export const createExchangeOrderSchema = z.object({
-  linkIds: z.array(z.string().min(1)).min(1, 'Select the items being exchanged'),
+  originalOrderId: z.string().min(1),
+  selections: z.array(exchangeSelectionSchema).min(1, 'Select the items being exchanged').max(100),
   storeId: z.string().min(1, 'Choose a store'),
   channel: z.enum(['FACEBOOK', 'IN_STORE', 'OTHER']),
   orderDate: z.string().trim().max(40).optional(),
@@ -119,11 +112,13 @@ export const createExchangeOrderSchema = z.object({
   orderDiscountValue: optionalMoney,
   amountPaid: optionalMoney,
   idempotencyKey,
+}).refine((value) => new Set(value.selections.map((selection) => selection.orderLineId)).size === value.selections.length, {
+  message: 'The same original line appears twice',
+  path: ['selections'],
 });
 
 export type CreateReturnInput = z.infer<typeof createReturnSchema>;
 export type RecordRefundInput = z.infer<typeof recordRefundSchema>;
-export type LinkExchangeInput = z.infer<typeof linkExchangeSchema>;
 export type CreateExchangeOrderInput = z.infer<typeof createExchangeOrderSchema>;
 export type MarkReturnedInput = z.infer<typeof markReturnedSchema>;
 export type ReceiveExchangeGoodsInput = z.infer<typeof receiveExchangeGoodsSchema>;

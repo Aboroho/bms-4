@@ -18,7 +18,6 @@ import {
   recordCollectedAmount,
   recordDeliveryOutcomes,
   setCourierStatusFromProvider,
-  setLineStatus,
   stockShortagesFor,
   updateOrder,
 } from '@/features/orders/service';
@@ -680,12 +679,17 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
     expect(deriveOrderStatusFromLines([])).toBeNull();
   });
 
-  it('refuses an invalid line move and leaves the line untouched', async () => {
+  it('refuses delivery outcomes before dispatch and leaves the line untouched', async () => {
     const order = await createOrder(clerk, baseOrder());
     const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id }, select: { id: true } });
-    await expect(setLineStatus(clerk, { orderId: order.id, lineId: line.id, status: 'DELIVERED', reason: 'not dispatched yet' })).rejects.toThrow(
-      /cannot become/i,
-    );
+    const current = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { version: true } });
+    await expect(recordDeliveryOutcomes(clerk, {
+      orderId: order.id,
+      expectedVersion: current.version,
+      idempotencyKey: unique('premature-delivery'),
+      reason: 'Not dispatched yet',
+      allocations: [{ orderLineId: line.id, deliveredQuantity: 1, returnProcessingQuantity: 0 }],
+    })).rejects.toMatchObject({ code: 'LINE_NOT_DISPATCHED' });
     const after = await prisma.orderLine.findUniqueOrThrow({ where: { id: line.id }, select: { status: true } });
     expect(after.status).toBe('PENDING');
   });
@@ -716,8 +720,8 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
         { orderLineId: dispatched.lines[1]!.id, deliveredQuantity: 0, returnProcessingQuantity: 1 },
       ],
     });
-    const mixed = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { internalStatus: true, lineResolutionNeeded: true } });
-    expect(mixed).toEqual({ internalStatus: 'MIXED', lineResolutionNeeded: true });
+    const mixed = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { internalStatus: true, attentionNeeded: true } });
+    expect(mixed).toEqual({ internalStatus: 'MIXED', attentionNeeded: false });
 
     // Simulate a stale legacy header that would otherwise make bulk dispatch
     // appear reachable. The line-level guard still blocks it with an explanation.
@@ -730,8 +734,7 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
     expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).internalStatus).toBe('READY_TO_DISPATCH');
   });
 
-  it('flags line resolution when lines disagree and clears it when they agree', async () => {
-    // Two different variants so the order genuinely has two lines to disagree.
+  it('derives partial and complete delivery from quantities without a competing resolution flag', async () => {
     const order = await createOrder(clerk, {
       ...baseOrder(),
       lines: [
@@ -743,22 +746,36 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
     await bookOrder(order.id);
     await changeInternalStatus(clerk, { orderId: order.id, status: 'DISPATCHED' });
 
-    const lines = await prisma.orderLine.findMany({ where: { orderId: order.id }, orderBy: { position: 'asc' }, select: { id: true } });
-    expect(lines).toHaveLength(2);
-    const first = lines[0]!;
-    await setLineStatus(clerk, { orderId: order.id, lineId: first.id, status: 'DELIVERED', reason: 'first pair delivered' });
+    const firstSnapshot = await prisma.order.findUniqueOrThrow({
+      where: { id: order.id },
+      select: { version: true, lines: { orderBy: { position: 'asc' }, select: { id: true } } },
+    });
+    await recordDeliveryOutcomes(clerk, {
+      orderId: order.id,
+      expectedVersion: firstSnapshot.version,
+      idempotencyKey: unique('partial-delivery'),
+      reason: 'First item delivered',
+      allocations: [{ orderLineId: firstSnapshot.lines[0]!.id, deliveredQuantity: 1, returnProcessingQuantity: 0 }],
+    });
+    const partial = await prisma.order.findUniqueOrThrow({
+      where: { id: order.id },
+      select: { internalStatus: true, lines: { orderBy: { position: 'asc' }, select: { status: true } } },
+    });
+    expect(partial.internalStatus).toBe('PARTIALLY_DELIVERED');
+    expect(partial.lines.map((line) => line.status)).toEqual(['DELIVERED', 'DISPATCHED']);
 
-    // Lines now disagree, so the order needs resolution rather than a guess.
-    const mixed = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { lineResolutionNeeded: true, internalStatus: true } });
-    expect(mixed).toMatchObject({ lineResolutionNeeded: true, internalStatus: 'PARTIALLY_DELIVERED' });
-
-    // Deliver the rest: the lines agree again and the flag clears itself.
-    for (const line of lines.slice(1)) {
-      await setLineStatus(clerk, { orderId: order.id, lineId: line.id, status: 'DELIVERED', reason: 'rest delivered' });
-    }
-    const settled = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { lineResolutionNeeded: true, internalStatus: true } });
-    expect(settled.lineResolutionNeeded).toBe(false);
-    expect(settled.internalStatus).toBe('DELIVERED');
+    const remaining = await prisma.order.findUniqueOrThrow({
+      where: { id: order.id },
+      select: { version: true, lines: { where: { status: 'DISPATCHED' }, select: { id: true, quantity: true } } },
+    });
+    await recordDeliveryOutcomes(clerk, {
+      orderId: order.id,
+      expectedVersion: remaining.version,
+      idempotencyKey: unique('complete-delivery'),
+      reason: 'Remaining item delivered',
+      allocations: remaining.lines.map((line) => ({ orderLineId: line.id, deliveredQuantity: line.quantity, returnProcessingQuantity: 0 })),
+    });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { internalStatus: true } })).internalStatus).toBe('DELIVERED');
   });
 });
 
@@ -985,5 +1002,65 @@ describe('administrator override preview (spec 7.6)', () => {
     expect(preview.stock.every((line) => line.effect === 'none')).toBe(true);
     expect(preview.stock[0]?.note).toContain('No stock change');
     expect(preview.courier).toContain('No courier action');
+  });
+});
+
+describe('workflow boundary regressions', () => {
+  it('keeps courier sync and conflict flags live when the internal order is terminal', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await changeInternalStatus(clerk, { orderId: id, status: 'CANCELLED', reason: 'Customer changed mind' });
+    await prisma.order.update({
+      where: { id },
+      data: { courierSyncStatus: 'REQUIRED', courierStatus: 'UNKNOWN' },
+    });
+
+    const syncRequired = await listOrders({ page: 1, pageSize: 10, storeId, flag: 'courier_sync' });
+    const conflicts = await listOrders({ page: 1, pageSize: 10, storeId, flag: 'courier_conflict' });
+    expect(syncRequired.rows.map((row) => row.id)).toContain(id);
+    expect(conflicts.rows.map((row) => row.id)).toContain(id);
+  });
+
+  it('requires courier booking normally and audits a homogeneous Confirmed Ready override', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
+    await expect(changeInternalStatus(clerk, { orderId: id, status: 'READY_TO_DISPATCH' }))
+      .rejects.toMatchObject({ code: 'COURIER_BOOKING_REQUIRED' });
+
+    await changeInternalStatus(admin, {
+      orderId: id,
+      status: 'READY_TO_DISPATCH',
+      override: true,
+      reason: 'Courier booking temporarily unavailable',
+    });
+    const order = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+    expect(order.internalStatus).toBe('READY_TO_DISPATCH');
+    expect(order.lines.every((line) => line.status === 'READY_TO_DISPATCH')).toBe(true);
+    expect(order.courierStatus).toBe('NOT_BOOKED');
+    expect(await prisma.courierConsignment.count({ where: { orderId: id } })).toBe(0);
+    expect(await prisma.activityLog.findFirst({ where: { entityId: id, action: 'ORDER_READY_STATUS_OVERRIDE' } })).toMatchObject({
+      reason: 'Courier booking temporarily unavailable',
+    });
+  });
+
+  it('rejects a manual Ready override for mixed Confirmed line quantities', async () => {
+    const { id } = await createOrder(clerk, {
+      ...baseOrder(),
+      lines: [
+        { stockItemId, quantity: 1, unitPrice: '1000.00', discountType: null, discountValue: null },
+        { stockItemId: secondStockItemId, quantity: 1, unitPrice: '1500.00', discountType: null, discountValue: null },
+      ],
+    });
+    await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
+    const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: id, stockItemId: secondStockItemId } });
+    await prisma.orderLine.update({ where: { id: line.id }, data: { status: 'PENDING' } });
+
+    await expect(changeInternalStatus(admin, {
+      orderId: id,
+      status: 'READY_TO_DISPATCH',
+      override: true,
+      reason: 'Courier booking temporarily unavailable',
+    })).rejects.toMatchObject({ code: 'MIXED_QUANTITY_STATUS' });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id } })).internalStatus).toBe('CONFIRMED');
+    expect((await prisma.orderLine.findUniqueOrThrow({ where: { id: line.id } })).status).toBe('PENDING');
   });
 });

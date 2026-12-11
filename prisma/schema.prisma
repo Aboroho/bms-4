@@ -957,7 +957,6 @@ model Order {
   isPriceOverridden Boolean           @default(false)
 
   hasPreorderShortfall Boolean        @default(false)
-  lineResolutionNeeded Boolean        @default(false)
   /// Independent flag for courier delivery reports that conflict with recorded line outcomes.
   attentionNeeded Boolean             @default(false)
   attentionNeededAt DateTime?

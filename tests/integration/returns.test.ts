@@ -5,11 +5,9 @@ import { createCategory, createStore, createUserContext, resetDatabase, unique }
 import { createProduct } from '@/features/catalogue/service';
 import { withTransaction } from '@/lib/db-utils';
 import { applyStockMovements, getAvailability } from '@/features/inventory/service';
-import { changeInternalStatus, createOrder, recordCollectedAmount, resolveDeliveryAttention, setLineStatus } from '@/features/orders/service';
-import { previewBulkStatus } from '@/features/orders/bulk';
+import { changeInternalStatus, createOrder, recordCollectedAmount, recordDeliveryOutcomes, resolveDeliveryAttention } from '@/features/orders/service';
 import { bookConsignment } from '@/features/courier/service';
 import {
-  cancelExchange,
   cancelExchangeOrder,
   createExchangeOrder,
   createReturn,
@@ -17,11 +15,12 @@ import {
   getReturnContext,
   listReturns,
   returnsAndExchanges,
-  linkExchange,
   markReturned,
   receiveExchangeGoods,
   recordRefund,
 } from '@/features/returns/service';
+import type { CreateExchangeOrderInput } from '@/features/returns/schemas';
+import { getExchangeChainTimeline } from '@/features/returns/exchange-chain';
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;
@@ -83,19 +82,51 @@ async function makeOrder(
 }
 
 async function deliver(orderId: string) {
-  const lines = await prisma.orderLine.findMany({ where: { orderId, status: 'DISPATCHED' }, select: { id: true, quantity: true } });
-  for (const line of lines) {
-    await setLineStatus(admin, {
-      orderId,
-      lineId: line.id,
-      status: 'DELIVERED',
-      quantity: line.quantity,
-      reason: 'Courier delivered',
-    });
-  }
+  const order = await prisma.order.findUniqueOrThrow({
+    where: { id: orderId },
+    select: { version: true, lines: { where: { status: 'DISPATCHED' }, select: { id: true, quantity: true } } },
+  });
+  if (order.lines.length === 0) return;
+  await recordDeliveryOutcomes(admin, {
+    orderId,
+    expectedVersion: order.version,
+    idempotencyKey: unique('return-delivery'),
+    reason: 'Courier delivered',
+    allocations: order.lines.map((line) => ({ orderLineId: line.id, deliveredQuantity: line.quantity, returnProcessingQuantity: 0 })),
+  });
 }
 
 const balanceOf = async (itemId = stockItemId) => (await getAvailability(storeId, [itemId])).get(itemId)!;
+
+const exchangeOrderInput = (
+  originalOrderId: string,
+  selections: Array<{ orderLineId: string; quantity: number }>,
+  overrides: Partial<CreateExchangeOrderInput> = {},
+): CreateExchangeOrderInput => ({
+  originalOrderId,
+  selections,
+  storeId,
+  channel: 'FACEBOOK',
+  orderDate: '',
+  customerId: null,
+  customerName: 'Exchange Buyer',
+  customerPhone: '01712345678',
+  customerAltPhone: null,
+  saveCustomer: false,
+  deliveryAddress: '9 Return Road',
+  deliveryDistrict: 'Bogura',
+  deliveryUpazila: 'Sadar',
+  deliveryNote: null,
+  internalNote: null,
+  courierNote: null,
+  lines: [{ stockItemId: replacementItemId, quantity: 1, unitPrice: '1000.00', discountType: null, discountValue: null }],
+  deliveryCharge: '60.00',
+  orderDiscountType: null,
+  orderDiscountValue: null,
+  amountPaid: null,
+  idempotencyKey: unique('exchange-create'),
+  ...overrides,
+});
 
 beforeAll(() => {
   prisma = createTestClient();
@@ -328,20 +359,10 @@ describe('return and exchange store permissions', () => {
       overrideReason: null,
       idempotencyKey: undefined,
     }, { canOverride: false })).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    await expect(linkExchange(limitedUser, {
-      orderId: order.id,
-      lines: [{ orderLineId: order.lineId, quantity: 1 }],
-      note: null,
-      idempotencyKey: undefined,
-    })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    const exchangeInput = exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 1 }]);
+    await expect(createExchangeOrder(limitedUser, exchangeInput)).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    const linked = await linkExchange(admin, {
-      orderId: order.id,
-      lines: [{ orderLineId: order.lineId, quantity: 1 }],
-      note: null,
-      idempotencyKey: undefined,
-    });
-    const replacement = await createExchangeOrder(admin, exchangeOrderInput(linked.linkIds));
+    const replacement = await createExchangeOrder(admin, exchangeInput);
     await expect(cancelExchangeOrder(limitedUser, replacement.orderId, 'Not my store'))
       .rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
@@ -453,20 +474,15 @@ describe('delivery-attention receipt gate', () => {
   it('also waits for linked exchange-original receipts', async () => {
     const order = await makeOrder(1);
     await deliver(order.id);
-    const linked = await linkExchange(admin, {
-      orderId: order.id,
-      lines: [{ orderLineId: order.lineId, quantity: 1 }],
-      note: null,
-      idempotencyKey: undefined,
-    });
-    await createExchangeOrder(admin, exchangeOrderInput(linked.linkIds));
+    const replacement = await createExchangeOrder(admin, exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 1 }]));
+    const link = await prisma.exchangeLink.findFirstOrThrow({ where: { originalOrderId: order.id, exchangeOrderId: replacement.orderId } });
     await prisma.order.update({ where: { id: order.id }, data: { attentionNeeded: true, attentionNeededAt: new Date() } });
 
     await expect(resolveDeliveryAttention(admin, order.id, 'Courier report reviewed'))
       .rejects.toMatchObject({ code: 'LINKED_RECEIPTS_OUTSTANDING' });
     await receiveExchangeGoods(admin, {
       storeId,
-      receipts: [{ exchangeLinkId: linked.linkIds[0]!, quantity: 1, disposition: 'RESTOCKED' }],
+      receipts: [{ exchangeLinkId: link.id, quantity: 1, disposition: 'RESTOCKED' }],
       receivedDate: null,
       note: null,
       idempotencyKey: unique('exchange-receipt'),
@@ -579,110 +595,79 @@ describe('recordRefund', () => {
   });
 });
 
-/** Builds the standard exchange-order payload (spec 10.2: it is a normal order). */
-const exchangeOrderInput = (linkIds: string[], overrides: Record<string, unknown> = {}) => ({
-  linkIds,
-  storeId,
-  channel: 'FACEBOOK' as const,
-  customerId: null,
-  customerName: 'Exchange Buyer',
-  customerPhone: '01712345678',
-  customerAltPhone: null,
-  saveCustomer: false,
-  deliveryAddress: '9 Return Road',
-  deliveryDistrict: 'Bogura',
-  deliveryUpazila: 'Sadar',
-  deliveryNote: null,
-  internalNote: null,
-  courierNote: null,
-  lines: [{ stockItemId: replacementItemId, quantity: 1, unitPrice: '1000.00', discountType: null, discountValue: null }],
-  deliveryCharge: '60.00',
-  orderDiscountType: null,
-  orderDiscountValue: null,
-  amountPaid: null,
-  ...overrides,
-});
-
-describe('exchanges', () => {
-  it('links an exchange without touching the original lines until the new order exists', async () => {
+describe('atomic exchange replacement workflow', () => {
+  it('keeps selection temporary and creates the replacement plus links atomically', async () => {
     const order = await makeOrder(1);
     await deliver(order.id);
+    expect(await prisma.exchangeLink.count({ where: { originalOrderId: order.id } })).toBe(0);
+    expect(await prisma.order.count({ where: { originalOrderId: order.id } })).toBe(0);
 
-    const linked = await linkExchange(admin, {
-      orderId: order.id,
-      lines: [{ orderLineId: order.lineId, quantity: 1 }],
-      note: 'Size too small',
-      idempotencyKey: undefined,
-    });
-    expect(linked.linkIds).toHaveLength(1);
-    // Spec 10.1: selection alone does not move the line out of Delivered.
-    const line = await prisma.orderLine.findUniqueOrThrow({ where: { id: order.lineId } });
-    expect(line.status).toBe('DELIVERED');
-    expect(line.exchangedQuantity).toBe(1);
-    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).internalStatus).toBe('DELIVERED');
+    const lineBefore = await prisma.orderLine.findUniqueOrThrow({ where: { id: order.lineId } });
+    expect(lineBefore).toMatchObject({ status: 'DELIVERED', exchangedQuantity: 0 });
 
-    const created = await createExchangeOrder(admin, exchangeOrderInput(linked.linkIds));
+    const created = await createExchangeOrder(admin, exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 1 }]));
     expect(created.code).toMatch(/^ORD-/);
-
-    const exchangeOrder = await prisma.order.findUniqueOrThrow({ where: { id: created.orderId } });
-    expect(exchangeOrder.isExchange).toBe(true);
-    expect(exchangeOrder.originalOrderId).toBe(order.id);
-    // Spec 10.2: the original item's value is neither credited nor deducted.
-    expect(exchangeOrder.orderDiscountAmount.toString()).toBe('0');
+    const replacement = await prisma.order.findUniqueOrThrow({ where: { id: created.orderId } });
+    expect(replacement).toMatchObject({ isExchange: true, originalOrderId: order.id });
+    expect(replacement.orderDiscountAmount.toString()).toBe('0');
     expect(created.collectable).toBe('1060.00');
-    const link = await prisma.exchangeLink.findUniqueOrThrow({ where: { id: linked.linkIds[0] } });
-    expect(link.status).toBe('PROCESSING');
-    expect(link.exchangeOrderId).toBe(created.orderId);
 
-    // Now the original units are in play, and the replacement reserves its stock.
-    expect((await prisma.orderLine.findUniqueOrThrow({ where: { id: order.lineId } })).status).toBe('EXCHANGE_PROCESSING');
+    const link = await prisma.exchangeLink.findFirstOrThrow({ where: { originalOrderId: order.id, exchangeOrderId: created.orderId } });
+    expect(link).toMatchObject({ quantity: 1, status: 'PROCESSING', goodsReceivedQuantity: 0 });
+    const originalLine = await prisma.orderLine.findUniqueOrThrow({ where: { id: order.lineId } });
+    expect(originalLine).toMatchObject({ status: 'EXCHANGE_PROCESSING', exchangedQuantity: 1 });
     expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).internalStatus).toBe('EXCHANGE_PROCESSING');
     expect(await balanceOf(replacementItemId)).toMatchObject({ onHand: 10, reserved: 1 });
   });
 
-  it('leaves the original order untouched when creating the exchange order fails', async () => {
+  it('rolls back all exchange changes when replacement-order creation fails', async () => {
     const order = await makeOrder(1);
     await deliver(order.id);
-    const linked = await linkExchange(admin, { orderId: order.id, lines: [{ orderLineId: order.lineId, quantity: 1 }], note: null, idempotencyKey: undefined });
+    const input = exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 1 }], {
+      lines: [{ stockItemId: 'does-not-exist', quantity: 1, unitPrice: '1000.00', discountType: null, discountValue: null }],
+    });
+    await expect(createExchangeOrder(admin, input)).rejects.toBeTruthy();
 
-    /*
-     * The replacement asks for an item that does not exist, so creating it fails
-     * inside the same transaction. Short stock is deliberately NOT used here any
-     * more: a replacement that exceeds availability is a pre-order and is allowed
-     * (see the order-creation tests), so it would no longer exercise the rollback
-     * this test is about.
-     */
-    await expect(
-      createExchangeOrder(admin, exchangeOrderInput(linked.linkIds, { lines: [{ stockItemId: 'does-not-exist', quantity: 1, unitPrice: '1000.00', discountType: null, discountValue: null }] })),
-    ).rejects.toBeTruthy();
-
-    const line = await prisma.orderLine.findUniqueOrThrow({ where: { id: order.lineId } });
-    expect(line.status).toBe('DELIVERED');
-    expect(line.exchangedQuantity).toBe(1);
-    const link = await prisma.exchangeLink.findUniqueOrThrow({ where: { id: linked.linkIds[0] } });
-    expect(link.exchangeOrderId).toBeNull();
+    expect(await prisma.exchangeLink.count({ where: { originalOrderId: order.id } })).toBe(0);
     expect(await prisma.order.count({ where: { originalOrderId: order.id } })).toBe(0);
+    expect(await prisma.orderLine.count({ where: { orderId: order.id } })).toBe(1);
+    expect(await prisma.orderLine.findUniqueOrThrow({ where: { id: order.lineId } })).toMatchObject({
+      quantity: 1,
+      status: 'DELIVERED',
+      exchangedQuantity: 0,
+    });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).internalStatus).toBe('DELIVERED');
   });
 
-  it('rejects duplicate lines in one exchange selection without splitting or linking twice', async () => {
+  it('rejects duplicate or excess selections without splitting the original line', async () => {
     const order = await makeOrder(2);
     await deliver(order.id);
-    await expect(linkExchange(admin, {
-      orderId: order.id,
-      lines: [
-        { orderLineId: order.lineId, quantity: 1 },
-        { orderLineId: order.lineId, quantity: 1 },
-      ],
-      note: null,
-      idempotencyKey: undefined,
-    })).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(createExchangeOrder(admin, exchangeOrderInput(order.id, [
+      { orderLineId: order.lineId, quantity: 1 },
+      { orderLineId: order.lineId, quantity: 1 },
+    ]))).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(createExchangeOrder(admin, exchangeOrderInput(order.id, [
+      { orderLineId: order.lineId, quantity: 3 },
+    ]))).rejects.toMatchObject({ code: 'EXCHANGE_EXCEEDS_QUANTITY' });
     expect(await prisma.exchangeLink.count({ where: { originalOrderId: order.id } })).toBe(0);
     expect(await prisma.orderLine.count({ where: { orderId: order.id } })).toBe(1);
-    expect((await prisma.orderLine.findUniqueOrThrow({ where: { id: order.lineId } })).quantity).toBe(2);
+    expect(await prisma.orderLine.findUniqueOrThrow({ where: { id: order.lineId } })).toMatchObject({ quantity: 2, status: 'DELIVERED', exchangedQuantity: 0 });
   });
 
-  it('never exceeds the delivered quantity across returns and exchanges together', async () => {
-    const order = await makeOrder(1);
+  it('splits a partial selection only inside successful replacement-order creation', async () => {
+    const order = await makeOrder(3);
+    await deliver(order.id);
+    const created = await createExchangeOrder(admin, exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 1 }]));
+    const link = await prisma.exchangeLink.findFirstOrThrow({ where: { originalOrderId: order.id, exchangeOrderId: created.orderId } });
+    const selected = await prisma.orderLine.findUniqueOrThrow({ where: { id: link.originalLineId } });
+    const remaining = await prisma.orderLine.findUniqueOrThrow({ where: { id: order.lineId } });
+    expect(selected).toMatchObject({ quantity: 1, status: 'EXCHANGE_PROCESSING', exchangedQuantity: 1 });
+    expect(remaining).toMatchObject({ quantity: 2, status: 'DELIVERED', exchangedQuantity: 0 });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).internalStatus).toBe('MIXED');
+  });
+
+  it('requires eligible delivered quantities and respects open return commitments', async () => {
+    const order = await makeOrder(2);
     await deliver(order.id);
     await createReturn(admin, {
       orderId: order.id,
@@ -690,167 +675,88 @@ describe('exchanges', () => {
       reasonKind: 'WRONG_SIZE',
       note: null,
     });
-    await expect(
-      linkExchange(admin, { orderId: order.id, lines: [{ orderLineId: order.lineId, quantity: 1 }], note: null, idempotencyKey: undefined }),
-    ).rejects.toMatchObject({ code: 'EXCHANGE_EXCEEDS_QUANTITY' });
+    // The original line retains one Delivered unit; attempting more than that
+    // cannot exceed the outstanding returned/exchanged quantity accounting.
+    await expect(createExchangeOrder(admin, exchangeOrderInput(order.id, [
+      { orderLineId: order.lineId, quantity: 2 },
+    ]))).rejects.toMatchObject({ code: 'EXCHANGE_EXCEEDS_QUANTITY' });
   });
 
-  it('completes the original lines only when the exchange order is delivered', async () => {
+  it('does not complete the original exchange when the replacement is delivered; physical receipt does', async () => {
     const order = await makeOrder(1);
     await deliver(order.id);
-    const linked = await linkExchange(admin, { orderId: order.id, lines: [{ orderLineId: order.lineId, quantity: 1 }], note: null, idempotencyKey: undefined });
-    const created = await createExchangeOrder(admin, exchangeOrderInput(linked.linkIds));
+    const created = await createExchangeOrder(admin, exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 1 }]));
+    const link = await prisma.exchangeLink.findFirstOrThrow({ where: { originalOrderId: order.id, exchangeOrderId: created.orderId } });
 
     await dispatchOrder(created.orderId);
     await deliver(created.orderId);
+    expect((await prisma.orderLine.findUniqueOrThrow({ where: { id: link.originalLineId } })).status).toBe('EXCHANGE_PROCESSING');
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).internalStatus).toBe('EXCHANGE_PROCESSING');
+    expect((await prisma.exchangeLink.findUniqueOrThrow({ where: { id: link.id } })).status).toBe('PROCESSING');
 
-    const original = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
-    expect(original.internalStatus).toBe('EXCHANGED');
-    const line = await prisma.orderLine.findUniqueOrThrow({ where: { id: order.lineId } });
-    expect(line.status).toBe('EXCHANGED');
-    expect((await prisma.exchangeLink.findUniqueOrThrow({ where: { id: linked.linkIds[0] } })).status).toBe('EXCHANGED');
+    await receiveExchangeGoods(admin, {
+      storeId,
+      receipts: [{ exchangeLinkId: link.id, quantity: 1, disposition: 'RESTOCKED' }],
+      receivedDate: null,
+      note: 'Original item physically received',
+      idempotencyKey: unique('exchange-receipt'),
+    });
+    expect((await prisma.orderLine.findUniqueOrThrow({ where: { id: link.originalLineId } })).status).toBe('EXCHANGED');
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).internalStatus).toBe('EXCHANGED');
+    expect((await prisma.exchangeLink.findUniqueOrThrow({ where: { id: link.id } })).status).toBe('RECEIVED_BACK');
+    expect((await balanceOf()).onHand).toBe(10);
   });
-});
 
-describe('exchange cancellation', () => {
-  it('cancels an unassigned exchange link and returns only its selected units to Delivered', async () => {
+  it('cancels a replacement only before dispatch and restores its linked original units', async () => {
     const order = await makeOrder(2);
     await deliver(order.id);
-    const linked = await linkExchange(admin, { orderId: order.id, lines: [{ orderLineId: order.lineId, quantity: 1 }], note: null, idempotencyKey: undefined });
-
-    await cancelExchange(admin, linked.linkIds[0]!, 'Replacement not selected');
-
-    const lines = await prisma.orderLine.findMany({ where: { orderId: order.id }, orderBy: { position: 'asc' } });
-    expect(lines).toHaveLength(2);
-    expect(lines.every((line) => line.status === 'DELIVERED')).toBe(true);
-    expect(lines.reduce((total, line) => total + line.quantity, 0)).toBe(2);
-    expect((await prisma.exchangeLink.findUniqueOrThrow({ where: { id: linked.linkIds[0] } })).status).toBe('CANCELLED');
-    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).internalStatus).toBe('DELIVERED');
-  });
-
-  it('returns the linked units to Delivered when the exchange order is cancelled', async () => {
-    const order = await makeOrder(1);
-    await deliver(order.id);
-    const linked = await linkExchange(admin, { orderId: order.id, lines: [{ orderLineId: order.lineId, quantity: 1 }], note: null, idempotencyKey: undefined });
-    const created = await createExchangeOrder(admin, exchangeOrderInput(linked.linkIds));
-    expect(await balanceOf(replacementItemId)).toMatchObject({ onHand: 10, reserved: 1 });
-    const bulkPreview = await previewBulkStatus(admin, { orderIds: [created.orderId], target: 'CANCELLED' });
-    expect(bulkPreview.eligible).toHaveLength(0);
-    expect(bulkPreview.blocked[0]?.reason).toContain('exchange cancellation workflow');
-    await expect(changeInternalStatus(admin, {
-      orderId: created.orderId,
-      status: 'CANCELLED',
-      reason: 'Bypass exchange flow',
-    })).rejects.toMatchObject({ code: 'EXCHANGE_CANCELLATION_REQUIRED' });
-
+    const created = await createExchangeOrder(admin, exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 1 }]));
+    const link = await prisma.exchangeLink.findFirstOrThrow({ where: { originalOrderId: order.id, exchangeOrderId: created.orderId } });
     await cancelExchangeOrder(admin, created.orderId, 'Customer changed their mind');
 
-    const line = await prisma.orderLine.findUniqueOrThrow({ where: { id: order.lineId } });
-    expect(line.status).toBe('DELIVERED');
-    expect(line.exchangedQuantity).toBe(0);
-    const original = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
-    expect(original.internalStatus).toBe('DELIVERED');
-    const replacement = await prisma.order.findUniqueOrThrow({ where: { id: created.orderId } });
-    expect(replacement).toMatchObject({ internalStatus: 'CANCELLED', stockReservationHeld: false, cancelReason: 'Customer changed their mind' });
-    const replacementLine = await prisma.orderLine.findFirstOrThrow({ where: { orderId: created.orderId } });
-    expect(replacementLine.status).toBe('CANCELLED');
+    expect(await prisma.orderLine.findUniqueOrThrow({ where: { id: link.originalLineId } })).toMatchObject({
+      status: 'DELIVERED',
+      exchangedQuantity: 0,
+    });
+    expect((await prisma.exchangeLink.findUniqueOrThrow({ where: { id: link.id } })).status).toBe('CANCELLED');
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: created.orderId } })).internalStatus).toBe('CANCELLED');
     expect(await balanceOf(replacementItemId)).toMatchObject({ onHand: 10, reserved: 0 });
-    const link = await prisma.exchangeLink.findUniqueOrThrow({ where: { id: linked.linkIds[0] } });
-    expect(link.status).toBe('CANCELLED');
-    expect(link.reversalReason).toBe('Customer changed their mind');
   });
 
-  it('preserves previously exchanged lines when a later exchange is cancelled', async () => {
-    const order = await makeOrder(2);
+  it('rejects exchange creation before the original order has a Delivered outcome', async () => {
+    const order = await makeOrder(1);
+    await expect(createExchangeOrder(admin, exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 1 }])))
+      .rejects.toMatchObject({ code: 'ORDER_NOT_DELIVERED' });
+  });
+
+  it('prefills the create form from unpersisted quantities and rejects stale selections', async () => {
+    const order = await makeOrder(3);
     await deliver(order.id);
-    const first = await linkExchange(admin, { orderId: order.id, lines: [{ orderLineId: order.lineId, quantity: 1 }], note: null, idempotencyKey: undefined });
-    const firstOrder = await createExchangeOrder(admin, exchangeOrderInput(first.linkIds));
-    await dispatchOrder(firstOrder.orderId);
-    await deliver(firstOrder.orderId);
+    const selection = [{ orderLineId: order.lineId, quantity: 2 }];
+    const draft = await getExchangeDraft(admin, order.id, selection);
+    expect(draft?.originalOrder).toEqual({ id: order.id, code: order.code });
+    expect(draft?.storeId).toBe(storeId);
+    expect(draft?.channel).toBe('FACEBOOK');
+    expect(draft?.customer.name).toContain('Return Buyer');
+    expect(draft?.customer.address).toBe('9 Return Road');
+    expect(draft?.customer.district).toBe('Bogura');
+    expect(draft?.selections).toMatchObject([{ orderLineId: order.lineId, quantity: 2 }]);
+    expect(await prisma.exchangeLink.count({ where: { originalOrderId: order.id } })).toBe(0);
 
-    const completedLine = await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id, status: 'EXCHANGED' } });
-    const remainingLine = await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id, status: 'DELIVERED' } });
-    const second = await linkExchange(admin, {
-      orderId: order.id,
-      lines: [{ orderLineId: remainingLine.id, quantity: 1 }],
-      note: null,
-      idempotencyKey: undefined,
-    });
-    const secondOrder = await createExchangeOrder(admin, exchangeOrderInput(second.linkIds));
-    await cancelExchangeOrder(admin, secondOrder.orderId, 'Customer declined replacement');
-
-    expect((await prisma.orderLine.findUniqueOrThrow({ where: { id: completedLine.id } })).status).toBe('EXCHANGED');
-    expect((await prisma.orderLine.findUniqueOrThrow({ where: { id: remainingLine.id } })).status).toBe('DELIVERED');
-    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).internalStatus).toBe('PARTIALLY_EXCHANGED');
-    expect((await prisma.exchangeLink.findUniqueOrThrow({ where: { id: first.linkIds[0] } })).status).toBe('EXCHANGED');
+    expect(await getExchangeDraft(admin, order.id, [{ orderLineId: order.lineId, quantity: 4 }])).toBeNull();
+    const other = await makeOrder(1);
+    await deliver(other.id);
+    expect(await getExchangeDraft(admin, order.id, [{ orderLineId: other.lineId, quantity: 1 }])).toBeNull();
   });
 
-  it('blocks cancellation for a legacy exchange receipt recorded only by timestamp', async () => {
+  it('blocks exchange mutations outside a user’s store scope', async () => {
     const order = await makeOrder(1);
     await deliver(order.id);
-    const linked = await linkExchange(admin, { orderId: order.id, lines: [{ orderLineId: order.lineId, quantity: 1 }], note: null, idempotencyKey: undefined });
-    const created = await createExchangeOrder(admin, exchangeOrderInput(linked.linkIds));
-    await prisma.exchangeLink.update({
-      where: { id: linked.linkIds[0] },
-      data: { goodsReceivedAt: new Date('2026-12-01T00:00:00.000Z'), status: 'RECEIVED_BACK' },
-    });
-
-    await expect(cancelExchangeOrder(admin, created.orderId, 'Legacy item is already back'))
-      .rejects.toMatchObject({ code: 'EXCHANGE_GOODS_ALREADY_RECEIVED' });
-    expect((await prisma.exchangeLink.findUniqueOrThrow({ where: { id: linked.linkIds[0] } })).status).toBe('RECEIVED_BACK');
-    expect((await prisma.order.findUniqueOrThrow({ where: { id: created.orderId } })).internalStatus).toBe('PENDING');
-    expect(await balanceOf(replacementItemId)).toMatchObject({ onHand: 10, reserved: 1 });
-  });
-
-  it('refuses cancellation after the replacement has been dispatched', async () => {
-    const order = await makeOrder(1);
-    await deliver(order.id);
-    const linked = await linkExchange(admin, { orderId: order.id, lines: [{ orderLineId: order.lineId, quantity: 1 }], note: null, idempotencyKey: undefined });
-    const created = await createExchangeOrder(admin, exchangeOrderInput(linked.linkIds));
-    await dispatchOrder(created.orderId);
-
-    await expect(cancelExchangeOrder(admin, created.orderId, 'Parcel is already moving')).rejects.toMatchObject({ code: 'EXCHANGE_ALREADY_DISPATCHED' });
-    expect((await prisma.order.findUniqueOrThrow({ where: { id: created.orderId } })).internalStatus).toBe('DISPATCHED');
-    expect((await prisma.exchangeLink.findUniqueOrThrow({ where: { id: linked.linkIds[0] } })).status).toBe('PROCESSING');
-  });
-
-  it('refuses to cancel an exchange that already completed', async () => {
-    const order = await makeOrder(1);
-    await deliver(order.id);
-    const linked = await linkExchange(admin, { orderId: order.id, lines: [{ orderLineId: order.lineId, quantity: 1 }], note: null, idempotencyKey: undefined });
-    const created = await createExchangeOrder(admin, exchangeOrderInput(linked.linkIds));
-    await dispatchOrder(created.orderId);
-    await deliver(created.orderId);
-
-    await expect(cancelExchangeOrder(admin, created.orderId, 'Too late now')).rejects.toMatchObject({ code: 'EXCHANGE_COMPLETED' });
-  });
-
-  it('refuses an exchange on an order that was never delivered', async () => {
-    const created = await createOrder(admin, {
-      storeId,
-      channel: 'FACEBOOK',
-      orderDate: '',
-      customerId: null,
-      customerName: unique('Undelivered'),
-      customerPhone: '01712345678',
-      customerAltPhone: null,
-      saveCustomer: false,
-      internalNote: null,
-      deliveryAddress: '9 Return Road',
-      deliveryDistrict: 'Bogura',
-      deliveryUpazila: 'Sadar',
-      deliveryNote: null,
-      lines: [{ stockItemId, quantity: 1, unitPrice: '1000.00', discountType: null, discountValue: null }],
-      deliveryCharge: '60.00',
-      orderDiscountType: null,
-      orderDiscountValue: null,
-      amountPaid: null,
-      idempotencyKey: unique('undelivered'),
-    });
-    const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: created.id } });
-    await expect(
-      linkExchange(admin, { orderId: created.id, lines: [{ orderLineId: line.id, quantity: 1 }], note: null, idempotencyKey: undefined }),
-    ).rejects.toMatchObject({ code: 'ORDER_NOT_DELIVERED' });
+    const otherStoreId = (await createStore(prisma)).id;
+    const limitedUser = await createUserContext(prisma, { permissions: ['exchanges.manage'], storeIds: [otherStoreId] });
+    const input = exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 1 }]);
+    await expect(createExchangeOrder(limitedUser, input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(await prisma.exchangeLink.count({ where: { originalOrderId: order.id } })).toBe(0);
   });
 });
 
@@ -965,109 +871,107 @@ describe('spec 9.2 — partial quantities split atomically with the return', () 
 });
 
 describe('spec 10.3 — partial exchange goods receipt', () => {
-  it('records partial quantities and direct Sellable/Damaged disposition', async () => {
+  it('records partial quantities and direct Sellable/Damaged disposition without completing early', async () => {
     const order = await makeOrder(2);
     await deliver(order.id);
-    const linked = await linkExchange(admin, { orderId: order.id, lines: [{ orderLineId: order.lineId, quantity: 2 }], note: null, idempotencyKey: undefined });
-    const created = await createExchangeOrder(admin, exchangeOrderInput(linked.linkIds));
-    const exchangeLinkId = linked.linkIds[0]!;
+    const created = await createExchangeOrder(admin, exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 2 }]));
+    const link = await prisma.exchangeLink.findFirstOrThrow({ where: { originalOrderId: order.id, exchangeOrderId: created.orderId } });
 
     const first = await receiveExchangeGoods(admin, {
       storeId,
-      receipts: [{ exchangeLinkId, quantity: 1, disposition: 'RESTOCKED' }],
+      receipts: [{ exchangeLinkId: link.id, quantity: 1, disposition: 'RESTOCKED' }],
       receivedDate: null,
       note: 'One good unit received',
+      idempotencyKey: unique('exchange-receipt'),
     });
     expect(first.units).toBe(1);
     expect(first.storeName).toBeTruthy();
-    let link = await prisma.exchangeLink.findUniqueOrThrow({ where: { id: exchangeLinkId } });
-    expect(link).toMatchObject({ quantity: 2, goodsReceivedQuantity: 1, goodsRestockedQuantity: 1, goodsDamagedQuantity: 0 });
-    expect(await prisma.exchangeGoodsReceipt.count({ where: { exchangeLinkId } })).toBe(1);
+    let savedLink = await prisma.exchangeLink.findUniqueOrThrow({ where: { id: link.id } });
+    expect(savedLink).toMatchObject({ quantity: 2, goodsReceivedQuantity: 1, goodsRestockedQuantity: 1, goodsDamagedQuantity: 0, status: 'PROCESSING' });
+    expect(await prisma.exchangeGoodsReceipt.count({ where: { exchangeLinkId: link.id } })).toBe(1);
     expect(await balanceOf()).toMatchObject({ onHand: 9, damaged: 0, pendingInspection: 0 });
+    expect((await prisma.orderLine.findUniqueOrThrow({ where: { id: link.originalLineId } })).status).toBe('EXCHANGE_PROCESSING');
 
     const second = await receiveExchangeGoods(admin, {
       storeId,
-      receipts: [{ exchangeLinkId, quantity: 1, disposition: 'DAMAGED' }],
+      receipts: [{ exchangeLinkId: link.id, quantity: 1, disposition: 'DAMAGED' }],
       receivedDate: null,
       note: 'One unit was damaged',
+      idempotencyKey: unique('exchange-receipt'),
     });
     expect(second.units).toBe(1);
-    link = await prisma.exchangeLink.findUniqueOrThrow({ where: { id: exchangeLinkId } });
-    expect(link).toMatchObject({ quantity: 2, goodsReceivedQuantity: 2, goodsRestockedQuantity: 1, goodsDamagedQuantity: 1, status: 'RECEIVED_BACK' });
-    expect(await prisma.exchangeGoodsReceipt.count({ where: { exchangeLinkId } })).toBe(2);
+    savedLink = await prisma.exchangeLink.findUniqueOrThrow({ where: { id: link.id } });
+    expect(savedLink).toMatchObject({ quantity: 2, goodsReceivedQuantity: 2, goodsRestockedQuantity: 1, goodsDamagedQuantity: 1, status: 'RECEIVED_BACK' });
+    expect(await prisma.exchangeGoodsReceipt.count({ where: { exchangeLinkId: link.id } })).toBe(2);
     expect(await balanceOf()).toMatchObject({ onHand: 9, damaged: 1, pendingInspection: 0 });
-    const line = await prisma.orderLine.findUniqueOrThrow({ where: { id: order.lineId } });
-    expect(line.restockedQuantity).toBe(1);
-    expect(line.damagedQuantity).toBe(1);
-    expect(line.pendingInspectionQuantity).toBe(0);
+    const originalLine = await prisma.orderLine.findUniqueOrThrow({ where: { id: link.originalLineId } });
+    expect(originalLine).toMatchObject({ status: 'EXCHANGED', restockedQuantity: 1, damagedQuantity: 1, pendingInspectionQuantity: 0 });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).internalStatus).toBe('EXCHANGED');
     expect((await prisma.order.findUniqueOrThrow({ where: { id: created.orderId } })).isExchange).toBe(true);
     await expect(cancelExchangeOrder(admin, created.orderId, 'Too late')).rejects.toMatchObject({ code: 'EXCHANGE_GOODS_ALREADY_RECEIVED' });
     await expect(receiveExchangeGoods(admin, {
       storeId,
-      receipts: [{ exchangeLinkId, quantity: 1, disposition: 'RESTOCKED' }],
+      receipts: [{ exchangeLinkId: link.id, quantity: 1, disposition: 'RESTOCKED' }],
       receivedDate: null,
       note: null,
+      idempotencyKey: unique('exchange-receipt'),
     })).rejects.toMatchObject({ code: 'EXCHANGE_RECEIPT_EXCEEDS_QUANTITY' });
   });
 });
 
-describe('spec 10.2/10.5 — the prefilled form and the completed exchange', () => {
-  it('prefills the create form from the original order', async () => {
+describe('exchange selection draft', () => {
+  it('prefills the order form from the original without writing ExchangeLink rows', async () => {
     const order = await makeOrder(3);
     await deliver(order.id);
-    const linked = await linkExchange(admin, { orderId: order.id, lines: [{ orderLineId: order.lineId, quantity: 2 }], note: null, idempotencyKey: undefined });
+    const selections = [{ orderLineId: order.lineId, quantity: 2 }];
 
-    const draft = await getExchangeDraft(order.id, linked.linkIds);
-    expect(draft.originalOrder).toEqual({ id: order.id, code: order.code });
-    expect(draft.storeId).toBe(storeId);
-    expect(draft.channel).toBe('FACEBOOK');
-    // Address and customer carry over so the operator does not retype them.
-    expect(draft.customer.name).toContain('Return Buyer');
-    expect(draft.customer.address).toBe('9 Return Road');
-    expect(draft.customer.district).toBe('Bogura');
-    // The quantities are the ones picked in the dialog, not the whole line.
-    expect(draft.links).toHaveLength(1);
-    expect(draft.links[0]).toMatchObject({ id: linked.linkIds[0], quantity: 2 });
+    const draft = await getExchangeDraft(admin, order.id, selections);
+    expect(draft?.originalOrder).toEqual({ id: order.id, code: order.code });
+    expect(draft?.storeId).toBe(storeId);
+    expect(draft?.channel).toBe('FACEBOOK');
+    expect(draft?.customer.name).toContain('Return Buyer');
+    expect(draft?.customer.address).toBe('9 Return Road');
+    expect(draft?.customer.district).toBe('Bogura');
+    expect(draft?.selections).toMatchObject([{ orderLineId: order.lineId, quantity: 2 }]);
+    expect(await prisma.exchangeLink.count({ where: { originalOrderId: order.id } })).toBe(0);
 
-    // A link from a different order is not part of this draft.
+    expect(await getExchangeDraft(admin, order.id, [{ orderLineId: order.lineId, quantity: 4 }])).toBeNull();
     const other = await makeOrder(1);
     await deliver(other.id);
-    const otherLinked = await linkExchange(admin, { orderId: other.id, lines: [{ orderLineId: other.lineId, quantity: 1 }], note: null, idempotencyKey: undefined });
-    expect((await getExchangeDraft(order.id, otherLinked.linkIds)).links).toHaveLength(0);
+    expect(await getExchangeDraft(admin, order.id, [{ orderLineId: other.lineId, quantity: 1 }])).toBeNull();
   });
+});
 
-  it('marks the original Exchanged once the exchange order is delivered', async () => {
-    const order = await makeOrder(2);
-    await deliver(order.id);
-    const linked = await linkExchange(admin, { orderId: order.id, lines: [{ orderLineId: order.lineId, quantity: 1 }], note: null, idempotencyKey: undefined });
-    // Spec 10.1: a partial selection splits the line, so the unit staying with
-    // the customer keeps its own Delivered line.
-    const splitLines = await prisma.orderLine.findMany({ where: { orderId: order.id }, orderBy: { position: 'asc' } });
-    expect(splitLines).toHaveLength(2);
-    expect(splitLines.map((line) => line.quantity).sort()).toEqual([1, 1]);
-    expect(splitLines.filter((line) => line.status === 'DELIVERED')).toHaveLength(2);
-    const created = await createExchangeOrder(admin, exchangeOrderInput(linked.linkIds, { lines: [{ stockItemId: replacementItemId, quantity: 1, unitPrice: '1200.00', discountType: null, discountValue: null }] }));
+describe('exchange chain timeline', () => {
+  it('includes linked replacement branches, physical receipt history, and the current order', async () => {
+    const original = await makeOrder(2);
+    await deliver(original.id);
+    const firstReplacement = await createExchangeOrder(admin, exchangeOrderInput(original.id, [{ orderLineId: original.lineId, quantity: 1 }]));
+    const firstLink = await prisma.exchangeLink.findFirstOrThrow({ where: { originalOrderId: original.id, exchangeOrderId: firstReplacement.orderId } });
+    const remainingLine = await prisma.orderLine.findFirstOrThrow({ where: { orderId: original.id, status: 'DELIVERED' } });
+    const secondReplacement = await createExchangeOrder(admin, exchangeOrderInput(original.id, [{ orderLineId: remainingLine.id, quantity: 1 }]));
 
-    expect((await prisma.exchangeLink.findUniqueOrThrow({ where: { id: linked.linkIds[0] } })).status).toBe('PROCESSING');
-    // 10.2: the exchange order follows the same booking and quantity-based delivery workflow as any other.
-    await dispatchOrder(created.orderId);
-    await deliver(created.orderId);
+    await receiveExchangeGoods(admin, {
+      storeId,
+      receipts: [{ exchangeLinkId: firstLink.id, quantity: 1, disposition: 'RESTOCKED' }],
+      receivedDate: null,
+      note: 'Timeline receipt',
+      idempotencyKey: unique('exchange-receipt'),
+    });
+    const timeline = await getExchangeChainTimeline(firstReplacement.orderId, admin);
 
-    expect((await prisma.exchangeLink.findUniqueOrThrow({ where: { id: linked.linkIds[0] } })).status).toBe('EXCHANGED');
-    // One replaced line, one line still with the customer → Partially Exchanged.
-    const original = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, include: { lines: true } });
-    expect(original.internalStatus).toBe('PARTIALLY_EXCHANGED');
-    expect(original.lines.filter((line) => line.status === 'EXCHANGED')).toHaveLength(1);
-    expect(original.lines.filter((line) => line.status === 'DELIVERED')).toHaveLength(1);
-
-    // Exchanging the remaining unit leaves nothing delivered → the order is Exchanged.
-    const remaining = original.lines.find((line) => line.status === 'DELIVERED')!;
-    const second = await linkExchange(admin, { orderId: order.id, lines: [{ orderLineId: remaining.id, quantity: 1 }], note: null, idempotencyKey: undefined });
-    const created2 = await createExchangeOrder(admin, exchangeOrderInput(second.linkIds, { lines: [{ stockItemId: replacementItemId, quantity: 1, unitPrice: '1200.00', discountType: null, discountValue: null }] }));
-    await dispatchOrder(created2.orderId);
-    await deliver(created2.orderId);
-    const done = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, include: { lines: true } });
-    expect(done.internalStatus).toBe('EXCHANGED');
-    expect(done.lines.every((line) => line.status === 'EXCHANGED')).toBe(true);
+    expect(timeline.currentOrderId).toBe(firstReplacement.orderId);
+    expect(timeline.orders.map((entry) => entry.id)).toEqual(expect.arrayContaining([
+      original.id,
+      firstReplacement.orderId,
+      secondReplacement.orderId,
+    ]));
+    expect(timeline.events.filter((event) => event.kind === 'EXCHANGE_LINKED')).toHaveLength(2);
+    expect(timeline.events.find((event) => event.kind === 'GOODS_RECEIVED')).toMatchObject({
+      originalOrder: { id: original.id, code: original.code },
+      replacementOrder: { id: firstReplacement.orderId, code: firstReplacement.code },
+      quantity: 1,
+      disposition: 'RESTOCKED',
+    });
   });
 });

@@ -38,7 +38,6 @@ const LINE_OUTCOME_FILTERS: OrderLineStatus[] = ['DISPATCHED', 'DELIVERED', 'RET
 /** Toggleable persistent-warning filters (spec 7.1 flag chips). */
 const FLAGS: Array<{ key: string; label: string }> = [
   { key: 'courier_sync', label: 'Courier Sync Required' },
-  { key: 'line_resolution', label: 'Line Resolution Needed' },
   { key: 'courier_conflict', label: 'Courier conflict' },
   { key: 'exchange_not_received', label: 'Exchanged goods not received' },
   { key: 'pending_inspection', label: 'Pending inspection' },
@@ -339,10 +338,8 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         const warnings: string[] = [];
         if (row.courierSyncStatus === 'REQUIRED') warnings.push('Courier Sync Required');
         if (row.courierStatus === 'UNKNOWN') warnings.push('Courier conflict');
-        if (row.lineResolutionNeeded) warnings.push('Line Resolution Needed');
         if (row.attentionNeeded) warnings.push('Courier delivery needs review');
-        if (row.isExchange && ['DELIVERED', 'PARTIALLY_DELIVERED'].includes(row.internalStatus))
-          warnings.push('Exchanged goods not received');
+        if (hasOutstandingExchangeGoods(row)) warnings.push('Exchanged goods not received');
         if (row.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED'))
           warnings.push('Pending inspection');
         if (warnings.length === 0) return <span className="text-xs text-muted-foreground">—</span>;
@@ -503,11 +500,10 @@ const ACTION_EFFECTS: Partial<Record<OrderInternalStatus, string>> = {
   ON_HOLD: 'The order is paused and its stock reservation is released, so the units can be sold to someone else.',
   PRE_ORDER: 'The order is flagged as waiting for stock. It cannot be sent to the courier until the units are available.',
   PENDING: 'The order returns to the start of the queue. Stock is reserved again if any is available.',
-  READY_TO_DISPATCH: 'The order is packed and marked ready. It still has to be booked with a courier, which is a separate step.',
   DISPATCHED: 'On-hand stock leaves the store now. This cannot be undone without a return, and editing needs extra permission.',
   DELIVERED: 'The parcel is marked as delivered. The customer is treated as having received everything.',
-  RETURN_PROCESSING: 'The order moves into returns. Nothing is refunded until the goods are inspected.',
-  EXCHANGE_PROCESSING: 'The order moves into exchanges. Replacement units are not committed until goods come back.',
+  RETURN_PROCESSING: 'Expected return quantities are recorded. Physical receipt and stock disposition are recorded separately; refunds remain a separate decision.',
+  EXCHANGE_PROCESSING: 'Selected original quantities are linked after the replacement order saves. Physical receipt of the original goods remains separate from replacement delivery.',
 };
 
 /** Only the moves worth offering inline; the detail page owns everything else. */
@@ -523,7 +519,7 @@ function rowTargets(row: OrderListRow): RowActionTarget[] {
   ]);
   if (skip.has(row.internalStatus)) return [];
   const shortLines = row.lines.filter((line) => line.status === 'ON_HOLD' || line.status === 'PRE_ORDER');
-  return allowedInternalTransitions(row.internalStatus).map((status) => ({
+  return allowedInternalTransitions(row.internalStatus).filter((status) => status !== 'READY_TO_DISPATCH').map((status) => ({
     status,
     effect: ACTION_EFFECTS[status] ?? 'The order moves to this status. Stock rules and the transition matrix still apply.',
     warnings:
@@ -535,14 +531,23 @@ function rowTargets(row: OrderListRow): RowActionTarget[] {
   }));
 }
 
+/** Whether any linked original exchange quantity is still physically outstanding. */
+function hasOutstandingExchangeGoods(row: OrderListRow): boolean {
+  return [...row.exchangeLinks, ...row.exchangeLinksAsNew].some((link) => {
+    if (link.status === 'CANCELLED' || !link.exchangeOrderId) return false;
+    // Older receipts had only a timestamp; treat those as a full receipt.
+    const received = link.goodsReceivedAt && link.goodsReceivedQuantity === 0 ? link.quantity : link.goodsReceivedQuantity;
+    return received < link.quantity;
+  });
+}
+
 /** Row-level alarms, shown in the action dialog so context is not lost. */
 function rowWarnings(row: OrderListRow): string[] {
   const warnings: string[] = [];
   if (row.courierSyncStatus === 'REQUIRED') warnings.push('Courier sync required');
   if (row.courierStatus === 'UNKNOWN') warnings.push('Courier conflict');
-  if (row.lineResolutionNeeded) warnings.push('Line resolution needed');
   if (row.attentionNeeded) warnings.push('Courier delivery needs review');
-  if (row.isExchange && ['DELIVERED', 'PARTIALLY_DELIVERED'].includes(row.internalStatus)) warnings.push('Exchanged goods not received');
+  if (hasOutstandingExchangeGoods(row)) warnings.push('Exchanged goods not received');
   if (row.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED'))
     warnings.push('Pending inspection');
   return warnings;
