@@ -1,0 +1,189 @@
+import { z } from 'zod';
+import { canonicalDistrict, isKnownDistrict, upazilasOf } from '@/lib/geo/bd-locations';
+import { dateInput, idempotencyKey, nonNegativeInt, optionalMoney, optionalPhoneField, optionalText, phoneField, positiveInt, reasonField, requiredMoney } from '@/lib/validation/primitives';
+
+export const orderLineSchema = z.object({
+  stockItemId: z.string().min(1, 'Choose an item'),
+  quantity: positiveInt,
+  unitPrice: requiredMoney,
+  discountType: z.enum(['FIXED', 'PERCENT']).nullable().optional(),
+  discountValue: optionalMoney,
+});
+
+export const orderAddressSchema = z.object({
+  deliveryAddress: z.string().trim().min(3, 'Enter the delivery address').max(500),
+  deliveryDistrict: z.string().trim().min(2, 'Choose the district').max(100),
+  deliveryUpazila: optionalText(100),
+  deliveryNote: optionalText(500),
+});
+
+/**
+ * Normalise what was received for delivery: the official district spelling, and
+ * an upazila only when it genuinely belongs to that district.
+ *
+ * The schema stays a plain object so `extend` still works; this runs at the top
+ * of the service, where both create and edit pass through.
+ */
+export function normalizeDeliveryLocation<T extends { deliveryDistrict: string; deliveryUpazila?: string | null }>(input: T): T {
+  const district = canonicalDistrict(input.deliveryDistrict);
+  const upazila = input.deliveryUpazila?.trim();
+  const validUpazila = upazila && isKnownDistrict(district) && upazilasOf(district).some((entry) => entry.en.toLowerCase() === upazila.toLowerCase());
+  return {
+    ...input,
+    deliveryDistrict: district,
+    deliveryUpazila: validUpazila ? upazila : upazila && !isKnownDistrict(district) ? upazila : undefined,
+  };
+}
+
+/**
+ * Address fields for an order. Blank is allowed on the way in so an in-store
+ * sale can be saved with no delivery details; `requireDeliveryDetails` (service)
+ * is what rejects a blank address on a channel that actually ships.
+ */
+export const createOrderAddressSchema = z.object({
+  deliveryAddress: z.string().trim().max(500).default(''),
+  deliveryDistrict: z.string().trim().max(100).default(''),
+  deliveryUpazila: optionalText(100),
+  deliveryNote: optionalText(500),
+});
+
+export const createOrderSchema = createOrderAddressSchema.extend({
+  storeId: z.string().min(1, 'Choose a store'),
+  channel: z.enum(['FACEBOOK', 'IN_STORE', 'OTHER']),
+  orderDate: dateInput,
+  customerId: z.string().optional().nullable(),
+  /*
+   * Customer details are optional for an in-store sale: it is a cash handover at
+   * the counter, not a parcel that needs a name, phone and address. The rule is
+   * *relaxed* here and then enforced per channel in the service, because the
+   * schema alone does not know the channel when it validates a single field.
+   */
+  customerName: z.string().trim().max(150).default(''),
+  // Blank is allowed only for a counter sale; when a number is given it still has
+  // to be a real one, or the profile it creates is unusable.
+  customerPhone: z.union([z.literal(''), phoneField]).default(''),
+  customerAltPhone: optionalPhoneField,
+  saveCustomer: z.boolean().default(true),
+  internalNote: optionalText(1000),
+  // Spec 7.4 D: the courier sees this note, so it is hidden for in-store sales.
+  courierNote: optionalText(500).optional(),
+  lines: z.array(orderLineSchema).min(1, 'Add at least one item').max(50, 'Too many lines for one order'),
+  /*
+   * The status the order opens in. Only the three an order can legitimately be
+   * *created* in are offered; everything else is reached by transition. The
+   * channel rule (no pre-order or hold for a counter sale) is enforced in the
+   * service, where the channel is known.
+   */
+  initialStatus: z.enum(['PENDING', 'PRE_ORDER', 'ON_HOLD']).optional(),
+  deliveryCharge: optionalMoney,
+  orderDiscountType: z.enum(['FIXED', 'PERCENT']).nullable().optional(),
+  orderDiscountValue: optionalMoney,
+  amountPaid: optionalMoney,
+  idempotencyKey,
+});
+
+export const updateOrderSchema = orderAddressSchema.extend({
+  orderId: z.string().min(1),
+  expectedVersion: z.coerce.number().int().min(0),
+  /*
+   * Editing may also target an in-store order, which legitimately has no
+   * customer details. The shape is still checked when a value is supplied, and
+   * the service refuses a blank name or phone on a channel that ships.
+   */
+  customerName: z.union([z.literal(''), z.string().trim().min(2).max(150)]),
+  customerPhone: z.union([z.literal(''), phoneField]),
+  customerAltPhone: optionalPhoneField,
+  internalNote: optionalText(1000),
+  courierNote: optionalText(500).optional(),
+  lines: z.array(orderLineSchema.extend({ id: z.string().optional() })).min(1).max(50),
+  deliveryCharge: optionalMoney,
+  orderDiscountType: z.enum(['FIXED', 'PERCENT']).nullable().optional(),
+  orderDiscountValue: optionalMoney,
+  reason: z.string().trim().max(500).nullish().transform((value) => (value ? value : null)),
+  idempotencyKey,
+});
+
+export const changeOrderStatusSchema = z.object({
+  orderId: z.string().min(1),
+  status: z.enum([
+    'PENDING',
+    'PRE_ORDER',
+    'ON_HOLD',
+    'CONFIRMED',
+    'READY_TO_DISPATCH',
+    'DISPATCHED',
+    'DELIVERED',
+    'PARTIALLY_DELIVERED',
+    'RETURN_PROCESSING',
+    'RETURNED',
+    'DAMAGED',
+    'EXCHANGE_PROCESSING',
+    'PARTIALLY_EXCHANGED',
+    'EXCHANGED',
+    'MIXED',
+    'CANCELLED',
+  ]),
+  reason: z.string().trim().max(500).nullish().transform((value) => (value ? value : null)),
+  override: z.boolean().default(false),
+});
+
+export const cancelOrderSchema = z.object({
+  orderId: z.string().min(1),
+  reason: reasonField,
+});
+
+export const lineStatusSchema = z.object({
+  orderId: z.string().min(1),
+  lineId: z.string().min(1),
+  /** A delivered quantity can be a subset; the service splits it from the undelivered balance. */
+  quantity: positiveInt.optional(),
+  status: z.enum([
+    'PENDING',
+    'PRE_ORDER',
+    'ON_HOLD',
+    'CONFIRMED',
+    'READY_TO_DISPATCH',
+    'DISPATCHED',
+    'DELIVERED',
+    'RETURN_PROCESSING',
+    'RETURNED',
+    'DAMAGED',
+    'EXCHANGE_PROCESSING',
+    'EXCHANGED',
+    'CANCELLED',
+  ]),
+  reason: z.string().trim().min(5, 'Provide a reason').max(500),
+});
+
+export const recordDeliveryOutcomesSchema = z.object({
+  orderId: z.string().min(1),
+  expectedVersion: z.coerce.number().int().min(0),
+  idempotencyKey: z.string().min(8).max(120),
+  reason: optionalText(500),
+  allocations: z.array(z.object({
+    orderLineId: z.string().min(1),
+    deliveredQuantity: nonNegativeInt.default(0),
+    returnProcessingQuantity: nonNegativeInt.default(0),
+  })).min(1).max(100).refine(
+    (allocations) => allocations.some((allocation) => allocation.deliveredQuantity + allocation.returnProcessingQuantity > 0),
+    'Record at least one delivered or return-processing unit.',
+  ).refine(
+    (allocations) => new Set(allocations.map((allocation) => allocation.orderLineId)).size === allocations.length,
+    'The same order line may only appear once.',
+  ),
+});
+
+export const resolveDeliveryAttentionSchema = z.object({
+  orderId: z.string().min(1),
+  reason: reasonField,
+});
+
+export const recordCollectedSchema = z.object({
+  orderId: z.string().min(1),
+  collectedAmount: requiredMoney,
+  note: optionalText(500),
+});
+
+export type CreateOrderInput = z.infer<typeof createOrderSchema>;
+export type UpdateOrderInput = z.infer<typeof updateOrderSchema>;
+export type OrderLineInput = z.infer<typeof orderLineSchema>;

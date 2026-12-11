@@ -1,0 +1,286 @@
+'use server';
+
+import { revalidatePath } from 'next/cache';
+import { guardedAction } from '@/lib/action-guard';
+import { DomainError, ValidationError } from '@/lib/errors';
+import { getStoreContext, requirePermission, requireStoreAccess } from '@/lib/auth/session';
+import {
+  cancelOrderSchema,
+  changeOrderStatusSchema,
+  createOrderSchema,
+  recordCollectedSchema,
+  recordDeliveryOutcomesSchema,
+  resolveDeliveryAttentionSchema,
+  updateOrderSchema,
+} from '@/features/orders/schemas';
+import {
+  assertOrderEditable,
+  changeInternalStatus,
+  createOrder,
+  deleteCancelledOrder,
+  recordCollectedAmount,
+  recordDeliveryOutcomes,
+  resolveDeliveryAttention,
+  stockShortagesFor,
+  updateOrder,
+} from '@/features/orders/service';
+import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, overridePreview, previewBulkStatus } from '@/features/orders/bulk';
+import { permissionForTransition } from '@/features/orders/status';
+import { hasOrderStatusOverride } from '@/lib/permissions';
+import { reasonField } from '@/lib/validation/primitives';
+import { z } from 'zod';
+
+export const createOrderAction = guardedAction(
+  { permissions: ['orders.create'], schema: createOrderSchema, module: 'orders', action: 'CREATE', entityType: 'Order' },
+  async ({ input, user }) => {
+    await requireStoreAccess(input.storeId, user);
+    const result = await createOrder(user, input);
+    revalidatePath('/orders');
+    revalidatePath('/overview');
+    revalidatePath('/inventory');
+    return result;
+  },
+);
+
+export const updateOrderAction = guardedAction(
+  { permissions: ['orders.edit'], schema: updateOrderSchema, module: 'orders', action: 'UPDATE', entityType: 'Order' },
+  async ({ input, user }) => {
+    // Spec 7.7: editing is its own permission, granted separately from taking
+    // orders. Staff may correct an order up to "ready to dispatch"; anything
+    // later (dispatched, delivered, returns, cancelled) additionally needs
+    // orders.edit_after_dispatch because stock or money has already moved.
+    await assertOrderEditable(user, input.orderId);
+    await updateOrder(user, input);
+    revalidatePath('/orders');
+    revalidatePath(`/orders/${input.orderId}`);
+    revalidatePath('/inventory');
+    return { id: input.orderId };
+  },
+);
+
+export const changeOrderStatusAction = guardedAction(
+  { permissions: ['orders.view'], schema: changeOrderStatusSchema, module: 'orders', action: 'STATUS', entityType: 'Order' },
+  async ({ input, user }) => {
+    const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
+    if (input.override && !canOverride) throw new DomainError('You do not have permission to override order status.', 'FORBIDDEN');
+    // Override is authorised directly so legacy underscore grants remain valid;
+    // normal operations still require the exact target permission.
+    if (!input.override) await requirePermission(permissionForTransition(input.status));
+    const result = await changeInternalStatus(user, {
+      orderId: input.orderId,
+      status: input.status,
+      reason: input.reason,
+      override: input.override && canOverride,
+      allowStockOverride: user.isAdministrator || user.permissions.has('orders.stock_override'),
+    });
+    revalidatePath('/orders');
+    revalidatePath(`/orders/${input.orderId}`);
+    revalidatePath('/overview');
+    revalidatePath('/inventory');
+    return result;
+  },
+);
+
+export const cancelOrderAction = guardedAction(
+  { permissions: ['orders.cancel'], schema: cancelOrderSchema, module: 'orders', action: 'CANCEL', entityType: 'Order' },
+  async ({ input, user }) => {
+    await changeInternalStatus(user, { orderId: input.orderId, status: 'CANCELLED', reason: input.reason });
+    revalidatePath('/orders');
+    revalidatePath(`/orders/${input.orderId}`);
+    revalidatePath('/overview');
+    revalidatePath('/inventory');
+    return { id: input.orderId };
+  },
+);
+
+/**
+ * Permanent removal of a cancelled order. Separate permission from cancelling:
+ * cancelling is a business decision staff make daily, deleting is housekeeping
+ * that removes the paperwork.
+ */
+export const deleteOrderAction = guardedAction(
+  { permissions: ['orders.delete'], schema: z.object({ orderId: z.string().min(1), reason: reasonField }), module: 'orders', action: 'DELETE', entityType: 'Order' },
+  async ({ input, user }) => {
+    await deleteCancelledOrder(user, { orderId: input.orderId, reason: input.reason });
+    revalidatePath('/orders');
+    revalidatePath('/overview');
+    revalidatePath('/activity');
+    return { id: input.orderId };
+  },
+);
+
+/**
+ * Pre-flight for confirming an order (spec 7.6): the dialog shows Required /
+ * Available / Short by per line instead of letting the confirm fail obscurely.
+ */
+export const stockShortagesAction = guardedAction(
+  { permissions: ['orders.view'], schema: z.object({ orderId: z.string().min(1) }), module: 'orders', action: 'STOCK_CHECK', entityType: 'Order' },
+  async ({ input, user }) => ({ shortages: await stockShortagesFor(input.orderId, user) }),
+);
+
+export const recordDeliveryOutcomesAction = guardedAction(
+  { permissions: ['orders.view'], schema: recordDeliveryOutcomesSchema, module: 'orders', action: 'DELIVERY_OUTCOMES', entityType: 'Order' },
+  async ({ input, user }) => {
+    const result = await recordDeliveryOutcomes(user, input);
+    revalidatePath(`/orders/${input.orderId}`);
+    revalidatePath('/orders');
+    revalidatePath('/inventory');
+    revalidatePath('/notifications');
+    revalidatePath('/overview');
+    return result;
+  },
+);
+
+export const resolveDeliveryAttentionAction = guardedAction(
+  { permissions: ['orders.view'], schema: resolveDeliveryAttentionSchema, module: 'orders', action: 'RESOLVE_DELIVERY_ATTENTION', entityType: 'Order' },
+  async ({ input, user }) => {
+    await resolveDeliveryAttention(user, input.orderId, input.reason);
+    revalidatePath(`/orders/${input.orderId}`);
+    revalidatePath('/orders');
+    revalidatePath('/notifications');
+    revalidatePath('/overview');
+    return { orderId: input.orderId };
+  },
+);
+
+export const recordCollectedAction = guardedAction(
+  { permissions: ['payments.match', 'orders.edit'], schema: recordCollectedSchema, module: 'orders', action: 'COLLECTED', entityType: 'Order' },
+  async ({ input, user }) => {
+    await recordCollectedAmount(user, input.orderId, input.collectedAmount, input.note);
+    revalidatePath(`/orders/${input.orderId}`);
+    return { id: input.orderId };
+  },
+);
+
+const bulkIds = z.array(z.string().min(1)).min(1, 'Select at least one order').max(100, 'Select at most 100 orders');
+const orderStatusEnum = z.enum([
+  'PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED', 'DELIVERED',
+  'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING',
+  'PARTIALLY_EXCHANGED', 'EXCHANGED', 'MIXED', 'CANCELLED',
+]);
+
+/**
+ * Spec 7.6: an override is the one action that can move stock or money in a way
+ * the workflow would otherwise refuse, so the dialog previews every line's
+ * effect before it runs.
+ */
+export const overridePreviewAction = guardedAction(
+  { permissions: ['orders.view'], schema: z.object({ orderId: z.string().min(1), target: orderStatusEnum }), module: 'orders', action: 'OVERRIDE_PREVIEW', entityType: 'Order' },
+  async ({ input, user }) => {
+    if (!user.isAdministrator && !hasOrderStatusOverride(user.permissions)) {
+      throw new DomainError('You do not have permission to override order status.', 'FORBIDDEN');
+    }
+    return overridePreview(input.orderId, input.target);
+  },
+);
+
+
+/** Eligibility preview for the bulk Change Status dialog (spec 7.2). */
+export const previewBulkStatusAction = guardedAction(
+  {
+    permissions: ['orders.view'],
+    schema: z.object({ orderIds: bulkIds, target: orderStatusEnum, override: z.boolean().optional() }),
+    module: 'orders',
+    action: 'BULK_PREVIEW',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => {
+    if (input.override && !user.isAdministrator && !hasOrderStatusOverride(user.permissions)) {
+      throw new DomainError('You do not have permission to override order status.', 'FORBIDDEN');
+    }
+    return previewBulkStatus(user, input);
+  }
+);
+
+export const bulkOrderStatusAction = guardedAction(
+  {
+    permissions: ['orders.view'],
+    schema: z.object({ orderIds: bulkIds, target: orderStatusEnum, reason: z.string().trim().max(500).nullish(), override: z.boolean().optional() }),
+    module: 'orders',
+    action: 'BULK_STATUS',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => {
+    // An override is an administrator power; the flag is dropped otherwise.
+    const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
+    // A normal workflow move needs no reason; only an override or a cancellation.
+    const reasonRequired = input.override || input.target === 'CANCELLED';
+    if (input.override && !canOverride) {
+      throw new DomainError('You do not have permission to override order status.', 'FORBIDDEN');
+    }
+    if (!input.override) await requirePermission(permissionForTransition(input.target));
+    if (reasonRequired && (!input.reason || input.reason.trim().length < 5)) {
+      throw new ValidationError('A reason of at least 5 characters is required.', { reason: ['Required'] });
+    }
+    const result = await bulkChangeStatus(user, { ...input, override: input.override && canOverride });
+    revalidatePath('/orders');
+    revalidatePath('/overview');
+    revalidatePath('/inventory');
+    return result;
+  },
+);
+
+export const bulkCourierBookingAction = guardedAction(
+  {
+    permissions: ['orders.courier'],
+    schema: z.object({ orderIds: bulkIds, provider: z.string().trim().max(40).optional() }),
+    module: 'orders',
+    action: 'BULK_COURIER',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => {
+    const result = await bulkBookCourier(user, input);
+    revalidatePath('/orders');
+    revalidatePath('/overview');
+    return result;
+  },
+);
+
+/**
+ * Book every confirmed order that still has no parcel — the one-click sweep used
+ * from the Confirmed filter. Bounded by the caller's stores and the list filters.
+ */
+export const bulkBookAllConfirmedAction = guardedAction(
+  {
+    permissions: ['orders.courier'],
+    schema: z.object({
+      provider: z.string().trim().max(40).optional(),
+      filterQ: z.string().trim().max(120).optional(),
+      district: z.string().trim().max(100).optional(),
+      limit: z.coerce.number().int().min(1).max(200).optional(),
+    }),
+    module: 'orders',
+    action: 'BULK_COURIER_ALL',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => {
+    const context = await getStoreContext();
+    const result = await bulkBookAllConfirmed(user, {
+      storeId: context.isAllStores ? null : context.activeStoreId,
+      provider: input.provider,
+      filters: { q: input.filterQ, district: input.district },
+      limit: input.limit,
+    });
+    revalidatePath('/orders');
+    revalidatePath('/overview');
+    return result;
+  },
+);
+
+const idInput = z.object({ orderId: z.string().min(1) });
+
+/** Fetches an order's current server version so forms can detect conflicts. */
+export async function refreshOrderVersionAction(rawInput: unknown) {
+  try {
+    return await guardedAction(
+      { permissions: ['orders.view'], schema: idInput, module: 'orders', action: 'VERSION', entityType: 'Order' },
+      async ({ input }) => {
+        const { prisma } = await import('@/lib/db');
+        const order = await prisma.order.findUnique({ where: { id: input.orderId }, select: { version: true } });
+        return { version: order?.version ?? 0 };
+      },
+    )(rawInput);
+  } catch (error) {
+    return { ok: false as const, error: error instanceof Error ? error.message : 'Failed' };
+  }
+}

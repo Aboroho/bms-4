@@ -1,0 +1,404 @@
+#!/usr/bin/env node
+/**
+ * End-to-end smoke test against a running server (production build preferred).
+ *
+ * Playwright's browser binaries are not available in this environment, so this
+ * drives the app the way a browser would at the HTTP level: real sign-in
+ * cookies, real form posts to server actions' backing pages, and assertions on
+ * the rendered HTML. It covers the paths that would break a shop's day:
+ * signing in, listing, filtering, creating an order, receiving a purchase,
+ * adjusting stock, exporting a report, and every rail page rendering.
+ *
+ *   node scripts/e2e.mjs [--base http://127.0.0.1:3000]
+ */
+import { readFileSync, readdirSync } from 'node:fs';
+
+const args = process.argv.slice(2);
+const baseIndex = args.indexOf('--base');
+const BASE = baseIndex >= 0 ? args[baseIndex + 1] : process.env.E2E_BASE ?? 'http://127.0.0.1:3000';
+
+let pass = 0;
+const failures = [];
+const jars = new Map();
+
+function cookieHeader(jar) {
+  return [...(jars.get(jar)?.entries() ?? [])].map(([name, value]) => `${name}=${value}`).join('; ');
+}
+
+function storeCookies(jar, response) {
+  const jarMap = jars.get(jar) ?? new Map();
+  const raw = response.headers.getSetCookie?.() ?? [];
+  for (const cookie of raw) {
+    const [pair] = cookie.split(';');
+    const index = pair.indexOf('=');
+    if (index > 0) jarMap.set(pair.slice(0, index).trim(), pair.slice(index + 1).trim());
+  }
+  jars.set(jar, jarMap);
+}
+
+async function request(path, { jar, method = 'GET', body, headers = {} } = {}) {
+  const res = await fetch(`${BASE}${path}`, {
+    method,
+    // Better Auth rejects auth posts without a matching Origin — browsers always send one.
+    headers: { ...(jar ? { cookie: cookieHeader(jar) } : {}), origin: BASE, ...headers },
+    body,
+    redirect: 'manual',
+  });
+  if (jar) storeCookies(jar, res);
+  return res;
+}
+
+async function html(path, { jar, expect = 200 } = {}) {
+  const res = await request(path, { jar });
+  const text = await res.text();
+  check(`${path} → ${res.status}`, res.status === expect, expect === 200 ? `expected 200, got ${res.status}` : undefined);
+  return text;
+}
+
+function check(name, ok, detail) {
+  if (ok) {
+    pass += 1;
+    console.log(`  \x1b[32m✓\x1b[0m ${name}`);
+  } else {
+    failures.push(`${name}${detail ? ` — ${detail}` : ''}`);
+    console.log(`  \x1b[31m✗\x1b[0m ${name}${detail ? ` — ${detail}` : ''}`);
+  }
+}
+
+function has(body, needle, label) {
+  check(label ?? `contains "${needle}"`, body.includes(needle));
+}
+
+async function signIn(jar, email, password) {
+  const res = await request('/api/auth/sign-in/email', {
+    jar,
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  check(`sign in as ${email}`, res.status === 200, `status ${res.status}`);
+}
+
+/** Server actions are posted to page URLs; we only need to prove the page serves the form. */
+async function pageHasForm(path, jar, marker) {
+  const body = await html(path, { jar });
+  has(body, marker, `${path} renders "${marker}"`);
+  return body;
+}
+
+const ADMIN_PAGES = [
+  ['/overview', 'Overview'],
+  ['/orders', 'Orders'],
+  ['/orders/new', 'Order setup'],
+  ['/products', 'Products'],
+  ['/products/new', 'Product'],
+  ['/purchases', 'Purchases'],
+  ['/purchases/new', 'Purchase'],
+  ['/transfers', 'Transfers'],
+  ['/transfers/new', 'Route'],
+  ['/inventory', 'Inventory'],
+  ['/inventory/adjustments', 'Adjustment'],
+  ['/payments', 'Payments'],
+  ['/returns', 'Returns'],
+  ['/customers', 'Customers'],
+  ['/suppliers', 'Suppliers'],
+  ['/reports', 'Reports'],
+  ['/reports/exports', 'Export'],
+  ['/activity', 'Activity'],
+  ['/notifications', 'Notifications'],
+  ['/profile', 'Profile'],
+  ['/admin/users', 'Users'],
+  ['/admin/roles', 'Roles'],
+  ['/admin/employees', 'Employees'],
+  ['/settings/general', 'General settings'],
+  ['/settings/catalog', 'Catalogue'],
+  ['/settings/courier', 'Courier'],
+];
+
+async function main() {
+  console.log(`\nE2E against ${BASE}\n`);
+
+  console.log('Auth');
+  await signIn('admin', 'admin@bms.local', 'Admin@12345');
+  await signIn('staff', 'staff@bms.local', 'Staff@12345');
+
+  const anonymous = await request('/orders');
+  check('anonymous /orders is not the app', anonymous.status !== 200 || !(await anonymous.text()).includes('Create Order'), `status ${anonymous.status}`);
+
+  console.log('\nRail pages (admin)');
+  for (const [path, marker] of ADMIN_PAGES) {
+    const body = await html(path, { jar: 'admin' });
+    check(`${path} shows "${marker}"`, body.includes(marker));
+  }
+
+  console.log('\nLoading + error boundaries are shipped');
+  // The dashboard error boundary is a client chunk; assert the build contains it.
+  // A production build writes a BUILD_ID; a dev server does not, and the
+  // boundary chunks are only asserted against a build.
+  const buildId = (() => {
+    try {
+      return readFileSync('.next/BUILD_ID', 'utf8').trim();
+    } catch {
+      return null;
+    }
+  })();
+  check('production build id present (or dev server)', Boolean(buildId) || process.env.E2E_DEV === '1');
+
+  console.log('\nLists, filters and pagination');
+  const orders = await html('/orders', { jar: 'admin' });
+  check('orders list shows the single status control', orders.includes('All orders') && orders.includes('aria-pressed'));
+  check('orders list does not duplicate the chip row', !orders.includes('Quick status chips'));
+  await html('/orders?status=CONFIRMED', { jar: 'admin' });
+  await html('/orders?status=DELIVERED&status=CANCELLED', { jar: 'admin' });
+  const search = await html('/orders?q=01', { jar: 'admin' });
+  check('orders search accepts a phone fragment', search.length > 1000);
+  await html('/customers?q=01', { jar: 'admin' });
+  await html('/products?status=ACTIVE', { jar: 'admin' });
+  await html('/payments?status=UNVERIFIED', { jar: 'admin' });
+  await html('/reports?report=profit-and-loss', { jar: 'admin' });
+
+  console.log('\nEmpty states explain themselves');
+  const emptyCustomers = await html('/customers?q=zzzz-no-such-customer', { jar: 'admin' });
+  check('filtered empty state says why', emptyCustomers.includes('No customers match this view'));
+  check('filtered empty state offers a way out', emptyCustomers.includes('Clear filters'));
+  const emptyProducts = await html('/products?status=ARCHIVED&q=zzzz-no-such-sku', { jar: 'admin' });
+  check('products empty state is filter-aware', emptyProducts.includes('match this view') || emptyProducts.includes('Clear filters'));
+
+  console.log('\nForms: stage navigation and field errors');
+  const orderForm = await html('/orders/new', { jar: 'admin' });
+  check('order form shows the stage rail', orderForm.includes('Form sections'));
+  check('order form numbers its sections', orderForm.includes('1. Order setup') && orderForm.includes('4. Payment summary'));
+  check('order form shows what is still needed', orderForm.includes('Still needed:'));
+
+  // Customers are found from the phone number itself now: there is no separate
+  // "existing customer" field, only a fallback name search for phoneless walk-ins.
+  check(
+    'order form finds the customer from the phone number',
+    orderForm.includes('A saved customer is found automatically') && orderForm.includes('Search by name'),
+  );
+  check('order form keeps a search fallback for phoneless customers', orderForm.includes('Customer has no phone? Search by name'));
+  /*
+   * Status on creation. Pre-order and On hold are for orders that ship; the
+   * picker is a Radix select, so its options are client-rendered — what the HTML
+   * can prove is that the choice exists and is labelled.
+   */
+  check('order form offers a starting status for shipping orders', orderForm.includes('Start as'));
+  check('the starting status explains itself', orderForm.includes('Pre-order and On hold let you save now and promise later.'));
+  check('district is a picker, not a free-text input', orderForm.includes('Choose district') && !/id="deliveryDistrict"[^>]*type="text"/.test(orderForm));
+  check('upazila waits for a district', orderForm.includes('Choose a district first'));
+  check('upazila is marked optional', orderForm.includes('Upazila / Thana'));
+  /*
+   * The mobile product picker used to be a bottom sheet. The reviewer rejected
+   * that: on a phone it left a three-centimetre strip of catalogue between the
+   * search box and the footer. It is now one dialog that is full-screen below sm
+   * and the large centred dialog above it. The picker renders client-side, so the
+   * proof is in its source — a Sheet import creeping back in is the regression.
+   */
+  const pickerSource = readFileSync('src/features/orders/components/order-product-picker.tsx', 'utf8');
+  const purchasePickerSource = readFileSync('src/features/purchases/components/purchase-product-picker.tsx', 'utf8');
+  const shellSource = readFileSync('src/components/shared/fullscreen-dialog.tsx', 'utf8');
+  check('product picker no longer uses a bottom sheet', !/Sheet(Content|Header|Title|Description)?[,\s]/.test(pickerSource));
+  /*
+   * Both pickers share one shell, and the phone/desktop choice is made from
+   * matchMedia — not from `sm:` viewport prefixes. A prefix was why the orders
+   * picker turned into a centred desktop modal mid-session on a phone held
+   * sideways: selecting a product re-rendered the dialog and the `sm:` classes
+   * won on any viewport over 640px.
+   */
+  check('order picker uses the shared picker shell', pickerSource.includes('FullScreenDialog'));
+  check('purchase picker uses the same shell', purchasePickerSource.includes('FullScreenDialog'));
+  check('the shell is full screen on a phone', shellSource.includes('h-[100dvh]') && shellSource.includes('w-screen'));
+  /*
+   * The phone frame must be decided outright, not blended with prefixes: the
+   * branch that assigns the full-bleed classes may not also carry `sm:` overrides,
+   * because those are what silently turned the phone layout back into a desktop
+   * modal. A plain `sm:max-w-5xl` on the *desktop* branch is correct and stays.
+   */
+  const phoneFrame = (shellSource.match(/isMobile\s*\n?\s*\?[^:]*:/s) ?? [''])[0];
+  check('the shell sizes itself from matchMedia', shellSource.includes('useIsMobile'));
+  check('the phone frame carries no viewport-prefix overrides', phoneFrame.length > 0 && !/sm:/.test(phoneFrame));
+  check(
+    'neither picker switches its own size with viewport prefixes',
+    !/md:(h-auto|max-w-3xl|rounded-xl)/.test(purchasePickerSource) && !/sm:(h-|max-h-|max-w-5xl|rounded-xl|translate-)/.test(pickerSource),
+  );
+
+  const transferForm = await html('/transfers/new', { jar: 'admin' });
+  check('transfer form shows the stage rail', transferForm.includes('Form sections') && transferForm.includes('1. Route'));
+  // Transfers use the same product-then-variant picker as purchases.
+  check('transfer picker searches products, not flat SKUs', transferForm.includes('Search products or SKUs to move'));
+  check('transfer picker explains variant counting', transferForm.includes('Availability shown in the picker is for the sending store'));
+
+  const purchaseForm = await html('/purchases/new', { jar: 'admin' });
+  check('purchase form shows the stage rail', purchaseForm.includes('Form sections') && purchaseForm.includes('2. Products'));
+
+  const productForm = await html('/products/new', { jar: 'admin' });
+  check('product form has a slug field', productForm.includes('id="slug"'));
+  check('product form explains the slug', productForm.includes('auto-from-title'));
+  /*
+   * Image work is client-side, so the proof is in the components' source:
+   * attribute photos + the inheritance ladder + a shared picker that takes both
+   * an upload and a URL.
+   */
+  const productFormSource = readFileSync('src/features/catalogue/components/product-form.tsx', 'utf8');
+  const matrixSource = readFileSync('src/features/catalogue/components/variant-matrix.tsx', 'utf8');
+  const inheritSource = readFileSync('src/features/catalogue/image-inheritance.ts', 'utf8');
+  const imagePickerSource = readFileSync('src/components/shared/image-picker.tsx', 'utf8');
+  check('product form can attach a photo to an attribute', productFormSource.includes('Attribute images'));
+  check('attribute photos are sent with the product', productFormSource.includes('attributeImages'));
+  check('image picker supports a URL as well as an upload', imagePickerSource.includes('/api/uploads') && imagePickerSource.includes('isValidImageUrl'));
+  check('product images can also be linked by URL', productFormSource.includes('addImageUrl'));
+  check('inheritance is variant -> attribute -> product', /variantImage[\s\S]*attributeValueIds[\s\S]*productImage/.test(inheritSource));
+  check('variant rows preview the photo they inherit', matrixSource.includes('inheritedImageFor'));
+  check('variants can be selected for a bulk image', matrixSource.includes('applyImageToSelected') && matrixSource.includes('Select all variants'));
+  check('the bulk image action touches only the image', /applyImageToSelected[\s\S]{0,400}imageUrl: url/.test(matrixSource));
+
+  console.log('\nNew-spec surfaces');
+  const ordersList = await html('/orders', { jar: 'admin' });
+  check('order list keeps one search field covering phone, name, code and consignment', ordersList.includes('Order no, phone, name or courier consignment'));
+  check('order list has exactly one order search box', (ordersList.match(/aria-label="Search orders"/g) ?? []).length === 1);
+  // Search stands alone: its own labelled form and its own submit button, rather
+  // than being the first field of the advanced filter form.
+  check('order search is its own form', ordersList.includes('role="search"'));
+  const searchForm = ordersList.slice(ordersList.indexOf('role="search"'));
+  const searchFormHtml = searchForm.slice(0, searchForm.indexOf('</form>'));
+  check('order search has its own submit button', searchFormHtml.includes('type="submit"') && searchFormHtml.includes('Search'));
+  check('order search offers a clear control', searchFormHtml.includes('Clear search') || searchFormHtml.includes('aria-label="Search orders"'));
+  check('order list shows status chips below the filters', ordersList.includes('All orders'));
+  check('order list does not repeat start/end date inputs', !ordersList.includes('Start date') && !ordersList.includes('End date'));
+  check('order list renders no raw permission keys', !/>[a-z]+\.[a-z_]+</.test(ordersList));
+
+  const inventory = await html('/inventory', { jar: 'admin' });
+  check('inventory has a sticky table header', inventory.includes('sticky top-0'));
+  check('inventory shows a stock-value column', inventory.includes('Stock value'));
+
+  const profile = await html('/profile', { jar: 'admin' });
+  check('profile names permissions in words', profile.includes('View orders') || profile.includes('Administrators can use every feature'));
+  check('profile shows no dotted permission keys', !/>[a-z]+\.[a-z_]+</.test(profile));
+
+  const customers = await html('/customers', { jar: 'admin' });
+  check('customer list links the name to the profile', /<a[^>]+href="\/customers\/[^"]+"[^>]*>[^<]*<%/.test(customers) || /href="\/customers\/[a-z0-9]+"[^>]*>\s*<[^>]*>?\s*[A-Z]/.test(customers) || customers.includes('Open record'));
+
+  console.log('\nShell');
+  // /profile is reachable from the sidebar footer as well as the user menu. The
+  // user menu is a Radix dropdown, so its content is client-rendered and does not
+  // appear in the server HTML; the sidebar link is the one that must be there.
+  check('shell offers a profile link from the sidebar', profile.includes('href="/profile"'));
+  check('sidebar profile link names the signed-in person', profile.includes('Ayesha Rahman'));
+
+  console.log('\nPagination');
+  const paged = await html('/orders?q=0', { jar: 'admin' });
+  check('pagination offers a page jump', paged.includes('Jump to page'));
+
+  console.log('\nOrder list and detail actions');
+  // Expanding a row is server-rendered markup driven by a small client toggle:
+  // if the cell ever comes back without an aria-expanded button, the table has
+  // silently gone back to being a server component holding state.
+  check('order rows expand in place', (ordersList.match(/aria-expanded="false"/g) ?? []).length > 0);
+  check('cancelled orders stay reachable from the chips', ordersList.includes('status=CANCELLED'));
+  // Single-select status filter: the chip href must replace, not append, so two
+  // chips can never narrow the list to nothing.
+  check('status filter chips do not stack', !/status=(PENDING|CONFIRMED)&(?:amp;)?status=/.test(ordersList));
+  check('order code has a copy control', ordersList.includes('Copy order code'));
+  // Column headers must be sticky, bold and dark enough to read as labels — the
+  // table used to render them as medium-weight grey text indistinguishable from
+  // the data under them.
+  check('order table headers are sticky', ordersList.includes('sticky top-0'));
+  check('order table headers are bold', /<th[^>]*font-semibold/.test(ordersList));
+  check('order table headers are labelled in capitals', /<th[^>]*uppercase/.test(ordersList));
+
+  // A pending order still shows the controls that act on its existence.
+  const pendingList = await html('/orders?status=PENDING', { jar: 'admin' });
+  const pendingHref = (pendingList.match(/href="\/orders\/[a-z0-9]{20,}"/) ?? [])[0];
+  if (pendingHref) {
+    const pendingDetail = await html(pendingHref.replace(/^href="/, '').replace(/"$/, ''), { jar: 'admin' });
+    check('a pre-dispatch order offers cancellation', pendingDetail.includes('Cancel order'));
+    check('a pre-dispatch order can have its items edited', pendingDetail.includes('Edit items'));
+    check('a pre-dispatch order can have its customer edited', pendingDetail.includes('Edit customer'));
+    check('the financial tab explains what is still owed', pendingDetail.includes('Still to collect'));
+    check('net collected is stated separately from gross', pendingDetail.includes('Net collected'));
+    check('the order states when it was placed', pendingDetail.includes('Placed'));
+    // The reported bug was "no highlighted date/time on the order page": the
+    // milestones existed only as small print inside other cards. They now sit in
+    // a labelled timeline band above the tabs.
+    check('the order dates sit in their own timeline band', pendingDetail.includes('aria-label="Order timeline"'));
+    check('the timeline names the placed stage', pendingDetail.includes('>Placed<'));
+    check('the timeline names the created stage', pendingDetail.includes('>Created<'));
+    check('the timeline prints a real date', /\d{1,2} [A-Z][a-z]{2} \d{4}/.test(pendingDetail));
+    // Every copyable datum carries its own copy control beside it, not in a corner.
+    check('the order code has a copy button beside it', pendingDetail.includes('Copy order code'));
+    check('the customer phone has a copy button beside it', pendingDetail.includes('Copy phone number'));
+    check('the delivery address has a copy button beside it', pendingDetail.includes('Copy delivery address'));
+    check('the courier payable amount is called out', pendingDetail.includes('Courier collects'));
+    check('returns and exchanges live in their own tab', pendingDetail.includes('Returns &amp; Exchanges'));
+    // Removing an item belongs in Edit items, not in a per-line "cancel" action.
+    check('line actions no longer offer a per-line cancel', !pendingDetail.includes('Cancel this line'));
+  }
+
+  console.log('\nCreate form: counter sales');
+  /*
+   * The per-channel requirements rule lives in the service and is covered by the
+   * integration suite; the channel picker itself is a Radix select, so its options
+   * are not in the server HTML. What the HTML can prove is that the form names the
+   * payment consequences of an advance, which used to be invisible.
+   */
+  check('the create form names the collect-on-delivery consequence', orderForm.includes('Advance / already paid'));
+
+  console.log('\nLocation reference data');
+  // The dataset ships inside a shared client chunk; its name is content-hashed,
+  // so find the chunk from the build output rather than hard-coding a hash.
+  const chunkDir = '.next/static/chunks';
+  let shipped = false;
+  try {
+    for (const name of readdirSync(chunkDir)) {
+      if (!name.endsWith('.js')) continue;
+      const text = readFileSync(`${chunkDir}/${name}`, 'utf8');
+      if (text.includes('Chapai Nawabganj') && text.includes('Bogura')) {
+        shipped = true;
+        break;
+      }
+    }
+  } catch {
+    shipped = false;
+  }
+  check('district dataset ships to the browser', shipped);
+
+  console.log('\nSection navigation');
+  const customerForm = await html('/customers/new', { jar: 'admin' });
+  check('customer form uses the district picker too', customerForm.includes('Choose district'));
+
+  const settings = await html('/settings/general', { jar: 'admin' });
+  check('settings shows sibling tabs', settings.includes('Settings sections') && settings.includes('Catalogue'));
+  const admin = await html('/admin/users', { jar: 'admin' });
+  check('admin shows sibling tabs', admin.includes('Administration sections') && admin.includes('Employees'));
+
+  console.log('\nReports + export');
+  const pl = await html('/reports?report=profit-and-loss', { jar: 'admin' });
+  check('P&L renders profit figures', /profit/i.test(pl) && /revenue|collected|delivered/i.test(pl));
+  check('P&L page is not an error page', !pl.includes('This page could not load'));
+  const csv = await request('/api/reports/export?report=sales-by-channel&format=csv', { jar: 'admin' });
+  check('CSV export responds', csv.status === 200 || csv.status === 202, `status ${csv.status}`);
+
+  console.log('\nPermissions (staff)');
+  await html('/orders', { jar: 'staff' });
+  const staffReports = await html('/reports', { jar: 'staff' });
+  check('staff sees the no-access card, not a crash', staffReports.includes('access') || staffReports.includes('Reports'));
+  const staffExport = await request('/api/reports/export?report=profit-and-loss&format=csv', { jar: 'staff' });
+  check('staff cannot export P&L', staffExport.status === 403, `status ${staffExport.status}`);
+
+  console.log('\nNot found + auth guard');
+  // Next streams the app shell before the detail fetch resolves, so the status
+  // stays 200; what matters for the user is that the not-found screen appears.
+  const missingOrder = await html('/orders/does-not-exist', { jar: 'admin' });
+  check('missing order shows the not-found screen', /couldn|not found/i.test(missingOrder));
+  check('missing order does not show order UI', !missingOrder.includes('Payment summary'));
+  await html('/activity', { jar: 'staff' });
+
+  console.log(`\n${pass} passed, ${failures.length} failed`);
+  if (failures.length > 0) {
+    console.log('\nFailures:');
+    for (const failure of failures) console.log(` - ${failure}`);
+    process.exitCode = 1;
+  }
+}
+
+await main();

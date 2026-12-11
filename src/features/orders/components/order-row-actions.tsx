@@ -1,0 +1,192 @@
+'use client';
+
+import * as React from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { toast } from 'sonner';
+import { AlertTriangle, ArrowRight, Check, ChevronDown, ExternalLink } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
+import { changeOrderStatusAction } from '@/features/orders/actions';
+import { INTERNAL_STATUS_LABELS, STATUS_TONE_CLASSES, statusTone, type StatusTone } from '@/features/orders/status-rules';
+import { formatMoney } from '@/lib/money';
+import type { OrderInternalStatus } from '@prisma/client';
+
+export type RowActionTarget = {
+  status: OrderInternalStatus;
+  /** Why this target is offered, shown in the dialog so the action is understood. */
+  effect: string;
+  /** Things that will stop or flag the move (stock short, courier already booked). */
+  warnings?: string[];
+};
+
+/**
+ * Row actions on the orders list.
+ *
+ * A one-click "Confirm" button is fast but opaque: nothing on the row says what
+ * confirming does to stock or the courier, and an accidental click has real
+ * consequences. Every action now opens a small dialog that states what will
+ * happen, lists anything that will block or flag it, and only then performs the
+ * move. The Open link is kept separate because reading an order is not an
+ * action.
+ */
+export function OrderRowActions({
+  orderId,
+  code,
+  status,
+  total,
+  targets,
+  warnings,
+}: {
+  orderId: string;
+  code: string;
+  status: OrderInternalStatus;
+  /** Customer collectable, restated in the dialog so the value at stake is visible. */
+  total: string;
+  targets: RowActionTarget[];
+  /** Row-level alarms already computed for the list (courier conflict, etc.). */
+  warnings: string[];
+}) {
+  const router = useRouter();
+  const [open, setOpen] = React.useState(false);
+  const [target, setTarget] = React.useState<OrderInternalStatus | null>(null);
+  const [reason, setReason] = React.useState('');
+  const [pending, setPending] = React.useState(false);
+
+  const chosen = targets.find((entry) => entry.status === target) ?? null;
+  const needsReason = Boolean(chosen?.warnings?.length);
+  const currentTone = STATUS_TONE_CLASSES[statusTone(status)] as string;
+
+  const openFor = (next: OrderInternalStatus) => {
+    setTarget(next);
+    setReason('');
+    setOpen(true);
+  };
+
+  const confirm = async () => {
+    if (!target) return;
+    if (needsReason && reason.trim().length < 5) {
+      toast.error('Add a short reason — this move needs one.');
+      return;
+    }
+    setPending(true);
+    try {
+      const result = await changeOrderStatusAction({ orderId, status: target, reason: reason.trim() || null });
+      if (!result.ok) {
+        toast.error(result.error);
+        return;
+      }
+      toast.success(`${code} is now ${INTERNAL_STATUS_LABELS[target].toLowerCase()}.`);
+      setOpen(false);
+      router.refresh();
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <div className="flex items-center justify-end gap-1">
+      {targets.length > 0 ? (
+        <Button type="button" size="sm" variant="success" className="gap-1" onClick={() => openFor(targets[0]!.status)}>
+          <Check className="size-3.5" /> {INTERNAL_STATUS_LABELS[targets[0]!.status]}
+        </Button>
+      ) : null}
+      {targets.length > 1 ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" size="sm" variant="outline" className="px-1.5" aria-label={`More actions for ${code}`}>
+              <ChevronDown className="size-3.5" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {targets.slice(1).map((entry) => (
+              <DropdownMenuItem key={entry.status} onSelect={() => openFor(entry.status)}>
+                {INTERNAL_STATUS_LABELS[entry.status]}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
+      <Button asChild size="sm" variant="outline" className="gap-1">
+        <Link href={`/orders/${orderId}`}>
+          <ExternalLink className="size-3.5" /> Open
+        </Link>
+      </Button>
+
+      <ResponsiveDialog
+        open={open}
+        onOpenChange={setOpen}
+        title={chosen ? `Move ${code} to ${INTERNAL_STATUS_LABELS[chosen.status]}` : code}
+        description="Review what this does before it is applied."
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
+              Cancel
+            </Button>
+            <Button type="button" onClick={() => void confirm()} loading={pending} disabled={pending}>
+              {chosen ? `Yes, ${INTERNAL_STATUS_LABELS[chosen.status].toLowerCase()}` : 'Confirm'}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-sm">
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3">
+            <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium ${currentTone}`}>
+              {INTERNAL_STATUS_LABELS[status]}
+            </span>
+            <ArrowRight className="size-3.5 text-muted-foreground" aria-hidden />
+            <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium ${chosen ? STATUS_TONE_CLASSES[statusTone(chosen.status) as StatusTone] : ''}`}>
+              {chosen ? INTERNAL_STATUS_LABELS[chosen.status] : '—'}
+            </span>
+            <span className="ml-auto text-xs text-muted-foreground">
+              Customer pays <span className="font-medium tabular-nums text-foreground">{formatMoney(total)}</span>
+            </span>
+          </div>
+
+          {chosen ? <p className="text-sm text-muted-foreground">{chosen.effect}</p> : null}
+
+          {chosen?.warnings?.length ? (
+            <div className="space-y-1.5 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs">
+              {chosen.warnings.map((warning) => (
+                <p key={warning} className="flex items-start gap-1.5">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
+                  {warning}
+                </p>
+              ))}
+            </div>
+          ) : null}
+
+          {warnings.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+              <span className="font-medium text-foreground">Open issues on this order:</span>
+              {warnings.map((warning) => (
+                <Badge key={warning} variant="warning" className="text-[10px]">
+                  {warning}
+                </Badge>
+              ))}
+            </div>
+          ) : null}
+
+          {needsReason ? (
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Reason (required)</span>
+              <Input
+                value={reason}
+                onChange={(event) => setReason(event.target.value)}
+                placeholder="Why is this happening? e.g. Customer asked to delay"
+                maxLength={500}
+              />
+            </label>
+          ) : null}
+
+          <p className="text-[11px] text-muted-foreground">
+            Confirm on its own only moves the order — it does not book a courier or take payment.
+          </p>
+        </div>
+      </ResponsiveDialog>
+    </div>
+  );
+}

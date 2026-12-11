@@ -1,0 +1,35 @@
+# dependencies
+/node_modules
+.pnp.*
+
+# next.js
+/.next/
+/out/
+next-env.d.ts
+
+# production
+/build
+
+# testing
+/coverage
+/playwright-report
+/test-results
+
+# env
+.env
+.env.local
+.env.*.local
+
+# uploads
+/storage
+
+# misc
+.DS_Store
+*.pem
+*.tsbuildinfo
+
+# debug
+npm-debug.log*
+
+# local scratch (engine caches, ad-hoc scripts)
+/.cache

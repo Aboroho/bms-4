@@ -1,0 +1,222 @@
+import { describe, expect, it } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { execSync } from 'node:child_process';
+
+/**
+ * The responsive rules, as assertions.
+ *
+ * There is no browser in this environment, so layout cannot be rendered and
+ * measured. What *can* be checked is the set of source properties that decide
+ * whether a screen survives a 320px viewport: a control wider than the screen, a
+ * grid with more columns than a phone can hold, a dialog that is only a desktop
+ * modal, a wide table with no mobile counterpart. Each of those broke a real
+ * screen before it was fixed, so each is pinned here.
+ *
+ * This is deliberately a test and not only a script: `npm test` runs it, so the
+ * rules cannot quietly rot while `scripts/responsive-audit.mjs` is forgotten.
+ */
+const files = execSync('git ls-files --cached --others --exclude-standard "src/**/*.tsx" "src/**/*.css"', { encoding: 'utf8' })
+  .trim()
+  .split('\n')
+  .filter((file) => Boolean(file) && existsSync(file));
+
+const read = (path: string) => readFileSync(path, 'utf8');
+
+/** The width available inside a 320px phone once the page's own padding is taken. */
+const PHONE_CONTENT = 288;
+
+describe('responsive layout', () => {
+  it('has no control wider than a phone screen', () => {
+    const offenders: string[] = [];
+    for (const file of files) {
+      read(file)
+        .split('\n')
+        .forEach((line, index) => {
+          for (const match of line.matchAll(/(?:^|[\s"'])w-\[(\d+)px\]/g)) {
+            if (Number(match[1]) > PHONE_CONTENT) offenders.push(`${file}:${index + 1} ${match[0]}`);
+          }
+        });
+    }
+    // A popover capped with min(…, 100vw) is the accepted way to keep one.
+    expect(offenders).toEqual([]);
+  });
+
+  it('caps every popover and menu to the viewport', () => {
+    // These are portalled, so anything wider than the screen widens the document
+    // rather than being clipped. The primitive must enforce the cap itself, so a
+    // caller cannot reintroduce an overflow by asking for a fixed width.
+    expect(read('src/components/ui/popover.tsx')).toContain('max-w-[calc(100vw-1.5rem)]');
+    expect(read('src/components/ui/dropdown-menu.tsx')).toContain('max-w-[calc(100vw-1rem)]');
+  });
+
+  it('does not use Tailwind v3 arbitrary-variable syntax', () => {
+    // `w-[--var]` compiles to nothing under Tailwind 4: the size silently
+    // disappears and the element falls back to its own default.
+    const offenders = files.filter((file) => {
+      if (file.includes('/ui/')) return false;
+      return /\[--[\w-]+\]/.test(read(file));
+    });
+    expect(offenders).toEqual([]);
+  });
+
+  it('keeps a mobile presentation for every wide table', () => {
+    /*
+     * A table is allowed to be a table on a desktop as long as one of:
+     *  - it scrolls inside its own container and is desktop-only, or
+     *  - a card layout is rendered beside it for small screens.
+     * The only file that renders raw <table> markup is checked for the same.
+     */
+    const offenders: string[] = [];
+    for (const file of files.filter((entry) => entry.endsWith('.tsx') && !entry.includes('/ui/'))) {
+      const source = read(file);
+      const hasWideTable = /<table className="[^"]*min-w-\[\d{3}px\]/.test(source);
+      if (!hasWideTable) continue;
+      const desktopOnly = /hidden[^"]*md:block/.test(source) || /hidden[^"]*lg:block/.test(source);
+      const scrolls = /overflow-x-auto/.test(source);
+      const mobileCards = /md:hidden/.test(source);
+      if (!((desktopOnly && scrolls) || mobileCards)) offenders.push(file);
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('gives every long form an action reachable on a phone', () => {
+    /*
+     * The sidebar column collapses below the whole form on a phone. Without the
+     * shared bar, the only submit button is at the end of a long scroll.
+     */
+    for (const file of [
+      'src/features/orders/components/order-form.tsx',
+      'src/features/catalogue/components/product-form.tsx',
+      'src/features/purchases/components/purchase-form.tsx',
+    ]) {
+      const source = read(file);
+      expect(source, file).toContain('<MobileFormActions>');
+      expect(source, file).toContain('FORM_ACTION_BAR_SPACE');
+    }
+    const actions = read('src/components/shared/mobile-form-actions.tsx');
+    expect(actions).toContain('env(safe-area-inset-bottom)');
+    expect(actions).toContain('lg:hidden');
+  });
+
+  it('retains the purchase create-another workflow in its compact mobile action bar', () => {
+    // A compact icon must not make a distinct action disappear on a phone.
+    const purchase = read('src/features/purchases/components/purchase-form.tsx');
+    expect(purchase).toContain('onClick={onSaveAndCreateAnother}');
+    expect(purchase).toContain('aria-label="Save and create another purchase"');
+  });
+
+  it('keeps store switching reachable in the mobile navigation drawer', () => {
+    const shell = read('src/components/layout/app-shell.tsx');
+    const topbar = read('src/components/layout/topbar.tsx');
+    const sidebar = read('src/components/layout/sidebar.tsx');
+    expect(shell).toContain('storeSwitcher=');
+    expect(shell).toContain('<StoreSelect');
+    expect(shell).toContain('storePending={storePending}');
+    expect(shell).toContain('onStoreChange={onStoreChange}');
+    expect(topbar).toContain('storePending: boolean');
+    expect(topbar).toContain('onStoreChange: (value: string) => void');
+    expect(sidebar).toContain('storeSwitcher?: React.ReactNode');
+  });
+
+  it('uses the shared full-screen drawer for long, control-heavy forms', () => {
+    const responsive = read('src/components/shared/responsive-dialog.tsx');
+    expect(responsive).toContain('h-[100dvh]');
+    expect(responsive).toContain('min-h-0 flex-1 overflow-y-auto overscroll-contain');
+    expect(responsive).toContain('flex max-h-[calc(100dvh-3rem)] flex-col gap-0 overflow-hidden');
+    expect(responsive).toContain('pr-12 text-left');
+    expect(responsive).toContain('env(safe-area-inset-bottom)');
+    for (const file of [
+      'src/features/admin/components/role-editor.tsx',
+      'src/features/courier/components/courier-panel.tsx',
+      'src/features/payments/components/allocate-dialog.tsx',
+      'src/features/returns/components/returns-panel.tsx',
+    ]) {
+      const source = read(file);
+      expect(source, file).toContain('<ResponsiveDialog');
+      expect(source, file).not.toContain('<DialogContent');
+    }
+  });
+
+  it('uses a responsive drawer or full-screen dialog for every modal form', () => {
+    const offenders: string[] = [];
+    for (const file of files.filter((entry) => entry.endsWith('.tsx') && !entry.includes('/ui/'))) {
+      const source = read(file);
+      for (const match of source.matchAll(/<DialogContent\b[^>]*>[\s\S]*?<\/DialogContent>/g)) {
+        if (/<form\b/i.test(match[0])) offenders.push(`${file}:${source.slice(0, match.index).split('\n').length}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('offers the expandable detail on a phone as well as the desktop table', () => {
+    // The orders list expands a row to show lines and history. The mobile card
+    // used to drop that entirely, leaving the detail unreachable on a phone.
+    const shell = read('src/components/shared/data-table-shell.tsx');
+    const disclosure = read('src/components/shared/expandable-row-pair.tsx');
+    expect(shell).toContain('MobileDisclosure');
+    expect(shell).toMatch(/detail=\{detail\}/);
+    expect(shell).not.toContain('useState');
+    expect(disclosure.trimStart()).toMatch(/^['"]use client['"]/);
+    expect(disclosure).toContain('export function MobileDisclosure');
+  });
+
+  it('wraps full cell values in mobile data cards instead of ellipsizing them', () => {
+    const shell = read('src/components/shared/data-table-shell.tsx');
+    const styles = read('src/app/globals.css');
+    expect(shell).toContain('mobile-data-card');
+    expect(styles).toContain('.mobile-data-card .truncate');
+    expect(styles).toContain('overflow-wrap: anywhere');
+    expect(styles).toContain('.mobile-data-card .line-clamp-2');
+    expect(styles).toContain('text-overflow: clip');
+  });
+
+  it('wraps full return notes instead of truncating them in the order history', () => {
+    const returns = read('src/features/returns/components/returns-exchanges-tab.tsx');
+    expect(returns).toContain('max-w-[220px] whitespace-normal break-words');
+    expect(returns).not.toContain('max-w-[220px] truncate');
+  });
+
+  it('keeps the identity column on the mobile card when a table starts with a checkbox', () => {
+    // The orders table starts with bulk-select, so `columns[0]` is a checkbox.
+    // Using it as the card header produced cards with no order number on them.
+    const shell = read('src/components/shared/data-table-shell.tsx');
+    expect(shell).toContain("column.key !== 'select'");
+    expect(shell).toContain("column.key !== 'select');");
+  });
+
+  it('pins the first identity column on a tablet even when a table begins with bulk select', () => {
+    const shell = read('src/components/shared/data-table-shell.tsx');
+    expect(shell).toContain('const pinnedColumnIndex = columns.findIndex');
+    expect(shell).toContain('index === pinnedColumnIndex &&');
+    expect(shell).toContain("? 'md:left-[4.75rem]'");
+    expect(shell).toContain("const selectionOffset = expandRow ? 'md:left-9' : 'md:left-0'");
+    expect(read('src/components/shared/expandable-row-pair.tsx')).toContain('sticky left-0 z-20');
+  });
+
+  it('renders the inventory and variant tables as cards on small screens', () => {
+    expect(read('src/features/inventory/components/inventory-table.tsx')).toContain('MobileProductCard');
+    expect(read('src/features/catalogue/components/variant-matrix.tsx')).toContain('md:hidden');
+  });
+
+  it('gives the order line tables a mobile editor rather than a sideways scroll', () => {
+    expect(read('src/features/orders/components/order-line-table.tsx')).toContain('md:hidden');
+    expect(read('src/app/(dashboard)/orders/[id]/page.tsx')).toContain('md:hidden');
+  });
+
+  it('sizes filter inputs fluidly on a phone', () => {
+    /*
+     * Every list page had hand-picked pixel widths; 240px is wider than a phone
+     * can give. The helper is the single place that decision lives now.
+     */
+    const filters = read('src/components/shared/filters-bar.tsx');
+    expect(filters).toContain('w-full min-w-0 sm:w-[240px]');
+    for (const page of [
+      'src/app/(dashboard)/customers/page.tsx',
+      'src/app/(dashboard)/orders/page.tsx',
+      'src/app/(dashboard)/inventory/page.tsx',
+      'src/app/(dashboard)/products/page.tsx',
+    ]) {
+      expect(read(page), page).not.toMatch(/filterInputClass\(\)\} w-\[\d+px\]/);
+    }
+  });
+});

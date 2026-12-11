@@ -1,0 +1,189 @@
+import { describe, expect, it } from 'vitest';
+import { bookConsignmentSchema, courierAccountSchema, manualTrackingSchema } from '@/features/courier/schemas';
+import { createReturnSchema, markReturnedSchema, recordRefundSchema } from '@/features/returns/schemas';
+import { createOrderSchema } from '@/features/orders/schemas';
+import { recordCourierPaymentSchema } from '@/features/payments/schemas';
+import { createUserSchema } from '@/features/admin/schemas';
+
+/**
+ * Forms submit the whole dialog, including the fields the user left blank, and a
+ * cleared input arrives as `null` rather than being omitted. These tests pin that
+ * contract: a valid payload with null optional fields parses, and the parsed value
+ * is null/undefined rather than a validation error.
+ */
+describe('form schemas accept cleared fields', () => {
+  it('parses a courier consignment with null optional fields', () => {
+    const parsed = bookConsignmentSchema.safeParse({
+      orderId: 'order-1',
+      recipientName: 'Demo Buyer',
+      recipientPhone: '01712345678',
+      recipientAddress: '12 Demo Road',
+      codAmount: '1160.00',
+      note: null,
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.note).toBeNull();
+  });
+
+  it('parses courier credentials with cleared secrets and a manual tracking entry without a consignment id', () => {
+    expect(
+      courierAccountSchema.safeParse({
+        provider: 'steadfast',
+        isActive: false,
+        isDefault: false,
+        apiKey: null,
+        secretKey: null,
+        baseUrl: null,
+        webhookUrl: null,
+        webhookSecret: null,
+      }).success,
+    ).toBe(true);
+
+    const manual = manualTrackingSchema.safeParse({ orderId: 'order-1', trackingCode: 'TRK-1', consignmentId: null, note: null, reason: 'Carrier issued this tracking code' });
+    expect(manual.success).toBe(true);
+  });
+
+  it('keeps a non-empty secret and trims it', () => {
+    const parsed = courierAccountSchema.parse({
+      provider: 'steadfast',
+      apiKey: '  api-key  ',
+      secretKey: '••••1234',
+    });
+    expect(parsed.apiKey).toBe('api-key');
+    expect(parsed.secretKey).toBe('••••1234');
+  });
+
+  it('parses expected returns, combined receipt/disposition, and refund payloads with null notes', () => {
+    const returned = createReturnSchema.safeParse({
+      orderId: 'order-1',
+      lines: [{ orderLineId: 'line-1', quantity: 1 }],
+      reasonKind: 'WRONG_SIZE',
+      note: null,
+    });
+    expect(returned.success).toBe(true);
+
+    const receipt = markReturnedSchema.safeParse({
+      storeId: 'store-1',
+      receipts: [{ returnEntryId: 'ret-1', quantity: 1, disposition: 'RESTOCKED' }],
+      note: null,
+      receivedDate: null,
+    });
+    expect(receipt.success).toBe(true);
+
+    const refund = recordRefundSchema.safeParse({
+      orderId: 'order-1',
+      amount: '500.00',
+      method: 'BKASH',
+      reasonKind: 'RETURNED_ITEM',
+      refundDate: null,
+      note: null,
+      orderLineId: null,
+      overrideReason: null,
+    });
+    expect(refund.success).toBe(true);
+    if (refund.success) expect(refund.data.orderLineId).toBeNull();
+
+    const exchangeRefund = recordRefundSchema.safeParse({
+      orderId: 'order-1',
+      amount: '500.00',
+      method: 'CASH',
+      reasonKind: 'EXCHANGE_GOODS_NOT_RETURNED',
+      refundDate: null,
+      note: null,
+      orderLineId: null,
+      overrideReason: null,
+    });
+    expect(exchangeRefund.success).toBe(true);
+  });
+
+  it('requires a positive receipt quantity and an explicit disposition', () => {
+    const parsed = markReturnedSchema.safeParse({
+      storeId: 'store-1',
+      receipts: [{ returnEntryId: 'ret-1', quantity: 0 }],
+      note: null,
+      receivedDate: null,
+    });
+    expect(parsed.success).toBe(false);
+  });
+});
+
+describe('order, payment and admin form schemas accept cleared fields', () => {
+  it('parses a create-order payload where the optional inputs were left blank', () => {
+    const parsed = createOrderSchema.safeParse({
+      storeId: 'store-1',
+      channel: 'FACEBOOK',
+      orderDate: '',
+      customerId: null,
+      customerName: 'Walk-in Buyer',
+      customerPhone: '01712345678',
+      customerAltPhone: null,
+      saveCustomer: true,
+      internalNote: null,
+      deliveryAddress: '12 Demo Road',
+      deliveryDistrict: 'Bogura',
+      deliveryUpazila: null,
+      deliveryNote: null,
+      lines: [{ stockItemId: 'item-1', quantity: 1, unitPrice: '1100.00', discountType: null, discountValue: null }],
+      deliveryCharge: null,
+      orderDiscountType: null,
+      orderDiscountValue: null,
+      amountPaid: null,
+    });
+    expect(parsed.success).toBe(true);
+  });
+
+  it('parses a courier payment with no charges and no date', () => {
+    const parsed = recordCourierPaymentSchema.safeParse({
+      provider: 'Steadfast',
+      paymentId: 'PAY-1',
+      paidAt: null,
+      amount: '5000.00',
+      deliveryCharge: null,
+      codCharge: null,
+      otherCharge: null,
+      returnCharge: null,
+      note: null,
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.deliveryCharge).toBeNull();
+  });
+
+  it('parses staff and role forms with blank optional fields', () => {
+    const parsed = createUserSchema.safeParse({
+      name: 'New Clerk',
+      email: 'clerk@bms.local',
+      username: 'clerk.one',
+      phone: null,
+      roleId: 'role-1',
+      storeIds: ['store-1'],
+      primaryStoreId: null,
+      password: 'Passw0rd1',
+      mustChangePassword: true,
+    });
+    expect(parsed.success).toBe(true);
+  });
+
+  it('still requires a valid phone number and blocks an invalid one', () => {
+    const parsed = createOrderSchema.safeParse({
+      storeId: 'store-1',
+      channel: 'FACEBOOK',
+      orderDate: '',
+      customerId: null,
+      customerName: 'Walk-in Buyer',
+      customerPhone: '12345',
+      customerAltPhone: null,
+      saveCustomer: true,
+      internalNote: null,
+      deliveryAddress: '12 Demo Road',
+      deliveryDistrict: 'Bogura',
+      deliveryUpazila: null,
+      deliveryNote: null,
+      lines: [{ stockItemId: 'item-1', quantity: 1, unitPrice: '1100.00', discountType: null, discountValue: null }],
+      deliveryCharge: null,
+      orderDiscountType: null,
+      orderDiscountValue: null,
+      amountPaid: null,
+    });
+    expect(parsed.success).toBe(false);
+  });
+});

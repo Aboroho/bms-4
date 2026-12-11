@@ -1,0 +1,268 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { Boxes, Package } from 'lucide-react';
+import { requirePermission, getStoreContext } from '@/lib/auth/session';
+import { prisma } from '@/lib/db';
+import { PageHeader } from '@/components/shared/page-header';
+import { FiltersBar, filterInputClass, filterWidthClass } from '@/components/shared/filters-bar';
+import { Pagination } from '@/components/shared/pagination';
+import { Button } from '@/components/ui/button';
+import { EmptyState } from '@/components/ui/empty-state';
+import { InventoryTable } from '@/features/inventory/components/inventory-table';
+import { getInventoryOverview } from '@/features/inventory/stock-list';
+import { formatMoney } from '@/lib/money';
+import { cn } from '@/lib/utils';
+
+export const metadata: Metadata = { title: 'Inventory' };
+
+const PAGE_SIZE = 30;
+
+/** Quick filters from spec 4.1, mapped onto the stock status column. */
+const QUICK_FILTERS = [
+  { value: 'ALL', label: 'All' },
+  { value: 'LOW', label: 'Low stock' },
+  { value: 'OUT', label: 'Out of stock' },
+  { value: 'PENDING', label: 'Pending inspection' },
+  { value: 'NEGATIVE', label: 'Negative stock' },
+] as const;
+
+export default async function InventoryPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const user = await requirePermission('inventory.view');
+  const context = await getStoreContext();
+  const params = await searchParams;
+  const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
+  const q = first('q');
+  const tab = (first('tab') || 'ALL') as (typeof QUICK_FILTERS)[number]['value'];
+  const filterStatus = first('stockStatus');
+  const categoryId = first('categoryId');
+  const brandId = first('brandId');
+  const storeId = first('store');
+  const page = Math.max(1, Number(first('page') || 1));
+
+  // Administrators may select the consolidated view. Other staff are always
+  // scoped to one permitted store, even if a URL is edited to request "all".
+  const requestedStoreId = storeId && storeId !== 'all' ? storeId : null;
+  const requestedStoreIsVisible = requestedStoreId && context.stores.some((store) => store.id === requestedStoreId);
+  const scopedStoreId = requestedStoreIsVisible
+    ? requestedStoreId
+    : context.isAllStores
+      ? null
+      : context.activeStoreId || null;
+  const storeFilterValue = scopedStoreId ?? 'all';
+  // Keep every store the user is authorized to see in the variant breakdown,
+  // even when the headline totals are filtered to one store. This exposes
+  // zeros consistently without revealing stores outside the user's access.
+  const inventoryStores = context.stores;
+  const showCosts = user.isAdministrator || user.permissions.has('costs.view');
+  const canAdjust = user.isAdministrator || user.permissions.has('inventory.adjust');
+  const canTransfer = user.isAdministrator || user.permissions.has('transfers.create');
+
+  const [categories, brands] = await Promise.all([
+    prisma.category.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true } }),
+    prisma.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true } }),
+  ]);
+
+  // "Pending inspection" is a bucket filter, not a status filter.
+  const stockStatus = tab === 'PENDING' ? 'ALL' : tab === 'ALL' ? filterStatus || 'ALL' : tab;
+  const { rows, total, summary } = await getInventoryOverview({
+    storeId: scopedStoreId,
+    stores: inventoryStores.map(({ id, name }) => ({ id, name })),
+    storeTotalLabel: user.isAdministrator ? 'Business-wide total' : 'Visible-store total',
+    q,
+    categoryId,
+    brandId,
+    stockStatus,
+    page,
+    pageSize: PAGE_SIZE,
+    includeValue: showCosts,
+  });
+
+  const pendingOnly = tab === 'PENDING';
+  const visibleRows = pendingOnly ? rows.filter((row) => row.pendingInspection > 0) : rows;
+
+  const makeHref = (nextPage: number) => {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries({ q, tab, stockStatus: filterStatus, categoryId, brandId, store: storeFilterValue })) {
+      if (value && value !== 'ALL' && value !== 'all') search.set(key, value);
+    }
+    search.set('page', String(nextPage));
+    return `/inventory?${search.toString()}`;
+  };
+
+  const storeName = scopedStoreId ? (context.stores.find((store) => store.id === scopedStoreId)?.name ?? 'Store') : 'All stores';
+
+  const summaryCards: Array<{ label: string; value: number; hint?: string }> = [
+    { label: 'On-hand units', value: summary.onHand },
+    { label: 'Reserved units', value: summary.reserved },
+    { label: 'Available units', value: summary.available },
+    { label: 'Low-stock variants', value: summary.lowStockVariants },
+    { label: 'Out-of-stock variants', value: summary.outOfStockVariants },
+    { label: 'Pending Inspection', value: summary.pendingInspection },
+    { label: 'Damaged', value: summary.damaged },
+  ];
+  if (showCosts) {
+    summaryCards.push({
+      label: 'Inventory value',
+      value: summary.inventoryValue,
+      hint: 'Average Cost × (On-hand + Pending Inspection + In Transit). Damaged excluded.',
+    });
+  }
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title="Inventory"
+        description={`${storeName}${scopedStoreId ? '' : ' · consolidated'} · available = on-hand − reserved. Damaged and inspection stock are held separately from sellable stock.`}
+        breadcrumbs={[{ label: 'Catalog' }, { label: 'Inventory' }]}
+        actions={
+          <>
+            <Button asChild variant="outline" size="sm">
+              <Link href="/inventory/adjustments">Adjustments</Link>
+            </Button>
+            {canAdjust ? (
+              <Button asChild size="sm">
+                <Link href="/inventory/adjustments/new">Adjust Inventory</Link>
+              </Button>
+            ) : null}
+            {canTransfer ? (
+              <Button asChild variant="outline" size="sm">
+                <Link href="/transfers/new">Create Transfer</Link>
+              </Button>
+            ) : null}
+          </>
+        }
+      />
+
+      <div className="grid gap-3 sm:grid-cols-4 lg:grid-cols-8">
+        {summaryCards.map((card) => (
+          <div key={card.label} className="rounded-xl border bg-card p-3" title={card.hint}>
+            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{card.label}</p>
+            <p className="mt-1 text-xl font-semibold tabular-nums">
+              {card.label === 'Inventory value' ? formatMoney(card.value) : card.value}
+            </p>
+          </div>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1">
+        {QUICK_FILTERS.map((filter) => {
+          const active = tab === filter.value;
+          const search = new URLSearchParams();
+          for (const [key, value] of Object.entries({ q, stockStatus: filterStatus, categoryId, brandId, store: storeFilterValue })) {
+            if (value && value !== 'ALL' && value !== 'all') search.set(key, value);
+          }
+          if (filter.value !== 'ALL') search.set('tab', filter.value);
+          return (
+            <Button key={filter.value} asChild size="sm" variant={active ? 'default' : 'ghost'}>
+              <Link href={`/inventory?${search.toString()}`}>{filter.label}</Link>
+            </Button>
+          );
+        })}
+      </div>
+
+      <FiltersBar>
+        <form method="get" action="/inventory" className="flex flex-1 flex-wrap items-end gap-2">
+          {tab !== 'ALL' ? <input type="hidden" name="tab" value={tab} /> : null}
+          <div className="space-y-1">
+            <label htmlFor="q" className="text-xs font-medium text-muted-foreground">
+              Search
+            </label>
+            <input id="q" name="q" defaultValue={q} placeholder="Product or SKU" className={`${filterInputClass()} ${filterWidthClass(200)}`} />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="store" className="text-xs font-medium text-muted-foreground">
+              Store
+            </label>
+            <select id="store" name="store" defaultValue={storeFilterValue} className={filterInputClass()}>
+              {context.isAllStores ? <option value="all">All stores</option> : null}
+              {context.stores
+                .filter((store) => user.isAdministrator || user.storeIds.includes(store.id))
+                .map((store) => (
+                  <option key={store.id} value={store.id}>
+                    {store.name}
+                  </option>
+                ))}
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="categoryId" className="text-xs font-medium text-muted-foreground">
+              Category
+            </label>
+            <select id="categoryId" name="categoryId" defaultValue={categoryId} className={filterInputClass()}>
+              <option value="">All</option>
+              {categories.map((category) => (
+                <option key={category.id} value={category.id}>
+                  {category.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="brandId" className="text-xs font-medium text-muted-foreground">
+              Brand
+            </label>
+            <select id="brandId" name="brandId" defaultValue={brandId} className={filterInputClass()}>
+              <option value="">All</option>
+              {brands.map((brand) => (
+                <option key={brand.id} value={brand.id}>
+                  {brand.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="stockStatus" className="text-xs font-medium text-muted-foreground">
+              Stock status
+            </label>
+            <select id="stockStatus" name="stockStatus" defaultValue={filterStatus || 'ALL'} className={filterInputClass()}>
+              <option value="ALL">All</option>
+              <option value="NORMAL">Available</option>
+              <option value="LOW">Low</option>
+              <option value="OUT">Out of stock</option>
+              <option value="NEGATIVE">Negative</option>
+            </select>
+          </div>
+          <Button type="submit" size="sm" variant="secondary">
+            Apply
+          </Button>
+        </form>
+      </FiltersBar>
+
+      {visibleRows.length === 0 ? (
+        <EmptyState
+          icon={Boxes}
+          title={total === 0 ? 'No inventory items' : 'Nothing matches these filters'}
+          description={
+            total === 0
+              ? 'Active products appear here with zero stock and update as purchases, transfers and adjustments are recorded.'
+              : 'Try a different store, category or stock status.'
+          }
+          action={
+            total === 0 ? (
+              <Button asChild size="sm" variant="outline">
+                <Link href="/purchases/new">Record a purchase</Link>
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <>
+          <InventoryTable
+            rows={visibleRows}
+            showCosts={showCosts}
+            showInTransit={!scopedStoreId}
+            canAdjust={canAdjust}
+            canTransfer={canTransfer}
+          />
+          <Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={makeHref} />
+        </>
+      )}
+
+      <p className={cn('text-xs text-muted-foreground')}>
+        <Package className="mr-1 inline size-3" />
+        Low stock means available above zero at or below the variant&apos;s threshold. Negative stock can only exist after an administrator
+        override.
+      </p>
+    </div>
+  );
+}

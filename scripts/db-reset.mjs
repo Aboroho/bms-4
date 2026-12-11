@@ -1,0 +1,12 @@
+import { loadEnv } from './env.mjs';
+import mariadb from 'mariadb';
+loadEnv();
+const u = new URL(process.env.DATABASE_URL);
+const dbName = u.pathname.replace(/^\//, '');
+const admin = mariadb.createPool({ host: u.hostname, port: u.port ? Number(u.port) : 3306, user: decodeURIComponent(u.username), password: decodeURIComponent(u.password), connectionLimit: 1 });
+const c = await admin.getConnection();
+await c.query(`DROP DATABASE IF EXISTS \`${dbName}\``);
+await c.query(`CREATE DATABASE \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+c.release();
+await admin.end();
+console.log(`database ${dbName} recreated`);

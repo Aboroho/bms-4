@@ -1,0 +1,29 @@
+import { NextResponse } from 'next/server';
+import { requirePermission } from '@/lib/auth/session';
+import { toActionResult } from '@/lib/errors';
+import { getExportForDownload } from '@/features/reports/export-jobs';
+import { contentTypeOf } from '@/features/reports/export';
+
+/** Streams a finished background export (spec 3). Owned by the requester. */
+export async function GET(request: Request) {
+  try {
+    const user = await requirePermission('reports.view');
+    const token = new URL(request.url).searchParams.get('token');
+    if (!token) return NextResponse.json({ error: 'Missing export token.' }, { status: 400 });
+    const file = await getExportForDownload(user, token);
+    return new NextResponse(file.content as unknown as BodyInit, {
+      headers: {
+        'content-type': contentTypeOf(file.format),
+        'content-disposition': `attachment; filename="${file.fileName.replaceAll('"', '')}"`,
+        'content-length': String(file.content.byteLength),
+        'cache-control': 'no-store',
+      },
+    });
+  } catch (error) {
+    const result = toActionResult(error);
+    if (result.ok) return NextResponse.json({ error: 'Download failed' }, { status: 500 });
+    return NextResponse.json({ error: result.error }, { status: result.code === 'FORBIDDEN' ? 403 : 404 });
+  }
+}
+
+export const dynamic = 'force-dynamic';

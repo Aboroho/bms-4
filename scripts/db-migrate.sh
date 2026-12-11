@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Applies additive Prisma schema changes. Destructive changes require an
+# explicit, narrowly scoped migration before db push; this script never accepts
+# blanket data loss.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+bash scripts/db-generate.sh
+node scripts/migrations/drop-derived-line-resolution.mjs
+bash scripts/with-engines.sh npx prisma db push --skip-generate
