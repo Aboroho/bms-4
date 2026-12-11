@@ -17,9 +17,7 @@ import { CourierPanel } from '@/features/courier/components/courier-panel';
 import { courierConfigurationSummary, isCourierDemoAllowed } from '@/integrations/courier';
 import { ExchangePanel } from '@/features/returns/components/exchange-panel';
 import { RefundsPanel } from '@/features/returns/components/refunds-panel';
-import { ReturnDeliveryHistory } from '@/features/returns/components/return-delivery-history';
 import { ExchangeHistoryTab } from '@/features/returns/components/exchange-history-tab';
-import { ReceiveReturnedGoodsPanel } from '@/features/returns/components/receive-returned-goods-panel';
 import { getReturnContext, exchangeCoverage, returnsAndExchanges } from '@/features/returns/service';
 import { CancelExchangeOrderButton } from '@/features/returns/components/cancel-exchange-order-button';
 import { getOrderDetail, stockShortagesFor } from '@/features/orders/service';
@@ -36,7 +34,7 @@ import { formatDateTime } from '@/lib/dates';
 import { CopyButton } from '@/components/shared/copy-button';
 import { formatPhone } from '@/lib/validation/phone';
 import { hasOrderStatusOverride } from '@/lib/permissions';
-import { PRE_DISPATCH_STATUSES } from '@/features/orders/status-rules';
+import { PRE_DISPATCH_STATUSES, RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/features/orders/status-rules';
 import type { OrderInternalStatus } from '@prisma/client';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
@@ -127,80 +125,156 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const exchangeEligibleLines = returns.lines
     .filter((line) => line.status === 'DELIVERED' && line.returnable > 0)
     .map((line) => ({ id: line.id, productTitle: line.productTitle, variantLabel: line.variantLabel, sku: line.sku, eligible: line.returnable }));
-  const returnHistoryRows = returnsView.returns.map((entry) => ({
-    id: entry.id,
-    code: entry.code,
-    orderLineId: entry.orderLineId,
-    sku: entry.sku,
-    quantity: entry.quantity,
-    received: entry.received,
-    restocked: entry.restockedQuantity,
-    damaged: entry.damagedQuantity,
-    outstanding: entry.outstanding,
-    dispositionOutstanding: entry.dispositionOutstanding,
-    status: entry.status,
-    reasonKind: entry.reasonKind,
-    note: entry.note,
-    actorName: entry.actorName,
-    createdAt: entry.createdAt.toISOString(),
-    receipts: entry.receipts.map((receipt) => ({
-      id: receipt.id,
-      quantity: receipt.quantity,
-      disposition: receipt.disposition,
-      receivedAt: receipt.receivedAt.toISOString(),
-      receivedByName: receipt.receivedByName,
-      note: receipt.note,
-    })),
-  }));
-  const returnReceiptEntries = returnsView.returns.map((entry) => ({
-    id: entry.id,
-    code: entry.code,
-    expected: entry.quantity,
-    received: entry.received,
-    restocked: entry.restockedQuantity,
-    damaged: entry.damagedQuantity,
-    outstanding: entry.outstanding,
-    dispositionPending: entry.dispositionOutstanding,
-    actionQuantity: entry.status === 'CANCELLED' ? 0 : Math.max(entry.outstanding, entry.dispositionOutstanding),
-    legacyDisposition: entry.dispositionOutstanding > 0,
-    productTitle: entry.productTitle,
-  }));
-  const activeExchangeReceiptLinks = returnsView.exchanges.filter((link) => link.status !== 'CANCELLED');
-  const exchangeReceiptGroups = activeExchangeReceiptLinks.length > 0
-    ? [{
-        originalOrderId: order.id,
-        originalOrderCode: order.code,
-        links: activeExchangeReceiptLinks.map((link) => ({
-          id: link.id,
-          quantity: link.quantity,
-          received: link.goodsReceivedQuantity,
-          restocked: link.goodsRestockedQuantity,
-          damaged: link.goodsDamagedQuantity,
-          outstanding: link.goodsOutstandingQuantity,
-          productTitle: link.originalLine.productTitle,
-          sku: link.originalLine.sku,
-          receipts: link.goodsReceipts.map((receipt) => ({
-            id: receipt.id,
-            quantity: receipt.quantity,
-            disposition: receipt.disposition,
-            receivedAt: receipt.receivedAt.toISOString(),
-            receivedByName: receipt.receivedByName,
-            note: receipt.note,
-          })),
-        })),
-      }]
-    : [];
-  const reversibleReturnLines = new Set<string>();
-  for (const line of returns.lines) {
-    if (line.status !== 'RETURN_PROCESSING') continue;
-    const active = returnsView.returns.filter((entry) => entry.orderLineId === line.id && entry.status !== 'CANCELLED');
-    if (
-      active.length > 0 &&
-      active.reduce((sum, entry) => sum + entry.quantity, 0) === line.quantity &&
-      active.every((entry) => entry.received === 0 && entry.receipts.length === 0)
-    ) reversibleReturnLines.add(line.id);
-  }
   const skuByLineId = Object.fromEntries(order.lines.map((line) => [line.id, line.sku]));
+  const returnDeliveryStatuses = new Set<string>(Object.keys(RETURN_DELIVERY_STATUS_LABELS));
+  const orderLinesById = new Map(order.lines.map((line) => [line.id, line]));
+
+  const historyForAllocation = (line: (typeof order.lines)[number]) => {
+    const ownHistory = order.statusHistory.filter(
+      (event) => event.scope === 'LINE' && event.orderLineId === line.id && returnDeliveryStatuses.has(event.toStatus),
+    );
+    const events = [...ownHistory];
+
+    // Older split lines may predate inherited-history snapshots. Follow only the
+    // parent history that existed when each child allocation was created.
+    if (!ownHistory.some((event) => event.toStatus === 'DISPATCHED')) {
+      let child = line;
+      let parentId = line.sourceOrderLineId;
+      const visited = new Set<string>();
+      while (parentId && !visited.has(parentId)) {
+        visited.add(parentId);
+        const parent = orderLinesById.get(parentId);
+        if (!parent) break;
+        for (const event of order.statusHistory) {
+          if (
+            event.scope === 'LINE' &&
+            event.orderLineId === parent.id &&
+            returnDeliveryStatuses.has(event.toStatus) &&
+            event.createdAt <= child.createdAt
+          ) {
+            events.push({ ...event, id: `inherited:${line.id}:${event.id}`, quantity: line.quantity });
+          }
+        }
+        child = parent;
+        parentId = parent.sourceOrderLineId;
+      }
+    }
+
+    if (!events.some((event) => event.toStatus === 'DISPATCHED')) {
+      const dispatched = order.statusHistory.find((event) => event.toStatus === 'DISPATCHED' && event.scope === 'ORDER');
+      const firstOutcomeAt = events.reduce<Date | null>((first, event) => !first || event.createdAt < first ? event.createdAt : first, null);
+      events.push({
+        id: `dispatched:${line.id}`,
+        fromStatus: null,
+        toStatus: 'DISPATCHED',
+        scope: 'LINE',
+        orderLineId: line.id,
+        quantity: line.quantity,
+        reason: dispatched?.reason ?? 'Order dispatched',
+        note: dispatched?.note ?? null,
+        actorName: dispatched?.actorName ?? null,
+        createdAt: dispatched?.createdAt ?? order.dispatchedAt ?? firstOutcomeAt ?? line.createdAt,
+        isSystem: dispatched?.isSystem ?? true,
+      });
+    }
+
+    return [...new Map(events.map((event) => [event.id, event])).values()]
+      .sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime() || left.id.localeCompare(right.id))
+      .map((event) => ({
+        id: event.id,
+        fromStatus: event.fromStatus,
+        toStatus: event.toStatus,
+        quantity: event.quantity,
+        reason: event.reason,
+        note: event.note,
+        actorName: event.actorName,
+        createdAt: event.createdAt.toISOString(),
+      }));
+  };
+
+  const lineOutcomeAllocations = order.lines
+    .filter((line) => returnDeliveryStatuses.has(line.status))
+    .map((line) => {
+      const status = line.status as ReturnDeliveryStatus;
+      const quantity = line.quantity;
+      const availableByTarget: Partial<Record<ReturnDeliveryStatus, number>> = {};
+
+      const activeReturns = returns.order.returnEntries.filter(
+        (entry) => entry.orderLineId === line.id && entry.status !== 'CANCELLED',
+      );
+      const entryReceived = (entry: (typeof activeReturns)[number]) => {
+        if (entry.receivedQuantity > 0) return Math.min(entry.quantity, entry.receivedQuantity);
+        if (entry.receivedAt && ['PENDING_INSPECTION', 'PARTIALLY_INSPECTED', 'INSPECTED', 'DAMAGED'].includes(entry.status)) {
+          return entry.quantity;
+        }
+        return 0;
+      };
+      const isLegacyPending = (entry: (typeof activeReturns)[number]) => Boolean(
+        entry.receivedAt && entry.receivedQuantity === 0 && ['PENDING_INSPECTION', 'PARTIALLY_INSPECTED'].includes(entry.status),
+      );
+      const receiveAvailable = activeReturns.reduce((sum, entry) => sum + (
+        isLegacyPending(entry)
+          ? Math.max(0, entry.quantity - entry.restockedQuantity - entry.damagedQuantity)
+          : Math.max(0, entry.quantity - entryReceived(entry))
+      ), 0);
+      const unreceivedForReversal = activeReturns.reduce((sum, entry) => sum + (
+        isLegacyPending(entry) ? 0 : Math.max(0, entry.quantity - entryReceived(entry))
+      ), 0);
+
+      switch (status) {
+        case 'DISPATCHED':
+          availableByTarget.DELIVERED = quantity;
+          availableByTarget.RETURN_PROCESSING = quantity;
+          availableByTarget.RETURNED = quantity;
+          availableByTarget.DAMAGED = quantity;
+          break;
+        case 'DELIVERED':
+          availableByTarget.RETURN_PROCESSING = quantity;
+          availableByTarget.RETURNED = quantity;
+          availableByTarget.DAMAGED = quantity;
+          break;
+        case 'RETURN_PROCESSING':
+          if (activeReturns.length > 0) {
+            availableByTarget.RETURNED = receiveAvailable;
+            availableByTarget.DAMAGED = receiveAvailable;
+            if (unreceivedForReversal === quantity) availableByTarget.DELIVERED = quantity;
+          }
+          break;
+        case 'EXCHANGE_PROCESSING': {
+          const activeLinks = returns.order.exchangeLinks.filter(
+            (link) => link.originalLineId === line.id && link.status === 'PROCESSING',
+          );
+          const link = activeLinks.length === 1 ? activeLinks[0] : null;
+          const received = link?.goodsReceivedAt && link.goodsReceivedQuantity === 0
+            ? link.quantity
+            : link?.goodsReceivedQuantity ?? 0;
+          const outstanding = link ? Math.max(0, link.quantity - received) : 0;
+          if (link && link.quantity === quantity && outstanding > 0) {
+            availableByTarget.EXCHANGED = outstanding;
+            availableByTarget.DAMAGED = outstanding;
+            availableByTarget.DELIVERED = outstanding;
+          }
+          break;
+        }
+        case 'RETURNED':
+        case 'EXCHANGED':
+          availableByTarget.DELIVERED = Math.min(quantity, line.restockedQuantity);
+          break;
+      }
+
+      const availableQuantity = Math.max(0, ...Object.values(availableByTarget).map((value) => value ?? 0));
+      return {
+        id: line.id,
+        sku: line.sku,
+        variantLabel: line.variantLabel,
+        imageUrl: line.imageUrl,
+        quantity,
+        status,
+        availableQuantity,
+        availableByTarget,
+        history: historyForAllocation(line),
+      };
+    });
   const previousOrderSnapshot = coverage?.originalOrder ?? returns.order.originalOrder;
   const previousExchangeOrder = previousOrderSnapshot ? {
     id: previousOrderSnapshot.id,
@@ -467,7 +541,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                     <dt className={isLatest ? 'text-[11px] font-semibold uppercase tracking-wide text-primary' : 'text-[11px] uppercase tracking-wide text-muted-foreground'}>
                       {entry.label}
                     </dt>
-                    <dd className={isLatest ? 'whitespace-nowrap font-semibold text-foreground' : 'whitespace-nowrap text-foreground/80'}>
+                    <dd className={isLatest ? 'break-words font-semibold text-foreground' : 'break-words text-foreground/80'}>
                       {formatDateTime(entry.value)}
                     </dd>
                   </div>
@@ -521,7 +595,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               />
             </CardHeader>
             <CardContent className="p-0">
-              <ul className="divide-y md:hidden">
+              <ul className="mobile-data-card divide-y md:hidden">
                 {order.lines.map((line) => (
                   <li key={line.id} className="flex items-center gap-3 p-3">
                     {line.imageUrl ? (
@@ -534,7 +608,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                     )}
                     <div className="min-w-0 flex-1">
                       <p className="break-all font-mono text-sm font-medium">{line.sku}</p>
-                      {line.variantLabel ? <p className="truncate text-xs text-muted-foreground">{line.variantLabel}</p> : null}
+                      {line.variantLabel ? <p className="break-words text-xs text-muted-foreground">{line.variantLabel}</p> : null}
                       <div className="mt-1 flex flex-wrap items-center gap-1.5">
                         <StatusBadge status={line.status} />
                         <Badge variant="outline">Qty {line.quantity}</Badge>
@@ -798,40 +872,12 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           <LineOutcomesPanel
             orderId={order.id}
             version={order.version}
+            allocations={lineOutcomeAllocations}
             canRecordDelivery={canRecordDelivery}
             canManageReturns={can('returns.manage')}
-            lines={order.lines.map((line) => ({
-              id: line.id,
-              sku: line.sku,
-              imageUrl: line.imageUrl,
-              quantity: line.quantity,
-              status: line.status,
-              splitFromPosition: line.splitFromPosition,
-              canReversePendingReturn: reversibleReturnLines.has(line.id),
-            }))}
-          />
-          <ReceiveReturnedGoodsPanel
-            defaultStoreId={defaultReturnStoreId}
+            canManageExchanges={can('exchanges.manage')}
             stores={returnStores}
-            returnEntries={returnReceiptEntries}
-            exchangeGroups={exchangeReceiptGroups}
-            canReceiveReturns={can('returns.manage')}
-            canReceiveExchanges={can('exchanges.manage')}
-          />
-          <ReturnDeliveryHistory
-            events={order.statusHistory.map((entry) => ({
-              id: entry.id,
-              fromStatus: entry.fromStatus,
-              toStatus: entry.toStatus,
-              scope: entry.scope,
-              orderLineId: entry.orderLineId,
-              quantity: entry.quantity,
-              reason: entry.reason,
-              actorName: entry.actorName,
-              createdAt: entry.createdAt.toISOString(),
-            }))}
-            returns={returnHistoryRows}
-            skuByLineId={skuByLineId}
+            defaultStoreId={defaultReturnStoreId}
           />
         </TabsContent>
 

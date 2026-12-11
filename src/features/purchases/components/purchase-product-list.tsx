@@ -266,10 +266,10 @@ export function PurchaseProductList({
                   </span>
                 )}
                 <span className="min-w-0">
-                  <span className="block truncate text-sm font-medium">
+                  <span className="block break-words text-sm font-medium">
                     {product.title}
                   </span>
-                  <span className="block truncate font-mono text-xs text-muted-foreground">
+                  <span className="block break-all font-mono text-xs text-muted-foreground">
                     {product.baseSku}
                   </span>
                 </span>

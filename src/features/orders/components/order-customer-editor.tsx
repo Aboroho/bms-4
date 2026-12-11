@@ -11,6 +11,7 @@ import { FormField } from '@/components/shared/form-field';
 import { DistrictSelect } from '@/components/shared/location-selects';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { updateOrderAction } from '@/features/orders/actions';
+import { generateIdempotencyKey } from '@/lib/utils';
 
 export type EditableCustomer = {
   name: string;
@@ -109,7 +110,7 @@ export function OrderCustomerEditor({
       orderDiscountType,
       orderDiscountValue,
       reason: reason.trim() || null,
-      idempotencyKey: crypto.randomUUID(),
+      idempotencyKey: generateIdempotencyKey(),
     });
     setPending(false);
     if (!result.ok) {

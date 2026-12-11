@@ -160,7 +160,7 @@ export function CatalogueManager({
             {categories.map((category) => (
               <li key={category.id} className="flex items-center justify-between gap-2 py-2">
                 <div className="min-w-0">
-                  <p className={`truncate text-sm ${category.isActive ? '' : 'text-muted-foreground line-through'}`}>{category.name}</p>
+                  <p className={`break-words text-sm ${category.isActive ? '' : 'text-muted-foreground line-through'}`}>{category.name}</p>
                   <p className="text-[11px] text-muted-foreground">
                     {category._count.products} product(s)
                     {category._count.children > 0 ? ` · ${category._count.children} sub-categor${category._count.children === 1 ? 'y' : 'ies'}` : ''}

@@ -446,12 +446,13 @@ export function VariantMatrix({
             {rows.map((row) => (
               <div key={row.key} className="space-y-2 rounded-lg border bg-card p-2.5">
                 <div className="flex items-start gap-2">
-                  <Checkbox
-                    checked={selectedRows.has(row.key)}
-                    onCheckedChange={() => toggleRow(row.key)}
-                    aria-label={`Select ${row.label || DEFAULT_VARIANT_LABEL}`}
-                    className="mt-1"
-                  />
+                  <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center">
+                    <Checkbox
+                      checked={selectedRows.has(row.key)}
+                      onCheckedChange={() => toggleRow(row.key)}
+                      aria-label={`Select ${row.label || DEFAULT_VARIANT_LABEL}`}
+                    />
+                  </label>
                   <div className="flex items-center gap-1">
                     <ImagePicker
                       value={row.imageUrl}

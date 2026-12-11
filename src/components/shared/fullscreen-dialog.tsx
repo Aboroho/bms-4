@@ -44,6 +44,7 @@ export function FullScreenDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        closeButtonClassName={isMobile ? 'top-[max(1rem,env(safe-area-inset-top))] right-3' : undefined}
         className={cn(
           'flex flex-col gap-0 p-0',
           isMobile
@@ -56,7 +57,12 @@ export function FullScreenDialog({
           className,
         )}
       >
-        <DialogHeader className="shrink-0 border-b px-4 py-3 text-left md:px-6">
+        <DialogHeader
+          className={cn(
+            'shrink-0 border-b px-4 pb-3 pr-12 text-left md:px-6',
+            isMobile ? 'pt-[max(0.75rem,env(safe-area-inset-top))]' : 'pt-3',
+          )}
+        >
           <DialogTitle>{title}</DialogTitle>
           {description ? <DialogDescription className="text-xs">{description}</DialogDescription> : null}
         </DialogHeader>

@@ -348,7 +348,7 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
                             {movement.quantity > 0 ? `+${movement.quantity}` : movement.quantity}
                           </TableCell>
                           <TableCell className="text-right tabular-nums">{movement.balanceAfter}</TableCell>
-                          <TableCell className="max-w-[220px] truncate text-xs text-muted-foreground">{movement.reason ?? '—'}</TableCell>
+                          <TableCell className="max-w-[220px] break-words text-xs text-muted-foreground">{movement.reason ?? '—'}</TableCell>
                         </TableRow>
                       ))}
                     </TableBody>

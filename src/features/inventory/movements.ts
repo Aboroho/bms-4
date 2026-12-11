@@ -29,7 +29,8 @@ export const MOVEMENT_LABELS: Record<MovementType, string> = {
   RESERVATION: 'Reservation',
   RESERVATION_RELEASE: 'Reservation Release',
   EXCHANGE_OUT: 'Exchange Receipt',
-  EXCHANGE_GOODS_RECEIVED: 'Exchange Receipt',
+  EXCHANGE_GOODS_RECEIVED: 'Exchange Goods Received',
+  DELIVERY_REVERSAL: 'Return/Exchange Delivery Reversal',
 };
 
 export const BUCKET_LABELS: Record<StockBucket, string> = {

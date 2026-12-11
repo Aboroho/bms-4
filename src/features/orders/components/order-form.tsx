@@ -33,6 +33,7 @@ import { payableAfterAdvance } from '@/features/orders/pricing';
 import { toDateInputValue } from '@/lib/dates';
 import { priceOrder } from '@/features/orders/pricing';
 import { canonicalDistrict, isUpazilaOf } from '@/lib/geo/bd-locations';
+import { generateIdempotencyKey } from '@/lib/utils';
 
 const formSchema = z.object({
   storeId: z.string().min(1, 'Choose a store'),
@@ -238,7 +239,7 @@ export function OrderForm({
   const [initialStatus, setInitialStatus] = React.useState<'PENDING' | 'PRE_ORDER' | 'ON_HOLD'>('PENDING');
   /** Set only after staff have seen the open-order warning and chosen to proceed. */
   const [forceCreate, setForceCreate] = React.useState(false);
-  const [idempotencyKey] = React.useState(() => (typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date.now())));
+  const [idempotencyKey] = React.useState(() => generateIdempotencyKey());
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: {
@@ -1177,7 +1178,7 @@ export function OrderForm({
           <div className="max-h-40 space-y-1 overflow-y-auto rounded-md border p-2 text-xs">
             {lines.map((line) => (
               <p key={line.key} className="flex justify-between gap-2">
-                <span className="min-w-0 truncate">
+                <span className="min-w-0 flex-1 break-words">
                   {line.title}
                   {line.variantLabel ? ` · ${line.variantLabel}` : ''}
                 </span>

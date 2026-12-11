@@ -1,5 +1,6 @@
 import type { CourierStatus, OrderInternalStatus, OrderLineStatus } from '@prisma/client';
 import type { PermissionKey } from '@/lib/permissions';
+import { canTransitionReturnDelivery, RETURN_DELIVERY_TRANSITIONS } from '@/features/orders/status-rules';
 
 // The data lives in a client-safe module so menus and pickers can share it;
 // this file re-exports it and owns the server-side helpers.
@@ -13,6 +14,10 @@ export {
   INTERNAL_TRANSITIONS,
   COURIER_TRANSITIONS,
   TERMINAL_COURIER,
+  RETURN_DELIVERY_STATUS_LABELS,
+  RETURN_DELIVERY_TRANSITIONS,
+  allowedReturnDeliveryTransitions,
+  canTransitionReturnDelivery,
 } from '@/features/orders/status-rules';
 
 /**
@@ -62,18 +67,19 @@ const LINE_TRANSITIONS: Record<OrderLineStatus, OrderLineStatus[]> = {
   ON_HOLD: ['PENDING', 'PRE_ORDER', 'CONFIRMED', 'CANCELLED'],
   CONFIRMED: ['READY_TO_DISPATCH', 'ON_HOLD', 'CANCELLED'],
   READY_TO_DISPATCH: ['DISPATCHED', 'CONFIRMED', 'ON_HOLD', 'CANCELLED'],
-  DISPATCHED: ['DELIVERED', 'RETURN_PROCESSING'],
-  DELIVERED: ['RETURN_PROCESSING', 'EXCHANGE_PROCESSING'],
-  RETURN_PROCESSING: ['RETURNED', 'DAMAGED', 'DELIVERED', 'EXCHANGE_PROCESSING'],
-  RETURNED: ['EXCHANGE_PROCESSING', 'DAMAGED'],
-  DAMAGED: ['EXCHANGE_PROCESSING', 'RETURNED'],
-  EXCHANGE_PROCESSING: ['EXCHANGED', 'DELIVERED', 'RETURNED'],
-  EXCHANGED: ['RETURN_PROCESSING'],
+  DISPATCHED: [],
+  DELIVERED: [],
+  RETURN_PROCESSING: [],
+  RETURNED: [],
+  DAMAGED: [],
+  EXCHANGE_PROCESSING: [],
+  EXCHANGED: [],
   CANCELLED: [],
 };
 
 export function canTransitionLine(from: OrderLineStatus, to: OrderLineStatus): boolean {
   if (from === to) return false;
+  if (from in RETURN_DELIVERY_TRANSITIONS) return canTransitionReturnDelivery(from, to);
   return LINE_TRANSITIONS[from]?.includes(to) ?? false;
 }
 

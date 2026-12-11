@@ -7,4 +7,5 @@ cd "$(dirname "$0")/.."
 bash scripts/db-generate.sh
 node scripts/migrations/drop-derived-line-resolution.mjs
 node scripts/migrations/add-order-line-audit-fields.mjs
+node scripts/migrations/add-return-delivery-allocation-fields.mjs
 bash scripts/with-engines.sh npx prisma db push --skip-generate

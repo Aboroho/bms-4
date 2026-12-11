@@ -1476,6 +1476,9 @@ export async function recordLineStatusChanges(
   },
 ): Promise<{ orderId: string; units: number; changes: number; status: OrderInternalStatus | null; entryIds: string[]; returnCodes: string[] }> {
   if (input.changes.length === 0) throw new ValidationError('Record at least one quantity change.');
+  if (input.changes.some((change) => change.status === 'RETURNED' || change.status === 'DAMAGED')) {
+    throw new DomainError('Returned and Damaged are recorded only through the physical receiving workflow.', 'PHYSICAL_RECEIPT_REQUIRED');
+  }
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, `order.line-outcomes.${input.orderId}`);
     const order = await tx.order.findUnique({
@@ -1546,10 +1549,6 @@ export async function recordLineStatusChanges(
       if (line.status === 'RETURN_PROCESSING' && change.status === 'DELIVERED' && !user.isAdministrator && !user.permissions.has('returns.manage')) {
         throw new ForbiddenError('You need returns.manage permission to reverse a pending return.');
       }
-      if ((change.status === 'RETURNED' || change.status === 'DAMAGED') &&
-        line.status === 'RETURN_PROCESSING') {
-        throw new DomainError('A return can be marked Returned or Damaged only through the physical receiving workflow.', 'PHYSICAL_RECEIPT_REQUIRED');
-      }
       if (change.status === 'DELIVERED' && line.status === 'RETURN_PROCESSING') {
         const activeEntries = line.returnEntries.filter((entry) => entry.status !== 'CANCELLED');
         if (
@@ -1594,49 +1593,7 @@ export async function recordLineStatusChanges(
       let returnCode: string | undefined;
       before.push({ lineId: sourceLine.id, sku: sourceLine.sku, quantity: change.quantity, status: fromStatus });
 
-      if (fromStatus === 'RETURNED' || fromStatus === 'DAMAGED') {
-        const isRestock = change.status === 'RETURNED';
-        const stockMoves = isRestock
-          ? [
-              { stockItemId: sourceLine.stockItemId, storeId: order.storeId, bucket: 'DAMAGED' as const, quantity: -change.quantity, type: 'RETURN_RECEIPT' as const, referenceType: 'OrderLine', referenceId: sourceLine.id, referenceNumber: order.code, reason: input.reason, note: `Return disposition correction to sellable · ${order.code}` },
-              { stockItemId: sourceLine.stockItemId, storeId: order.storeId, bucket: 'SELLABLE' as const, quantity: change.quantity, type: 'RETURN_RECEIPT' as const, referenceType: 'OrderLine', referenceId: sourceLine.id, referenceNumber: order.code, reason: input.reason, note: `Return disposition correction from damaged · ${order.code}` },
-            ]
-          : [
-              { stockItemId: sourceLine.stockItemId, storeId: order.storeId, bucket: 'SELLABLE' as const, quantity: -change.quantity, type: 'RETURN_RECEIPT' as const, referenceType: 'OrderLine', referenceId: sourceLine.id, referenceNumber: order.code, reason: input.reason, note: `Return disposition correction from sellable · ${order.code}` },
-              { stockItemId: sourceLine.stockItemId, storeId: order.storeId, bucket: 'DAMAGED' as const, quantity: change.quantity, type: 'RETURN_RECEIPT' as const, referenceType: 'OrderLine', referenceId: sourceLine.id, referenceNumber: order.code, reason: input.reason, note: `Return disposition correction to damaged · ${order.code}` },
-            ];
-        await applyStockMovements(tx, stockMoves, { actorId: user.id, actorName: user.name, referenceLabel: order.code });
-
-        await tx.orderLine.update({
-          where: { id: sourceLine.id },
-          data: {
-            status: change.status,
-            restockedQuantity: isRestock ? change.quantity : 0,
-            damagedQuantity: isRestock ? 0 : change.quantity,
-          },
-        });
-        let remainingToMove = change.quantity;
-        for (const entry of sourceLine.returnEntries.filter((candidate) => candidate.status !== 'CANCELLED')) {
-          if (remainingToMove === 0) break;
-          const fromCount = fromStatus === 'RETURNED' ? entry.restockedQuantity : entry.damagedQuantity;
-          const moved = Math.min(remainingToMove, fromCount);
-          if (moved === 0) continue;
-          const restockedQuantity = entry.restockedQuantity + (isRestock ? moved : -moved);
-          const damagedQuantity = entry.damagedQuantity + (isRestock ? -moved : moved);
-          await tx.returnEntry.update({
-            where: { id: entry.id },
-            data: {
-              restockedQuantity,
-              damagedQuantity,
-              status: restockedQuantity === entry.quantity ? 'RESTOCKED' : damagedQuantity === entry.quantity ? 'DAMAGED' : 'RECEIVED',
-            },
-          });
-          remainingToMove -= moved;
-        }
-        if (remainingToMove > 0 && sourceLine.returnEntries.some((entry) => entry.status !== 'CANCELLED')) {
-          throw new DomainError('Return receipt quantities do not match the line disposition.', 'DISPOSITION_QUANTITY_MISMATCH');
-        }
-      } else if (fromStatus === 'RETURN_PROCESSING' && change.status === 'DELIVERED') {
+      if (fromStatus === 'RETURN_PROCESSING' && change.status === 'DELIVERED') {
         const activeEntries = sourceLine.returnEntries.filter((entry) => entry.status !== 'CANCELLED');
         for (const entry of activeEntries) await tx.returnEntry.update({ where: { id: entry.id }, data: { status: 'CANCELLED' } });
         await tx.orderLine.update({ where: { id: sourceLine.id }, data: { status: 'DELIVERED', returnedQuantity: 0 } });
@@ -1849,6 +1806,13 @@ export async function splitOrderLine(
       orderId: true,
       position: true,
       quantity: true,
+      returnedQuantity: true,
+      restockedQuantity: true,
+      damagedQuantity: true,
+      exchangedQuantity: true,
+      pendingInspectionQuantity: true,
+      inspectionStatus: true,
+      inspectedOutcomeAt: true,
       unitPrice: true,
       listPrice: true,
       lineTotal: true,
@@ -1891,14 +1855,41 @@ export async function splitOrderLine(
       ? line.discountValue
       : money(dec(line.discountValue).minus(movedDiscountValue ?? 0))
     : null;
+  const movedCounter = (value: number) => Math.min(moved, Math.max(0, Math.round((value * moved) / line.quantity)));
+  const movedReturned = movedCounter(line.returnedQuantity);
+  const movedRestocked = movedCounter(line.restockedQuantity);
+  const movedDamaged = movedCounter(line.damagedQuantity);
+  const movedExchanged = movedCounter(line.exchangedQuantity);
+  const movedPendingInspection = movedCounter(line.pendingInspectionQuantity);
   await tx.orderLine.update({
     where: { id: line.id },
     data: {
       quantity: kept,
+      returnedQuantity: line.returnedQuantity - movedReturned,
+      restockedQuantity: line.restockedQuantity - movedRestocked,
+      damagedQuantity: line.damagedQuantity - movedDamaged,
+      exchangedQuantity: line.exchangedQuantity - movedExchanged,
+      pendingInspectionQuantity: line.pendingInspectionQuantity - movedPendingInspection,
       lineTotal: keptLineTotal,
       lineDiscount: keptDiscount,
       discountValue: keptDiscountValue,
       productCostSnapshot: line.productCostSnapshot,
+    },
+  });
+
+  const inheritedHistory = await tx.orderStatusHistory.findMany({
+    where: { orderId: line.orderId, orderLineId: line.id, scope: 'LINE' },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: {
+      fromStatus: true,
+      toStatus: true,
+      quantity: true,
+      reason: true,
+      note: true,
+      actorId: true,
+      actorName: true,
+      isSystem: true,
+      createdAt: true,
     },
   });
 
@@ -1922,6 +1913,13 @@ export async function splitOrderLine(
       lineDiscount: movedDiscount,
       lineTotal: movedLineTotal,
       status: input.status,
+      inspectionStatus: line.inspectionStatus,
+      returnedQuantity: movedReturned,
+      restockedQuantity: movedRestocked,
+      damagedQuantity: movedDamaged,
+      exchangedQuantity: movedExchanged,
+      pendingInspectionQuantity: movedPendingInspection,
+      inspectedOutcomeAt: line.inspectedOutcomeAt,
       productCostSnapshot: line.productCostSnapshot,
       costSnapshotAt: line.costSnapshotAt,
       sourceOrderLineId: line.id,
@@ -1930,6 +1928,25 @@ export async function splitOrderLine(
     },
     select: { id: true },
   });
+
+  if (inheritedHistory.length > 0) {
+    await tx.orderStatusHistory.createMany({
+      data: inheritedHistory.map((event) => ({
+        orderId: line.orderId,
+        orderLineId: created.id,
+        scope: 'LINE',
+        fromStatus: event.fromStatus,
+        toStatus: event.toStatus,
+        quantity: input.quantity,
+        reason: event.reason,
+        note: event.note,
+        actorId: event.actorId,
+        actorName: event.actorName,
+        isSystem: event.isSystem,
+        createdAt: event.createdAt,
+      })),
+    });
+  }
 
   await prismaActivity(tx, {
     orderId: line.orderId,
@@ -2103,10 +2120,11 @@ export async function getOrderDetail(id: string) {
           pendingInspectionQuantity: true,
           sourceOrderLineId: true,
           splitFromPosition: true,
+          createdAt: true,
           attributesSnapshot: true,
         },
       },
-      statusHistory: { orderBy: { createdAt: 'desc' }, select: { id: true, fromStatus: true, toStatus: true, scope: true, orderLineId: true, quantity: true, reason: true, actorName: true, createdAt: true, isSystem: true } },
+      statusHistory: { orderBy: { createdAt: 'desc' }, select: { id: true, fromStatus: true, toStatus: true, scope: true, orderLineId: true, quantity: true, reason: true, note: true, actorName: true, createdAt: true, isSystem: true } },
       deliveries: { orderBy: { createdAt: 'desc' }, select: { id: true, event: true, detail: true, actorName: true, createdAt: true, isSystem: true } },
       consignment: {
         select: {

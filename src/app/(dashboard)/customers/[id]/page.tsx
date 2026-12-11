@@ -95,7 +95,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
               </p>
               <p className="flex justify-between gap-3">
                 <span className="text-muted-foreground">Email</span>
-                <span className="truncate">{customer.email ?? '—'}</span>
+                <span className="min-w-0 break-all text-right">{customer.email ?? '—'}</span>
               </p>
               <p className="flex justify-between gap-3">
                 <span className="text-muted-foreground">Last order</span>

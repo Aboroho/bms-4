@@ -115,7 +115,7 @@ export function Topbar({
                 <AvatarFallback className="bg-primary/15 text-xs font-semibold text-primary">{initials(user.name)}</AvatarFallback>
               </Avatar>
               <span className="hidden text-left sm:block">
-                <span className="block max-w-[120px] truncate text-xs font-medium leading-tight">{user.name}</span>
+                <span className="block max-w-[120px] break-words whitespace-normal text-xs font-medium leading-tight">{user.name}</span>
                 <span className="block text-[10px] leading-tight text-muted-foreground">{user.roleName}</span>
               </span>
               <ChevronDown className="hidden size-3.5 text-muted-foreground sm:block" />
@@ -123,8 +123,8 @@ export function Topbar({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56">
             <DropdownMenuLabel>
-              <span className="block text-sm font-medium">{user.name}</span>
-              <span className="block truncate text-xs font-normal text-muted-foreground">{user.email}</span>
+              <span className="block break-words text-sm font-medium">{user.name}</span>
+              <span className="block break-all text-xs font-normal text-muted-foreground">{user.email}</span>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
             <DropdownMenuItem asChild>

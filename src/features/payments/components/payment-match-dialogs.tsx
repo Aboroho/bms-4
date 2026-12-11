@@ -162,7 +162,7 @@ export function MatchOrderDialog({
                   >
                     <span className="min-w-0">
                       <span className="block font-mono font-medium">{order.code}</span>
-                      <span className="block truncate text-muted-foreground">{order.customerName}</span>
+                      <span className="block break-words text-muted-foreground">{order.customerName}</span>
                     </span>
                     <span className="flex items-center gap-1.5">
                       <span className="tabular-nums">{order.customerCollectable}</span>

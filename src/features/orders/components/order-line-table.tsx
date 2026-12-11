@@ -87,7 +87,7 @@ export function OrderLineTable({
        * below is the same editor stacked, so every control is still reachable
        * with a thumb and nothing needs horizontal scrolling.
        */}
-      <ul className="space-y-2 md:hidden">
+      <ul className="mobile-data-card space-y-2 md:hidden">
         {lines.map((line) => {
           const short = Number(line.quantity) - line.available;
           return (
@@ -228,7 +228,7 @@ export function OrderLineTable({
                       </span>
                     )}
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{line.title}</p>
+                      <p className="break-words text-sm font-medium">{line.title}</p>
                       <p className="flex flex-wrap items-center gap-1">
                         <span className="font-mono text-xs text-muted-foreground">{line.sku}</span>
                         {line.chips.length > 0

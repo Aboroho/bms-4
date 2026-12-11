@@ -236,6 +236,57 @@ describe('responsive layout', () => {
     expect(read('src/app/(dashboard)/orders/[id]/page.tsx')).toContain('md:hidden');
   });
 
+  it('keeps mobile row navigation separate from return-cell links', () => {
+    expect(read('src/app/(dashboard)/returns/page.tsx')).toContain('interactive: true');
+    expect(read('src/components/shared/data-table-shell.tsx')).toContain('columns.some((column) => column.interactive || column.key === \'select\')');
+  });
+
+  it('keeps mobile bulk selection and desktop-hidden data reachable on cards', () => {
+    const shell = read('src/components/shared/data-table-shell.tsx');
+    expect(shell).toContain('MobileSelectionControl');
+    expect(shell).toContain('hiddenColumns.map');
+    expect(shell).toContain('column.mobileLabel ?? column.header');
+    expect(shell).toContain('More details');
+    expect(shell).toContain('flex size-11 shrink-0');
+  });
+
+  it('uses thumb-friendly touch targets for mobile controls', () => {
+    const button = read('src/components/ui/button.tsx');
+    const input = read('src/components/ui/input.tsx');
+    const select = read('src/components/ui/select.tsx');
+    const globals = read('src/app/globals.css');
+    expect(button).toContain('min-h-11');
+    expect(button).toContain('min-w-11');
+    expect(button).toContain('data-size={size ??');
+    expect(input).toContain('min-h-11');
+    expect(select).toContain('min-h-11');
+    expect(globals).toContain('button:not([data-compact]):not([data-mobile-compact])');
+    expect(globals).toContain('min-height: 2.75rem');
+
+    for (const file of [
+      'src/features/returns/components/exchange-dialogs.tsx',
+      'src/features/returns/components/mark-returned-dialog.tsx',
+      'src/features/catalogue/components/variant-matrix.tsx',
+    ]) {
+      expect(read(file), file).toContain('size-11 shrink-0 cursor-pointer');
+    }
+    for (const file of ['src/features/returns/components/exchange-dialogs.tsx', 'src/features/returns/components/mark-returned-dialog.tsx']) {
+      expect(read(file), file).toContain('col-span-3 w-full sm:col-span-1');
+    }
+    expect(read('src/features/catalogue/components/product-form.tsx')).toContain('size-11 shrink-0 cursor-pointer');
+  });
+
+  it('routes browser idempotency keys through the compatibility helper', () => {
+    const clientFiles = files.filter((file) => file.endsWith('.tsx'));
+    const offenders = clientFiles.filter((file) => {
+      const source = read(file);
+      return /^['"]use client['"];?/m.test(source) && /\bcrypto\.randomUUID\s*\(/.test(source);
+    });
+    expect(offenders).toEqual([]);
+    expect(read('src/lib/utils.ts')).toContain('getRandomValues');
+    expect(read('src/lib/utils.ts')).toContain('fallbackIdempotencySequence');
+  });
+
   it('sizes filter inputs fluidly on a phone', () => {
     /*
      * Every list page had hand-picked pixel widths; 240px is wider than a phone

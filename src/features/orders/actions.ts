@@ -11,6 +11,7 @@ import {
   recordCollectedSchema,
   recordLineStatusChangesSchema,
   resolveDeliveryAttentionSchema,
+  transitionOrderLineAllocationSchema,
   updateOrderSchema,
 } from '@/features/orders/schemas';
 import {
@@ -24,6 +25,7 @@ import {
   stockShortagesFor,
   updateOrder,
 } from '@/features/orders/service';
+import { transitionOrderLineAllocation } from '@/features/orders/line-allocation-service';
 import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, overridePreview, previewBulkStatus } from '@/features/orders/bulk';
 import { permissionForTransition } from '@/features/orders/status';
 import { hasOrderStatusOverride } from '@/lib/permissions';
@@ -123,6 +125,26 @@ export const recordLineStatusChangesAction = guardedAction(
   async ({ input, user }) => {
     const result = await recordLineStatusChanges(user, input);
     revalidatePath(`/orders/${input.orderId}`);
+    revalidatePath('/orders');
+    revalidatePath('/inventory');
+    revalidatePath('/returns');
+    revalidatePath('/notifications');
+    revalidatePath('/overview');
+    return result;
+  },
+);
+
+export const changeOrderLineAllocationAction = guardedAction(
+  {
+    permissions: ['orders.view'],
+    schema: transitionOrderLineAllocationSchema,
+    module: 'orders',
+    action: 'LINE_ALLOCATION_TRANSITION',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => {
+    const result = await transitionOrderLineAllocation(user, input);
+    for (const orderId of result.relatedOrderIds) revalidatePath(`/orders/${orderId}`);
     revalidatePath('/orders');
     revalidatePath('/inventory');
     revalidatePath('/returns');

@@ -172,11 +172,11 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                     <div className="divide-y">
                       {receipt.lines.map((line) => (
                         <div key={line.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
-                          <span className="min-w-0">
-                            <span className="block truncate">{line.snapshotTitle}</span>
-                            <span className="block font-mono text-xs text-muted-foreground">{line.snapshotSku}</span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block break-words">{line.snapshotTitle}</span>
+                            <span className="block break-all font-mono text-xs text-muted-foreground">{line.snapshotSku}</span>
                           </span>
-                          <span className="flex items-center gap-3 text-xs">
+                          <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                             <span className="tabular-nums">×{line.quantity}</span>
                             {line.overQuantity > 0 ? <Badge variant="warning">+{line.overQuantity} over</Badge> : null}
                             {showCosts ? <span className="tabular-nums">@ {formatMoney(line.actualUnitCost)}</span> : null}

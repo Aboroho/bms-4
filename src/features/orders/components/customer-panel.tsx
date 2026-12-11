@@ -202,11 +202,11 @@ export function CustomerPanel({
             <div className="flex min-w-0 items-center gap-2">
               <CheckCircle2 className="size-4 shrink-0 text-success" aria-hidden />
               <div className="min-w-0">
-                <p className="truncate text-sm font-medium">
+                <p className="break-words text-sm font-medium">
                   {profile.name}
                   <span className="ml-1.5 font-mono text-xs font-normal text-muted-foreground">{profile.code}</span>
                 </p>
-                <p className="truncate text-xs text-muted-foreground">
+                <p className="break-words text-xs text-muted-foreground">
                   {formatPhone(profile.primaryPhone)}
                   {profile.altPhone ? ` / ${formatPhone(profile.altPhone)}` : ''} · {profile.orderCount} order
                   {profile.orderCount === 1 ? '' : 's'} · {profile.lastOrderAt ? formatRelative(profile.lastOrderAt) : 'no orders yet'}
@@ -246,8 +246,8 @@ export function CustomerPanel({
                       >
                         <MapPin className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate font-medium">{choice.addressLine}</span>
-                          <span className="block truncate text-xs text-muted-foreground">
+                          <span className="block break-words font-medium">{choice.addressLine}</span>
+                          <span className="block break-words text-xs text-muted-foreground">
                             {choice.upazila ? `${choice.upazila}, ` : ''}
                             {choice.district}
                             {choice.label ? ` · ${choice.label}` : ''}
@@ -307,10 +307,10 @@ export function CustomerPanel({
                         className="flex w-full items-center justify-between gap-2 rounded-md border bg-background px-2 py-1.5 text-left text-sm hover:bg-accent"
                       >
                         <span className="min-w-0">
-                          <span className="block truncate font-medium">
+                          <span className="block break-words font-medium">
                             {match.name} <span className="font-mono text-xs text-muted-foreground">{match.code}</span>
                           </span>
-                          <span className="block truncate text-xs text-muted-foreground">
+                          <span className="block break-words text-xs text-muted-foreground">
                             {formatPhone(match.primaryPhone)} · {match.orderCount} orders · {match.addresses.length} address
                             {match.addresses.length === 1 ? '' : 'es'}
                           </span>

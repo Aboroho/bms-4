@@ -71,7 +71,7 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
             <div className="space-y-1">
               {draft.selections.map((selection) => (
                 <div key={selection.orderLineId} className="flex items-center justify-between gap-3 rounded-md border bg-card px-2.5 py-1.5 text-xs">
-                  <span className="min-w-0 truncate">
+                  <span className="min-w-0 flex-1 break-words">
                     {selection.productTitle}
                     {selection.variantLabel ? <span className="text-muted-foreground"> · {selection.variantLabel}</span> : null}
                     <span className="ml-1.5 font-mono text-[11px] text-muted-foreground">{selection.sku}</span>

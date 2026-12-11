@@ -14,9 +14,36 @@ export function initials(name: string): string {
     .join('');
 }
 
+let fallbackIdempotencySequence = 0;
+
+/**
+ * Create an idempotency key without assuming the browser implements randomUUID.
+ * Older mobile Safari/WebViews may expose Web Crypto without that newer method;
+ * use getRandomValues when available, then a timestamp + process-local sequence
+ * fallback for older or restricted browser contexts. These are retry keys, not
+ * secrets, so the last-resort fallback does not need cryptographic entropy.
+ */
 export function generateIdempotencyKey(): string {
-  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
-  return `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+  try {
+    if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
+  } catch {
+    // A partially implemented Web Crypto API should not prevent a form submit.
+  }
+
+  try {
+    if (typeof globalThis.crypto?.getRandomValues === 'function') {
+      const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+      return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    }
+  } catch {
+    // Some embedded browsers expose Web Crypto but reject it outside secure contexts.
+  }
+
+  fallbackIdempotencySequence += 1;
+  const time = Date.now().toString(36);
+  const sequence = fallbackIdempotencySequence.toString(36);
+  const random = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER).toString(36).padStart(11, '0');
+  return `fallback-${time}-${sequence}-${random}`;
 }
 
 export function truncate(value: string | null | undefined, length = 60): string {

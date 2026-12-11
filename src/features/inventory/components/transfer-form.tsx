@@ -18,6 +18,7 @@ import { TransferItemPicker } from '@/features/inventory/components/transfer-ite
 import { createTransferAction, updateTransferAction } from '@/features/inventory/transfer-actions';
 import { useLocalDraft } from '@/lib/use-local-draft';
 import { Package } from 'lucide-react';
+import { generateIdempotencyKey } from '@/lib/utils';
 
 type DraftLine = {
   stockItemId: string;
@@ -69,7 +70,7 @@ export function TransferForm({
     toStoreId: 'transfer-to-store',
     lines: 'transfer-items',
   });
-  const idempotencyRef = React.useRef<string>(crypto.randomUUID());
+  const idempotencyRef = React.useRef<string>(generateIdempotencyKey());
 
   /**
    * Add every variant the picker handed over in one go. A single variant can no
@@ -143,7 +144,7 @@ export function TransferForm({
         idempotencyKey: idempotencyRef.current,
       });
       if (result.ok) {
-        idempotencyRef.current = crypto.randomUUID();
+        idempotencyRef.current = generateIdempotencyKey();
         clearDraft();
         setDraft({ fromStoreId: draft.fromStoreId, toStoreId: '', note: '', lines: [] });
         toast.success(`Transfer ${result.data.code} saved as a draft.`);
@@ -237,7 +238,7 @@ export function TransferForm({
                       </span>
                     )}
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium">{line.title}</p>
+                      <p className="break-words text-sm font-medium">{line.title}</p>
                       <p className="font-mono text-xs text-muted-foreground">
                         {line.sku}
                         {line.variantLabel ? ` · ${line.variantLabel}` : ''}

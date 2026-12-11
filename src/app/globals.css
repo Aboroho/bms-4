@@ -148,8 +148,8 @@
   }
   /* Touch targets: interactive elements stay at least 44px on touch devices */
   @media (pointer: coarse) {
-    button:not([data-compact]),
-    [role="button"]:not([data-compact]),
+    button:not([data-compact]):not([data-mobile-compact]):not([role="checkbox"]):not([role="radio"]):not([role="switch"]),
+    [role="button"]:not([data-compact]):not([data-mobile-compact]),
     a[data-touch-target="true"] {
       min-height: 44px;
     }
@@ -195,6 +195,29 @@
 
 @utility tabular {
   font-variant-numeric: tabular-nums;
+}
+
+/* Mobile controls need enough space to be reached reliably by a thumb. */
+@layer base {
+  @media (max-width: 767px) {
+    button:not([data-compact]):not([data-mobile-compact]):not([role="checkbox"]):not([role="radio"]):not([role="switch"]) {
+      min-height: 2.75rem;
+    }
+
+    button[aria-label]:not([data-compact]):not([data-mobile-compact]):not([role="checkbox"]):not([role="radio"]):not([role="switch"]) {
+      min-width: 2.75rem;
+    }
+
+    input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]),
+    select {
+      min-height: 2.75rem;
+    }
+
+    [data-slot="button"][data-size="icon"],
+    [data-slot="button"][data-size="icon-sm"] {
+      min-width: 2.75rem;
+    }
+  }
 }
 
 /* Mobile data cards wrap long values instead of silently ellipsizing them. */

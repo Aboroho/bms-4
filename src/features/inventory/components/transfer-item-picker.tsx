@@ -185,7 +185,7 @@ export function TransferItemPicker({
                     </span>
                   )}
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium">
+                    <span className="block break-words text-sm font-medium">
                       {group.title}
                     </span>
                     <span className="block text-xs text-muted-foreground">
@@ -216,7 +216,7 @@ export function TransferItemPicker({
                             />
                           ) : null}
                           <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm">
+                            <p className="break-words text-sm">
                               {variant.variantLabel ?? "Default"}
                             </p>
                             <p className="font-mono text-[11px] text-muted-foreground">

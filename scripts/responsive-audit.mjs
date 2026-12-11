@@ -199,6 +199,29 @@ for (const file of files.filter((entry) => entry.endsWith('.tsx'))) {
   }
 }
 
+/*
+ * 9. Mobile/browser interaction safety.
+ *    `randomUUID` is missing in older iOS WebViews; client-side retry keys must
+ *    go through the shared fallback. Thumb controls and mobile data cards also
+ *    have shared invariants so one small-screen fix cannot silently regress.
+ */
+for (const file of files.filter((entry) => entry.endsWith('.tsx'))) {
+  const source = readFileSync(file, 'utf8');
+  if (/^['"]use client['"];?/m.test(source) && /\bcrypto\.randomUUID\s*\(/.test(source)) {
+    add(file, 1, 'unsupported-browser-uuid', 'Use generateIdempotencyKey() instead of browser crypto.randomUUID()');
+  }
+}
+
+const buttonSource = readFileSync('src/components/ui/button.tsx', 'utf8');
+const mobileControls = readFileSync('src/app/globals.css', 'utf8');
+if (!buttonSource.includes('min-h-11') || !buttonSource.includes('min-w-11') || !mobileControls.includes('min-height: 2.75rem')) {
+  add('src/components/ui/button.tsx', 1, 'touch-target', 'Shared controls must preserve thumb-size targets on phones');
+}
+const tableShell = readFileSync('src/components/shared/data-table-shell.tsx', 'utf8');
+if (!tableShell.includes('MobileSelectionControl') || !tableShell.includes('hiddenColumns.map') || !tableShell.includes('More details')) {
+  add('src/components/shared/data-table-shell.tsx', 1, 'mobile-data-access', 'Mobile cards must keep selection and expose columns hidden on desktop');
+}
+
 const byRule = new Map();
 for (const problem of problems) {
   if (!byRule.has(problem.rule)) byRule.set(problem.rule, []);

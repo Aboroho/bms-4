@@ -14,7 +14,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { ItemPicker, type PickedStockItem } from '@/features/purchases/components/item-picker';
 import { createAdjustmentAction } from '@/features/inventory/adjustment-actions';
 import { ADJUSTABLE_BUCKETS, ADJUSTMENT_REASON_LABELS } from '@/features/inventory/adjustment-constants';
-import { cn } from '@/lib/utils';
+import { cn, generateIdempotencyKey } from '@/lib/utils';
 import { FieldError } from '@/components/shared/form-field';
 import { useFieldErrors } from '@/lib/forms/field-errors';
 import type { AdjustmentReasonKind, StockBucket } from '@prisma/client';
@@ -59,7 +59,7 @@ export function AdjustmentForm({
     reason: 'reasonText',
     overrideReason: 'overrideReason',
   });
-  const idempotencyRef = React.useRef<string>(crypto.randomUUID());
+  const idempotencyRef = React.useRef<string>(generateIdempotencyKey());
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -83,7 +83,7 @@ export function AdjustmentForm({
       });
       if (result.ok) {
         toast.success(`Adjustment ${result.data.code} recorded.`);
-        idempotencyRef.current = crypto.randomUUID();
+        idempotencyRef.current = generateIdempotencyKey();
         setItem(null);
         setQuantity('1');
         setReason('');
@@ -109,7 +109,7 @@ export function AdjustmentForm({
             {item ? (
               <div className="flex items-start justify-between gap-3 rounded-lg border bg-muted/30 p-3">
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-medium">{item.title}</p>
+                  <p className="break-words text-sm font-medium">{item.title}</p>
                   <p className="font-mono text-xs text-muted-foreground">
                     {item.sku}
                     {item.variantLabel ? ` · ${item.variantLabel}` : ''}
@@ -262,7 +262,7 @@ export function AdjustmentForm({
           <dl className="space-y-1.5 text-xs">
             <div className="flex justify-between gap-2">
               <dt className="text-muted-foreground">Item</dt>
-              <dd className="truncate font-medium">{item ? item.sku : '—'}</dd>
+              <dd className="break-all font-medium">{item ? item.sku : '—'}</dd>
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-muted-foreground">Change</dt>

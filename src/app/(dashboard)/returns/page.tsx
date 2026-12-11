@@ -58,6 +58,7 @@ export default async function ReturnsPage({ searchParams }: { searchParams: Prom
     {
       key: 'order',
       header: 'Order',
+      interactive: true,
       cell: (row) => (
         <div className="min-w-0">
           <Link href={`/orders/${row.order.id}`} className="font-mono text-sm underline-offset-2 hover:underline">

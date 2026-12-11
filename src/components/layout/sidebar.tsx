@@ -62,7 +62,7 @@ export function SidebarNav({
         <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
           <Package2 className="size-4" aria-hidden />
         </span>
-        {!collapsed ? <span className="truncate text-sm font-semibold">{businessName}</span> : null}
+        {!collapsed ? <span className="min-w-0 break-words text-sm font-semibold">{businessName}</span> : null}
       </div>
       <div className="scrollbar-thin flex-1 space-y-4 overflow-y-auto px-2 py-4">
         {storeSwitcher && !collapsed ? <div className="px-1">{storeSwitcher}</div> : null}
@@ -86,7 +86,7 @@ export function SidebarNav({
                     )}
                   >
                     <NavIcon name={item.icon} />
-                    {!collapsed ? <span className="truncate">{item.label}</span> : null}
+                    {!collapsed ? <span className="min-w-0 break-words">{item.label}</span> : null}
                   </Link>
                 );
                 if (collapsed) {
@@ -132,8 +132,8 @@ export function SidebarNav({
             </Avatar>
             {!collapsed ? (
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-xs font-medium leading-tight">{user.name}</span>
-                <span className="block truncate text-[10px] leading-tight text-muted-foreground">{user.roleName}</span>
+                <span className="block break-words text-xs font-medium leading-tight">{user.name}</span>
+                <span className="block break-words text-[10px] leading-tight text-muted-foreground">{user.roleName}</span>
               </span>
             ) : null}
             {!collapsed ? <UserRound className="size-3.5 shrink-0 text-muted-foreground" aria-hidden /> : null}

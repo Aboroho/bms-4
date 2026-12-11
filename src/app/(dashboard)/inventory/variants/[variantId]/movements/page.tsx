@@ -241,7 +241,7 @@ export default async function VariantMovementsPage({
                     )}
                   </TableCell>
                   <TableCell className="text-sm">{row.actorName ?? 'System'}</TableCell>
-                  <TableCell className="max-w-[260px] truncate text-xs text-muted-foreground" title={row.reason ?? row.note ?? ''}>
+                  <TableCell className="max-w-[260px] break-words text-xs text-muted-foreground" title={row.reason ?? row.note ?? ''}>
                     {row.reason ?? row.note ?? '—'}
                   </TableCell>
                 </TableRow>

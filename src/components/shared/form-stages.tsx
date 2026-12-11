@@ -92,7 +92,7 @@ export function FormStages({ stages, className }: { stages: FormStage[]; classNa
                 <span className="min-w-0">
                   <span
                     className={cn(
-                      'block truncate text-xs font-medium',
+                      'block break-words text-xs font-medium',
                       state === 'error' ? 'text-destructive' : isActive ? 'text-foreground' : 'text-muted-foreground',
                     )}
                   >

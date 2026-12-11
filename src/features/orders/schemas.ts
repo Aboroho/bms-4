@@ -140,6 +140,19 @@ export const recordLineStatusChangesSchema = z.object({
   ),
 });
 
+/** One in-place quantity allocation transition from the order detail Return & Delivery list. */
+export const transitionOrderLineAllocationSchema = z.object({
+  orderId: z.string().min(1),
+  orderLineId: z.string().min(1),
+  expectedVersion: z.coerce.number().int().min(0),
+  idempotencyKey: z.string().min(8).max(120),
+  quantity: positiveInt,
+  targetStatus: z.enum(['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'EXCHANGED', 'DAMAGED']),
+  storeId: z.string().trim().min(1).nullish().transform((value) => value || null),
+  reason: optionalText(500),
+  note: optionalText(500),
+});
+
 export const resolveDeliveryAttentionSchema = z.object({
   orderId: z.string().min(1),
   reason: reasonField,

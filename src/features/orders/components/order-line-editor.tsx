@@ -13,6 +13,7 @@ import { OrderProductPicker, type PickedOrderLine } from '@/features/orders/comp
 import { updateOrderAction } from '@/features/orders/actions';
 import { payableAfterAdvance, priceOrder } from '@/features/orders/pricing';
 import { formatMoney } from '@/lib/money';
+import { generateIdempotencyKey } from '@/lib/utils';
 
 export type EditableLine = {
   id: string;
@@ -148,7 +149,7 @@ export function OrderLineEditor({
       orderDiscountType: discountValue ? discountType : null,
       orderDiscountValue: discountValue || null,
       reason: reason.trim() || null,
-      idempotencyKey: crypto.randomUUID(),
+      idempotencyKey: generateIdempotencyKey(),
     });
     setPending(false);
     if (!result.ok) {
@@ -222,7 +223,7 @@ export function OrderLineEditor({
                     </span>
                   )}
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium">
+                    <p className="break-words text-sm font-medium">
                       {line.productTitle}
                       {line.variantLabel ? <span className="text-muted-foreground"> · {line.variantLabel}</span> : null}
                     </p>

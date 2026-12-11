@@ -231,8 +231,8 @@ export function OrderStatusActions({
                   {preview.stock.map((entry) => (
                     <tr key={entry.sku}>
                       <td className="pr-2">
-                        <span className="block truncate">{entry.productTitle}</span>
-                        <span className="block font-mono text-[10px] text-muted-foreground">{entry.sku}</span>
+                        <span className="block break-words">{entry.productTitle}</span>
+                        <span className="block break-all font-mono text-[10px] text-muted-foreground">{entry.sku}</span>
                       </td>
                       <td className="text-right tabular-nums">{entry.quantity}</td>
                       <td className="pl-2">

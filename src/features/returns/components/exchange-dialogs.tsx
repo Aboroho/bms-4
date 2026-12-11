@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea';
 import { receiveExchangeGoodsAction } from '@/features/returns/actions';
 import { toDateInputValue } from '@/lib/dates';
+import { generateIdempotencyKey } from '@/lib/utils';
 
 export type ExchangeEligibleLine = {
   id: string;
@@ -112,14 +113,16 @@ export function SelectExchangeDialog({
               const quantity = quantities[line.id] ?? 1;
               return (
                 <div key={line.id} className="rounded-md border p-2">
-                  <div className="grid min-w-0 grid-cols-[1rem_minmax(0,1fr)_5rem] items-start gap-2">
-                    <input
-                      type="checkbox"
-                      aria-label={`Exchange ${line.productTitle}`}
-                      className="mt-1 size-4 accent-primary"
-                      checked={Boolean(checked[line.id])}
-                      onChange={(event) => setChecked((current) => ({ ...current, [line.id]: event.target.checked }))}
-                    />
+                  <div className="grid min-w-0 grid-cols-[2.75rem_minmax(0,1fr)_5rem] items-start gap-2 md:grid-cols-[1rem_minmax(0,1fr)_5rem]">
+                    <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center md:mt-1 md:size-4">
+                      <input
+                        type="checkbox"
+                        aria-label={`Exchange ${line.productTitle}`}
+                        className="size-4 accent-primary"
+                        checked={Boolean(checked[line.id])}
+                        onChange={(event) => setChecked((current) => ({ ...current, [line.id]: event.target.checked }))}
+                      />
+                    </label>
                     <div className="min-w-0">
                       <p className="break-words text-sm font-medium">
                         {line.productTitle}
@@ -204,7 +207,7 @@ export function ReceiveExchangeGoodsDialog({
     setStoreId(defaultStoreId);
     setReceivedDate(toDateInputValue(new Date()));
     setNote('');
-    setIdempotencyKey(crypto.randomUUID());
+    setIdempotencyKey(generateIdempotencyKey());
     setOpen(true);
   };
 
@@ -268,14 +271,16 @@ export function ReceiveExchangeGoodsDialog({
           ) : (
             <div className="space-y-2">
               {openLinks.map((link) => (
-                <div key={link.id} className="grid min-w-0 grid-cols-[1rem_minmax(0,1fr)_5.5rem] items-start gap-2 rounded-md border p-2 text-sm sm:grid-cols-[1rem_minmax(0,1fr)_5.5rem_8.5rem]">
-                  <input
-                    type="checkbox"
-                    aria-label={`Receive original ${link.productTitle}`}
-                    className="mt-1 size-4 accent-primary"
-                    checked={Boolean(selected[link.id])}
-                    onChange={(event) => setSelected((current) => ({ ...current, [link.id]: event.target.checked }))}
-                  />
+                <div key={link.id} className="grid min-w-0 grid-cols-[2.75rem_minmax(0,1fr)_5.5rem] items-start gap-2 rounded-md border p-2 text-sm sm:grid-cols-[2.75rem_minmax(0,1fr)_5.5rem_8.5rem] md:grid-cols-[1rem_minmax(0,1fr)_5.5rem_8.5rem]">
+                  <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center md:mt-1 md:size-4">
+                    <input
+                      type="checkbox"
+                      aria-label={`Receive original ${link.productTitle}`}
+                      className="size-4 accent-primary"
+                      checked={Boolean(selected[link.id])}
+                      onChange={(event) => setSelected((current) => ({ ...current, [link.id]: event.target.checked }))}
+                    />
+                  </label>
                   <span className="min-w-0 break-words">
                     <span className="block font-medium">{link.productTitle}</span>
                     <span className="block break-all font-mono text-[11px] text-muted-foreground">{link.sku}</span>
@@ -291,19 +296,21 @@ export function ReceiveExchangeGoodsDialog({
                     disabled={!selected[link.id]}
                     className="h-8"
                   />
-                  <Select
-                    value={dispositions[link.id] ?? 'RESTOCKED'}
-                    onValueChange={(value) => setDispositions((current) => ({ ...current, [link.id]: value as 'RESTOCKED' | 'DAMAGED' }))}
-                    disabled={!selected[link.id]}
-                  >
-                    <SelectTrigger className="h-8" aria-label={`Disposition for original ${link.productTitle}`}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="RESTOCKED">Returned / restock</SelectItem>
-                      <SelectItem value="DAMAGED">Damaged</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <div className="col-span-3 w-full sm:col-span-1">
+                    <Select
+                      value={dispositions[link.id] ?? 'RESTOCKED'}
+                      onValueChange={(value) => setDispositions((current) => ({ ...current, [link.id]: value as 'RESTOCKED' | 'DAMAGED' }))}
+                      disabled={!selected[link.id]}
+                    >
+                      <SelectTrigger className="h-8 w-full" aria-label={`Disposition for original ${link.productTitle}`}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="RESTOCKED">Returned / restock</SelectItem>
+                        <SelectItem value="DAMAGED">Damaged</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
                 </div>
               ))}
             </div>

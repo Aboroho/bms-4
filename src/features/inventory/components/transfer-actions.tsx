@@ -127,7 +127,7 @@ export function TransferActions({
                 return (
                   <div key={line.id} className="flex items-center gap-3">
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm">{line.snapshotTitle}</p>
+                      <p className="break-words text-sm">{line.snapshotTitle}</p>
                       <p className="font-mono text-[11px] text-muted-foreground">{line.snapshotSku}</p>
                     </div>
                     <span className="text-xs text-muted-foreground">sent {line.quantity}</span>

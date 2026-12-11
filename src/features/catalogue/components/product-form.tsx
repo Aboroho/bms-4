@@ -25,6 +25,7 @@ import type { AttributeOption, VariantRow } from '@/features/catalogue/component
 import { VariantMatrix } from '@/features/catalogue/components/variant-matrix';
 import { DEFAULT_VARIANT_LABEL } from '@/features/catalogue/constants';
 import { slugifyProductTitle } from '@/features/catalogue/slug';
+import { generateIdempotencyKey } from '@/lib/utils';
 
 const formSchema = z.object({
   title: z.string().trim().min(2, 'Enter a product title'),
@@ -102,7 +103,7 @@ export function ProductForm({
   const [variants, setVariants] = React.useState<VariantRow[]>(initial.variants);
   const [images, setImages] = React.useState(initial.images);
   const [variantError, setVariantError] = React.useState<string | undefined>();
-  const [idempotencyKey] = React.useState(() => initial.id ?? (typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date.now())));
+  const [idempotencyKey] = React.useState(() => initial.id ?? generateIdempotencyKey());
 
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
@@ -459,7 +460,7 @@ export function ProductForm({
                         <div className="grid gap-2 sm:grid-cols-2">
                           {axis.values.map((value) => (
                             <div key={value.id} className="flex items-center justify-between gap-2 rounded-md border p-2">
-                              <span className="min-w-0 truncate text-sm">{value.value}</span>
+                              <span className="min-w-0 flex-1 break-words text-sm">{value.value}</span>
                               <ImagePicker
                                 value={attributeImages[value.id]}
                                 onChange={(url) =>
@@ -532,7 +533,9 @@ export function ProductForm({
                   <p className="text-sm font-medium">Featured product</p>
                   <p className="text-xs text-muted-foreground">Highlighted on reports and pickers.</p>
                 </div>
-                <Switch checked={form.watch('isFeatured')} onCheckedChange={(checked) => form.setValue('isFeatured', checked)} aria-label="Featured product" />
+                <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center">
+                  <Switch checked={form.watch('isFeatured')} onCheckedChange={(checked) => form.setValue('isFeatured', checked)} aria-label="Featured product" />
+                </label>
               </div>
               <FormField id="seoTitle" label="SEO title">
                 <Input id="seoTitle" {...form.register('seoTitle')} />

@@ -30,6 +30,7 @@ import { createPurchaseAction, updatePurchaseAction } from '@/features/purchases
 import { formatMoney, sum } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
 import { useLocalDraft } from '@/lib/use-local-draft';
+import { generateIdempotencyKey } from '@/lib/utils';
 
 const formSchema = z.object({
   storeId: z.string().min(1, 'Choose a store'),
@@ -99,9 +100,9 @@ export function PurchaseForm({
   const [lineError, setLineError] = React.useState<string | null>(null);
   // A retried submit must reuse its key, but "Save & create another" needs a
   // fresh one so the next purchase is a new record rather than a 409.
-  const idempotencyKeyRef = React.useRef(typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date.now()));
+  const idempotencyKeyRef = React.useRef(generateIdempotencyKey());
   const nextIdempotencyKey = () => {
-    idempotencyKeyRef.current = typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date.now());
+    idempotencyKeyRef.current = generateIdempotencyKey();
     return idempotencyKeyRef.current;
   };
   const stayOnFormRef = React.useRef(false);
@@ -344,7 +345,7 @@ export function PurchaseForm({
             title="Draft restored"
             description={
               <span>
-                Unsaved entries from this browser were recovered. <button type="button" className="underline" onClick={() => { clearDraft(); form.reset(); setProducts([]); }}>Discard draft</button>
+                Unsaved entries from this browser were recovered. <button type="button" data-mobile-compact className="underline" onClick={() => { clearDraft(); form.reset(); setProducts([]); }}>Discard draft</button>
               </span>
             }
           />

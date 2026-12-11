@@ -15,7 +15,8 @@ export type MovementTypeName =
   | 'RESERVATION'
   | 'RESERVATION_RELEASE'
   | 'EXCHANGE_OUT'
-  | 'EXCHANGE_GOODS_RECEIVED';
+  | 'EXCHANGE_GOODS_RECEIVED'
+  | 'DELIVERY_REVERSAL';
 
 /** A single ledger entry request. `quantity` is signed. */
 export type StockMovementInput = {

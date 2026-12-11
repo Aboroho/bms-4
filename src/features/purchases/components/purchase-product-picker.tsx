@@ -210,8 +210,8 @@ export function PurchaseProductPicker({
                       </span>
                     )}
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium">{product.title}</span>
-                      <span className="block truncate text-xs text-muted-foreground">
+                      <span className="block break-words text-sm font-medium">{product.title}</span>
+                      <span className="block break-words text-xs text-muted-foreground">
                         <span className="font-mono">{product.baseSku}</span> · {product.categoryName}
                         {product.brandName ? ` · ${product.brandName}` : ''}
                       </span>
@@ -236,14 +236,14 @@ export function PurchaseProductPicker({
         )}
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-3 md:px-6">
-        <div className="flex items-center gap-2 text-sm">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:px-6">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className="font-medium">
             {selected.length} {selected.length === 1 ? 'product' : 'products'} selected
           </span>
           {total > 0 ? <span className="text-xs text-muted-foreground">{total} available</span> : null}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2 md:w-auto md:justify-end">
           <div className="flex items-center gap-1">
             <Button
               type="button"

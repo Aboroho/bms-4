@@ -6,7 +6,7 @@
  * the same rules the services enforce. `status.ts` re-exports everything here
  * and adds the helpers that need server context.
  */
-import type { CourierStatus, OrderInternalStatus, SettlementStatus } from '@prisma/client';
+import type { CourierStatus, OrderInternalStatus, OrderLineStatus, SettlementStatus } from '@prisma/client';
 
 /** Display order of internal statuses: the lifecycle, start to finish. */
 export const STATUS_ORDER: OrderInternalStatus[] = [
@@ -46,6 +46,48 @@ export const INTERNAL_STATUS_LABELS: Record<OrderInternalStatus, string> = {
   MIXED: 'Mixed outcomes',
   CANCELLED: 'Cancelled',
 };
+
+/** Status allocations managed by the in-place Return & Delivery workflow. */
+export type ReturnDeliveryStatus = Extract<
+  OrderLineStatus,
+  'DISPATCHED' | 'DELIVERED' | 'RETURN_PROCESSING' | 'EXCHANGE_PROCESSING' | 'RETURNED' | 'EXCHANGED' | 'DAMAGED'
+>;
+
+export const RETURN_DELIVERY_STATUS_LABELS: Record<ReturnDeliveryStatus, string> = {
+  DISPATCHED: 'Dispatched',
+  DELIVERED: 'Delivered',
+  RETURN_PROCESSING: 'Return Processing',
+  EXCHANGE_PROCESSING: 'Exchange Processing',
+  RETURNED: 'Returned',
+  EXCHANGED: 'Exchanged',
+  DAMAGED: 'Damaged',
+};
+
+/**
+ * Strict quantity-level transitions for Return & Delivery. Exchange Processing
+ * is intentionally never a target here; only the successful Exchange workflow
+ * may create it. Exchanged is only reached by physically receiving exchange
+ * goods from Exchange Processing.
+ */
+export const RETURN_DELIVERY_TRANSITIONS: Record<ReturnDeliveryStatus, ReturnDeliveryStatus[]> = {
+  DISPATCHED: ['DELIVERED', 'RETURNED', 'RETURN_PROCESSING', 'DAMAGED'],
+  DELIVERED: ['RETURNED', 'RETURN_PROCESSING', 'DAMAGED'],
+  RETURN_PROCESSING: ['RETURNED', 'DAMAGED', 'DELIVERED'],
+  EXCHANGE_PROCESSING: ['EXCHANGED', 'DAMAGED', 'DELIVERED'],
+  RETURNED: ['DELIVERED'],
+  EXCHANGED: ['DELIVERED'],
+  DAMAGED: [],
+};
+
+export function allowedReturnDeliveryTransitions(from: OrderLineStatus | string): ReturnDeliveryStatus[] {
+  return Object.prototype.hasOwnProperty.call(RETURN_DELIVERY_TRANSITIONS, from)
+    ? RETURN_DELIVERY_TRANSITIONS[from as ReturnDeliveryStatus]
+    : [];
+}
+
+export function canTransitionReturnDelivery(from: string, to: string): boolean {
+  return allowedReturnDeliveryTransitions(from).includes(to as ReturnDeliveryStatus);
+}
 
 export const COURIER_STATUS_LABELS: Record<CourierStatus, string> = {
   NOT_BOOKED: 'Not booked',

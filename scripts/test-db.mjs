@@ -28,6 +28,10 @@ execSync('node scripts/migrations/add-order-line-audit-fields.mjs', {
   stdio: 'inherit',
   env: { ...process.env, DATABASE_URL: testUrl },
 });
+execSync('node scripts/migrations/add-return-delivery-allocation-fields.mjs', {
+  stdio: 'inherit',
+  env: { ...process.env, DATABASE_URL: testUrl },
+});
 execSync('bash scripts/with-engines.sh npx prisma db push --skip-generate', {
   stdio: 'inherit',
   env: { ...process.env, DATABASE_URL: testUrl },

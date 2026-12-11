@@ -174,7 +174,7 @@ export function DataTable<T>({
               // somewhere. Pages whose rows select or hold their own links get a
               // plain cursor, so the pointer never promises a navigation that
               // does not happen.
-              const rowNavigates = Boolean(href) && !columns.some((column) => column.interactive);
+              const rowNavigates = Boolean(href) && !columns.some((column) => column.interactive || column.key === 'select');
               const rowKey = getRowKey(row);
               const cells = (
                 <>
@@ -194,7 +194,7 @@ export function DataTable<T>({
                         index === selectionColumnIndex && cn('md:sticky md:z-10 md:bg-card', selectionOffset),
                       )}
                     >
-                      {index === pinnedColumnIndex && href && !column.interactive ? (
+                      {index === pinnedColumnIndex && rowNavigates && href && !column.interactive ? (
                         <Link href={href} className="block focus-visible:underline" aria-label="Open record">
                           {column.cell(row)}
                         </Link>
@@ -237,29 +237,51 @@ export function DataTable<T>({
        * This is a layout of its own, not the desktop table squeezed: the row's
        * identity gets a full-width header, and the remaining columns become
        * label/value pairs so a number is never unattributed. Columns marked
-       * `hideOnMobile` are dropped rather than wrapped, and anything the row can
-       * do (open it, expand its detail, tick it) stays on the card.
+       * `hideOnMobile` move into a "More details" disclosure, so the compact
+       * card stays readable without hiding the underlying data; row selection
+       * and expandable detail remain available on the card.
        */}
       <div className="divide-y md:hidden">
         {rows.map((row) => {
           const rowKey = getRowKey(row);
-          const interactive = columns.some((column) => column.interactive);
-          const detail = expandRow?.content[rowKey];
+          const interactive = columns.some((column) => column.interactive || column.key === 'select');
+          const selectionColumn = columns.find((column) => column.key === 'select');
+          const hiddenColumns = columns.filter((column) => column.hideOnMobile && column.key !== 'select');
+          const hiddenDetails = hiddenColumns.length > 0 ? (
+            <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
+              {hiddenColumns.map((column) => (
+                <div key={column.key} className="flex min-w-0 flex-col gap-0.5">
+                  <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">{column.mobileLabel ?? column.header}</dt>
+                  <dd className={cn('min-w-0 break-words text-sm', column.align === 'right' && 'tabular-nums')}>{column.cell(row)}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null;
+          const expandedDetail = expandRow?.content[rowKey];
+          const detail = hiddenDetails && expandedDetail ? (
+            <div className="space-y-3">
+              {hiddenDetails}
+              <div className="border-t pt-3">{expandedDetail}</div>
+            </div>
+          ) : hiddenDetails ?? expandedDetail;
+          const detailLabel = expandRow?.labels?.[rowKey] ?? (hiddenDetails ? 'More details' : 'Show details');
           return (
             <MobileRow
               key={rowKey}
               href={interactive ? undefined : getRowHref?.(row)}
               /*
-               * Expanding is the only way to see an order's lines and history
-               * from the list, so a card must offer it too. Without this the
-               * expander existed only in the desktop table and the detail was
-               * unreachable on a phone.
+               * Hidden desktop columns remain available behind a mobile
+               * disclosure instead of disappearing from the phone entirely.
+               * Expandable row content is combined with the same panel.
                */
               detail={detail}
-              detailLabel={expandRow?.labels?.[rowKey]}
+              detailLabel={detailLabel}
             >
               {mobileCard ? (
-                mobileCard(row)
+                <div className="flex min-w-0 items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">{mobileCard(row)}</div>
+                  {selectionColumn ? <MobileSelectionControl row={row} column={selectionColumn} /> : null}
+                </div>
               ) : (
                 <MobileColumns row={row} columns={columns} />
               )}
@@ -329,6 +351,14 @@ function MobileRow({
   );
 }
 
+function MobileSelectionControl<T>({ row, column }: { row: T; column: Column<T> }) {
+  return (
+    <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-accent" title="Select this row">
+      {column.cell(row)}
+    </label>
+  );
+}
+
 /**
  * Renders a row's columns as a card: identity first, then the surviving
  * label/value pairs. A cell that is empty renders nothing rather than a dash
@@ -337,15 +367,18 @@ function MobileRow({
 function MobileColumns<T>({ row, columns }: { row: T; columns: Column<T>[] }) {
   /*
    * The first cell that can carry the row's identity becomes the card header.
-   * That is not always `columns[0]`: the orders list puts a bulk-selection
-   * checkbox first, and using that as the "identity" left the card with no
-   * order number on it at all and a lone checkbox floating above the details.
+   * That is not always `columns[0]`: bulk selection sits first on some pages,
+   * but it is a separate action and must remain reachable beside the identity.
    */
-  const identity = columns.find((column) => !column.hideOnMobile && column.key !== 'select') ?? columns[0];
+  const selection = columns.find((column) => column.key === 'select');
+  const identity = columns.find((column) => !column.hideOnMobile && column.key !== 'select') ?? columns.find((column) => column.key !== 'select');
   const rest = columns.filter((column) => column !== identity && !column.hideOnMobile && column.key !== 'select');
   return (
     <>
-      {identity ? <div className="text-sm font-medium">{identity.cell(row)}</div> : null}
+      <div className="flex min-w-0 items-start justify-between gap-2">
+        {identity ? <div className="min-w-0 flex-1 text-sm font-medium">{identity.cell(row)}</div> : null}
+        {selection ? <MobileSelectionControl row={row} column={selection} /> : null}
+      </div>
       {rest.length > 0 ? (
         <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-1">
           {rest.map((column) => (

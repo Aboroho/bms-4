@@ -54,9 +54,9 @@ export function DistrictSelect({
         >
           <span className="flex min-w-0 items-center gap-2">
             <MapPin className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-            <span className="truncate">{canonical || 'Choose district'}</span>
+            <span className="min-w-0 flex-1 break-words">{canonical || 'Choose district'}</span>
             {canonical && findDistrict(value) ? (
-              <span className="truncate text-xs text-muted-foreground">{findDistrict(value)?.division}</span>
+              <span className="break-words text-xs text-muted-foreground">{findDistrict(value)?.division}</span>
             ) : null}
           </span>
           <ChevronsUpDown className="size-4 shrink-0 opacity-50" />
@@ -101,8 +101,8 @@ export function DistrictSelect({
                     >
                       <span className="flex min-w-0 items-center gap-2">
                         <Check className={cn('size-4 shrink-0', district.en === canonical ? 'opacity-100' : 'opacity-0')} />
-                        <span className="truncate">{district.en}</span>
-                        <span className="truncate text-xs text-muted-foreground">{district.bn}</span>
+                        <span className="break-words">{district.en}</span>
+                        <span className="break-words text-xs text-muted-foreground">{district.bn}</span>
                       </span>
                       <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{district.upazilas.length}</span>
                     </CommandItem>
@@ -174,7 +174,7 @@ export function UpazilaSelect({
           className={cn('w-full justify-between font-normal', !value && 'text-muted-foreground')}
         >
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate">{value || 'Choose upazila / thana (optional)'}</span>
+            <span className="min-w-0 break-words">{value || 'Choose upazila / thana (optional)'}</span>
             {knownValue ? <span className="shrink-0 text-xs text-muted-foreground">{knownValue.bn}</span> : null}
             {legacyValue ? (
               <span className="shrink-0 rounded bg-warning/15 px-1 text-[10px] font-medium text-warning-foreground" title="Not one of this district's official upazilas">
@@ -223,7 +223,7 @@ export function UpazilaSelect({
               className="mb-1 flex w-full items-center gap-2 rounded-md bg-warning/10 px-2 py-1.5 text-left text-sm"
             >
               <Check className="size-4 shrink-0 opacity-100" />
-              <span className="min-w-0 flex-1 truncate">{value}</span>
+              <span className="min-w-0 flex-1 break-words">{value}</span>
               <span className="shrink-0 text-[11px] text-warning-foreground">saved — not an official upazila</span>
             </button>
           ) : null}
@@ -237,7 +237,7 @@ export function UpazilaSelect({
               className="mb-1 flex w-full items-center gap-2 rounded-md bg-primary/10 px-2 py-1.5 text-left text-sm hover:bg-accent"
             >
               <Check className="size-4 shrink-0 opacity-0" />
-              <span className="min-w-0 flex-1 truncate">Use {sadarSuggestion.en}</span>
+              <span className="min-w-0 flex-1 break-words">Use {sadarSuggestion.en}</span>
               <span className="shrink-0 text-[11px]">official name</span>
             </button>
           ) : null}
@@ -259,7 +259,7 @@ export function UpazilaSelect({
                 )}
               >
                 <Check className={cn('size-4 shrink-0', option.en === value ? 'opacity-100' : 'opacity-0')} />
-                <span className="min-w-0 flex-1 truncate">{option.en}</span>
+                <span className="min-w-0 flex-1 break-words">{option.en}</span>
                 <span className="shrink-0 text-xs text-muted-foreground">{option.bn}</span>
               </button>
             ))

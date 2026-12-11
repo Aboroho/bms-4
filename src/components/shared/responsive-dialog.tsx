@@ -65,13 +65,13 @@ export function ResponsiveDialog({
             className,
           )}
         >
-          <SheetHeader className="shrink-0 border-b px-4 py-3 pr-12 text-left">
+          <SheetHeader className="shrink-0 border-b px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] pr-12 text-left">
             <SheetTitle>{title}</SheetTitle>
             {description ? <SheetDescription className="text-xs">{description}</SheetDescription> : null}
           </SheetHeader>
           <div className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3', contentClassName)}>{children}</div>
           {footer ? (
-            <SheetFooter className="shrink-0 flex-row items-center justify-end gap-2 border-t px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+            <SheetFooter className="shrink-0 flex-col items-stretch gap-2 border-t px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
               {footer}
             </SheetFooter>
           ) : null}

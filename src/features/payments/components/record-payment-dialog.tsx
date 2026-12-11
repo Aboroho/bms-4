@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { recordCourierPaymentAction } from '@/features/payments/actions';
+import { generateIdempotencyKey } from '@/lib/utils';
 
 /**
  * Records one courier payment batch. The amount is what actually landed in the
@@ -30,7 +31,7 @@ export function RecordPaymentDialog({ providers }: { providers: string[] }) {
   const [returnCharge, setReturnCharge] = React.useState('');
   const [note, setNote] = React.useState('');
   const [pending, startTransition] = React.useTransition();
-  const idempotencyRef = React.useRef<string>(crypto.randomUUID());
+  const idempotencyRef = React.useRef<string>(generateIdempotencyKey());
 
   const reset = () => {
     setPaymentId('');
@@ -41,7 +42,7 @@ export function RecordPaymentDialog({ providers }: { providers: string[] }) {
     setOtherCharge('');
     setReturnCharge('');
     setNote('');
-    idempotencyRef.current = crypto.randomUUID();
+    idempotencyRef.current = generateIdempotencyKey();
   };
 
   const submit = (event: React.FormEvent) => {

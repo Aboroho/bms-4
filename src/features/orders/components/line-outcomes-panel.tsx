@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { ArrowLeftRight, Check, RotateCcw, Truck } from 'lucide-react';
+import { ArrowRight, Check, PackageCheck, RotateCcw, Truck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -12,271 +12,380 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { StatusBadge } from '@/components/shared/status-badge';
-import { INTERNAL_STATUS_LABELS } from '@/features/orders/status-rules';
-import { recordLineStatusChangesAction } from '@/features/orders/actions';
+import { changeOrderLineAllocationAction } from '@/features/orders/actions';
+import {
+  allowedReturnDeliveryTransitions,
+  RETURN_DELIVERY_STATUS_LABELS,
+  type ReturnDeliveryStatus,
+} from '@/features/orders/status-rules';
+import { formatDateTime } from '@/lib/dates';
+import { generateIdempotencyKey } from '@/lib/utils';
 
-type Line = {
+type StatusEvent = {
+  id: string;
+  fromStatus: string | null;
+  toStatus: string;
+  quantity: number | null;
+  reason: string | null;
+  note: string | null;
+  actorName: string | null;
+  createdAt: string;
+};
+
+type Allocation = {
   id: string;
   sku: string;
+  variantLabel: string | null;
   imageUrl: string | null;
   quantity: number;
+  availableQuantity: number;
+  availableByTarget: Partial<Record<ReturnDeliveryStatus, number>>;
   status: string;
-  splitFromPosition: number | null;
-  canReversePendingReturn: boolean;
+  history: StatusEvent[];
 };
 
-type Change = { status: string; quantity: string };
+type Draft = { targetStatus: ReturnDeliveryStatus | ''; quantity: string };
 
-const REASONS = [
-  ['CUSTOMER_REJECTED', 'Customer rejected'],
-  ['WRONG_SIZE', 'Wrong size'],
-  ['DEFECTIVE', 'Defective'],
-  ['WRONG_ITEM', 'Wrong item'],
-  ['COURIER_RETURN', 'Courier return or not received'],
-  ['OTHER', 'Other'],
-] as const;
+const STATUS_SET = new Set<string>(Object.keys(RETURN_DELIVERY_STATUS_LABELS));
+const RECEIPT_STATUSES = new Set<ReturnDeliveryStatus>(['RETURNED', 'EXCHANGED', 'DAMAGED']);
 
-const PHYSICAL_STATUS_LABELS: Record<string, string> = {
-  ...INTERNAL_STATUS_LABELS,
-  EXCHANGE_PROCESSING: 'Exchange processing',
-};
+function labelFor(status: string): string {
+  return Object.prototype.hasOwnProperty.call(RETURN_DELIVERY_STATUS_LABELS, status)
+    ? RETURN_DELIVERY_STATUS_LABELS[status as ReturnDeliveryStatus]
+    : status.replaceAll('_', ' ').toLowerCase().replace(/^./, (character) => character.toUpperCase());
+}
 
-function allowedTargets(line: Line, canRecordDelivery: boolean, canManageReturns: boolean): string[] {
-  if (line.status === 'DISPATCHED') {
-    return [
-      ...(canRecordDelivery ? ['DELIVERED'] : []),
-      ...(canManageReturns ? ['RETURN_PROCESSING'] : []),
-    ];
+function needsPhysicalReceipt(target: ReturnDeliveryStatus): boolean {
+  return RECEIPT_STATUSES.has(target);
+}
+
+function inventoryEffect(from: string, to: ReturnDeliveryStatus, quantity: number, storeName: string): string {
+  if (to === 'RETURN_PROCESSING') {
+    return 'No inventory adjustment. This records an expected return only; stock changes when the goods are physically received.';
   }
-  if (line.status === 'DELIVERED' && canManageReturns) return ['RETURN_PROCESSING'];
-  if (line.status === 'RETURN_PROCESSING' && line.canReversePendingReturn && canManageReturns) return ['DELIVERED'];
-  if (line.status === 'RETURNED' && canManageReturns) return ['DAMAGED'];
-  if (line.status === 'DAMAGED' && canManageReturns) return ['RETURNED'];
-  return [];
+  if (to === 'DELIVERED' && (from === 'RETURNED' || from === 'EXCHANGED')) {
+    return `Deduct ${quantity} unit(s) from sellable stock at the original receipt location(s). The server checks available stock and rejects the reversal if it is insufficient.`;
+  }
+  if (to === 'DELIVERED') return 'No inventory adjustment.';
+  if (to === 'DAMAGED') {
+    return `Add ${quantity} unit(s) to damaged inventory at ${storeName || 'the selected receiving store'}.`;
+  }
+  return `Add ${quantity} unit(s) to sellable inventory at ${storeName || 'the selected receiving store'}.`;
 }
 
-function isReversal(from: string, to: string) {
-  return (from === 'RETURN_PROCESSING' && to === 'DELIVERED') ||
-    (from === 'RETURNED' && to === 'DAMAGED') ||
-    (from === 'DAMAGED' && to === 'RETURNED');
+function availableForTarget(allocation: Allocation, target: ReturnDeliveryStatus): number {
+  return allocation.availableByTarget[target] ?? 0;
 }
 
-/** One audited quantity-level interface for dispatch outcomes and return status changes. */
+function visibleTargets(
+  allocation: Allocation,
+  canRecordDelivery: boolean,
+  canManageReturns: boolean,
+  canManageExchanges: boolean,
+): ReturnDeliveryStatus[] {
+  return allowedReturnDeliveryTransitions(allocation.status).filter((target) => {
+    if (availableForTarget(allocation, target) <= 0) return false;
+    if (allocation.status === 'DISPATCHED' && target === 'DELIVERED') return canRecordDelivery;
+    if (allocation.status === 'EXCHANGE_PROCESSING' || allocation.status === 'EXCHANGED') return canManageExchanges;
+    return canManageReturns;
+  });
+}
+
+/** Product history and per-allocation status controls for the order's Return & Delivery module. */
 export function LineOutcomesPanel({
   orderId,
   version,
-  lines,
+  allocations,
   canRecordDelivery,
   canManageReturns,
+  canManageExchanges,
+  stores,
+  defaultStoreId,
 }: {
   orderId: string;
   version: number;
-  lines: Line[];
+  allocations: Allocation[];
   canRecordDelivery: boolean;
   canManageReturns: boolean;
+  canManageExchanges: boolean;
+  stores: Array<{ id: string; name: string }>;
+  defaultStoreId: string;
 }) {
   const router = useRouter();
   const [pending, startTransition] = React.useTransition();
-  const [changes, setChanges] = React.useState<Record<string, Change>>({});
+  const [drafts, setDrafts] = React.useState<Record<string, Draft>>({});
+  const [activeAllocationId, setActiveAllocationId] = React.useState<string | null>(null);
   const [reason, setReason] = React.useState('');
-  const [reasonKind, setReasonKind] = React.useState<(typeof REASONS)[number][0]>('COURIER_RETURN');
-  const [confirmOpen, setConfirmOpen] = React.useState(false);
+  const [note, setNote] = React.useState('');
+  const [storeId, setStoreId] = React.useState(defaultStoreId);
+  const [error, setError] = React.useState<string | null>(null);
 
-  const selected = lines.flatMap((line) => {
-    const draft = changes[line.id];
-    if (!draft?.status) return [];
-    const target = allowedTargets(line, canRecordDelivery, canManageReturns).find((status) => status === draft.status);
-    return target ? [{ line, status: target, quantity: Number(draft.quantity) }] : [];
-  });
-  const reversals = selected.filter(({ line, status }) => isReversal(line.status, status));
-  const valid = selected.length > 0 && reason.trim().length >= 5 && selected.every(({ line, quantity, status }) =>
-    Number.isInteger(quantity) && quantity > 0 && quantity <= line.quantity &&
-    (!isReversal(line.status, status) || quantity === line.quantity),
+  const activeAllocation = allocations.find((allocation) => allocation.id === activeAllocationId) ?? null;
+  const activeDraft = activeAllocation ? drafts[activeAllocation.id] : undefined;
+  const activeTarget = activeDraft?.targetStatus || '';
+  const activeQuantity = Number(activeDraft?.quantity ?? 0);
+  const needsReceipt = Boolean(activeTarget && needsPhysicalReceipt(activeTarget));
+  const activeStoreName = stores.find((store) => store.id === storeId)?.name ?? '';
+  const canConfirm = Boolean(
+    activeAllocation && activeTarget &&
+      Number.isInteger(activeQuantity) && activeQuantity > 0 && activeQuantity <= availableForTarget(activeAllocation, activeTarget) &&
+      (!needsReceipt || Boolean(storeId)),
   );
 
-  const commit = () => {
-    if (!valid) return;
-    startTransition(async () => {
-      const result = await recordLineStatusChangesAction({
-        orderId,
-        expectedVersion: version,
-        idempotencyKey: crypto.randomUUID(),
-        reason: reason.trim(),
-        reasonKind,
-        changes: selected.map(({ line, status, quantity }) => ({ orderLineId: line.id, status, quantity })),
-      });
-      if (result.ok) {
-        toast.success(`${result.data.units} unit(s) updated across ${result.data.changes} line(s).`);
-        setChanges({});
-        setReason('');
-        setConfirmOpen(false);
-        router.refresh();
-      } else {
-        toast.error(result.error);
-        setConfirmOpen(false);
-      }
-    });
+  const openConfirmation = (allocation: Allocation) => {
+    const draft = drafts[allocation.id] ?? { targetStatus: '', quantity: String(allocation.availableQuantity) };
+    if (!draft.targetStatus) return;
+    setDrafts((current) => ({ ...current, [allocation.id]: draft }));
+    setReason('');
+    setNote('');
+    setStoreId(defaultStoreId || stores[0]?.id || '');
+    setError(null);
+    setActiveAllocationId(allocation.id);
   };
 
-  const submit = (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!valid) return;
-    if (reversals.length > 0) setConfirmOpen(true);
-    else commit();
+  const closeConfirmation = () => {
+    if (pending) return;
+    setActiveAllocationId(null);
+    setError(null);
+  };
+
+  const confirmTransition = () => {
+    if (!activeAllocation || !activeTarget || !canConfirm || pending) return;
+    startTransition(async () => {
+      const result = await changeOrderLineAllocationAction({
+        orderId,
+        orderLineId: activeAllocation.id,
+        expectedVersion: version,
+        idempotencyKey: generateIdempotencyKey(),
+        quantity: activeQuantity,
+        targetStatus: activeTarget,
+        storeId: needsReceipt ? storeId : null,
+        reason: reason.trim() || null,
+        note: note.trim() || null,
+      });
+      if (!result.ok) {
+        setError(result.error);
+        toast.error(result.error);
+        return;
+      }
+      toast.success(`${activeQuantity} unit(s) changed to ${labelFor(activeTarget)}.`);
+      setDrafts((current) => {
+        const next = { ...current };
+        delete next[activeAllocation.id];
+        return next;
+      });
+      setActiveAllocationId(null);
+      setError(null);
+      router.refresh();
+    });
   };
 
   return (
     <div className="space-y-4">
       <Card>
         <CardHeader className="pb-3">
-          <CardTitle className="flex items-center gap-2 text-base">
-            <Truck className="size-4" /> Quantity status changes
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+            <Truck className="size-4" /> Product history &amp; quantity status
           </CardTitle>
           <CardDescription>
-            Change only the selected quantity. Partial moves create a separate line and keep the untouched units at their persisted status. Returns become Returned or Damaged only when physically received below.
+            Each row is an independently tracked quantity allocation. Use the controls on that row to move only the selected units; partial changes split a new allocation and keep the remaining history separate.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          {lines.length === 0 ? (
-            <p className="rounded-md border p-4 text-center text-xs text-muted-foreground">This order has no line items.</p>
-          ) : (
-            <form onSubmit={submit} className="space-y-3">
-              <div className="space-y-2">
-                {lines.map((line) => {
-                  const options = allowedTargets(line, canRecordDelivery, canManageReturns);
-                  const draft = changes[line.id] ?? { status: '', quantity: String(line.quantity) };
-                  const quantity = Number(draft.quantity);
-                  const reversalNeedsWholeLine = Boolean(draft.status && isReversal(line.status, draft.status));
-                  return (
-                    <div key={line.id} className="grid min-w-0 gap-2 rounded-lg border p-2.5 sm:grid-cols-[minmax(0,1fr)_10rem_6rem] sm:items-center">
-                      <div className="flex min-w-0 items-start gap-2">
-                        {line.imageUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img src={line.imageUrl} alt="" className="size-10 shrink-0 rounded border object-cover" />
-                        ) : (
-                          <span className="flex size-10 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground"><ArrowLeftRight className="size-4" /></span>
-                        )}
-                        <div className="min-w-0">
-                          <p className="break-all font-mono text-sm font-medium">{line.sku}</p>
-                          <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                            {line.splitFromPosition ? <span>split from line {line.splitFromPosition} ·</span> : null}
-                            <span>{line.quantity} unit(s)</span>
-                            <StatusBadge status={line.status} />
-                          </p>
-                          {line.status === 'EXCHANGE_PROCESSING' ? (
-                            <p className="mt-1 text-[11px] text-muted-foreground">Exchange processing is created only by a linked replacement order.</p>
-                          ) : null}
-                          {line.status === 'EXCHANGED' ? (
-                            <p className="mt-1 text-[11px] text-muted-foreground">Exchanged is recorded only after the linked original goods are physically received.</p>
-                          ) : null}
-                        </div>
+        <CardContent className="space-y-3">
+          {allocations.length === 0 ? (
+            <p className="rounded-md border p-4 text-center text-sm text-muted-foreground">
+              No dispatched quantity allocations yet. Product delivery history appears after the order is dispatched.
+            </p>
+          ) : allocations.map((allocation) => {
+            const targets = visibleTargets(allocation, canRecordDelivery, canManageReturns, canManageExchanges);
+            const draft = drafts[allocation.id] ?? { targetStatus: '', quantity: String(allocation.availableQuantity) };
+            const quantity = Number(draft.quantity);
+            const targetAvailable = draft.targetStatus
+              ? availableForTarget(allocation, draft.targetStatus)
+              : allocation.availableQuantity;
+            const validQuantity = Number.isInteger(quantity) && quantity > 0 && quantity <= targetAvailable;
+            const isValidTarget = !draft.targetStatus || targets.includes(draft.targetStatus);
+            return (
+              <article key={allocation.id} className="min-w-0 rounded-lg border bg-card p-3">
+                <div className="grid min-w-0 gap-3 lg:grid-cols-[minmax(0,1.2fr)_minmax(12rem,0.75fr)_7rem_auto] lg:items-center">
+                  <div className="flex min-w-0 items-start gap-3">
+                    {allocation.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={allocation.imageUrl} alt="" className="size-12 shrink-0 rounded-md border object-cover" />
+                    ) : (
+                      <span className="flex size-12 shrink-0 items-center justify-center rounded-md border bg-muted text-muted-foreground">
+                        <PackageCheck className="size-5" aria-hidden />
+                      </span>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="break-all font-mono text-sm font-semibold">{allocation.sku}</p>
+                      {allocation.variantLabel ? <p className="break-words text-xs text-muted-foreground">{allocation.variantLabel}</p> : null}
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+                        <StatusBadge status={allocation.status} label={labelFor(allocation.status)} />
+                        <span className="text-muted-foreground">Allocation quantity</span>
+                        <span className="font-medium tabular-nums">{allocation.quantity}</span>
+                        <span className="text-muted-foreground">Available</span>
+                        <span className="font-medium tabular-nums">{allocation.availableQuantity}</span>
                       </div>
-                      {options.length > 0 ? (
-                        <Select
-                          value={draft.status || undefined}
-                          onValueChange={(status) => setChanges((current) => ({
-                            ...current,
-                            [line.id]: { ...draft, status },
-                          }))}
-                        >
-                          <SelectTrigger aria-label={`New status for ${line.sku}`} className="h-9">
-                            <SelectValue placeholder="Keep status" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {options.map((status) => (
-                              <SelectItem key={status} value={status}>{PHYSICAL_STATUS_LABELS[status] ?? status}</SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      ) : (
-                        <p className="rounded-md bg-muted/40 px-2 py-2 text-center text-xs text-muted-foreground">No manual transition</p>
-                      )}
-                      {options.length > 0 ? (
-                        <div className="space-y-1">
-                          <Label htmlFor={`outcome-quantity-${line.id}`} className="text-[11px] text-muted-foreground">Quantity</Label>
-                          <Input
-                            id={`outcome-quantity-${line.id}`}
-                            type="number"
-                            min={1}
-                            max={line.quantity}
-                            step={1}
-                            inputMode="numeric"
-                            value={draft.quantity}
-                            onChange={(event) => setChanges((current) => ({
-                              ...current,
-                              [line.id]: { ...draft, quantity: event.target.value },
-                            }))}
-                            className="h-9"
-                          />
-                        </div>
-                      ) : null}
-                      {reversalNeedsWholeLine && quantity !== line.quantity ? (
-                        <p className="text-xs text-destructive sm:col-span-3">A reversal must cover all {line.quantity} units on this split line.</p>
-                      ) : null}
                     </div>
-                  );
-                })}
-              </div>
+                  </div>
 
-              {selected.some(({ status }) => status === 'RETURN_PROCESSING') ? (
-                <div className="grid gap-3 sm:grid-cols-[12rem_minmax(0,1fr)]">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="outcome-return-reason-kind">Return reason</Label>
-                    <Select value={reasonKind} onValueChange={(value) => setReasonKind(value as (typeof REASONS)[number][0])}>
-                      <SelectTrigger id="outcome-return-reason-kind"><SelectValue /></SelectTrigger>
+                  {targets.length > 0 ? (
+                    <Select
+                      value={draft.targetStatus || undefined}
+                      onValueChange={(value) => {
+                        const targetStatus = value as ReturnDeliveryStatus;
+                        const maximum = availableForTarget(allocation, targetStatus);
+                        const currentQuantity = Number(draft.quantity);
+                        setDrafts((current) => ({
+                          ...current,
+                          [allocation.id]: {
+                            targetStatus,
+                            quantity: Number.isInteger(currentQuantity) && currentQuantity > 0 && currentQuantity <= maximum
+                              ? draft.quantity
+                              : String(maximum),
+                          },
+                        }));
+                      }}
+                    >
+                      <SelectTrigger aria-label={`Target status for ${allocation.sku}`} className="min-w-0">
+                        <SelectValue placeholder="Choose target status" />
+                      </SelectTrigger>
                       <SelectContent>
-                        {REASONS.map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                        {targets.map((target) => (
+                          <SelectItem key={target} value={target}>{RETURN_DELIVERY_STATUS_LABELS[target]}</SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="outcome-reason">Reason or audit note</Label>
-                    <Textarea id="outcome-reason" value={reason} onChange={(event) => setReason(event.target.value)} maxLength={500} minLength={5} rows={2} placeholder="Explain the delivery outcome or return" />
-                  </div>
+                  ) : (
+                    <p className="rounded-md bg-muted/40 px-3 py-2 text-center text-xs text-muted-foreground">No available transition</p>
+                  )}
+
+                  {targets.length > 0 ? (
+                    <div className="space-y-1">
+                      <Label htmlFor={`allocation-quantity-${allocation.id}`} className="text-xs text-muted-foreground">Quantity</Label>
+                      <Input
+                        id={`allocation-quantity-${allocation.id}`}
+                        type="number"
+                        min={1}
+                        max={targetAvailable}
+                        step={1}
+                        inputMode="numeric"
+                        value={draft.quantity}
+                        aria-label={`Quantity for ${allocation.sku}`}
+                        onChange={(event) => setDrafts((current) => ({
+                          ...current,
+                          [allocation.id]: { ...draft, quantity: event.target.value },
+                        }))}
+                      />
+                    </div>
+                  ) : null}
+
+                  {targets.length > 0 ? (
+                    <Button
+                      type="button"
+                      className="w-full lg:w-auto"
+                      disabled={!draft.targetStatus || !isValidTarget || !validQuantity}
+                      onClick={() => openConfirmation(allocation)}
+                    >
+                      <RotateCcw className="size-4" />
+                      Change to {draft.targetStatus ? RETURN_DELIVERY_STATUS_LABELS[draft.targetStatus] : '…'}
+                    </Button>
+                  ) : null}
                 </div>
-              ) : (
-                <div className="space-y-1.5">
-                  <Label htmlFor="outcome-reason">Reason or audit note</Label>
-                  <Textarea id="outcome-reason" value={reason} onChange={(event) => setReason(event.target.value)} maxLength={500} minLength={5} rows={2} placeholder="Explain this quantity status change" />
+
+                <div className="mt-3 border-t pt-3">
+                  <p className="mb-2 text-xs font-medium">Status transition history</p>
+                  {allocation.history.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No dispatched-or-later transition has been recorded for this allocation.</p>
+                  ) : (
+                    <ol className="space-y-2">
+                      {allocation.history.map((event, index) => (
+                        <li key={event.id} className="flex min-w-0 flex-col gap-1 rounded-md bg-muted/30 px-2.5 py-2 text-xs sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+                          <div className="min-w-0 space-y-1">
+                            <p className="flex flex-wrap items-center gap-1.5">
+                              {index === 0 && event.toStatus === 'DISPATCHED' ? (
+                                <StatusBadge status="DISPATCHED" label={RETURN_DELIVERY_STATUS_LABELS.DISPATCHED} />
+                              ) : (
+                                <>
+                                  {event.fromStatus && STATUS_SET.has(event.fromStatus) ? <StatusBadge status={event.fromStatus} label={labelFor(event.fromStatus)} /> : null}
+                                  {event.fromStatus && STATUS_SET.has(event.fromStatus) ? <ArrowRight className="size-3 shrink-0 text-muted-foreground" aria-hidden /> : null}
+                                  <StatusBadge status={event.toStatus} label={labelFor(event.toStatus)} />
+                                </>
+                              )}
+                              {event.quantity !== null ? <span className="text-muted-foreground">· {event.quantity} unit(s)</span> : null}
+                            </p>
+                            {event.reason ? <p className="break-words text-muted-foreground">Reason: {event.reason}</p> : null}
+                            {event.note ? <p className="break-words text-muted-foreground">Note: {event.note}</p> : null}
+                          </div>
+                          <p className="shrink-0 text-left text-muted-foreground sm:text-right">
+                            {event.actorName ?? 'System'} · {formatDateTime(event.createdAt)}
+                          </p>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
                 </div>
-              )}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-[11px] text-muted-foreground">Exchange states are never manually selectable; delivery, return, receipt and exchange histories are retained.</p>
-                <Button type="submit" disabled={!valid || pending} loading={pending}>
-                  <Check className="size-4" /> Save {selected.length} change(s)
-                </Button>
-              </div>
-            </form>
-          )}
+              </article>
+            );
+          })}
         </CardContent>
       </Card>
 
       <ResponsiveDialog
-        open={confirmOpen}
-        onOpenChange={setConfirmOpen}
-        title="Confirm status reversal"
-        description="The prior status and inventory movements will remain in history. A new audited event will be added; this action does not delete the original record."
+        open={Boolean(activeAllocation && activeTarget)}
+        onOpenChange={(open) => { if (!open) closeConfirmation(); }}
+        title={activeTarget ? `Confirm change to ${labelFor(activeTarget)}` : 'Confirm quantity status change'}
+        description="Only this allocation and quantity will change. The status history and inventory ledger are recorded atomically."
+        maxWidth="max-w-xl"
         footer={
           <>
-            <Button type="button" variant="outline" onClick={() => setConfirmOpen(false)} disabled={pending}>Keep current status</Button>
-            <Button type="button" variant="destructive" onClick={commit} loading={pending} disabled={!valid}>
-              Confirm reversal
+            <Button type="button" variant="outline" onClick={closeConfirmation} disabled={pending}>Cancel</Button>
+            <Button type="button" onClick={confirmTransition} loading={pending} disabled={!canConfirm || pending}>
+              <Check className="size-4" /> Confirm change
             </Button>
           </>
         }
       >
-        <div className="space-y-2">
-          <p className="text-sm">You are reversing the following quantity status(es):</p>
-          <ul className="space-y-1 rounded-md border p-3 text-xs">
-            {reversals.map(({ line, status, quantity }) => (
-              <li key={line.id} className="flex flex-wrap justify-between gap-2">
-                <span className="font-mono">{line.sku}</span>
-                <span>{quantity} · {PHYSICAL_STATUS_LABELS[line.status] ?? line.status} → {PHYSICAL_STATUS_LABELS[status] ?? status}</span>
-              </li>
-            ))}
-          </ul>
-          <p className="flex items-start gap-1.5 text-xs text-warning-foreground dark:text-warning"><RotateCcw className="mt-0.5 size-3.5 shrink-0" /> Inventory is adjusted through the stock ledger when a received Returned/Damaged disposition is corrected.</p>
-        </div>
+        {activeAllocation && activeTarget ? (
+          <div className="space-y-4">
+            {error ? <p className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive" role="alert">{error}</p> : null}
+            <dl className="grid gap-2 rounded-md border p-3 text-sm sm:grid-cols-2">
+              <div className="min-w-0"><dt className="text-xs text-muted-foreground">SKU</dt><dd className="break-all font-mono font-medium">{activeAllocation.sku}</dd></div>
+              {activeAllocation.variantLabel ? <div className="min-w-0"><dt className="text-xs text-muted-foreground">Variant</dt><dd className="break-words">{activeAllocation.variantLabel}</dd></div> : null}
+              <div><dt className="text-xs text-muted-foreground">Current status</dt><dd><StatusBadge status={activeAllocation.status} label={labelFor(activeAllocation.status)} /></dd></div>
+              <div><dt className="text-xs text-muted-foreground">Target status</dt><dd><StatusBadge status={activeTarget} label={labelFor(activeTarget)} /></dd></div>
+              <div><dt className="text-xs text-muted-foreground">Quantity being changed</dt><dd className="font-semibold tabular-nums">{activeQuantity}</dd></div>
+              <div className="sm:col-span-2"><dt className="text-xs text-muted-foreground">Inventory effect</dt><dd className="mt-0.5 break-words">{inventoryEffect(activeAllocation.status, activeTarget, activeQuantity, activeStoreName)}</dd></div>
+            </dl>
+
+            {needsReceipt ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="return-delivery-receiving-store">Received at store</Label>
+                <Select value={storeId || undefined} onValueChange={setStoreId}>
+                  <SelectTrigger id="return-delivery-receiving-store" aria-label="Received at store">
+                    <SelectValue placeholder="Choose receiving store" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {stores.map((store) => <SelectItem key={store.id} value={store.id}>{store.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                {stores.length === 0 ? <p className="text-xs text-destructive">No active store is available for receiving these goods.</p> : null}
+              </div>
+            ) : null}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="return-delivery-reason">Reason <span className="font-normal text-muted-foreground">(optional)</span></Label>
+                <Textarea id="return-delivery-reason" value={reason} onChange={(event) => setReason(event.target.value)} maxLength={500} rows={2} placeholder="Add a reason if helpful" />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="return-delivery-note">Note <span className="font-normal text-muted-foreground">(optional)</span></Label>
+                <Textarea id="return-delivery-note" value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} rows={2} placeholder="Add an optional note" />
+              </div>
+            </div>
+          </div>
+        ) : null}
       </ResponsiveDialog>
     </div>
   );

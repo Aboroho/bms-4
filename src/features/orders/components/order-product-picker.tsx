@@ -338,7 +338,7 @@ export function OrderProductPicker({
                       </span>
                     )}
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-medium">{line.productTitle}</p>
+                      <p className="break-words text-xs font-medium">{line.productTitle}</p>
                       <p className="flex flex-wrap items-center gap-1">
                         <span className="font-mono text-[10px] text-muted-foreground">{line.sku}</span>
                         {line.chips.map((chip) => (
@@ -490,8 +490,8 @@ export function OrderProductPicker({
                         </span>
                       )}
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium">{product.title}</span>
-                        <span className="block truncate text-xs text-muted-foreground">
+                        <span className="block break-words text-sm font-medium">{product.title}</span>
+                        <span className="block break-words text-xs text-muted-foreground">
                           <span className="font-mono">{product.baseSku}</span>
                           {product.priceRange && product.priceRange.min !== product.priceRange.max
                             ? ` · ${formatMoney(product.priceRange.min)} – ${formatMoney(product.priceRange.max)}`
@@ -650,14 +650,14 @@ export function OrderProductPicker({
           </div>
         ) : null}
 
-        <div className="flex flex-row items-center justify-between gap-2 border-t px-4 py-3 md:px-6">
-          <div className="flex items-center gap-2 text-sm">
+        <div className="flex shrink-0 flex-col gap-2 border-t px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:flex-row md:items-center md:justify-between md:px-6">
+          <div className="flex items-center justify-between gap-2 text-sm md:justify-start">
             <span className="font-medium">
               {lines.length} {lines.length === 1 ? 'item' : 'items'} selected
             </span>
             <span className="text-xs text-muted-foreground">{totalUnits} units</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between gap-2 md:justify-end">
             <div className="flex items-center gap-1">
               <Button
                 type="button"

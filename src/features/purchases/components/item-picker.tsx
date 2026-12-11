@@ -122,7 +122,7 @@ export function ItemPicker({
                 className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
               >
                 <span className="min-w-0">
-                  <span className="block truncate font-medium">
+                  <span className="block break-words font-medium">
                     {item.title}
                     {item.variantLabel ? <span className="text-muted-foreground"> · {item.variantLabel}</span> : null}
                   </span>

@@ -147,6 +147,7 @@ enum MovementType {
   RESERVATION_RELEASE
   EXCHANGE_OUT
   EXCHANGE_GOODS_RECEIVED
+  DELIVERY_REVERSAL
 }
 
 enum AdjustmentReasonKind {
@@ -1056,6 +1057,8 @@ model OrderLine {
   splitLines      OrderLine[]      @relation("LineSplit")
   exchangeLinks   ExchangeLink[]
   returnEntries   ReturnEntry[]
+  returnReceiptsForAllocation   ReturnReceipt[]        @relation("ReturnReceiptAllocation")
+  exchangeReceiptsForAllocation ExchangeGoodsReceipt[] @relation("ExchangeGoodsReceiptAllocation")
   refunds         Refund[]
   metadata        Json?
   createdAt       DateTime         @default(now())
@@ -1077,6 +1080,7 @@ model OrderStatusHistory {
   orderLineId  String?  @db.VarChar(30)
   quantity     Int?
   reason       String?  @db.VarChar(500)
+  note         String?  @db.VarChar(500)
   actorId      String?
   actorName    String?  @db.VarChar(150)
   isSystem     Boolean  @default(false)
@@ -1142,13 +1146,17 @@ model ReturnReceipt {
   storeId        String
   store          Store              @relation(fields: [storeId], references: [id])
   quantity       Int
-  disposition    ReceiptDisposition
-  note           String?            @db.VarChar(500)
+  disposition      ReceiptDisposition
+  /// Exact quantity allocation created by the delivery/return workflow; null on legacy receipts.
+  allocationLineId String?
+  allocationLine   OrderLine?         @relation("ReturnReceiptAllocation", fields: [allocationLineId], references: [id], onDelete: SetNull)
+  note             String?            @db.VarChar(500)
   receivedAt     DateTime           @default(now())
   receivedById   String?
   receivedByName String?            @db.VarChar(150)
 
   @@index([returnEntryId, receivedAt])
+  @@index([allocationLineId])
   @@index([storeId, receivedAt])
 }
 
@@ -1207,13 +1215,17 @@ model ExchangeGoodsReceipt {
   storeId        String
   store          Store              @relation(fields: [storeId], references: [id])
   quantity       Int
-  disposition    ReceiptDisposition
-  note           String?            @db.VarChar(500)
+  disposition      ReceiptDisposition
+  /// Exact quantity allocation created by the delivery/return workflow; null on legacy receipts.
+  allocationLineId String?
+  allocationLine   OrderLine?         @relation("ExchangeGoodsReceiptAllocation", fields: [allocationLineId], references: [id], onDelete: SetNull)
+  note             String?            @db.VarChar(500)
   receivedAt     DateTime           @default(now())
   receivedById   String?
   receivedByName String?            @db.VarChar(150)
 
   @@index([exchangeLinkId, receivedAt])
+  @@index([allocationLineId])
   @@index([storeId, receivedAt])
 }
 

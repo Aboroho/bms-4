@@ -8,6 +8,7 @@ import {
   settlementApplicable,
   statusHoldsReservation,
 } from '@/features/orders/status';
+import { RETURN_DELIVERY_TRANSITIONS, canTransitionReturnDelivery } from '@/features/orders/status-rules';
 
 describe('order internal status matrix', () => {
   it('follows the happy path forward', () => {
@@ -57,6 +58,27 @@ describe('quantity-derived order status', () => {
     expect(deriveOrderStatusFromLines(['PENDING', 'PENDING'])).toBeNull();
     expect(deriveOrderStatusFromLines(['CANCELLED', 'DELIVERED'])).toBe('DELIVERED');
     expect(deriveOrderStatusFromLines(['CANCELLED', 'CANCELLED'])).toBe('CANCELLED');
+  });
+});
+
+describe('Return & Delivery quantity status matrix', () => {
+  it('enforces the requested transitions without reopening dispatch or manually starting exchanges', () => {
+    expect(RETURN_DELIVERY_TRANSITIONS).toEqual({
+      DISPATCHED: ['DELIVERED', 'RETURNED', 'RETURN_PROCESSING', 'DAMAGED'],
+      DELIVERED: ['RETURNED', 'RETURN_PROCESSING', 'DAMAGED'],
+      RETURN_PROCESSING: ['RETURNED', 'DAMAGED', 'DELIVERED'],
+      EXCHANGE_PROCESSING: ['EXCHANGED', 'DAMAGED', 'DELIVERED'],
+      RETURNED: ['DELIVERED'],
+      EXCHANGED: ['DELIVERED'],
+      DAMAGED: [],
+    });
+    for (const targets of Object.values(RETURN_DELIVERY_TRANSITIONS)) {
+      expect(targets).not.toContain('DISPATCHED');
+      expect(targets).not.toContain('EXCHANGE_PROCESSING');
+    }
+    expect(canTransitionReturnDelivery('EXCHANGE_PROCESSING', 'EXCHANGED')).toBe(true);
+    expect(canTransitionReturnDelivery('DISPATCHED', 'EXCHANGE_PROCESSING')).toBe(false);
+    expect(canTransitionReturnDelivery('DAMAGED', 'DELIVERED')).toBe(false);
   });
 });
 

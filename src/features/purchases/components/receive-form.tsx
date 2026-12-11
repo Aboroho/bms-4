@@ -364,7 +364,7 @@ export function ReceiveForm({
                     </span>
                   )}
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium">
+                    <span className="block break-words text-sm font-medium">
                       {product.title}
                     </span>
                     <span className="block text-xs text-muted-foreground">

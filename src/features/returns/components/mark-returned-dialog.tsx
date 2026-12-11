@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea';
 import { markReturnedAction } from '@/features/returns/actions';
 import { toDateInputValue } from '@/lib/dates';
+import { generateIdempotencyKey } from '@/lib/utils';
 
 export type ExpectedReturn = {
   id: string;
@@ -66,7 +67,7 @@ export function MarkReturnedDialog({
     setStoreId(defaultStoreId);
     setReceivedDate(toDateInputValue(new Date()));
     setNote('');
-    setIdempotencyKey(crypto.randomUUID());
+    setIdempotencyKey(generateIdempotencyKey());
     setOpen(true);
   };
 
@@ -131,14 +132,16 @@ export function MarkReturnedDialog({
           ) : (
             <div className="space-y-2">
               {eligible.map((entry) => (
-                <div key={entry.id} className="grid min-w-0 grid-cols-[1rem_minmax(0,1fr)_5.5rem] items-start gap-2 rounded-md border p-2 text-sm sm:grid-cols-[1rem_minmax(0,1fr)_5.5rem_8.5rem]">
-                  <input
-                    type="checkbox"
-                    aria-label={`Receive ${entry.productTitle}`}
-                    className="mt-1 size-4 accent-primary"
-                    checked={Boolean(selected[entry.id])}
-                    onChange={(event) => setSelected((current) => ({ ...current, [entry.id]: event.target.checked }))}
-                  />
+                <div key={entry.id} className="grid min-w-0 grid-cols-[2.75rem_minmax(0,1fr)_5.5rem] items-start gap-2 rounded-md border p-2 text-sm sm:grid-cols-[2.75rem_minmax(0,1fr)_5.5rem_8.5rem] md:grid-cols-[1rem_minmax(0,1fr)_5.5rem_8.5rem]">
+                  <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center md:mt-1 md:size-4">
+                    <input
+                      type="checkbox"
+                      aria-label={`Receive ${entry.productTitle}`}
+                      className="size-4 accent-primary"
+                      checked={Boolean(selected[entry.id])}
+                      onChange={(event) => setSelected((current) => ({ ...current, [entry.id]: event.target.checked }))}
+                    />
+                  </label>
                   <span className="min-w-0 break-words">
                     <span className="block font-medium">{entry.productTitle}</span>
                     <span className="block text-[11px] text-muted-foreground">
@@ -159,19 +162,21 @@ export function MarkReturnedDialog({
                     disabled={!selected[entry.id]}
                     className="h-8"
                   />
-                  <Select
-                    value={dispositions[entry.id] ?? 'RESTOCKED'}
-                    onValueChange={(value) => setDispositions((current) => ({ ...current, [entry.id]: value as 'RESTOCKED' | 'DAMAGED' }))}
-                    disabled={!selected[entry.id]}
-                  >
-                    <SelectTrigger className="h-8" aria-label={`Disposition for ${entry.productTitle}`}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="RESTOCKED">Returned / restock</SelectItem>
-                      <SelectItem value="DAMAGED">Damaged</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <div className="col-span-3 w-full sm:col-span-1">
+                    <Select
+                      value={dispositions[entry.id] ?? 'RESTOCKED'}
+                      onValueChange={(value) => setDispositions((current) => ({ ...current, [entry.id]: value as 'RESTOCKED' | 'DAMAGED' }))}
+                      disabled={!selected[entry.id]}
+                    >
+                      <SelectTrigger className="h-8 w-full" aria-label={`Disposition for ${entry.productTitle}`}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="RESTOCKED">Returned / restock</SelectItem>
+                        <SelectItem value="DAMAGED">Damaged</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
                 </div>
               ))}
             </div>
