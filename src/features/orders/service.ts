@@ -5,7 +5,7 @@ import { runExchangeCompletion } from '@/features/orders/exchange-hooks';
 import type { OrderInternalStatus, OrderLineStatus, PrismaClient } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
 import { availableOf, lockStockBalances, withTransaction } from '@/lib/db-utils';
-import { DomainError, ForbiddenError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
+import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { nextDocumentNumber } from '@/lib/documents';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
@@ -22,6 +22,7 @@ import {
   statusHoldsReservation,
 } from '@/features/orders/status';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+import { hasOrderStatusOverride } from '@/lib/permissions';
 import type { CreateOrderInput, UpdateOrderInput } from '@/features/orders/schemas';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas';
 
@@ -45,6 +46,7 @@ const ORDER_LIST_SELECT = {
   code: true,
   channel: true,
   internalStatus: true,
+  stockReservationHeld: true,
   courierStatus: true,
   settlementStatus: true,
   customerName: true,
@@ -70,6 +72,7 @@ const ORDER_LIST_SELECT = {
   lines: {
     select: {
       id: true,
+      stockItemId: true,
       sku: true,
       productTitle: true,
       variantLabel: true,
@@ -95,7 +98,9 @@ const ORDER_LIST_SELECT = {
   deliveries: { orderBy: { createdAt: 'desc' }, take: 2, select: { id: true, event: true, detail: true, createdAt: true, actorName: true } },
 } satisfies Prisma.OrderSelect;
 
-export type OrderListRow = Prisma.OrderGetPayload<{ select: typeof ORDER_LIST_SELECT }>;
+export type OrderListRow = Prisma.OrderGetPayload<{ select: typeof ORDER_LIST_SELECT }> & {
+  preOrderAvailability: 'AVAILABLE' | 'UNAVAILABLE' | null;
+};
 
 const LINE_STATUSES: OrderLineStatus[] = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED', 'CANCELLED'];
 const STOCK_ACTIVE_LINE_STATUSES: OrderLineStatus[] = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'];
@@ -225,12 +230,13 @@ async function stockShortForCreate(
   lines: Array<{ stockItemId: string; quantity: number }>,
 ): Promise<number> {
   if (lines.length === 0) return 0;
-  const balances = await tx.inventoryStockBalance.findMany({
-    where: { storeId, stockItemId: { in: lines.map((line) => line.stockItemId) } },
-    select: { stockItemId: true, onHand: true, reserved: true },
-  });
-  const availableByItem = new Map(balances.map((row) => [row.stockItemId, Number(row.onHand) - Number(row.reserved)]));
-  return lines.filter((line) => line.quantity > (availableByItem.get(line.stockItemId) ?? 0)).length;
+  // Lock balances before deciding whether this is a pre-order. A concurrent
+  // order cannot make two checkouts both promise the same last unit as Pending.
+  const balances = await lockStockBalances(tx, lines.map((line) => ({ stockItemId: line.stockItemId, storeId })));
+  return lines.filter((line) => {
+    const balance = balances.get(`${line.stockItemId}:${storeId}`);
+    return line.quantity > (balance ? availableOf(balance) : 0);
+  }).length;
 }
 
 export async function createOrder(user: SessionUser, rawInput: CreateOrderInput): Promise<{ id: string; code: string }> {
@@ -339,12 +345,11 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput)
     }
     const chosenStatus = input.channel === 'IN_STORE' ? null : (input.initialStatus ?? null);
     const shortOfStock = await stockShortForCreate(tx, input.storeId, input.lines);
-    const resolvedStatus: OrderInternalStatus =
-      chosenStatus === 'ON_HOLD' || chosenStatus === 'PRE_ORDER'
-        ? chosenStatus
-        : shortOfStock
-          ? 'PRE_ORDER'
-          : 'PENDING';
+    // A shortage always wins over the requested starting status. In particular,
+    // an explicit On Hold cannot turn an unfulfillable order into Pending.
+    const resolvedStatus: OrderInternalStatus = shortOfStock > 0
+      ? 'PRE_ORDER'
+      : chosenStatus ?? 'PENDING';
 
     const order = await tx.order.create({
       data: {
@@ -353,6 +358,7 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput)
         storeId: input.storeId,
         orderDate: input.orderDate ? parseBusinessDate(input.orderDate) : new Date(),
         internalStatus: resolvedStatus,
+        stockReservationHeld: input.channel !== 'IN_STORE' && statusHoldsReservation(resolvedStatus),
         courierStatus: 'NOT_BOOKED',
         settlementStatus: 'UNSETTLED',
         customerId,
@@ -453,16 +459,15 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput)
       await tx.orderLine.updateMany({ where: { orderId: order.id }, data: { status: 'DELIVERED' } });
       await writeStatusHistory(tx, { orderId: order.id, from: null, to: 'DELIVERED', scope: 'ORDER', user, reason: 'In-store sale, paid and handed over' });
     } else {
-      await applyStockMovements(
-        tx,
-        /*
-         * A reservation may exceed what is on the shelf: that is what a pre-order
-         * is, and the order is already flagged PRE_ORDER above. Confirming is
-         * still refused until the goods exist, so nothing is silently oversold.
-         */
-        reservationMovements(input.lines, input.storeId, 1, order).map((movement) => ({ ...movement, allowNegative: true })),
-        { actorId: user.id, actorName: user.name, referenceLabel: order.code },
-      );
+      // Pre-orders are demand only: they do not reserve stock while waiting.
+      // Pending, On Hold, Confirmed and Ready orders reserve their full quantity.
+      if (statusHoldsReservation(resolvedStatus)) {
+        await applyStockMovements(
+          tx,
+          reservationMovements(input.lines, input.storeId, 1, order),
+          { actorId: user.id, actorName: user.name, referenceLabel: order.code },
+        );
+      }
       if (resolvedStatus === 'PRE_ORDER' && chosenStatus !== 'PRE_ORDER') {
         await writeStatusHistory(tx, {
           orderId: order.id,
@@ -547,6 +552,7 @@ export async function updateOrder(canEditAfterDispatch: boolean, user: SessionUs
         storeId: true,
         version: true,
         internalStatus: true,
+        stockReservationHeld: true,
         courierStatus: true,
         settlementStatus: true,
         customerId: true,
@@ -598,7 +604,7 @@ export async function updateOrder(canEditAfterDispatch: boolean, user: SessionUs
     if (items.length !== requestedIds.length) throw new ValidationError('One or more items are no longer available.');
 
     // Reconcile stock: release lines that disappeared / shrank, reserve growth.
-    const holdsReservation = statusHoldsReservation(order.internalStatus);
+    const holdsReservation = order.stockReservationHeld ?? statusHoldsReservation(order.internalStatus);
     const reservationChanges: Array<{ stockItemId: string; quantity: number }> = [];
     if (holdsReservation) {
       for (const line of order.lines) {
@@ -781,13 +787,15 @@ type StockShortage = {
 function shortagesFromAvailability(
   lines: StockShortageLine[],
   availability: Map<string, { available: number }>,
+  includesOwnReservation: boolean,
 ): StockShortage[] {
   const shortages: StockShortage[] = [];
   for (const line of lines) {
     const balance = availability.get(line.stockItemId);
-    // Available excludes every reservation, this order's included; add back
-    // only this line's reservation to determine what the order can actually use.
-    const reachable = (balance?.available ?? 0) + line.quantity;
+    // Availability includes any reservations held by other orders. This order's
+    // own quantity is added back only when it currently holds a reservation;
+    // pre-orders never do.
+    const reachable = (balance?.available ?? 0) + (includesOwnReservation ? line.quantity : 0);
     if (reachable < line.quantity) {
       const available = Math.max(0, reachable);
       shortages.push({
@@ -813,6 +821,7 @@ async function lockedStockShortages(
   tx: Tx,
   storeId: string,
   lines: StockShortageLine[],
+  includesOwnReservation: boolean,
 ): Promise<StockShortage[]> {
   if (lines.length === 0) return [];
   const locked = await lockStockBalances(
@@ -823,7 +832,7 @@ async function lockedStockShortages(
   for (const balance of locked.values()) {
     availability.set(balance.stockItemId, { available: availableOf(balance) });
   }
-  return shortagesFromAvailability(lines, availability);
+  return shortagesFromAvailability(lines, availability, includesOwnReservation);
 }
 
 export async function stockShortagesFor(orderId: string, user?: SessionUser): Promise<StockShortage[]> {
@@ -831,6 +840,8 @@ export async function stockShortagesFor(orderId: string, user?: SessionUser): Pr
     where: { id: orderId },
     select: {
       storeId: true,
+      internalStatus: true,
+      stockReservationHeld: true,
       lines: {
         where: { status: { in: STOCK_ACTIVE_LINE_STATUSES } },
         select: { id: true, stockItemId: true, sku: true, productTitle: true, quantity: true },
@@ -840,33 +851,95 @@ export async function stockShortagesFor(orderId: string, user?: SessionUser): Pr
   if (!order) throw new NotFoundError('Order');
   if (user && !canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
   const availability = await getAvailability(order.storeId, order.lines.map((line) => line.stockItemId));
-  return shortagesFromAvailability(order.lines, availability);
+  return shortagesFromAvailability(order.lines, availability, order.stockReservationHeld ?? statusHoldsReservation(order.internalStatus));
 }
 
 export async function changeInternalStatus(
   user: SessionUser,
   input: { orderId: string; status: OrderInternalStatus; reason?: string | null; override?: boolean; allowStockOverride?: boolean },
 ): Promise<{ status: OrderInternalStatus }> {
-  return withTransaction(async (tx) => {
+  if (input.status === 'CANCELLED' && (input.reason?.trim().length ?? 0) < 5) {
+    throw new ValidationError('A cancellation requires a reason of at least 5 characters.', { reason: ['Required'] });
+  }
+  // The internal cancellation is committed first. Courier cancellation is a
+  // separate best-effort provider operation, performed after the transaction so
+  // it cannot trigger on a rejected status change or hold database locks.
+  const result = await withTransaction(async (tx) => {
     const order = await tx.order.findUnique({
       where: { id: input.orderId },
       select: {
         id: true,
         code: true,
         storeId: true,
+        isExchange: true,
         version: true,
         internalStatus: true,
+        stockReservationHeld: true,
         lines: { select: { id: true, stockItemId: true, sku: true, productTitle: true, quantity: true, status: true, returnedQuantity: true, exchangedQuantity: true, damagedQuantity: true } },
       },
     });
     if (!order) throw new NotFoundError('Order');
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    if (input.status === 'CANCELLED' && order.isExchange) {
+      throw new DomainError('Use the exchange cancellation workflow so the linked original units and replacement stock are reconciled.', 'EXCHANGE_CANCELLATION_REQUIRED');
+    }
     const from = order.internalStatus;
-    if (from === input.status) return { status: from };
+    if (from === input.status) return { status: from, cancelCourier: false };
+
+    // Exchange processing is a business operation with selected original lines
+    // and linked replacements; a status-only edit cannot initiate one. A partial
+    // delivery is also derived only from delivered line quantities, never set by
+    // typing a header status.
+    if (input.status === 'PARTIALLY_DELIVERED' || input.status === 'DELIVERED') {
+      throw new DomainError('Record delivered quantities on the order lines; delivery status is derived from the physical quantities.', 'DELIVERY_QUANTITY_REQUIRED');
+    }
+    if (from === 'DELIVERED' && input.status === 'EXCHANGE_PROCESSING') {
+      throw new DomainError('Start an exchange from the Exchange section so the selected quantities are linked.', 'EXCHANGE_WORKFLOW_REQUIRED');
+    }
+
+    if (input.override) {
+      if (!user.isAdministrator && !hasOrderStatusOverride(user.permissions)) {
+        throw new ForbiddenError('You do not have permission to override order status.');
+      }
+      const reason = input.reason?.trim() ?? '';
+      if (reason.length < 5) throw new ValidationError('A status override requires a reason of at least 5 characters.', { reason: ['Required'] });
+      if (from === 'PRE_ORDER' && !['PRE_ORDER', 'CANCELLED'].includes(input.status)) {
+        const preOrderLines = order.lines
+          .filter((line) => STOCK_ACTIVE_LINE_STATUSES.includes(line.status))
+          .map((line) => ({ id: line.id, stockItemId: line.stockItemId, sku: line.sku, productTitle: line.productTitle, quantity: line.quantity }));
+        const shortages = await lockedStockShortages(tx, order.storeId, preOrderLines, false);
+        if (shortages.length > 0) {
+          const details = describeShortages(shortages);
+          throw new ValidationError(`This pre-order cannot be advanced until every line has sufficient available stock. ${details}`, { stock: [details] });
+        }
+      }
+      // An override deliberately changes only Order.internalStatus and its
+      // audit row. It must not mirror line states, move stock, call a courier,
+      // change timestamps, or run any return/exchange completion hook.
+      await tx.order.update({
+        where: { id: order.id },
+        data: {
+          internalStatus: input.status,
+          // Backfill a legacy null from its pre-override state so subsequent
+          // availability math preserves the real reservation balance.
+          stockReservationHeld: order.stockReservationHeld ?? statusHoldsReservation(from),
+          version: { increment: 1 },
+        },
+      });
+      await writeStatusHistory(tx, { orderId: order.id, from, to: input.status, scope: 'ORDER', reason, user });
+      return { status: input.status, cancelCourier: false };
+    }
+
+    if (input.status === 'READY_TO_DISPATCH') {
+      throw new DomainError('Book the order with a courier first. A successful booking moves it to Ready to Dispatch.', 'COURIER_BOOKING_REQUIRED');
+    }
+    if (['PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED'].includes(input.status)) {
+      throw new DomainError('Use the delivery, return, or exchange workflow to record this status.', 'WORKFLOW_ACTION_REQUIRED');
+    }
+
     // A pre-order may not leave that state for a fulfillment or holding status
-    // until every active line is covered. This rule is not bypassed by an
-    // administrator stock override; only cancellation remains available while
-    // the order is short. Normal Pending -> Confirmed keeps its existing override.
+    // until every active line is covered. Normal Pending -> Confirmed keeps its
+    // separate stock-override permission.
     const advancingPreOrder = from === 'PRE_ORDER' && !['PRE_ORDER', 'CANCELLED'].includes(input.status);
     const confirming = input.status === 'CONFIRMED' && from !== 'CONFIRMED';
     if (advancingPreOrder || confirming) {
@@ -879,7 +952,7 @@ export async function changeInternalStatus(
           productTitle: line.productTitle,
           quantity: line.quantity,
         }));
-      const shortages = await lockedStockShortages(tx, order.storeId, stockLines);
+      const shortages = await lockedStockShortages(tx, order.storeId, stockLines, order.stockReservationHeld ?? statusHoldsReservation(from));
       if (advancingPreOrder && shortages.length > 0) {
         const target = input.status.replaceAll('_', ' ').toLowerCase();
         const details = describeShortages(shortages);
@@ -905,15 +978,30 @@ export async function changeInternalStatus(
       }
     }
 
-    const wasHolding = statusHoldsReservation(from);
+    const wasHolding = order.stockReservationHeld ?? statusHoldsReservation(from);
     const willHold = statusHoldsReservation(input.status);
     const activeLines = order.lines.filter((line) => line.status !== 'CANCELLED');
 
-    // Dispatch: consume the reservation and move on-hand stock out.
-    if (input.status === 'DISPATCHED' && wasHolding) {
+    // Dispatch consumes any held reservation and records the sale. If a
+    // status-only override left this order unreserved, the same movement path
+    // checks available stock before it allows the physical dispatch.
+    if (input.status === 'DISPATCHED') {
       await applyStockMovements(
         tx,
         activeLines.flatMap((line) => [
+          ...(wasHolding
+            ? [{
+                stockItemId: line.stockItemId,
+                storeId: order.storeId,
+                bucket: 'SELLABLE' as const,
+                quantity: -line.quantity,
+                type: 'RESERVATION_RELEASE' as const,
+                referenceType: 'Order',
+                referenceId: order.id,
+                referenceNumber: order.code,
+                reason: 'Reservation consumed on dispatch',
+              }]
+            : []),
           {
             stockItemId: line.stockItemId,
             storeId: order.storeId,
@@ -925,17 +1013,6 @@ export async function changeInternalStatus(
             referenceNumber: order.code,
             reason: 'Order dispatched',
             allowNegative: input.allowStockOverride ?? false,
-          },
-          {
-            stockItemId: line.stockItemId,
-            storeId: order.storeId,
-            bucket: 'SELLABLE' as const,
-            quantity: -line.quantity,
-            type: 'RESERVATION_RELEASE' as const,
-            referenceType: 'Order',
-            referenceId: order.id,
-            referenceNumber: order.code,
-            reason: 'Reservation consumed on dispatch',
           },
         ]),
         { actorId: user.id, actorName: user.name, referenceLabel: order.code },
@@ -953,9 +1030,9 @@ export async function changeInternalStatus(
         reservationMovements(activeLines.map((line) => ({ stockItemId: line.stockItemId, quantity: line.quantity })), order.storeId, -1, order),
         { actorId: user.id, actorName: user.name, referenceLabel: order.code },
       );
-      if (input.status === 'CANCELLED') {
-        await tx.orderLine.updateMany({ where: { orderId: order.id }, data: { status: 'CANCELLED' } });
-      }
+    }
+    if (input.status === 'CANCELLED') {
+      await tx.orderLine.updateMany({ where: { orderId: order.id }, data: { status: 'CANCELLED' } });
     }
 
     // Re-entering a reservation-holding state from a cancelled order re-reserves.
@@ -987,13 +1064,13 @@ export async function changeInternalStatus(
     const timestamps: Prisma.OrderUpdateInput = {};
     if (input.status === 'CONFIRMED') timestamps.confirmedAt = new Date();
     if (input.status === 'DISPATCHED') timestamps.dispatchedAt = new Date();
-    if (input.status === 'DELIVERED') timestamps.deliveredAt = new Date();
     if (input.status === 'CANCELLED') timestamps.cancelledAt = new Date();
 
     await tx.order.update({
       where: { id: order.id },
       data: {
         internalStatus: input.status,
+        stockReservationHeld: willHold,
         version: { increment: 1 },
         ...(input.status === 'CANCELLED' ? { cancelReason: input.reason ?? 'Cancelled' } : {}),
         ...timestamps,
@@ -1001,7 +1078,7 @@ export async function changeInternalStatus(
     });
     // Keep line-level statuses aligned for the pre-dispatch lifecycle.
     // Line statuses only mirror internal statuses that exist in BOTH enums.
-    const lineMirror: OrderLineStatus[] = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING'];
+    const lineMirror: OrderLineStatus[] = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING'];
     if (lineMirror.includes(input.status as OrderLineStatus)) {
       await tx.orderLine.updateMany({
         where: { orderId: order.id, status: { notIn: ['CANCELLED', 'DELIVERED', 'RETURNED', 'DAMAGED', 'EXCHANGED', 'EXCHANGE_PROCESSING'] } },
@@ -1009,8 +1086,6 @@ export async function changeInternalStatus(
       });
     }
     await writeStatusHistory(tx, { orderId: order.id, from, to: input.status, scope: 'ORDER', reason: input.reason ?? null, user });
-    // Spec 10.4: a delivered exchange order completes the original's units.
-    if (input.status === 'DELIVERED') await runExchangeCompletion(tx, user, order.id);
     await recordActivity(tx, user, {
       module: 'orders',
       action: allowed ? 'ORDER_STATUS_CHANGED' : 'ORDER_STATUS_OVERRIDE',
@@ -1022,14 +1097,28 @@ export async function changeInternalStatus(
       beforeData: { status: from },
       afterData: { status: input.status },
     });
-    return { status: input.status };
+    return {
+      status: input.status,
+      cancelCourier: input.status === 'CANCELLED' && from === 'READY_TO_DISPATCH' && !input.override,
+    };
   });
+
+  if (result.cancelCourier) {
+    try {
+      const { attemptCourierCancellationForOrderCancellation } = await import('@/features/courier/service');
+      await attemptCourierCancellationForOrderCancellation(user, input.orderId, input.reason!.trim());
+    } catch {
+      // Courier cancellation is tracked separately; its failure never reopens
+      // an internally cancelled order.
+    }
+  }
+  return { status: result.status };
 }
 
 /** Per-line resolution used for partial deliveries, returns and exchanges. */
 export async function setLineStatus(
   user: SessionUser,
-  input: { orderId: string; lineId: string; status: string; reason: string },
+  input: { orderId: string; lineId: string; status: string; quantity?: number; reason: string },
 ): Promise<void> {
   await withTransaction(async (tx) => {
     const line = await tx.orderLine.findFirst({
@@ -1039,9 +1128,13 @@ export async function setLineStatus(
     if (!line) throw new NotFoundError('Order line');
     if (!canAccessStore(user, line.order.storeId)) throw new ForbiddenError('You do not have access to that order.');
     const next = input.status as OrderLineStatus;
-    // Spec 7.5: a line's outcome is physical, so only the transitions its
-    // current state can actually reach are allowed. Anything else is a bug or
-    // a stale screen, not a legitimate move.
+    // Returns, damage and exchanges have stock/receipt workflows of their own;
+    // this generic line action records delivery only.
+    if (next !== 'DELIVERED') {
+      throw new DomainError('Use the return or exchange workflow for non-delivery outcomes.', 'WORKFLOW_ACTION_REQUIRED');
+    }
+    // Spec 7.5: a delivery is a physical outcome, so only a dispatched line can
+    // reach it. Anything else is a bug or a stale screen, not a legitimate move.
     if (!canTransitionLine(line.status, next)) {
       throw new DomainError(
         `${line.status.replaceAll('_', ' ').toLowerCase()} lines cannot become ${next.replaceAll('_', ' ').toLowerCase()}.`,
@@ -1053,7 +1146,7 @@ export async function setLineStatus(
         where: { orderId: line.order.id, status: { in: STOCK_ACTIVE_LINE_STATUSES } },
         select: { id: true, stockItemId: true, sku: true, productTitle: true, quantity: true },
       });
-      const shortages = await lockedStockShortages(tx, line.order.storeId, activeLines);
+      const shortages = await lockedStockShortages(tx, line.order.storeId, activeLines, statusHoldsReservation(line.order.internalStatus));
       if (shortages.length > 0) {
         const details = describeShortages(shortages);
         throw new ValidationError(`This pre-order line cannot move to ${next.replaceAll('_', ' ').toLowerCase()} until every active line has enough available stock. ${details}`, {
@@ -1061,7 +1154,23 @@ export async function setLineStatus(
         });
       }
     }
-    await tx.orderLine.update({ where: { id: line.id }, data: { status: next } });
+    const deliveredQuantity = input.quantity ?? line.quantity;
+    if (!Number.isInteger(deliveredQuantity) || deliveredQuantity <= 0 || deliveredQuantity > line.quantity) {
+      throw new ValidationError(`Enter a delivered quantity between 1 and ${line.quantity}.`);
+    }
+    let changedLineId = line.id;
+    if (deliveredQuantity < line.quantity) {
+      const split = await splitOrderLine(tx, {
+        lineId: line.id,
+        quantity: deliveredQuantity,
+        status: 'DELIVERED',
+        label: `Partial delivery of ${deliveredQuantity} unit${deliveredQuantity === 1 ? '' : 's'}`,
+      });
+      if (!split) throw new ConflictError('The delivered quantity could not be split from the line.');
+      changedLineId = split.newLineId;
+    } else {
+      await tx.orderLine.update({ where: { id: line.id }, data: { status: next } });
+    }
 
     // Re-derive the order status from its lines (BP-47). While the order is
     // still being prepared the header leads and there is nothing to derive;
@@ -1081,7 +1190,9 @@ export async function setLineStatus(
       where: { id: line.order.id },
       data: {
         version: { increment: 1 },
-        ...(headerMoves ? { internalStatus: derived } : {}),
+        ...(headerMoves
+          ? { internalStatus: derived, ...(derived === 'DELIVERED' ? { deliveredAt: new Date() } : {}) }
+          : {}),
         lineResolutionNeeded: mixed,
       },
     });
@@ -1091,10 +1202,11 @@ export async function setLineStatus(
         from: line.order.internalStatus,
         to: derived,
         scope: 'ORDER',
-        reason: `Derived from line statuses after ${next.replaceAll('_', ' ').toLowerCase()}`,
+        reason: `Derived from delivered quantities after recording ${deliveredQuantity} unit(s)`,
         user,
         isSystem: true,
       });
+      if (derived === 'DELIVERED') await runExchangeCompletion(tx, user, line.order.id);
     }
     await writeStatusHistory(tx, {
       orderId: line.order.id,
@@ -1108,11 +1220,11 @@ export async function setLineStatus(
       module: 'orders',
       action: 'ORDER_LINE_STATUS_CHANGED',
       entityType: 'OrderLine',
-      entityId: line.id,
+      entityId: changedLineId,
       entityRef: line.order.code,
       reason: input.reason,
-      beforeData: { status: line.status },
-      afterData: { status: input.status },
+      beforeData: { status: line.status, quantity: line.quantity },
+      afterData: { status: input.status, quantity: deliveredQuantity },
     });
   });
 }
@@ -1122,8 +1234,8 @@ export async function setLineStatus(
  *
  * A line holds exactly one status, so a partial quantity cannot stay on the same
  * row as what remains Delivered. The kept units stay where they are and the moved
- * units get their own line, with price, discount share and cost snapshot divided
- * proportionally so the order total does not change.
+ * units get their own line, with the line total and discount share divided
+ * proportionally. The cost snapshot is per unit, so it is copied unchanged.
  *
  * Returns null when the move covers the whole line — nothing needs splitting then.
  */
@@ -1176,15 +1288,24 @@ export async function splitOrderLine(
   const unitDiscount = dec(line.lineDiscount).div(line.quantity);
   const movedDiscount = money(unitDiscount.times(moved));
   const keptDiscount = money(dec(line.lineDiscount).minus(movedDiscount));
-  const movedCost = line.productCostSnapshot ? money(dec(line.productCostSnapshot).times(moved)) : null;
-
+  const movedDiscountValue = line.discountValue
+    ? line.discountType === 'PERCENT'
+      ? line.discountValue
+      : money(dec(line.discountValue).times(moved).div(line.quantity))
+    : null;
+  const keptDiscountValue = line.discountValue
+    ? line.discountType === 'PERCENT'
+      ? line.discountValue
+      : money(dec(line.discountValue).minus(movedDiscountValue ?? 0))
+    : null;
   await tx.orderLine.update({
     where: { id: line.id },
     data: {
       quantity: kept,
       lineTotal: keptLineTotal,
       lineDiscount: keptDiscount,
-      productCostSnapshot: line.productCostSnapshot ? money(dec(line.productCostSnapshot).times(kept)) : null,
+      discountValue: keptDiscountValue,
+      productCostSnapshot: line.productCostSnapshot,
     },
   });
 
@@ -1204,11 +1325,11 @@ export async function splitOrderLine(
       unitPrice: line.unitPrice,
       isPriceOverridden: line.isPriceOverridden,
       discountType: line.discountType,
-      discountValue: line.discountValue ? money(dec(line.discountValue).div(line.quantity).times(moved)) : null,
+      discountValue: movedDiscountValue,
       lineDiscount: movedDiscount,
       lineTotal: movedLineTotal,
       status: input.status,
-      productCostSnapshot: movedCost,
+      productCostSnapshot: line.productCostSnapshot,
       costSnapshotAt: line.costSnapshotAt,
       sourceOrderLineId: line.id,
       splitFromPosition: line.position + 1,
@@ -1404,13 +1525,42 @@ type OrderListFilters = {
   paymentStatus?: string;
   product?: string;
   isExchange?: 'yes' | 'no';
+  preorderAvailability?: 'AVAILABLE' | 'UNAVAILABLE';
   district?: string;
   from?: string;
   to?: string;
 };
 
+/** Orders whose entire active quantity is currently covered by unreserved stock. */
+async function preOrderIdsByAvailability(availability: 'AVAILABLE' | 'UNAVAILABLE'): Promise<string[]> {
+  const shortagePredicate = availability === 'AVAILABLE'
+    ? Prisma.sql`NOT EXISTS`
+    : Prisma.sql`EXISTS`;
+  const rows = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+    SELECT o.id AS id
+    FROM \`Order\` AS o
+    WHERE o.internalStatus = 'PRE_ORDER'
+      AND EXISTS (
+        SELECT 1 FROM \`OrderLine\` AS activeLine
+        WHERE activeLine.orderId = o.id AND activeLine.status <> 'CANCELLED'
+      )
+      AND ${shortagePredicate} (
+        SELECT 1
+        FROM \`OrderLine\` AS shortageLine
+        LEFT JOIN InventoryStockBalance AS balance
+          ON balance.stockItemId = shortageLine.stockItemId AND balance.storeId = o.storeId
+        WHERE shortageLine.orderId = o.id
+          AND shortageLine.status <> 'CANCELLED'
+          AND COALESCE(balance.onHand - balance.reserved, 0)
+              + CASE WHEN o.stockReservationHeld = TRUE THEN shortageLine.quantity ELSE 0 END
+              < shortageLine.quantity
+      )
+  `);
+  return rows.map((row) => row.id);
+}
+
 /** Shared predicate so the list and its status counts can never diverge. */
-function orderListConditions(params: OrderListFilters, includeStatus: boolean): Prisma.OrderWhereInput[] {
+async function orderListConditions(params: OrderListFilters, includeStatus: boolean): Promise<Prisma.OrderWhereInput[]> {
   const conditions: Prisma.OrderWhereInput[] = [];
   if (params.storeId) conditions.push({ storeId: params.storeId });
   else if (params.storeIds && params.storeIds.length > 0) conditions.push({ storeId: { in: params.storeIds } });
@@ -1445,6 +1595,9 @@ function orderListConditions(params: OrderListFilters, includeStatus: boolean): 
   }
   if (params.from) conditions.push({ orderDate: { gte: new Date(`${params.from}T00:00:00.000Z`) } });
   if (params.to) conditions.push({ orderDate: { lte: new Date(`${params.to}T23:59:59.999Z`) } });
+  if (params.preorderAvailability) {
+    conditions.push({ id: { in: await preOrderIdsByAvailability(params.preorderAvailability) } });
+  }
   if (params.q) {
     const digits = params.q.replace(/[^\d]/g, '');
     conditions.push({
@@ -1515,7 +1668,7 @@ function exactMatchRank(row: OrderListRow, rawQuery: string): number {
 }
 
 export async function listOrders(params: OrderListFilters & { page: number; pageSize: number }) {
-  const conditions = orderListConditions(params, true);
+  const conditions = await orderListConditions(params, true);
   const where: Prisma.OrderWhereInput = conditions.length > 0 ? { AND: conditions } : {};
   const [rows, total] = await Promise.all([
     prisma.order.findMany({
@@ -1527,8 +1680,22 @@ export async function listOrders(params: OrderListFilters & { page: number; page
     }),
     prisma.order.count({ where }),
   ]);
-  if (!params.q) return { rows, total };
-  const ranked = rows
+  const preOrders = rows.filter((row) => row.internalStatus === 'PRE_ORDER');
+  const availabilityByStore = new Map<string, Map<string, { onHand: number; reserved: number; available: number; damaged: number; pendingInspection: number }>>();
+  await Promise.all([...new Set(preOrders.map((row) => row.store.id))].map(async (storeId) => {
+    const ids = [...new Set(preOrders.filter((row) => row.store.id === storeId).flatMap((row) => row.lines.map((line) => line.stockItemId)))];
+    availabilityByStore.set(storeId, await getAvailability(storeId, ids));
+  }));
+  const enrichedRows: OrderListRow[] = rows.map((row) => {
+    if (row.internalStatus !== 'PRE_ORDER') return { ...row, preOrderAvailability: null };
+    const availability = availabilityByStore.get(row.store.id);
+    const covered = row.lines
+      .filter((line) => line.status !== 'CANCELLED')
+      .every((line) => (availability?.get(line.stockItemId)?.available ?? 0) + (row.stockReservationHeld ? line.quantity : 0) >= line.quantity);
+    return { ...row, preOrderAvailability: covered ? 'AVAILABLE' : 'UNAVAILABLE' };
+  });
+  if (!params.q) return { rows: enrichedRows, total };
+  const ranked = enrichedRows
     .map((row, index) => ({ row, index, rank: exactMatchRank(row, params.q!) }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .map((entry) => entry.row);
@@ -1542,7 +1709,7 @@ export async function listOrders(params: OrderListFilters & { page: number; page
  * itself — otherwise every other chip would read zero the moment one is picked.
  */
 export async function orderStatusCountsFor(params: OrderListFilters): Promise<Record<string, number>> {
-  const where: Prisma.OrderWhereInput = { AND: orderListConditions(params, false) };
+  const where: Prisma.OrderWhereInput = { AND: await orderListConditions(params, false) };
   const groups = await prisma.order.groupBy({ by: ['internalStatus'], where, _count: { _all: true } });
   return Object.fromEntries(groups.map((group) => [group.internalStatus, group._count._all]));
 }

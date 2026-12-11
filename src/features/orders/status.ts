@@ -36,7 +36,9 @@ export {
 
 /** Internal statuses that hold or release reserved stock. */
 export function statusHoldsReservation(status: OrderInternalStatus): boolean {
-  return ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'].includes(status);
+  // Pre-orders represent demand without claiming existing inventory. Stock is
+  // reserved only after an explicit, successful move back into the normal queue.
+  return ['PENDING', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'].includes(status);
 }
 
 export function statusIsDispatchable(status: OrderInternalStatus): boolean {
@@ -51,8 +53,8 @@ export function statusIsCancelled(status: OrderInternalStatus): boolean {
  * Allowed per-line transitions (spec 7.5 / BP-48).
  *
  * A line's physical outcome is decided by the goods themselves, not by the
- * order header: a line cannot be returned before it was dispatched, and a
- * returned line cannot be "delivered" without an inspection first.
+ * order header. Return receipt/disposition updates the outcome atomically; it is
+ * not a normal manual status transition.
  */
 const LINE_TRANSITIONS: Record<OrderLineStatus, OrderLineStatus[]> = {
   PENDING: ['PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'CANCELLED'],
@@ -100,11 +102,22 @@ export function deriveOrderStatusFromLines(statuses: OrderLineStatus[]): OrderIn
     };
     return map[only] ?? null;
   }
-  // Mixed outcomes: some goods are with the customer while the rest are still
-  // in transit, on hold, or came back. "Partially" is about physical arrival,
-  // so it needs at least one line actually delivered.
+  // Workflow outcomes take precedence over delivery mixture. A line in an
+  // exchange workflow is not an undelivered parcel, and a returned unit is not
+  // a partial-delivery shortfall.
+  if (statuses.includes('EXCHANGE_PROCESSING')) return 'EXCHANGE_PROCESSING';
+  if (statuses.includes('RETURN_PROCESSING')) return 'RETURN_PROCESSING';
+  if (statuses.every((status) => status === 'RETURNED' || status === 'DAMAGED')) {
+    return statuses.every((status) => status === 'DAMAGED') ? 'DAMAGED' : 'RETURNED';
+  }
+  if (statuses.includes('EXCHANGED') && statuses.includes('DELIVERED')) return 'PARTIALLY_EXCHANGED';
+  if (statuses.includes('RETURNED') || statuses.includes('DAMAGED')) return 'RETURN_PROCESSING';
+
+  // Partially Delivered describes only a mixture of physically delivered lines
+  // and lines that are still dispatched/in transit.
   const delivered = statuses.filter((status) => status === 'DELIVERED').length;
-  if (delivered > 0 && delivered < statuses.length) return 'PARTIALLY_DELIVERED';
+  const stillDispatched = statuses.filter((status) => status === 'DISPATCHED').length;
+  if (delivered > 0 && stillDispatched > 0) return 'PARTIALLY_DELIVERED';
   return null;
 }
 
@@ -116,7 +129,7 @@ export function deriveOrderStatusFromLines(statuses: OrderLineStatus[]): OrderIn
  * allowed to cancel should not need dispatch rights to cancel a batch.
  */
 export function permissionForTransition(to: OrderInternalStatus, override = false): PermissionKey {
-  if (override) return 'orders.status_override';
+  if (override) return 'orders.status.override';
   if (to === 'CANCELLED') return 'orders.cancel';
   if (to === 'ON_HOLD') return 'orders.hold';
   if (to === 'DISPATCHED') return 'orders.dispatch';

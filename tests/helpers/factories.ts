@@ -10,9 +10,10 @@ export function unique(prefix: string): string {
 }
 
 export async function resetDatabase(prisma: PrismaClient): Promise<void> {
-  // Exchange orders point back at the original order, so the self-FK must be
-  // cleared before the rows can go.
+  // Exchange orders and categories point back to parent rows, so their self-FKs
+  // must be cleared before the rows can go.
   await prisma.$executeRawUnsafe('UPDATE `Order` SET originalOrderId = NULL');
+  await prisma.$executeRawUnsafe('UPDATE `Category` SET parentId = NULL');
   // Child-first deletion keeps FK constraints satisfied.
   const tables = [
     'OrderPaymentAssociation', 'CourierPayment', 'CourierEvent', 'CourierStatusOverride', 'CourierConsignment',

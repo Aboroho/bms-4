@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { ClipboardCheck, PackageCheck, Plus, Receipt, RotateCcw } from 'lucide-react';
+import { PackageCheck, Plus, Receipt, RotateCcw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -21,7 +21,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { recordRefundAction } from '@/features/returns/actions';
-import { InspectDialog } from '@/features/returns/components/inspect-dialog';
 import { MarkReturnedDialog } from '@/features/returns/components/mark-returned-dialog';
 import { StartReturnDialog, type ReturnableLine } from '@/features/returns/components/start-return-dialog';
 import { formatMoney } from '@/lib/money';
@@ -39,8 +38,6 @@ type Line = {
   damagedQuantity: number;
   exchangedQuantity: number;
   returnable: number;
-  pendingInspection: number;
-  inspectionStatus: string;
   splitFromPosition: number | null;
 };
 
@@ -49,10 +46,10 @@ type Entry = {
   code: string;
   orderLineId: string;
   quantity: number;
+  receivedQuantity: number;
   reasonKind: string;
   status: string;
   receivedAt: string | null;
-  inspectedAt: string | null;
   restockedQuantity: number;
   damagedQuantity: number;
   note: string | null;
@@ -84,21 +81,33 @@ const humanize = (value: string) =>
     .toLowerCase()
     .replace(/^./, (character) => character.toUpperCase());
 
+function receivedCount(entry: Entry): number {
+  if (entry.receivedQuantity > 0) return Math.min(entry.quantity, entry.receivedQuantity);
+  if (entry.receivedAt && ['PENDING_INSPECTION', 'PARTIALLY_INSPECTED', 'INSPECTED', 'DAMAGED'].includes(entry.status)) return entry.quantity;
+  return 0;
+}
+
+function isLegacyReceipt(entry: Entry): boolean {
+  return entry.receivedQuantity === 0 && Boolean(entry.receivedAt) &&
+    ['PENDING_INSPECTION', 'PARTIALLY_INSPECTED', 'INSPECTED', 'DAMAGED'].includes(entry.status);
+}
+
 /**
  * Returns on the order page (spec 9).
  *
  * All return work happens here, on the original order:
  *
  *   Start Return   — line menu, or Return Entire Order for the whole parcel (9.1)
- *   Mark Returned  — the parcel is physically back, goods go to quarantine (9.3)
- *   Inspect        — restocked or damaged, with the cost consequence stated (9.4)
+ *   Receive goods  — select actual quantities, a return store, and disposition them
+ *                    straight to sellable or damaged stock.
  *
  * Refunds stay a separate decision, recorded against collected money.
  */
 export function ReturnsPanel({
   orderId,
   orderCode,
-  storeName,
+  defaultStoreId,
+  stores,
   lines,
   entries,
   refunds,
@@ -106,7 +115,6 @@ export function ReturnsPanel({
   refunded,
   refundable,
   canManageReturns,
-  canInspect,
   canRefund,
   canOverrideRefund,
   canStartReturn,
@@ -114,7 +122,8 @@ export function ReturnsPanel({
 }: {
   orderId: string;
   orderCode: string;
-  storeName: string;
+  defaultStoreId: string;
+  stores: Array<{ id: string; name: string }>;
   lines: Line[];
   entries: Entry[];
   refunds: Refund[];
@@ -122,7 +131,6 @@ export function ReturnsPanel({
   refunded: string;
   refundable: string;
   canManageReturns: boolean;
-  canInspect: boolean;
   canRefund: boolean;
   canOverrideRefund: boolean;
   canStartReturn: boolean;
@@ -148,23 +156,35 @@ export function ReturnsPanel({
       quantity: line.quantity,
     }));
 
-  const inTransit = entries
-    .filter((entry) => !entry.receivedAt && entry.status !== 'CANCELLED')
-    .map((entry) => ({
+  const outstandingEntries = entries
+    .map((entry) => {
+      const received = receivedCount(entry);
+      const legacyReceipt = isLegacyReceipt(entry);
+      const dispositionPending = legacyReceipt && ['PENDING_INSPECTION', 'PARTIALLY_INSPECTED'].includes(entry.status)
+        ? Math.max(0, entry.quantity - entry.restockedQuantity - entry.damagedQuantity)
+        : 0;
+      const outstanding = Math.max(0, entry.quantity - received);
+      return {
+        entry,
+        received,
+        outstanding,
+        dispositionPending,
+        actionQuantity: legacyReceipt ? dispositionPending : outstanding,
+      };
+    })
+    .filter(({ entry, actionQuantity }) => entry.status !== 'CANCELLED' && actionQuantity > 0)
+    .map(({ entry, received, outstanding, dispositionPending, actionQuantity }) => ({
       id: entry.id,
       code: entry.code,
-      quantity: entry.quantity,
+      expected: entry.quantity,
+      received,
+      restocked: entry.restockedQuantity,
+      damaged: entry.damagedQuantity,
+      outstanding,
+      dispositionPending,
+      actionQuantity,
+      legacyDisposition: dispositionPending > 0,
       productTitle: lines.find((line) => line.id === entry.orderLineId)?.productTitle ?? 'item',
-    }));
-
-  const pendingLines = lines
-    .filter((line) => line.pendingInspection > 0)
-    .map((line) => ({
-      id: line.id,
-      productTitle: line.productTitle,
-      variantLabel: line.variantLabel,
-      sku: line.sku,
-      pending: line.pendingInspection,
     }));
 
   const returnable = lines.filter((line) => line.returnable > 0);
@@ -208,25 +228,14 @@ export function ReturnsPanel({
         <CardTitle className="flex flex-wrap items-center gap-2 text-base">
           <RotateCcw className="size-4" /> Returns
           <span className="ml-auto flex flex-wrap gap-1.5">
-            {canManageReturns && inTransit.length > 0 ? (
+            {canManageReturns && outstandingEntries.length > 0 ? (
               <MarkReturnedDialog
-                storeName={storeName}
-                entries={inTransit}
+                defaultStoreId={defaultStoreId}
+                stores={stores}
+                entries={outstandingEntries}
                 trigger={
                   <Button size="sm" variant="outline" disabled={pending}>
-                    <PackageCheck className="size-3.5" /> Mark returned
-                  </Button>
-                }
-              />
-            ) : null}
-            {canInspect && pendingLines.length > 0 ? (
-              <InspectDialog
-                orderId={orderId}
-                storeName={storeName}
-                lines={pendingLines}
-                trigger={
-                  <Button size="sm" variant="outline" disabled={pending}>
-                    <ClipboardCheck className="size-3.5" /> Inspect ({pendingLines.reduce((total, line) => total + line.pending, 0)})
+                    <PackageCheck className="size-3.5" /> Receive returned goods
                   </Button>
                 }
               />
@@ -303,8 +312,7 @@ export function ReturnsPanel({
               <div className="mt-1.5 flex flex-wrap gap-1">
                 <Badge variant="outline">ordered {line.quantity}</Badge>
                 {line.splitFromPosition ? <Badge variant="muted">split from line {line.splitFromPosition}</Badge> : null}
-                {line.returnedQuantity > 0 ? <Badge variant="muted">returned {line.returnedQuantity}</Badge> : null}
-                {line.pendingInspection > 0 ? <Badge variant="warning">pending inspection {line.pendingInspection}</Badge> : null}
+                {line.returnedQuantity > 0 ? <Badge variant="muted">expected back {line.returnedQuantity}</Badge> : null}
                 {line.restockedQuantity > 0 ? <Badge variant="success">restocked {line.restockedQuantity}</Badge> : null}
                 {line.damagedQuantity > 0 ? <Badge variant="destructive">damaged {line.damagedQuantity}</Badge> : null}
                 {line.exchangedQuantity > 0 ? <Badge variant="info">exchanged {line.exchangedQuantity}</Badge> : null}
@@ -322,7 +330,13 @@ export function ReturnsPanel({
             <p className="rounded-lg border bg-card p-4 text-center text-xs text-muted-foreground">No returns recorded for this order.</p>
           ) : (
             entries.map((entry) => {
-              const remaining = entry.quantity - entry.restockedQuantity - entry.damagedQuantity;
+              const received = receivedCount(entry);
+              const legacyReceipt = isLegacyReceipt(entry);
+              const dispositionPending = legacyReceipt && ['PENDING_INSPECTION', 'PARTIALLY_INSPECTED'].includes(entry.status)
+                ? Math.max(0, entry.quantity - entry.restockedQuantity - entry.damagedQuantity)
+                : 0;
+              const outstanding = Math.max(0, entry.quantity - received);
+              const actionQuantity = legacyReceipt ? dispositionPending : outstanding;
               const line = lines.find((candidate) => candidate.id === entry.orderLineId);
               return (
                 <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2 text-xs">
@@ -330,24 +344,41 @@ export function ReturnsPanel({
                     <p className="flex items-center gap-1.5">
                       <span className="font-mono font-medium">{entry.code}</span>
                       <StatusBadge status={entry.status} />
-                      {!entry.receivedAt ? <Badge variant="warning">in transit back</Badge> : null}
+                      {outstanding > 0 ? <Badge variant="warning">{outstanding} outstanding</Badge> : null}
+                      {dispositionPending > 0 ? <Badge variant="warning">{dispositionPending} legacy to disposition</Badge> : null}
                       {line?.splitFromPosition ? <Badge variant="muted">split line</Badge> : null}
                     </p>
                     <p className="break-words text-muted-foreground">
-                      {humanize(entry.reasonKind)} · {line?.productTitle ?? 'item'} · qty {entry.quantity}
+                      {humanize(entry.reasonKind)} · {line?.productTitle ?? 'item'} · expected {entry.quantity}, received {received}
                       {entry.actorName ? ` · started by ${entry.actorName}` : ''}
-                      {entry.receivedAt ? ` · received ${formatDateTime(entry.receivedAt)}` : ''}
-                      {entry.receivedAt && remaining > 0 ? ` · ${remaining} to inspect` : ''}
+                      {entry.receivedAt ? ` · first received ${formatDateTime(entry.receivedAt)}` : ''}
+                    </p>
+                    <p className="break-words text-[11px] text-muted-foreground">
+                      Restocked {entry.restockedQuantity} · damaged {entry.damagedQuantity} · outstanding {outstanding}
+                      {dispositionPending > 0 ? ` · legacy disposition pending ${dispositionPending}` : ''}
                     </p>
                     {entry.note ? <p className="break-words text-[11px] text-muted-foreground">Note: {entry.note}</p> : null}
                   </div>
-                  {!entry.receivedAt && canManageReturns ? (
+                  {actionQuantity > 0 && canManageReturns ? (
                     <MarkReturnedDialog
-                      storeName={storeName}
-                      entries={[{ id: entry.id, code: entry.code, quantity: entry.quantity, productTitle: line?.productTitle ?? 'item' }]}
+                      defaultStoreId={defaultStoreId}
+                      stores={stores}
+                      entries={[{
+                        id: entry.id,
+                        code: entry.code,
+                        expected: entry.quantity,
+                        received,
+                        restocked: entry.restockedQuantity,
+                        damaged: entry.damagedQuantity,
+                        outstanding,
+                        dispositionPending,
+                        actionQuantity,
+                        legacyDisposition: dispositionPending > 0,
+                        productTitle: line?.productTitle ?? 'item',
+                      }]}
                       trigger={
                         <Button size="sm" variant="outline" disabled={pending}>
-                          <PackageCheck className="size-3.5" /> Mark returned
+                          <PackageCheck className="size-3.5" /> {dispositionPending > 0 ? 'Disposition' : 'Receive'}
                         </Button>
                       }
                     />

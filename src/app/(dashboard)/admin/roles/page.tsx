@@ -16,7 +16,7 @@ export default async function RolesPage() {
     <div className="space-y-5">
       <PageHeader
         title="Roles & permissions"
-        description="Permissions are explicit and additive. A role never gets an override by accident — those are administrator-only and not selectable here."
+        description="Permissions are explicit and additive. The internal order status override is assignable to a role and always requires an audited reason."
         breadcrumbs={[{ label: 'Administration' }, { label: 'Roles' }]}
       />
       <SectionTabs

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { bookConsignmentSchema, courierAccountSchema, manualTrackingSchema } from '@/features/courier/schemas';
-import { createReturnSchema, inspectReturnSchema, recordRefundSchema } from '@/features/returns/schemas';
+import { createReturnSchema, markReturnedSchema, recordRefundSchema } from '@/features/returns/schemas';
 import { createOrderSchema } from '@/features/orders/schemas';
 import { recordCourierPaymentSchema } from '@/features/payments/schemas';
 import { createUserSchema } from '@/features/admin/schemas';
@@ -53,17 +53,22 @@ describe('form schemas accept cleared fields', () => {
     expect(parsed.secretKey).toBe('••••1234');
   });
 
-  it('parses a return, inspection and refund payload with null notes', () => {
+  it('parses expected returns, combined receipt/disposition, and refund payloads with null notes', () => {
     const returned = createReturnSchema.safeParse({
       orderId: 'order-1',
-      lines: [{ orderLineId: 'line-1', quantity: 1, damagedQuantity: 0 }],
+      lines: [{ orderLineId: 'line-1', quantity: 1 }],
       reasonKind: 'WRONG_SIZE',
       note: null,
-      receiveNow: true,
     });
     expect(returned.success).toBe(true);
 
-    expect(inspectReturnSchema.safeParse({ returnEntryId: 'ret-1', restocked: 1, damaged: 0, note: null }).success).toBe(true);
+    const receipt = markReturnedSchema.safeParse({
+      storeId: 'store-1',
+      receipts: [{ returnEntryId: 'ret-1', quantity: 1, disposition: 'RESTOCKED' }],
+      note: null,
+      receivedDate: null,
+    });
+    expect(receipt.success).toBe(true);
 
     const refund = recordRefundSchema.safeParse({
       orderId: 'order-1',
@@ -77,15 +82,26 @@ describe('form schemas accept cleared fields', () => {
     });
     expect(refund.success).toBe(true);
     if (refund.success) expect(refund.data.orderLineId).toBeNull();
+
+    const exchangeRefund = recordRefundSchema.safeParse({
+      orderId: 'order-1',
+      amount: '500.00',
+      method: 'CASH',
+      reasonKind: 'EXCHANGE_GOODS_NOT_RETURNED',
+      refundDate: null,
+      note: null,
+      orderLineId: null,
+      overrideReason: null,
+    });
+    expect(exchangeRefund.success).toBe(true);
   });
 
-  it('still rejects a return where damaged units exceed returned units', () => {
-    const parsed = createReturnSchema.safeParse({
-      orderId: 'order-1',
-      lines: [{ orderLineId: 'line-1', quantity: 1, damagedQuantity: 2 }],
-      reasonKind: 'DEFECTIVE',
+  it('requires a positive receipt quantity and an explicit disposition', () => {
+    const parsed = markReturnedSchema.safeParse({
+      storeId: 'store-1',
+      receipts: [{ returnEntryId: 'ret-1', quantity: 0 }],
       note: null,
-      receiveNow: true,
+      receivedDate: null,
     });
     expect(parsed.success).toBe(false);
   });

@@ -23,6 +23,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
+import { Input } from '@/components/ui/input';
 import { setLineStatusAction } from '@/features/orders/actions';
 import { canTransitionLine } from '@/features/orders/status';
 
@@ -35,17 +36,7 @@ import { canTransitionLine } from '@/features/orders/status';
  * afterwards (BP-47, BP-48) rather than letting the UI guess.
  */
 const LINE_TARGETS: Array<{ status: OrderLineStatus; label: string; description: string }> = [
-  { status: 'DELIVERED', label: 'Mark delivered', description: 'The goods reached the customer.' },
-  { status: 'RETURN_PROCESSING', label: 'Start return processing', description: 'The goods are on their way back to the store.' },
-  { status: 'RETURNED', label: 'Mark returned', description: 'The goods are back and have been accepted.' },
-  { status: 'DAMAGED', label: 'Mark damaged', description: 'The goods came back unusable and go to damaged stock.' },
-  { status: 'EXCHANGE_PROCESSING', label: 'Start exchange processing', description: 'A replacement is being arranged for this line.' },
-  /*
-   * There is deliberately no "cancel this line". Removing an item is a change to
-   * what was sold, which belongs in Edit items — that path re-prices the order and
-   * releases the reservation properly. A line-level cancel only relabelled the row
-   * and left the order's money and stock disagreeing with its lines.
-   */
+  { status: 'DELIVERED', label: 'Record delivery', description: 'Enter how many units physically reached the customer.' },
 ];
 
 export function OrderLineActions({
@@ -53,14 +44,17 @@ export function OrderLineActions({
   lineId,
   status,
   productTitle,
+  lineQuantity,
 }: {
   orderId: string;
   lineId: string;
   status: OrderLineStatus;
   productTitle: string;
+  lineQuantity: number;
 }) {
   const router = useRouter();
   const [target, setTarget] = React.useState<OrderLineStatus | null>(null);
+  const [quantity, setQuantity] = React.useState(String(lineQuantity));
   const [reason, setReason] = React.useState('');
   const [saving, setSaving] = React.useState(false);
 
@@ -71,7 +65,7 @@ export function OrderLineActions({
   const apply = async () => {
     if (!target) return;
     setSaving(true);
-    const response = await setLineStatusAction({ orderId, lineId, status: target, reason: reason.trim() });
+    const response = await setLineStatusAction({ orderId, lineId, status: target, quantity: Number(quantity), reason: reason.trim() });
     setSaving(false);
     if (!response.ok) {
       toast.error(response.error);
@@ -99,7 +93,7 @@ export function OrderLineActions({
           <DropdownMenuLabel className="text-xs">Line actions</DropdownMenuLabel>
           <DropdownMenuSeparator />
           {available.map((entry) => (
-            <DropdownMenuItem key={entry.status} onSelect={() => setTarget(entry.status)} className="flex-col items-start gap-0.5">
+            <DropdownMenuItem key={entry.status} onSelect={() => { setQuantity(String(lineQuantity)); setTarget(entry.status); }} className="flex-col items-start gap-0.5">
               <span>{entry.label}</span>
               <span className="text-[11px] text-muted-foreground">{entry.description}</span>
             </DropdownMenuItem>
@@ -116,6 +110,22 @@ export function OrderLineActions({
               {productTitle} — the order status is re-derived from all of its lines once this is saved.
             </DialogDescription>
           </DialogHeader>
+          {target === 'DELIVERED' ? (
+            <div className="space-y-1.5">
+              <label htmlFor="line-delivered-quantity" className="text-xs font-medium">
+                Delivered quantity (of {lineQuantity})
+              </label>
+              <Input
+                id="line-delivered-quantity"
+                type="number"
+                min={1}
+                max={lineQuantity}
+                value={quantity}
+                onChange={(event) => setQuantity(event.target.value)}
+              />
+              <p className="text-[11px] text-muted-foreground">Any undelivered units stay on a separate dispatched line.</p>
+            </div>
+          ) : null}
           <div className="space-y-1.5">
             <label htmlFor="line-reason" className="text-xs font-medium">
               Reason <span className="text-destructive">*</span>
@@ -133,7 +143,7 @@ export function OrderLineActions({
             <Button variant="outline" onClick={() => setTarget(null)}>
               Cancel
             </Button>
-            <Button onClick={apply} disabled={saving || reason.trim().length < 5}>
+            <Button onClick={apply} disabled={saving || reason.trim().length < 5 || !Number.isInteger(Number(quantity)) || Number(quantity) < 1 || Number(quantity) > lineQuantity}>
               {saving ? 'Saving…' : 'Save'}
             </Button>
           </DialogFooter>

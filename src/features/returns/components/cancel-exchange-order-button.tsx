@@ -13,8 +13,8 @@ import { cancelExchangeOrderAction } from '@/features/returns/actions';
  * Cancel an exchange order (spec 10.4).
  *
  * Cancelling before delivery hands the linked original quantities back to
- * Delivered. If the returned goods already came back, the receipt is reversed
- * first — but only while they are still in Pending Inspection.
+ * Delivered. Once any original goods have been received and dispositioned, the
+ * exchange is final and cancellation is blocked.
  */
 export function CancelExchangeOrderButton({ exchangeOrderId, orderCode }: { exchangeOrderId: string; orderCode: string }) {
   const router = useRouter();
@@ -46,7 +46,7 @@ export function CancelExchangeOrderButton({ exchangeOrderId, orderCode }: { exch
         open={open}
         onOpenChange={setOpen}
         title={`Cancel ${orderCode}?`}
-        description="The linked original quantities return to Delivered. If the original goods already came back, that receipt is reversed — this is only possible while they are still in Pending Inspection."
+        description="The linked original quantities return to Delivered. Cancellation is unavailable after any original goods have been received and dispositioned."
         footer={
           <>
             <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>

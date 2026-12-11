@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { createReturnAction, splitLineForReturnAction } from '@/features/returns/actions';
+import { createReturnAction } from '@/features/returns/actions';
 
 export type ReturnableLine = {
   id: string;
@@ -35,8 +35,7 @@ const REASONS = [
  * Start a return (spec 9.1).
  *
  * Lists the eligible lines with a checkbox and a quantity stepper, defaulting to
- * the full quantity. Returning less than the line splits it (9.2) so the kept
- * units stay Delivered — the dialog says so before anything happens.
+ * the full quantity. Partial quantities split atomically with the expected return (9.2).
  *
  * The reason is required and "Other" needs a note: a return that says nothing is
  * a return nobody can act on later.
@@ -91,36 +90,20 @@ export function StartReturnDialog({
     if (needsNote) return setErrors({ note: 'Explain the reason when you choose Other.' });
 
     startTransition(async () => {
-      // A partial quantity cannot stay on a Delivered line, so the line is split
-      // first and the returned units get their own line to move.
-      const lineIds: Array<{ orderLineId: string; quantity: number }> = [];
-      for (const line of selected) {
-        const quantity = Math.min(quantities[line.id] ?? 0, line.returnable);
-        if (quantity < line.quantity) {
-          const split = await splitLineForReturnAction({ orderId, orderLineId: line.id, quantity });
-          if (!split.ok) {
-            toast.error(split.error);
-            return;
-          }
-          lineIds.push({ orderLineId: split.data.splitLineId ?? line.id, quantity });
-        } else {
-          lineIds.push({ orderLineId: line.id, quantity });
-        }
-      }
-
       const result = await createReturnAction({
         orderId,
-        lines: lineIds.map((line) => ({ ...line, damagedQuantity: 0 })),
+        lines: selected.map((line) => ({
+          orderLineId: line.id,
+          quantity: Math.min(quantities[line.id] ?? 0, line.returnable),
+        })),
         reasonKind,
         note: note.trim() || null,
-        // Spec 9.3: goods arrive later; the clerk marks them returned then.
-        receiveNow: false,
       });
       if (result.ok) {
         toast.success(
           wholeOrder
-            ? `${units} unit(s) moved to Return Processing. Mark them returned when the parcel arrives.`
-            : `Return started for ${units} unit(s).`,
+            ? `Expected return recorded for ${units} unit(s). Record receipt and disposition when they arrive.`
+            : `Return expected for ${units} unit(s).`,
         );
         setOpen(false);
         router.refresh();
@@ -139,7 +122,7 @@ export function StartReturnDialog({
         open={open}
         onOpenChange={setOpen}
         title={`Start a return from ${orderCode}`}
-        description="Pick what is coming back. Returned units move to Return Processing; the parcel is marked returned when it physically arrives."
+        description="Record what is expected back. When the goods arrive, record the received quantity and stock disposition together."
         maxWidth="max-w-xl"
         footer={
           <>

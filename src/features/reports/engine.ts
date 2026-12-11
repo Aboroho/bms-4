@@ -115,28 +115,22 @@ function realisedValue(line: {
 }
 
 /**
- * Cost still carried by a line.
- *
- * `productCostSnapshot` is the *per-unit* cost captured when the line was sold
- * (it is set from the product/variant purchase cost, and the split logic
- * multiplies it by the moved quantity). Restocking every unit clears it to null.
- * So the line's cost is per-unit × the units whose cost the business still eats:
- * the ones the customer kept plus the ones written off as damaged.
+ * Cost still carried by a line. The snapshot is a per-unit cost and remains
+ * unchanged when a line is split. Restocked units are back in inventory; every
+ * other unit on a post-dispatch line is still a sale, an exchange in progress,
+ * a return in transit, or a damaged write-off.
  */
 function carriedCost(line: {
   productCostSnapshot: Prisma.Decimal | null;
   quantity: number;
-  damagedQuantity: number;
-  returnedQuantity: number;
-  status?: string;
+  restockedQuantity: number;
+  status: string;
 }): Prisma.Decimal {
   const perUnit = dec(line.productCostSnapshot);
   if (perUnit.isZero()) return perUnit;
-  const kept =
-    line.status === 'DELIVERED' || line.status === 'EXCHANGED'
-      ? Math.max(0, line.quantity - line.damagedQuantity - Math.max(0, line.returnedQuantity - line.damagedQuantity))
-      : 0;
-  return perUnit.times(kept + line.damagedQuantity);
+  const costBearing = ['DELIVERED', 'EXCHANGE_PROCESSING', 'EXCHANGED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED'].includes(line.status);
+  const units = costBearing ? Math.max(0, line.quantity - line.restockedQuantity) : 0;
+  return perUnit.times(units);
 }
 
 function orderScope(filters: ReportFilters, range: ReportRange, extra: Prisma.OrderWhereInput = {}): Prisma.OrderWhereInput {
@@ -1446,6 +1440,7 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
           lineTotal: true,
           productCostSnapshot: true,
           returnedQuantity: true,
+          restockedQuantity: true,
           damagedQuantity: true,
           exchangedQuantity: true,
           status: true,
@@ -1475,9 +1470,8 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
     // Cancelled orders never happened: nothing collected, nothing spent.
     if (order.internalStatus === 'CANCELLED') continue;
     const deliveredLines = order.lines.filter((line) => line.status === 'DELIVERED' || line.status === 'EXCHANGED');
-    // Delivered units plus written-off ones: a damaged return keeps its cost, so
-    // the loss shows up instead of the line quietly leaving the books. Restocked
-    // units already released theirs in the snapshot.
+    // Post-dispatch units still carry cost unless they have been restocked. A
+    // damaged return therefore remains a loss; sellable returns release cost.
     const productCost = order.lines.reduce((sum, line) => sum.plus(carriedCost(line)), dec(0));
 
     // Collected: the till for in-store, the courier's remittance plus any

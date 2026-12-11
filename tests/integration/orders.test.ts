@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { applyStockMovements, getAvailability } from '@/features/inventory/service';
+import { bookConsignment } from '@/features/courier/service';
 import { withTransaction } from '@/lib/db-utils';
 import { bulkChangeStatus, bulkBookCourier, commonTargets, overridePreview, previewBulkStatus } from '@/features/orders/bulk';
 import { canTransitionLine, deriveOrderStatusFromLines, permissionForTransition } from '@/features/orders/status';
@@ -27,6 +28,23 @@ let clerk: Awaited<ReturnType<typeof createUserContext>>;
 let storeId: string;
 let stockItemId: string;
 let secondStockItemId: string;
+const originalNodeEnv = process.env.NODE_ENV;
+const env = process.env as Record<string, string | undefined>;
+
+function setNodeEnv(value: string | undefined) {
+  env.NODE_ENV = value;
+}
+
+async function bookOrder(orderId: string) {
+  await bookConsignment(admin, {
+    orderId,
+    recipientName: 'Test Receiver',
+    recipientPhone: '01712345678',
+    recipientAddress: '12 Test Road, Bogura',
+    codAmount: '2060.00',
+    note: null,
+  });
+}
 
 async function makeProduct(title: string, price = '1000.00'): Promise<string> {
   const category = await createCategory(prisma);
@@ -96,7 +114,12 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
+afterEach(() => {
+  setNodeEnv(originalNodeEnv);
+});
+
 beforeEach(async () => {
+  setNodeEnv('development');
   await resetDatabase(prisma);
   admin = await createUserContext(prisma, { isAdministrator: true });
   const store = await createStore(prisma);
@@ -230,15 +253,16 @@ describe('status chosen at creation', () => {
     expect(entry?.reason ?? '').toMatch(/pre-order/i);
   });
 
-  it('respects an explicit choice even when the stock is short', async () => {
-    // On hold outranks the automatic pre-order: staff said what they wanted.
+  it('opens a short order as a pre-order even when On hold was requested', async () => {
+    // A hold still reserves stock; a shortage has to remain an unreserved pre-order.
     const created = await createOrder(admin, {
       ...baseOrder(),
       initialStatus: 'ON_HOLD',
       lines: [{ stockItemId, quantity: 50, unitPrice: '1000.00', discountType: null, discountValue: null }],
     });
     const order = await prisma.order.findUniqueOrThrow({ where: { id: created.id }, select: { internalStatus: true } });
-    expect(order.internalStatus).toBe('ON_HOLD');
+    expect(order.internalStatus).toBe('PRE_ORDER');
+    expect(await balanceOf()).toMatchObject({ onHand: 10, reserved: 0 });
   });
 });
 
@@ -246,6 +270,7 @@ describe('changeInternalStatus', () => {
   it('dispatches a confirmed order exactly once even when two requests race', async () => {
     const { id } = await createOrder(clerk, baseOrder());
     await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
+    await bookOrder(id);
 
     const results = await Promise.allSettled([
       changeInternalStatus(clerk, { orderId: id, status: 'DISPATCHED' }),
@@ -266,15 +291,16 @@ describe('changeInternalStatus', () => {
     expect((await prisma.order.findUniqueOrThrow({ where: { id } })).internalStatus).toBe('CONFIRMED');
     expect(await balanceOf()).toMatchObject({ onHand: 10, reserved: 2 });
 
+    await bookOrder(id);
     await changeInternalStatus(clerk, { orderId: id, status: 'DISPATCHED' });
     const order = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
     expect(order.internalStatus).toBe('DISPATCHED');
-    expect(order.courierStatus).toBe('NOT_BOOKED');
+    expect(order.courierStatus).toBe('BOOKED');
     expect(order.lines[0].status).toBe('DISPATCHED');
     expect(await balanceOf()).toMatchObject({ onHand: 8, reserved: 0, available: 8 });
 
     const movements = await prisma.inventoryMovement.findMany({ where: { stockItemId }, orderBy: { createdAt: 'asc' } });
-    expect(movements.map((movement) => movement.movementType)).toEqual(['PURCHASE_RECEIPT', 'RESERVATION', 'SALE', 'RESERVATION_RELEASE']);
+    expect(movements.map((movement) => movement.movementType)).toEqual(['PURCHASE_RECEIPT', 'RESERVATION', 'RESERVATION_RELEASE', 'SALE']);
   });
 
   it('releases the reservation on cancel and re-reserves if the order is revived', async () => {
@@ -283,32 +309,39 @@ describe('changeInternalStatus', () => {
     expect((await prisma.order.findUniqueOrThrow({ where: { id } })).cancelReason).toBe('Customer changed mind');
     expect(await balanceOf()).toMatchObject({ onHand: 10, reserved: 0, available: 10 });
 
-    await changeInternalStatus(clerk, { orderId: id, status: 'PENDING', override: true, reason: 'Customer came back' });
+    await changeInternalStatus(clerk, { orderId: id, status: 'PENDING', reason: 'Customer came back' });
     expect(await balanceOf()).toMatchObject({ onHand: 10, reserved: 2, available: 8 });
   });
 
-  it('refuses a transition outside the matrix without an override, and needs a reason for one', async () => {
+  it('refuses a transition outside the matrix without an override, and audits a status-only override', async () => {
     const { id } = await createOrder(clerk, baseOrder());
-    await expect(changeInternalStatus(clerk, { orderId: id, status: 'DELIVERED' })).rejects.toMatchObject({ code: 'INVALID_TRANSITION' });
-    await expect(changeInternalStatus(clerk, { orderId: id, status: 'DELIVERED', override: true, reason: 'x' })).rejects.toMatchObject({
+    await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
+    await expect(changeInternalStatus(clerk, { orderId: id, status: 'PENDING' })).rejects.toMatchObject({ code: 'INVALID_TRANSITION' });
+    await expect(changeInternalStatus(admin, { orderId: id, status: 'PENDING', override: true, reason: 'x' })).rejects.toMatchObject({
       code: 'VALIDATION',
     });
-    await changeInternalStatus(clerk, { orderId: id, status: 'DELIVERED', override: true, reason: 'Legacy import correction' });
-    expect((await prisma.order.findUniqueOrThrow({ where: { id } })).internalStatus).toBe('DELIVERED');
+    await changeInternalStatus(admin, { orderId: id, status: 'PENDING', override: true, reason: 'Legacy status correction' });
+    const order = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true, statusHistory: true } });
+    expect(order.internalStatus).toBe('PENDING');
+    // An override changes only the header; physical line state and stock history stay intact.
+    expect(order.lines[0]?.status).toBe('CONFIRMED');
+    expect(order.statusHistory.some((entry) => entry.reason === 'Legacy status correction')).toBe(true);
   });
 
-  it('refuses to dispatch when stock is gone unless the override is allowed', async () => {
+  it('refuses to dispatch when reserved stock was consumed elsewhere unless the override is allowed', async () => {
     const { id } = await createOrder(clerk, baseOrder());
+    await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
+    await bookOrder(id);
+    // An exceptional sale consumes stock that had been reserved for this order.
     await withTransaction(async (tx) => {
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -8, type: 'ADJUSTMENT_OUT' }], {
+      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -9, type: 'SALE', allowNegative: true }], {
         actorId: admin.id,
         actorName: admin.name,
       });
     });
-    await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
     await expect(changeInternalStatus(clerk, { orderId: id, status: 'DISPATCHED' })).rejects.toMatchObject({ name: expect.stringContaining('Error') });
     await changeInternalStatus(clerk, { orderId: id, status: 'DISPATCHED', allowStockOverride: true });
-    expect(await balanceOf()).toMatchObject({ onHand: 0, reserved: 0 });
+    expect(await balanceOf()).toMatchObject({ onHand: -1, reserved: 0 });
   });
 
   it('keeps courier and settlement dimensions untouched and records history + activity', async () => {
@@ -334,7 +367,7 @@ describe('assertOrderEditable (spec 7.7)', () => {
     await expect(assertOrderEditable(false, true, id)).resolves.toBeUndefined();
     await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
     await expect(assertOrderEditable(false, true, id)).resolves.toBeUndefined();
-    await changeInternalStatus(clerk, { orderId: id, status: 'READY_TO_DISPATCH' });
+    await bookOrder(id);
     await expect(assertOrderEditable(false, true, id)).resolves.toBeUndefined();
   });
 
@@ -347,7 +380,7 @@ describe('assertOrderEditable (spec 7.7)', () => {
   it('locks dispatched orders to the after-dispatch permission', async () => {
     const { id } = await createOrder(clerk, baseOrder());
     await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
-    await changeInternalStatus(clerk, { orderId: id, status: 'READY_TO_DISPATCH' });
+    await bookOrder(id);
     await changeInternalStatus(clerk, { orderId: id, status: 'DISPATCHED' });
     await expect(assertOrderEditable(false, true, id)).rejects.toMatchObject({ code: 'EDIT_REQUIRES_ADMIN' });
     // An administrator bypasses the status check entirely; the action layer
@@ -409,6 +442,7 @@ describe('updateOrder', () => {
   it('is blocked after dispatch unless edit-after-dispatch is granted', async () => {
     const { id } = await createOrder(clerk, baseOrder());
     await changeInternalStatus(clerk, { orderId: id, status: 'CONFIRMED' });
+    await bookOrder(id);
     await changeInternalStatus(clerk, { orderId: id, status: 'DISPATCHED' });
     const order = await prisma.order.findUniqueOrThrow({ where: { id } });
     const edit = (after: boolean) =>
@@ -513,7 +547,7 @@ describe('bulk order actions (spec 7.2)', () => {
     const pending = await createOrder(clerk, baseOrder());
     const second = await createOrder(clerk, baseOrder());
     await changeInternalStatus(clerk, { orderId: second.id, status: 'CONFIRMED' });
-    await changeInternalStatus(clerk, { orderId: second.id, status: 'READY_TO_DISPATCH' });
+    await bookOrder(second.id);
     await changeInternalStatus(clerk, { orderId: second.id, status: 'DISPATCHED' });
 
     const preview = await previewBulkStatus(clerk, { orderIds: [pending.id, second.id], target: 'CANCELLED' });
@@ -528,7 +562,7 @@ describe('bulk order actions (spec 7.2)', () => {
     const b = await createOrder(clerk, baseOrder());
     const tooLate = await createOrder(clerk, baseOrder());
     await changeInternalStatus(clerk, { orderId: tooLate.id, status: 'CONFIRMED' });
-    await changeInternalStatus(clerk, { orderId: tooLate.id, status: 'READY_TO_DISPATCH' });
+    await bookOrder(tooLate.id);
     await changeInternalStatus(clerk, { orderId: tooLate.id, status: 'DISPATCHED' });
 
     const result = await bulkChangeStatus(clerk, { orderIds: [a.id, b.id, tooLate.id], target: 'CANCELLED', reason: 'customer changed mind' });
@@ -549,16 +583,17 @@ describe('bulk order actions (spec 7.2)', () => {
     const order = await createOrder(clerk, baseOrder());
     const preview = await previewBulkStatus(clerk, { orderIds: [order.id], target: 'CANCELLED' });
     expect(preview.eligible).toHaveLength(1);
-    // Confirmation of the reason itself is enforced by the action layer, so a
-    // direct service call without one still records a reason-less cancel.
-    await expect(bulkChangeStatus(clerk, { orderIds: [order.id], target: 'CANCELLED' })).resolves.toMatchObject({ failed: [] });
+    const result = await bulkChangeStatus(clerk, { orderIds: [order.id], target: 'CANCELLED' });
+    expect(result.updated).toHaveLength(0);
+    expect(result.failed[0]?.reason).toMatch(/cancellation requires a reason/i);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).internalStatus).toBe('PENDING');
   });
 
   it('refuses courier booking for orders that are not confirmed', async () => {
     const order = await createOrder(clerk, baseOrder());
     const result = await bulkBookCourier(clerk, { orderIds: [order.id] });
     expect(result.updated).toHaveLength(0);
-    expect(result.failed[0]?.reason).toContain('Must be Confirmed or Ready to Dispatch');
+    expect(result.failed[0]?.reason).toContain('Must be Confirmed before courier booking');
   });
 });
 
@@ -571,8 +606,8 @@ describe('status transition permissions (spec 7.2/7.6)', () => {
     expect(permissionForTransition('ON_HOLD')).toBe('orders.hold');
     expect(permissionForTransition('CANCELLED')).toBe('orders.cancel');
     // An override is an administrator power, whatever the target.
-    expect(permissionForTransition('CANCELLED', true)).toBe('orders.status_override');
-    expect(permissionForTransition('DELIVERED', true)).toBe('orders.status_override');
+    expect(permissionForTransition('CANCELLED', true)).toBe('orders.status.override');
+    expect(permissionForTransition('DELIVERED', true)).toBe('orders.status.override');
   });
 });
 
@@ -603,7 +638,7 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
   it('refuses an invalid line move and leaves the line untouched', async () => {
     const order = await createOrder(clerk, baseOrder());
     const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id }, select: { id: true } });
-    await expect(setLineStatus(clerk, { orderId: order.id, lineId: line.id, status: 'RETURNED', reason: 'not dispatched yet' })).rejects.toThrow(
+    await expect(setLineStatus(clerk, { orderId: order.id, lineId: line.id, status: 'DELIVERED', reason: 'not dispatched yet' })).rejects.toThrow(
       /cannot become/i,
     );
     const after = await prisma.orderLine.findUniqueOrThrow({ where: { id: line.id }, select: { status: true } });
@@ -620,7 +655,7 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
       ],
     });
     await changeInternalStatus(clerk, { orderId: order.id, status: 'CONFIRMED' });
-    await changeInternalStatus(clerk, { orderId: order.id, status: 'READY_TO_DISPATCH' });
+    await bookOrder(order.id);
     await changeInternalStatus(clerk, { orderId: order.id, status: 'DISPATCHED' });
 
     const lines = await prisma.orderLine.findMany({ where: { orderId: order.id }, orderBy: { position: 'asc' }, select: { id: true } });
@@ -694,7 +729,7 @@ describe('stock shortage on confirm (spec 7.6)', () => {
 });
 
 describe('pre-order status progression', () => {
-  it('blocks order and line advancement until every active line is stocked, then waits for staff', async () => {
+  it('blocks advancement until every active line is stocked, then waits for staff', async () => {
     const line = baseOrder().lines[0];
     const order = await createOrder(admin, {
       ...baseOrder(),
@@ -714,9 +749,6 @@ describe('pre-order status progression', () => {
 
     await expect(changeInternalStatus(admin, { orderId: order.id, status: 'PENDING', allowStockOverride: true })).rejects.toThrow(/every active line/i);
     await expect(changeInternalStatus(admin, { orderId: order.id, status: 'CONFIRMED', allowStockOverride: true })).rejects.toThrow(/required 50.*short by 40/i);
-    const firstLine = await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id }, select: { id: true } });
-    await expect(setLineStatus(admin, { orderId: order.id, lineId: firstLine.id, status: 'PENDING', reason: 'stock not here' })).rejects.toThrow(/every active line/i);
-
     const preview = await previewBulkStatus(admin, { orderIds: [order.id], target: 'PENDING' });
     expect(preview.eligible).toHaveLength(0);
     expect(preview.blocked[0]?.reason).toMatch(/short by 40/);
@@ -734,6 +766,9 @@ describe('pre-order status progression', () => {
 
     // Stock is now sufficient, but only the staff status action advances it.
     await changeInternalStatus(admin, { orderId: order.id, status: 'PENDING' });
+    const pending = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { internalStatus: true, lines: { select: { status: true } } } });
+    expect(pending.internalStatus).toBe('PENDING');
+    expect(pending.lines.every((entry) => entry.status === 'PENDING')).toBe(true);
     await changeInternalStatus(admin, { orderId: order.id, status: 'CONFIRMED' });
     expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { internalStatus: true } })).internalStatus).toBe('CONFIRMED');
   });
@@ -847,24 +882,23 @@ describe('administrator override preview (spec 7.6)', () => {
   it('explains what forcing a dispatched order back will do to stock', async () => {
     const order = await createOrder(clerk, baseOrder());
     await changeInternalStatus(clerk, { orderId: order.id, status: 'CONFIRMED' });
-    await changeInternalStatus(clerk, { orderId: order.id, status: 'READY_TO_DISPATCH' });
+    await bookOrder(order.id);
     await changeInternalStatus(clerk, { orderId: order.id, status: 'DISPATCHED' });
 
     // Back to Pending is not in the matrix, so this is the override path.
     const preview = await overridePreview(order.id, 'PENDING');
     expect(preview.from).toBe('DISPATCHED');
     expect(preview.to).toBe('PENDING');
-    // Dispatch consumed the reservation; going back cannot un-deduct the sale.
-    expect(preview.stock.every((line) => line.effect === 'reserve')).toBe(true);
-    expect(preview.stock[0]?.note).toContain('Reserves 2');
+    // Overrides change only the status; they never rewrite the inventory ledger.
+    expect(preview.stock.every((line) => line.effect === 'none')).toBe(true);
+    expect(preview.stock[0]?.note).toContain('No stock change');
   });
 
-  it('reports a deduction when forcing a pending order straight to dispatched', async () => {
+  it('shows that forcing a pending order straight to dispatched will not touch stock', async () => {
     const order = await createOrder(clerk, baseOrder());
     const preview = await overridePreview(order.id, 'DISPATCHED');
-    expect(preview.stock.every((line) => line.effect === 'deduct')).toBe(true);
-    expect(preview.stock[0]?.note).toContain('Deducts 2');
-    // Nothing is booked yet, so the preview says so rather than pretending.
-    expect(preview.courier).toContain('No consignment booked');
+    expect(preview.stock.every((line) => line.effect === 'none')).toBe(true);
+    expect(preview.stock[0]?.note).toContain('No stock change');
+    expect(preview.courier).toContain('No courier action');
   });
 });

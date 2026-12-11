@@ -22,6 +22,10 @@ type LinkRow = {
   originalLineId: string;
   productTitle: string;
   sku: string;
+  goodsReceivedQuantity: number;
+  goodsRestockedQuantity: number;
+  goodsDamagedQuantity: number;
+  outstanding: number;
   goodsReceivedAt: string | null;
   exchangeOrder: { id: string; code: string; internalStatus: string } | null;
 };
@@ -37,24 +41,28 @@ const humanize = (value: string) =>
  *
  *   1. Select the original items (10.1) — the dialog leads straight into the
  *      normal create-order form, prefilled for this exchange (10.2).
- *   2. Receive the original goods when they arrive (10.3), which puts them into
- *      the same inspection flow as a return (9.4).
- *   3. The exchange completes by itself when the new order is delivered (10.4).
+ *   2. Receive original goods partially, with restock/damage disposition recorded
+ *      in the same action (10.3).
+ *   3. Replacement delivery is tracked independently from original-item receipt.
  */
 export function ExchangePanel({
   orderId,
   orderCode,
-  storeName,
+  defaultStoreId,
+  stores,
   lines,
   links,
-  canExchange,
+  canManageExchanges,
+  canStartExchange,
 }: {
   orderId: string;
   orderCode: string;
-  storeName: string;
+  defaultStoreId: string;
+  stores: Array<{ id: string; name: string }>;
   lines: ExchangeEligibleLine[];
   links: LinkRow[];
-  canExchange: boolean;
+  canManageExchanges: boolean;
+  canStartExchange: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = React.useTransition();
@@ -62,12 +70,12 @@ export function ExchangePanel({
   const [cancelReason, setCancelReason] = React.useState('');
   const formId = React.useId();
 
-  const openLinks = links.filter((link) => !link.goodsReceivedAt && link.exchangeOrder && link.status !== 'CANCELLED');
-  const canStart = canExchange && lines.some((line) => line.eligible > 0);
+  const openLinks = links.filter((link) => link.outstanding > 0 && link.status !== 'CANCELLED');
+  const canStart = canStartExchange && lines.some((line) => line.eligible > 0);
 
   const cancel = (event: React.FormEvent) => {
     event.preventDefault();
-    if (!cancelTarget?.exchangeOrder) return;
+    if (!cancelTarget || cancelTarget.exchangeOrder) return;
     startTransition(async () => {
       // The link-level cancel only covers selections without an order; once an
       // order exists, cancelling it is what releases the units (10.4).
@@ -88,10 +96,20 @@ export function ExchangePanel({
         <CardTitle className="flex flex-wrap items-center gap-2 text-base">
           <ArrowLeftRight className="size-4" /> Exchanges
           <span className="ml-auto flex flex-wrap gap-1.5">
-            {canExchange && openLinks.length > 0 ? (
+            {canManageExchanges && openLinks.length > 0 ? (
               <ReceiveExchangeGoodsDialog
-                storeName={storeName}
-                links={openLinks.map((link) => ({ id: link.id, quantity: link.quantity, productTitle: link.productTitle, sku: link.sku, received: Boolean(link.goodsReceivedAt) }))}
+                defaultStoreId={defaultStoreId}
+                stores={stores}
+                links={openLinks.map((link) => ({
+                  id: link.id,
+                  quantity: link.quantity,
+                  received: link.goodsReceivedQuantity,
+                  restocked: link.goodsRestockedQuantity,
+                  damaged: link.goodsDamagedQuantity,
+                  outstanding: link.outstanding,
+                  productTitle: link.productTitle,
+                  sku: link.sku,
+                }))}
                 trigger={
                   <Button size="sm" variant="outline" disabled={pending}>
                     <PackageCheck className="size-3.5" /> Receive exchanged goods
@@ -126,7 +144,9 @@ export function ExchangePanel({
             <div key={link.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2 text-xs">
               <div className="min-w-0">
                 <p className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant="outline">{humanize(link.status)}</Badge>
+                  <Badge variant={link.status === 'EXCHANGED' && link.outstanding > 0 ? 'warning' : 'outline'}>
+                    {link.status === 'EXCHANGED' && link.outstanding > 0 ? 'Exchanged — Good Not Received' : humanize(link.status)}
+                  </Badge>
                   <span className="font-medium">{link.productTitle}</span>
                   <span className="text-muted-foreground">×{link.quantity}</span>
                   {link.exchangeOrder ? (
@@ -136,16 +156,15 @@ export function ExchangePanel({
                   ) : null}
                 </p>
                 <p className="text-muted-foreground">
-                  {link.goodsReceivedAt
-                    ? `original goods received ${formatDateTime(link.goodsReceivedAt)}`
-                    : link.exchangeOrder
-                      ? 'original goods not received yet'
-                      : 'waiting for the exchange order'}
+                  Original goods: expected {link.quantity}, received {link.goodsReceivedQuantity}, restocked {link.goodsRestockedQuantity},
+                  damaged {link.goodsDamagedQuantity}, outstanding {link.outstanding}
+                  {link.goodsReceivedAt ? ` · first received ${formatDateTime(link.goodsReceivedAt)}` : ''}
+                  {!link.exchangeOrder && link.status !== 'CANCELLED' ? ' · waiting for the replacement order' : ''}
                 </p>
               </div>
               <div className="flex items-center gap-1.5">
                 {link.exchangeOrder ? <StatusBadge status={link.exchangeOrder.internalStatus} /> : null}
-                {link.status !== 'CANCELLED' && link.status !== 'EXCHANGED' && !link.exchangeOrder ? (
+                {link.status !== 'CANCELLED' && link.status !== 'EXCHANGED' && !link.exchangeOrder && !link.goodsReceivedAt ? (
                   <Button size="sm" variant="outline" onClick={() => { setCancelTarget(link); setCancelReason(''); }} disabled={pending}>
                     <X className="size-3.5" /> Cancel
                   </Button>

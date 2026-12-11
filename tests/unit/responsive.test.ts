@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 
 /**
@@ -18,7 +18,7 @@ import { execSync } from 'node:child_process';
 const files = execSync('git ls-files --cached --others --exclude-standard "src/**/*.tsx" "src/**/*.css"', { encoding: 'utf8' })
   .trim()
   .split('\n')
-  .filter(Boolean);
+  .filter((file) => Boolean(file) && existsSync(file));
 
 const read = (path: string) => readFileSync(path, 'utf8');
 

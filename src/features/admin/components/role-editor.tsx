@@ -215,7 +215,7 @@ function EditRoleDialog({ role, groups, onClose }: { role: RoleRecord; groups: A
   );
 }
 
-/** Admin-only permissions are disabled: they cannot be granted through a role. */
+/** Permissions marked administrator-only are disabled; workflow status override is intentionally role-assignable. */
 function PermissionPicker({ groups, selected, onToggle }: { groups: Array<[string, PermissionOption[]]>; selected: string[]; onToggle: (key: string) => void }) {
   return (
     <div className="space-y-3">
@@ -235,7 +235,7 @@ function PermissionPicker({ groups, selected, onToggle }: { groups: Array<[strin
           </div>
         </div>
       ))}
-      <p className="text-[11px] text-muted-foreground">Administrator-only permissions (overrides) are not granted through roles; they come with the administrator role.</p>
+      <p className="text-[11px] text-muted-foreground">Administrator-only permissions are not granted through roles. Internal order status override can be assigned to a role and always requires an audit reason.</p>
     </div>
   );
 }

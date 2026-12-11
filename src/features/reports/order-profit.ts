@@ -17,9 +17,8 @@ import { NotFoundError } from '@/lib/errors';
  * In store:
  *   collected − delivered lines' cost
  *
- * Restocked returns release their cost (returns zero the cost per restocked
- * unit on the line); damaged units keep theirs, so a written-off item shows as a
- * loss without a second line of bookkeeping.
+ * Restocked returns release their cost through the received/dispositioned unit
+ * counters; damaged units keep theirs, so a write-off remains a loss.
  */
 
 export type OrderProfit = Awaited<ReturnType<typeof orderProfitDetail>>;
@@ -70,6 +69,7 @@ export async function orderProfitDetail(orderId: string) {
           lineTotal: true,
           status: true,
           returnedQuantity: true,
+          restockedQuantity: true,
           damagedQuantity: true,
           exchangedQuantity: true,
           productCostSnapshot: true,
@@ -83,14 +83,13 @@ export async function orderProfitDetail(orderId: string) {
   const inStore = order.channel === 'IN_STORE';
   const lines = order.lines.map((line) => {
     const delivered = line.status === 'DELIVERED' || line.status === 'EXCHANGED';
-    // `productCostSnapshot` is a *per-unit* cost (see createOrder). The snapshot
-    // is cleared to null once every unit on the line has been restocked.
+    const costBearing = ['DELIVERED', 'EXCHANGE_PROCESSING', 'EXCHANGED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED'].includes(line.status);
+    // This is a per-unit snapshot. Split lines preserve it; disposition counters
+    // determine how many units still carry cost after a return or exchange.
     const perUnit = dec(line.productCostSnapshot);
-    // Cost this line still represents: the units the customer kept, plus any
-    // written-off units whose cost never came back to the books.
+    const costUnits = costBearing ? Math.max(0, line.quantity - line.restockedQuantity) : 0;
     const soldUnits = delivered ? Math.max(0, line.quantity - line.damagedQuantity - Math.max(0, line.returnedQuantity - line.damagedQuantity)) : 0;
-    const lostUnits = line.damagedQuantity;
-    const cost = perUnit.times(soldUnits + lostUnits);
+    const cost = perUnit.times(costUnits);
     const revenue = delivered ? realisedLineRevenue(line) : dec(0);
     return {
       ...line,

@@ -66,19 +66,30 @@ export const SETTLEMENT_STATUS_LABELS: Record<SettlementStatus, string> = {
 /** Allowed internal transitions from each state. */
 export const INTERNAL_TRANSITIONS: Record<OrderInternalStatus, OrderInternalStatus[]> = {
   PENDING: ['CONFIRMED', 'ON_HOLD', 'PRE_ORDER', 'CANCELLED'],
+  // Pre-orders do not reserve stock. They may re-enter the normal queue only
+  // after the service rechecks that the complete quantity is available.
   PRE_ORDER: ['PENDING', 'CONFIRMED', 'ON_HOLD', 'CANCELLED'],
   ON_HOLD: ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'CANCELLED'],
-  CONFIRMED: ['READY_TO_DISPATCH', 'ON_HOLD', 'CANCELLED', 'DISPATCHED'],
+  // READY_TO_DISPATCH is reached by a successful courier booking, not by a
+  // generic status edit. DISPATCHED cannot be skipped to from Confirmed.
+  CONFIRMED: ['READY_TO_DISPATCH', 'ON_HOLD', 'CANCELLED'],
   READY_TO_DISPATCH: ['DISPATCHED', 'CONFIRMED', 'ON_HOLD', 'CANCELLED'],
-  DISPATCHED: ['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'CANCELLED'],
-  DELIVERED: ['RETURN_PROCESSING', 'EXCHANGE_PROCESSING'],
-  PARTIALLY_DELIVERED: ['DELIVERED', 'RETURN_PROCESSING', 'EXCHANGE_PROCESSING'],
+  // Once physically dispatched, internal cancellation is no longer a normal
+  // transition. Delivery/return outcomes are recorded against line quantities.
+  DISPATCHED: ['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING'],
+  // Exchange processing is initiated only by the exchange workflow, which
+  // creates links to selected original quantities.
+  DELIVERED: ['RETURN_PROCESSING'],
+  // A mixed delivery is resolved at line level; its header has no direct moves.
+  PARTIALLY_DELIVERED: [],
   RETURN_PROCESSING: ['RETURNED', 'PARTIALLY_DELIVERED', 'DAMAGED', 'EXCHANGE_PROCESSING'],
-  RETURNED: ['EXCHANGE_PROCESSING', 'RETURN_PROCESSING'],
+  RETURNED: [],
   DAMAGED: ['RETURNED', 'EXCHANGE_PROCESSING'],
   EXCHANGE_PROCESSING: ['EXCHANGED', 'PARTIALLY_EXCHANGED', 'RETURNED', 'DELIVERED'],
   PARTIALLY_EXCHANGED: ['EXCHANGED', 'EXCHANGE_PROCESSING'],
-  EXCHANGED: ['RETURN_PROCESSING'],
+  // Terminal for normal work. Reconciliation of late original goods is handled
+  // by the receipt workflow, not by reopening this status.
+  EXCHANGED: [],
   /*
    * A cancelled order can be reinstated. Nothing has physically shipped before
    * the cancel point, so a mis-click should be undoable — and the service

@@ -24,6 +24,7 @@ import {
 } from '@/features/orders/service';
 import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, overridePreview, previewBulkStatus } from '@/features/orders/bulk';
 import { permissionForTransition } from '@/features/orders/status';
+import { hasOrderStatusOverride } from '@/lib/permissions';
 import { reasonField } from '@/lib/validation/primitives';
 import { z } from 'zod';
 
@@ -60,9 +61,11 @@ export const updateOrderAction = guardedAction(
 export const changeOrderStatusAction = guardedAction(
   { permissions: ['orders.view'], schema: changeOrderStatusSchema, module: 'orders', action: 'STATUS', entityType: 'Order' },
   async ({ input, user }) => {
-    const canOverride = user.isAdministrator || user.permissions.has('orders.status_override');
-    // Authorise the transition being made, not every status permission at once.
-    await requirePermission(permissionForTransition(input.status, input.override && canOverride));
+    const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
+    if (input.override && !canOverride) throw new DomainError('You do not have permission to override order status.', 'FORBIDDEN');
+    // Override is authorised directly so legacy underscore grants remain valid;
+    // normal operations still require the exact target permission.
+    if (!input.override) await requirePermission(permissionForTransition(input.status));
     const result = await changeInternalStatus(user, {
       orderId: input.orderId,
       status: input.status,
@@ -146,8 +149,13 @@ const orderStatusEnum = z.enum([
  * effect before it runs.
  */
 export const overridePreviewAction = guardedAction(
-  { permissions: ['orders.status_override'], schema: z.object({ orderId: z.string().min(1), target: orderStatusEnum }), module: 'orders', action: 'OVERRIDE_PREVIEW', entityType: 'Order' },
-  async ({ input }) => overridePreview(input.orderId, input.target),
+  { permissions: ['orders.view'], schema: z.object({ orderId: z.string().min(1), target: orderStatusEnum }), module: 'orders', action: 'OVERRIDE_PREVIEW', entityType: 'Order' },
+  async ({ input, user }) => {
+    if (!user.isAdministrator && !hasOrderStatusOverride(user.permissions)) {
+      throw new DomainError('You do not have permission to override order status.', 'FORBIDDEN');
+    }
+    return overridePreview(input.orderId, input.target);
+  },
 );
 
 
@@ -160,7 +168,12 @@ export const previewBulkStatusAction = guardedAction(
     action: 'BULK_PREVIEW',
     entityType: 'Order',
   },
-  async ({ input, user }) => previewBulkStatus(user, input),
+  async ({ input, user }) => {
+    if (input.override && !user.isAdministrator && !hasOrderStatusOverride(user.permissions)) {
+      throw new DomainError('You do not have permission to override order status.', 'FORBIDDEN');
+    }
+    return previewBulkStatus(user, input);
+  }
 );
 
 export const bulkOrderStatusAction = guardedAction(
@@ -173,13 +186,13 @@ export const bulkOrderStatusAction = guardedAction(
   },
   async ({ input, user }) => {
     // An override is an administrator power; the flag is dropped otherwise.
-    const canOverride = user.isAdministrator || user.permissions.has('orders.status_override');
+    const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
     // A normal workflow move needs no reason; only an override or a cancellation.
     const reasonRequired = input.override || input.target === 'CANCELLED';
     if (input.override && !canOverride) {
-      throw new DomainError('Only administrators can override the workflow.', 'FORBIDDEN');
+      throw new DomainError('You do not have permission to override order status.', 'FORBIDDEN');
     }
-    await requirePermission(permissionForTransition(input.target, input.override && canOverride));
+    if (!input.override) await requirePermission(permissionForTransition(input.target));
     if (reasonRequired && (!input.reason || input.reason.trim().length < 5)) {
       throw new ValidationError('A reason of at least 5 characters is required.', { reason: ['Required'] });
     }

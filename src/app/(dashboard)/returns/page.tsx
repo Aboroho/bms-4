@@ -16,11 +16,15 @@ export const metadata: Metadata = { title: 'Returns & exchanges' };
 
 const STAGES = [
   { key: 'ALL', label: 'All' },
-  { key: 'RETURN_PROCESSING', label: 'On the way back' },
-  { key: 'PENDING_INSPECTION', label: 'To inspect' },
-  { key: 'PARTIALLY_INSPECTED', label: 'Partly inspected' },
-  { key: 'INSPECTED', label: 'Inspected' },
+  { key: 'RETURN_PROCESSING', label: 'Expected / in transit' },
+  { key: 'PARTIALLY_RECEIVED', label: 'Partly received' },
+  { key: 'RECEIVED', label: 'Received' },
+  { key: 'RESTOCKED', label: 'Restocked' },
   { key: 'DAMAGED', label: 'Damaged' },
+  // Legacy records remain searchable while their previous inspection history is retained.
+  { key: 'PENDING_INSPECTION', label: 'Legacy pending' },
+  { key: 'PARTIALLY_INSPECTED', label: 'Legacy partial' },
+  { key: 'INSPECTED', label: 'Legacy inspected' },
 ];
 
 const REASON_LABELS: Record<string, string> = {
@@ -33,7 +37,7 @@ const REASON_LABELS: Record<string, string> = {
 };
 
 export default async function ReturnsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  await requirePermission('returns.manage', 'returns.inspect');
+  await requirePermission('returns.manage');
   const params = await searchParams;
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
   const status = first('status') || 'ALL';
@@ -80,13 +84,14 @@ export default async function ReturnsPage({ searchParams }: { searchParams: Prom
     { key: 'reason', header: 'Reason', hideOnMobile: true, cell: (row) => <span className="text-sm">{REASON_LABELS[row.reasonKind] ?? row.reasonKind}</span> },
     {
       key: 'stock',
-      header: 'Restocked / damaged',
+      header: 'Expected · received · outstanding',
       align: 'center',
       cell: (row) => (
-        <span className="text-xs tabular-nums">
-          <Badge variant="success">{row.restockedQuantity}</Badge> <Badge variant="destructive">{row.damagedQuantity}</Badge>
-          <span className="text-muted-foreground"> of {row.quantity}</span>
-        </span>
+        <div className="space-y-1 text-xs tabular-nums">
+          <p>{row.quantity} · {row.received} · <span className={row.outstanding ? 'text-warning-foreground dark:text-warning' : 'text-muted-foreground'}>{row.outstanding} left</span></p>
+          <p><Badge variant="success">restocked {row.restockedQuantity}</Badge> <Badge variant="destructive">damaged {row.damagedQuantity}</Badge></p>
+          {row.dispositionOutstanding > 0 ? <p className="text-warning-foreground dark:text-warning">legacy disposition pending {row.dispositionOutstanding}</p> : null}
+        </div>
       ),
     },
     { key: 'status', header: 'Status', cell: (row) => <StatusBadge status={row.status} /> },
@@ -96,7 +101,7 @@ export default async function ReturnsPage({ searchParams }: { searchParams: Prom
     <div className="space-y-4">
       <PageHeader
         title="Returns & exchanges"
-        description="Goods come back into inspection, and money moves separately as a refund. One list for both jobs so nothing is lost."
+        description="Track expected and received quantities, disposition returned units immediately, and record refunds separately."
         breadcrumbs={[{ label: 'Returns' }]}
       />
 

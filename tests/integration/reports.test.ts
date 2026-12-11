@@ -1,12 +1,13 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { withTransaction } from '@/lib/db-utils';
 import { applyStockMovements } from '@/features/inventory/service';
-import { changeInternalStatus, createOrder, recordCollectedAmount } from '@/features/orders/service';
-import { createReturn, inspectReturnLines } from '@/features/returns/service';
+import { changeInternalStatus, createOrder, recordCollectedAmount, setLineStatus } from '@/features/orders/service';
+import { bookConsignment } from '@/features/courier/service';
+import { createReturn, markReturned } from '@/features/returns/service';
 import { runReport, type ReportFilters } from '@/features/reports/engine';
 import { toCsv, toPdf, toXlsx } from '@/features/reports/export';
 import { orderProfitDetail } from '@/features/reports/order-profit';
@@ -17,6 +18,12 @@ let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;
 let storeId: string;
 let stockItemId: string;
+const originalNodeEnv = process.env.NODE_ENV;
+const env = process.env as Record<string, string | undefined>;
+
+function setNodeEnv(value: string | undefined) {
+  env.NODE_ENV = value;
+}
 
 type OrderOptions = {
   quantity?: number;
@@ -57,7 +64,24 @@ async function makeOrder(options: OrderOptions = {}) {
 
 async function advance(orderId: string, statuses: Array<'CONFIRMED' | 'DISPATCHED' | 'DELIVERED'>) {
   for (const status of statuses) {
-    await changeInternalStatus(admin, { orderId, status, reason: `Test ${status}` });
+    if (status === 'CONFIRMED') {
+      await changeInternalStatus(admin, { orderId, status, reason: `Test ${status}` });
+    } else if (status === 'DISPATCHED') {
+      await bookConsignment(admin, {
+        orderId,
+        recipientName: 'Report Buyer',
+        recipientPhone: '01712345678',
+        recipientAddress: '9 Report Road, Bogura',
+        codAmount: '1060.00',
+        note: null,
+      });
+      await changeInternalStatus(admin, { orderId, status, reason: `Test ${status}` });
+    } else {
+      const lines = await prisma.orderLine.findMany({ where: { orderId, status: 'DISPATCHED' }, select: { id: true, quantity: true } });
+      for (const line of lines) {
+        await setLineStatus(admin, { orderId, lineId: line.id, status: 'DELIVERED', quantity: line.quantity, reason: `Test ${status}` });
+      }
+    }
   }
 }
 
@@ -76,7 +100,12 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
+afterEach(() => {
+  setNodeEnv(originalNodeEnv);
+});
+
 beforeEach(async () => {
+  setNodeEnv('development');
   await resetDatabase(prisma);
   admin = await createUserContext(prisma, { isAdministrator: true });
   storeId = (await createStore(prisma)).id;
@@ -165,16 +194,19 @@ describe('profit and loss rules', () => {
     const order = await makeOrder({ quantity: 1 });
     await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
 
+    const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id } });
     const created = await createReturn(admin, {
       orderId: order.id,
-      lines: [{ orderLineId: (await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id } })).id, quantity: 1, damagedQuantity: 0 }],
+      lines: [{ orderLineId: line.id, quantity: 1 }],
       reasonKind: 'WRONG_SIZE',
       note: null,
-      receiveNow: true,
     });
-    void created;
-    const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id } });
-    await inspectReturnLines(admin, { orderId: order.id, orderLineId: line.id, restocked: 1, damaged: 0, note: null });
+    await markReturned(admin, {
+      storeId,
+      receipts: [{ returnEntryId: created.entryIds[0]!, quantity: 1, disposition: 'RESTOCKED' }],
+      note: null,
+      receivedDate: null,
+    });
 
     const detail = await orderProfitDetail(order.id);
     // The parcel came back and the unit is sellable again: no revenue, no cost, no phantom loss.
@@ -186,15 +218,19 @@ describe('profit and loss rules', () => {
     const order = await makeOrder({ quantity: 1 });
     await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
 
-    await createReturn(admin, {
+    const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id } });
+    const created = await createReturn(admin, {
       orderId: order.id,
-      lines: [{ orderLineId: (await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id } })).id, quantity: 1, damagedQuantity: 0 }],
+      lines: [{ orderLineId: line.id, quantity: 1 }],
       reasonKind: 'DEFECTIVE',
       note: null,
-      receiveNow: true,
     });
-    const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id } });
-    await inspectReturnLines(admin, { orderId: order.id, orderLineId: line.id, restocked: 0, damaged: 1, note: null });
+    await markReturned(admin, {
+      storeId,
+      receipts: [{ returnEntryId: created.entryIds[0]!, quantity: 1, disposition: 'DAMAGED' }],
+      note: null,
+      receivedDate: null,
+    });
 
     const detail = await orderProfitDetail(order.id);
     // Written off: the 600 stays spent even though nothing was sold.

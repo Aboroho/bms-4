@@ -23,6 +23,7 @@ import { CustomerPanel } from '@/features/orders/components/customer-panel';
 import { OrderLineTable, type OrderDraftLine } from '@/features/orders/components/order-line-table';
 import { OrderProductPicker, type PickedOrderLine } from '@/features/orders/components/order-product-picker';
 import { createOrderAction, updateOrderAction } from '@/features/orders/actions';
+import { orderPickerAvailabilityAction } from '@/features/orders/picker-actions';
 import { pendingOrdersAction } from '@/features/customers/actions';
 import type { PendingOrderMatch } from '@/features/customers/service';
 import { createExchangeOrderAction } from '@/features/returns/actions';
@@ -336,6 +337,21 @@ export function OrderForm({
   // Spec 7.4 F: online orders may exceed stock, but the consequence must be on
   // screen before saving, not discovered afterwards.
   const shortLines = inStore ? [] : lines.filter((line) => Number(line.quantity) > line.available);
+  // Recheck against the server whenever the basket, a quantity, or the store
+  // changes. Picker availability is only a snapshot; another order may reserve
+  // stock while this form is open.
+  const stockCheckKey = lines.map((line) => `${line.stockItemId}:${line.quantity}`).sort().join('|');
+  React.useEffect(() => {
+    if (!storeId || !stockCheckKey) return;
+    let current = true;
+    const stockItemIds = [...new Set(stockCheckKey.split('|').map((entry) => entry.split(':')[0]!).filter(Boolean))];
+    void orderPickerAvailabilityAction({ stockItemIds, storeId }).then((result) => {
+      if (current && result.ok) applyAvailability(result.data);
+    });
+    return () => {
+      current = false;
+    };
+  }, [storeId, stockCheckKey, applyAvailability]);
 
   /** Drop the link but keep the typed details, so a mis-pick is cheap to undo. */
   const unlinkCustomer = () => {
@@ -767,10 +783,16 @@ export function OrderForm({
               <FormField
                 id="initialStatus"
                 label="Start as"
-                description="Pre-order and On hold let you save now and promise later."
+                description={shortLines.length > 0
+                  ? 'Pre-order is forced while any line is short. Your previous selection will return when all lines are available.'
+                  : 'Choose Pending, On hold or Pre-order. Pre-orders do not reserve stock or confirm automatically.'}
               >
-                <Select value={initialStatus} onValueChange={(value) => setInitialStatus(value as typeof initialStatus)}>
-                  <SelectTrigger id="initialStatus">
+                <Select
+                  value={shortLines.length > 0 ? 'PRE_ORDER' : initialStatus}
+                  onValueChange={(value) => setInitialStatus(value as typeof initialStatus)}
+                  disabled={shortLines.length > 0}
+                >
+                  <SelectTrigger id="initialStatus" disabled={shortLines.length > 0}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -850,13 +872,25 @@ export function OrderForm({
             {shortLines.length > 0 ? (
               <div className="flex items-start gap-2 rounded-md border border-info/40 bg-info/10 px-3 py-2 text-xs" role="status">
                 <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-info" aria-hidden />
-                <p>
-                  <span className="font-semibold">
-                    {shortLines.length} line item{shortLines.length === 1 ? '' : 's'} exceed available stock.
-                  </span>{' '}
-                  The order will be created as <span className="font-medium">Pre-order</span> and cannot be confirmed until sufficient
-                  stock is available.
-                </p>
+                <div className="min-w-0">
+                  <p>
+                    <span className="font-semibold">
+                      {shortLines.length} line item{shortLines.length === 1 ? '' : 's'} exceed available stock.
+                    </span>{' '}
+                    The order will be created as <span className="font-medium">Pre-order</span>; status selection is locked until every line is covered.
+                  </p>
+                  <ul className="mt-1 list-disc pl-4">
+                    {shortLines.map((line) => {
+                      const required = Number(line.quantity) || 0;
+                      const availableNow = Math.max(0, line.available);
+                      return (
+                        <li key={line.key}>
+                          {line.title} ({line.sku}): required {required}, available {availableNow}, short by {Math.max(0, required - availableNow)}.
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
               </div>
             ) : null}
             {lines.length === 0 ? (

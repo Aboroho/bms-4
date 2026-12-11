@@ -48,7 +48,7 @@ async function main() {
     });
   }
 
-  const managerKeys = PERMISSIONS.filter((p) => !p.adminOnly).map((p) => p.key);
+  const managerKeys = PERMISSIONS.filter((p) => !p.adminOnly && p.key !== 'orders.status.override').map((p) => p.key);
   const managerRole = await prisma.role.upsert({
     where: { name: 'Store Manager' },
     create: { name: 'Store Manager', description: 'Runs day-to-day store operations without administrator overrides.' },

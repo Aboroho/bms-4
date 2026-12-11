@@ -8,6 +8,8 @@ import { Button } from '@/components/ui/button';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Textarea } from '@/components/ui/textarea';
 import { linkExchangeAction, receiveExchangeGoodsAction } from '@/features/returns/actions';
 import { toDateInputValue } from '@/lib/dates';
 
@@ -156,48 +158,80 @@ export function SelectExchangeDialog({
   );
 }
 
-/**
- * Receive Exchanged Goods (spec 10.3 / BP-61).
- *
- * The original item came back. Units go into Pending Inspection at the original
- * order's store and are inspected like any return. Not receiving them never blocks
- * the exchange from completing — the warning just stays visible.
- */
+/** Receive original exchange goods and disposition each received quantity in one action. */
 export function ReceiveExchangeGoodsDialog({
   links,
-  storeName,
+  defaultStoreId,
+  stores,
   trigger,
 }: {
-  links: Array<{ id: string; quantity: number; productTitle: string; sku: string; received: boolean }>;
-  storeName: string;
+  links: Array<{
+    id: string;
+    quantity: number;
+    received: number;
+    restocked: number;
+    damaged: number;
+    outstanding: number;
+    productTitle: string;
+    sku: string;
+  }>;
+  defaultStoreId: string;
+  stores: Array<{ id: string; name: string }>;
   trigger: React.ReactNode;
 }) {
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
   const [pending, startTransition] = React.useTransition();
   const [selected, setSelected] = React.useState<Record<string, boolean>>({});
+  const [quantities, setQuantities] = React.useState<Record<string, string>>({});
+  const [dispositions, setDispositions] = React.useState<Record<string, 'RESTOCKED' | 'DAMAGED'>>({});
+  const [storeId, setStoreId] = React.useState(defaultStoreId);
   const [receivedDate, setReceivedDate] = React.useState(toDateInputValue(new Date()));
+  const [note, setNote] = React.useState('');
   const formId = React.useId();
-  const openLinks = links.filter((link) => !link.received);
+  const openLinks = links.filter((link) => link.outstanding > 0);
 
   const openDialog = () => {
-    const initial: Record<string, boolean> = {};
-    for (const link of openLinks) initial[link.id] = true;
-    setSelected(initial);
+    const initialSelected: Record<string, boolean> = {};
+    const initialQuantities: Record<string, string> = {};
+    const initialDispositions: Record<string, 'RESTOCKED' | 'DAMAGED'> = {};
+    for (const link of openLinks) {
+      initialSelected[link.id] = true;
+      initialQuantities[link.id] = String(link.outstanding);
+      initialDispositions[link.id] = 'RESTOCKED';
+    }
+    setSelected(initialSelected);
+    setQuantities(initialQuantities);
+    setDispositions(initialDispositions);
+    setStoreId(defaultStoreId);
     setReceivedDate(toDateInputValue(new Date()));
+    setNote('');
     setOpen(true);
   };
 
   const chosen = openLinks.filter((link) => selected[link.id]);
-  const units = chosen.reduce((total, link) => total + link.quantity, 0);
+  const units = chosen.reduce((total, link) => total + (Number(quantities[link.id]) || 0), 0);
+  const validQuantities = chosen.every((link) => {
+    const quantity = Number(quantities[link.id]);
+    return Number.isInteger(quantity) && quantity > 0 && quantity <= link.outstanding;
+  });
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
-    if (chosen.length === 0) return toast.error('Pick at least one item.');
+    if (chosen.length === 0 || !validQuantities || !storeId) return;
     startTransition(async () => {
-      const result = await receiveExchangeGoodsAction({ linkIds: chosen.map((link) => link.id), quantity: null, receivedDate });
+      const result = await receiveExchangeGoodsAction({
+        storeId,
+        receipts: chosen.map((link) => ({
+          exchangeLinkId: link.id,
+          quantity: Number(quantities[link.id]),
+          disposition: dispositions[link.id] ?? 'RESTOCKED',
+        })),
+        receivedDate,
+        note: note.trim() || null,
+      });
       if (result.ok) {
-        toast.success(`${result.data.units} unit(s) received into Pending Inspection at ${result.data.storeName}.`);
+        toast.success(`${result.data.units} original unit(s) received and dispositioned at ${result.data.storeName}.`);
         setOpen(false);
         router.refresh();
       } else {
@@ -214,49 +248,90 @@ export function ReceiveExchangeGoodsDialog({
       <ResponsiveDialog
         open={open}
         onOpenChange={setOpen}
-        title="Receive exchanged goods"
-        description="The customer sent the original item back for this exchange."
+        title="Receive original exchange goods"
+        description="Replacement delivery is tracked separately. Select only the original units physically received and choose their disposition now."
+        maxWidth="max-w-2xl"
         footer={
           <>
             <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
               Cancel
             </Button>
-            <Button form={formId} type="submit" loading={pending} disabled={units === 0}>
-              <PackageCheck className="size-4" /> Receive goods
+            <Button form={formId} type="submit" loading={pending} disabled={chosen.length === 0 || !validQuantities || !storeId}>
+              <PackageCheck className="size-4" /> Receive {units || ''} unit(s)
             </Button>
           </>
         }
       >
         <form id={formId} onSubmit={submit} className="space-y-3">
           {openLinks.length === 0 ? (
-            <p className="rounded-md border p-3 text-center text-xs text-muted-foreground">Every exchanged item has already been received.</p>
+            <p className="rounded-md border p-3 text-center text-xs text-muted-foreground">All expected original goods have been accounted for.</p>
           ) : (
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               {openLinks.map((link) => (
-                <label key={link.id} className="flex min-w-0 items-start gap-2 rounded-md border p-2 text-sm">
+                <div key={link.id} className="grid min-w-0 grid-cols-[1rem_minmax(0,1fr)_5.5rem] items-start gap-2 rounded-md border p-2 text-sm sm:grid-cols-[1rem_minmax(0,1fr)_5.5rem_8.5rem]">
                   <input
                     type="checkbox"
-                    className="mt-0.5 size-4 shrink-0 accent-primary"
+                    aria-label={`Receive original ${link.productTitle}`}
+                    className="mt-1 size-4 accent-primary"
                     checked={Boolean(selected[link.id])}
                     onChange={(event) => setSelected((current) => ({ ...current, [link.id]: event.target.checked }))}
                   />
-                  <span className="min-w-0 flex-1 break-words">
-                    <span className="block">{link.productTitle}</span>
+                  <span className="min-w-0 break-words">
+                    <span className="block font-medium">{link.productTitle}</span>
                     <span className="block break-all font-mono text-[11px] text-muted-foreground">{link.sku}</span>
+                    <span className="block text-[11px] text-muted-foreground">expected {link.quantity} · received {link.received} · restocked {link.restocked} · damaged {link.damaged} · outstanding {link.outstanding}</span>
                   </span>
-                  <span className="shrink-0 tabular-nums">×{link.quantity}</span>
-                </label>
+                  <Input
+                    aria-label={`Received original quantity of ${link.productTitle}`}
+                    type="number"
+                    min={1}
+                    max={link.outstanding}
+                    value={quantities[link.id] ?? '0'}
+                    onChange={(event) => setQuantities((current) => ({ ...current, [link.id]: event.target.value }))}
+                    disabled={!selected[link.id]}
+                    className="h-8"
+                  />
+                  <Select
+                    value={dispositions[link.id] ?? 'RESTOCKED'}
+                    onValueChange={(value) => setDispositions((current) => ({ ...current, [link.id]: value as 'RESTOCKED' | 'DAMAGED' }))}
+                    disabled={!selected[link.id]}
+                  >
+                    <SelectTrigger className="h-8" aria-label={`Disposition for original ${link.productTitle}`}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="RESTOCKED">Returned / restock</SelectItem>
+                      <SelectItem value="DAMAGED">Damaged</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
               ))}
             </div>
           )}
 
-          <div className="space-y-1.5">
-            <Label htmlFor="exchange-received-date">Received date</Label>
-            <Input id="exchange-received-date" type="date" value={receivedDate} onChange={(event) => setReceivedDate(event.target.value)} />
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="exchange-receiving-store">Return store</Label>
+              <Select value={storeId} onValueChange={setStoreId}>
+                <SelectTrigger id="exchange-receiving-store" aria-label="Return store">
+                  <SelectValue placeholder="Choose a store" />
+                </SelectTrigger>
+                <SelectContent>
+                  {stores.map((store) => <SelectItem key={store.id} value={store.id}>{store.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="exchange-received-date">Received date</Label>
+              <Input id="exchange-received-date" type="date" value={receivedDate} onChange={(event) => setReceivedDate(event.target.value)} />
+            </div>
           </div>
-
-          <p className="rounded-md border border-warning/40 bg-warning/10 p-2.5 text-xs">
-            {units} unit{units === 1 ? '' : 's'} will be added to Pending Inspection at {storeName}. They are not available for sale until inspected.
+          <div className="space-y-1.5">
+            <Label htmlFor="exchange-receipt-note">Note (optional)</Label>
+            <Textarea id="exchange-receipt-note" value={note} onChange={(event) => setNote(event.target.value)} rows={2} maxLength={500} placeholder="Short note about condition or receipt" />
+          </div>
+          <p className="rounded-md border border-info/30 bg-info/5 p-2.5 text-xs">
+            {units} original unit(s) will be received at {stores.find((store) => store.id === storeId)?.name ?? 'the selected store'}; restocked items return to sellable stock immediately and damaged items go to the damage bucket.
           </p>
         </form>
       </ResponsiveDialog>

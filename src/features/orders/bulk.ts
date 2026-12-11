@@ -35,10 +35,22 @@ export type BulkPreview = {
 const STATUS_FLOW_LABEL = (status: OrderInternalStatus) => INTERNAL_STATUS_LABELS[status] ?? status;
 
 /** Statuses every selected order can reach without an override. */
+const WORKFLOW_ONLY_BULK_TARGETS = new Set<OrderInternalStatus>([
+  'READY_TO_DISPATCH',
+  'DELIVERED',
+  'PARTIALLY_DELIVERED',
+  'RETURN_PROCESSING',
+  'RETURNED',
+  'DAMAGED',
+  'EXCHANGE_PROCESSING',
+  'PARTIALLY_EXCHANGED',
+  'EXCHANGED',
+]);
+
 export function commonTargets(statuses: OrderInternalStatus[]): OrderInternalStatus[] {
   if (statuses.length === 0) return [];
   const [first, ...rest] = statuses;
-  const candidates = allowedInternalTransitions(first!).filter((status) => status !== first);
+  const candidates = allowedInternalTransitions(first!).filter((status) => status !== first && !WORKFLOW_ONLY_BULK_TARGETS.has(status));
   return candidates.filter((status) => rest.every((from) => allowedInternalTransitions(from).includes(status)));
 }
 
@@ -56,15 +68,27 @@ async function blockReasonFor(
   allowStockOverride: boolean,
 ): Promise<string | null> {
   const from = order.internalStatus;
+  if (target === 'DELIVERED' || target === 'PARTIALLY_DELIVERED') {
+    return `${order.code}: record delivered quantities on the lines; delivery status is derived from those quantities.`;
+  }
+  if (from === 'DELIVERED' && target === 'EXCHANGE_PROCESSING') {
+    return `${order.code}: initiate an exchange from the Exchange section so original quantities are linked.`;
+  }
+  if (target === 'CANCELLED' && order.isExchange) {
+    return `${order.code}: use the exchange cancellation workflow so linked original units and replacement stock are reconciled.`;
+  }
+  if (!override && WORKFLOW_ONLY_BULK_TARGETS.has(target)) {
+    return `${order.code}: use the dedicated booking, delivery, return, or exchange workflow.`;
+  }
+  if (!override && target === 'CANCELLED' && ['DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURNED', 'RETURN_PROCESSING'].includes(from)) {
+    return `${order.code} is ${STATUS_FLOW_LABEL(from)}; cancellation is not allowed after dispatch.`;
+  }
   const allowed = allowedInternalTransitions(from).includes(target);
   if (!allowed && !override) {
     return `${order.code} is ${STATUS_FLOW_LABEL(from)}; ${STATUS_FLOW_LABEL(target).toLowerCase()} is not an allowed next step.`;
   }
-  if (target === 'CANCELLED' && ['DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURNED', 'RETURN_PROCESSING'].includes(from)) {
-    return `${order.code} is ${STATUS_FLOW_LABEL(from)}; cancellation is not allowed after dispatch.`;
-  }
   const advancingPreOrder = from === 'PRE_ORDER' && !['PRE_ORDER', 'CANCELLED'].includes(target);
-  if (advancingPreOrder || target === 'CONFIRMED' || target === 'PRE_ORDER') {
+  if (advancingPreOrder || (!override && (target === 'CONFIRMED' || target === 'PRE_ORDER'))) {
     const shortages = await stockShortagesFor(order.id);
     if (advancingPreOrder && shortages.length > 0) {
       const details = shortages
@@ -108,35 +132,21 @@ export async function overridePreview(orderId: string, target: OrderInternalStat
     },
   });
   if (!order) throw new NotFoundError('Order');
-  const wasHolding = statusHoldsReservation(order.internalStatus);
-  const willHold = statusHoldsReservation(target);
-
-  const stock = order.lines.map((line) => {
-    let effect: 'reserve' | 'release' | 'deduct' | 'none' = 'none';
-    let note = 'Stock unchanged';
-    if (target === 'DISPATCHED' && order.internalStatus !== 'DISPATCHED') {
-      effect = 'deduct';
-      note = `Deducts ${line.quantity} from on-hand and records a sale`;
-    } else if (wasHolding && !willHold) {
-      effect = 'release';
-      note = `Releases ${line.quantity} back to available`;
-    } else if (!wasHolding && willHold) {
-      effect = 'reserve';
-      note = `Reserves ${line.quantity}, reducing what others can sell`;
-    }
-    return { sku: line.sku, productTitle: line.productTitle, quantity: line.quantity, effect, note };
-  });
-
-  let courier = 'No courier action';
-  if (target === 'CANCELLED' && order.consignment) courier = 'Existing consignment is cancelled and flagged for sync';
-  else if (target === 'DISPATCHED' && !order.consignment) courier = 'No consignment booked — dispatch will show as unbooked';
-  else if (order.consignment) courier = 'Existing consignment is left as it is';
-
-  const settlement = ['RETURNED', 'EXCHANGED', 'CANCELLED'].includes(target)
-    ? `Settlement moves to ${order.settlementStatus === 'SETTLED' ? 'a refund review' : 'not applicable'}`
-    : 'Settlement unchanged';
-
-  return { code: order.code, from: order.internalStatus, to: target, stock, courier, settlement };
+  const stock = order.lines.map((line) => ({
+    sku: line.sku,
+    productTitle: line.productTitle,
+    quantity: line.quantity,
+    effect: 'none' as const,
+    note: 'No stock change — this is a status-only override',
+  }));
+  return {
+    code: order.code,
+    from: order.internalStatus,
+    to: target,
+    stock,
+    courier: 'No courier action — this is a status-only override',
+    settlement: 'Settlement unchanged',
+  };
 }
 
 export async function previewBulkStatus(

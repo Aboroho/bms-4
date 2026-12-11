@@ -34,7 +34,9 @@ export function OrderFilters({
   district,
   product,
   isExchange,
+  preorderAvailability,
   flag,
+  statuses,
   couriers,
   activeCount,
 }: {
@@ -48,7 +50,9 @@ export function OrderFilters({
   district: string;
   product: string;
   isExchange: string;
+  preorderAvailability: string;
   flag: string;
+  statuses: string[];
   couriers: Array<{ provider: { id: string; name: string } }>;
   activeCount: number;
 }) {
@@ -70,14 +74,16 @@ export function OrderFilters({
     if (district) params.set('district', district);
     if (product) params.set('product', product);
     if (isExchange) params.set('exchange', isExchange);
+    if (preorderAvailability) params.set('preorderAvailability', preorderAvailability);
     if (flag) params.set('flag', flag);
+    statuses.forEach((status) => params.append('status', status));
     return params;
-  }, [q, from, to, channel, courier, settlement, paymentStatus, district, product, isExchange, flag]);
+  }, [q, from, to, channel, courier, settlement, paymentStatus, district, product, isExchange, preorderAvailability, flag, statuses]);
   const [open, setOpen] = React.useState(false);
   const [term, setTerm] = React.useState(q);
   const [searching, setSearching] = React.useState(false);
   const [applying, setApplying] = React.useState(false);
-  const hasAdvanced = Boolean(channel || settlement || paymentStatus || district || product || isExchange || courier);
+  const hasAdvanced = Boolean(channel || settlement || paymentStatus || district || product || isExchange || preorderAvailability || courier);
   const clearHref = flag ? `/orders?flag=${flag}` : '/orders';
 
   // The bar reflects the URL, so Back and a cleared filter do not leave stale text.
@@ -109,7 +115,7 @@ export function OrderFilters({
   // Filters also show progress: they are a server round-trip like any other.
   React.useEffect(() => {
     setApplying(false);
-  }, [channel, settlement, paymentStatus, district, product, isExchange, courier, from, to, flag]);
+  }, [channel, settlement, paymentStatus, district, product, isExchange, preorderAvailability, courier, from, to, flag]);
 
   return (
     <div className="space-y-2">
@@ -150,6 +156,8 @@ export function OrderFilters({
       </form>
 
       <form method="get" action="/orders" onSubmit={() => setApplying(true)} className="rounded-xl border bg-card">
+        {q ? <input type="hidden" name="q" value={q} /> : null}
+        {statuses.map((status) => <input key={status} type="hidden" name="status" value={status} />)}
         {flag ? <input type="hidden" name="flag" value={flag} /> : null}
         <div className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center">
           <div className="flex flex-wrap items-center gap-2">
@@ -244,6 +252,18 @@ export function OrderFilters({
                         <SelectItem value="any">Any</SelectItem>
                         <SelectItem value="yes">Yes</SelectItem>
                         <SelectItem value="no">No</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </FilterField>
+                  <FilterField label="Pre-order availability">
+                    <Select name="preorderAvailability" defaultValue={preorderAvailability || 'any'}>
+                      <SelectTrigger className="h-8" aria-label="Pre-order availability">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="any">Any</SelectItem>
+                        <SelectItem value="AVAILABLE">Available now</SelectItem>
+                        <SelectItem value="UNAVAILABLE">Still short</SelectItem>
                       </SelectContent>
                     </Select>
                   </FilterField>

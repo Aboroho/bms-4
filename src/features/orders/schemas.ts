@@ -134,6 +134,8 @@ export const cancelOrderSchema = z.object({
 export const lineStatusSchema = z.object({
   orderId: z.string().min(1),
   lineId: z.string().min(1),
+  /** A delivered quantity can be a subset; the service splits it from the undelivered balance. */
+  quantity: positiveInt.optional(),
   status: z.enum([
     'PENDING',
     'PRE_ORDER',

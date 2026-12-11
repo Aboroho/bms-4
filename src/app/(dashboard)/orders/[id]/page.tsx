@@ -21,7 +21,7 @@ import { ExchangePanel } from '@/features/returns/components/exchange-panel';
 import { ReturnsExchangesTab } from '@/features/returns/components/returns-exchanges-tab';
 import { getReturnContext, exchangeCoverage, returnsAndExchanges } from '@/features/returns/service';
 import { CancelExchangeOrderButton } from '@/features/returns/components/cancel-exchange-order-button';
-import { getOrderDetail } from '@/features/orders/service';
+import { getOrderDetail, stockShortagesFor } from '@/features/orders/service';
 import { DomainError } from '@/lib/errors';
 import { formatMoney, dec, money } from '@/lib/money';
 import { OrderLineEditor } from '@/features/orders/components/order-line-editor';
@@ -32,7 +32,9 @@ import { payableAfterAdvance } from '@/features/orders/pricing';
 import { formatDateTime } from '@/lib/dates';
 import { CopyButton } from '@/components/shared/copy-button';
 import { formatPhone } from '@/lib/validation/phone';
+import { hasOrderStatusOverride } from '@/lib/permissions';
 import { INTERNAL_STATUS_LABELS, COURIER_STATUS_LABELS, SETTLEMENT_STATUS_LABELS } from '@/features/orders/status';
+import { PRE_DISPATCH_STATUSES } from '@/features/orders/status-rules';
 import type { OrderInternalStatus } from '@prisma/client';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
@@ -57,10 +59,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const canChangeStatus =
     user.isAdministrator ||
     ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.dispatch'].some((permission) => user.permissions.has(permission as never));
-  const canOverride = user.isAdministrator || user.permissions.has('orders.status_override');
+  const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
   const canSetLineStatus = user.isAdministrator || user.permissions.has('orders.line_status');
   const refunded = order.refundedAmount;
   const canManageCourier = user.isAdministrator || user.permissions.has('orders.courier');
+  const preOrderAvailable = order.internalStatus === 'PRE_ORDER' ? (await stockShortagesFor(order.id, user)).length === 0 : false;
   const can = (permission: string) => user.isAdministrator || user.permissions.has(permission as never);
   // Spec 7.7: orders.edit covers everything up to "ready to dispatch". Later
   // statuses have already moved stock or money and need the separate
@@ -72,6 +75,26 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // fetch them when the order can actually be edited.
   const catalogueOptions = canEditOrder ? await getCatalogueOptions() : { categories: [], brands: [] };
   const returns = await getReturnContext(order.id);
+  const exchangeReceiptLinks = [...returns.order.exchangeLinks, ...returns.order.exchangeLinksAsNew];
+  const outstandingExchangeGoods = exchangeReceiptLinks
+    .filter((link) => link.status !== 'CANCELLED')
+    .reduce((total, link) => total + Math.max(0, link.quantity - (link.goodsReceivedQuantity || (link.goodsReceivedAt ? link.quantity : 0))), 0);
+  const exchangeGoodsAlreadyReceived = returns.order.exchangeLinksAsNew.some(
+    (link) => link.status !== 'CANCELLED' && (link.goodsReceivedQuantity > 0 || Boolean(link.goodsReceivedAt)),
+  );
+  const internalStatusDisplay = order.internalStatus === 'PRE_ORDER' && preOrderAvailable
+    ? 'Pre-order (Available)'
+    : ['EXCHANGED', 'PARTIALLY_EXCHANGED'].includes(order.internalStatus) && outstandingExchangeGoods > 0
+      ? 'Exchanged — Good Not Received'
+      : undefined;
+  const returnStores = await prisma.store.findMany({
+    where: { isActive: true, ...(user.isAdministrator ? {} : { id: { in: user.storeIds } }) },
+    select: { id: true, name: true },
+    orderBy: { name: 'asc' },
+  });
+  const defaultReturnStoreId = returnStores.some((store) => store.id === order.store.id)
+    ? order.store.id
+    : returnStores[0]?.id ?? '';
   // Spec 9.5 / 10.5: the tab tables and the exchange coverage on an exchange order.
   const returnsView = returnsAndExchanges(returns);
   const coverage = exchangeCoverage(returns);
@@ -102,10 +125,15 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   if (order.lineResolutionNeeded) warnings.push('Line Resolution Needed');
   // Spec 10.3: the alarm is that the exchanged goods have not arrived yet — it
   // never blocks the exchange from completing.
-  if (order.isExchange && order.exchangeLinksAsNew.some((link) => !link.goodsReceivedAt && link.status !== 'CANCELLED'))
-    warnings.push('Exchanged goods not received');
-  if (order.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED'))
-    warnings.push('Pending inspection');
+  if (
+    order.isExchange &&
+    returns.order.exchangeLinksAsNew.some((link) => {
+      const received = link.goodsReceivedQuantity || (link.goodsReceivedAt ? link.quantity : 0);
+      return link.status !== 'CANCELLED' && link.quantity > received;
+    })
+  ) warnings.push('Exchanged goods not received');
+  if (order.lines.some((line) => line.pendingInspectionQuantity > 0))
+    warnings.push('Legacy return disposition pending');
 
   return (
     <div className="space-y-5">
@@ -122,7 +150,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         }
         description={
           <span className="flex flex-wrap items-center gap-2 text-sm">
-            <StatusBadge status={order.internalStatus} />
+            <StatusBadge status={order.internalStatus} label={internalStatusDisplay} />
             <span className="text-muted-foreground">Courier</span>
             <StatusBadge status={order.courierStatus} />
             <span className="text-muted-foreground">Settlement</span>
@@ -141,14 +169,16 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         breadcrumbs={[{ label: 'Orders', href: '/orders' }, { label: order.code }]}
         actions={
           <>
-            <OrderLifecycleActions
-              orderId={order.id}
-              code={order.code}
-              status={order.internalStatus}
-              canCancel={can('orders.cancel')}
-              canRestore={can('orders.cancel')}
-              canDelete={can('orders.delete')}
-            />
+            {!order.isExchange ? (
+              <OrderLifecycleActions
+                orderId={order.id}
+                code={order.code}
+                status={order.internalStatus}
+                canCancel={can('orders.cancel')}
+                canRestore={can('orders.cancel')}
+                canDelete={can('orders.delete')}
+              />
+            ) : null}
             {canEditOrder ? (
               <Button asChild variant="outline">
                 <Link href={`/orders/${order.id}/edit`}>
@@ -158,7 +188,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             ) : null}
             {order.isExchange &&
             can('exchanges.manage') &&
-            !['DELIVERED', 'PARTIALLY_DELIVERED', 'CANCELLED'].includes(order.internalStatus) ? (
+            !exchangeGoodsAlreadyReceived &&
+            PRE_DISPATCH_STATUSES.includes(order.internalStatus) ? (
               <CancelExchangeOrderButton exchangeOrderId={order.id} orderCode={order.code} />
             ) : null}
             <OrderStatusActions
@@ -168,6 +199,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               canOverride={canOverride}
               canChangeStatus={canChangeStatus}
               canOverrideStock={can('orders.stock_override')}
+              isExchange={order.isExchange}
             />
           </>
         }
@@ -312,18 +344,15 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                         <p className="truncate font-mono text-xs text-muted-foreground">{line.sku}</p>
                       </div>
                       {canSetLineStatus ? (
-                        <OrderLineActions orderId={order.id} lineId={line.id} status={line.status} productTitle={line.productTitle} />
+                        <OrderLineActions orderId={order.id} lineId={line.id} status={line.status} productTitle={line.productTitle} lineQuantity={line.quantity} />
                       ) : null}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <StatusBadge status={line.status} />
-                      {line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED' ? (
-                        <Badge variant="warning">Inspection {line.inspectionStatus === 'PENDING' ? 'pending' : 'partial'}</Badge>
-                      ) : null}
-                      {line.returnedQuantity > 0 ? <Badge variant="muted">returned {line.returnedQuantity}</Badge> : null}
+                      {line.returnedQuantity > 0 ? <Badge variant="muted">expected return {line.returnedQuantity}</Badge> : null}
                       {line.exchangedQuantity > 0 ? <Badge variant="info">exchanged {line.exchangedQuantity}</Badge> : null}
                       {line.pendingInspectionQuantity > 0 ? (
-                        <Badge variant="warning">inspection {line.pendingInspectionQuantity}</Badge>
+                        <Badge variant="warning">legacy disposition pending {line.pendingInspectionQuantity}</Badge>
                       ) : null}
                     </div>
                     <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-sm">
@@ -370,7 +399,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                       <TableHead className="text-right">Discount</TableHead>
                       <TableHead className="text-right">Total</TableHead>
                       <TableHead>Delivery status</TableHead>
-                      <TableHead>Inspection</TableHead>
+                      <TableHead>Legacy receipt</TableHead>
                       {showCosts ? <TableHead className="text-right">Unit cost at sale</TableHead> : null}
                       {canSetLineStatus ? <TableHead className="w-10" /> : null}
                     </TableRow>
@@ -386,10 +415,10 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                           <p className="font-mono text-xs text-muted-foreground">{line.sku}</p>
                           {line.returnedQuantity > 0 || line.exchangedQuantity > 0 || line.pendingInspectionQuantity > 0 ? (
                             <p className="mt-0.5 flex flex-wrap gap-1">
-                              {line.returnedQuantity > 0 ? <Badge variant="muted">returned {line.returnedQuantity}</Badge> : null}
+                              {line.returnedQuantity > 0 ? <Badge variant="muted">expected return {line.returnedQuantity}</Badge> : null}
                               {line.exchangedQuantity > 0 ? <Badge variant="info">exchanged {line.exchangedQuantity}</Badge> : null}
                               {line.pendingInspectionQuantity > 0 ? (
-                                <Badge variant="warning">inspection {line.pendingInspectionQuantity}</Badge>
+                                <Badge variant="warning">legacy disposition pending {line.pendingInspectionQuantity}</Badge>
                               ) : null}
                             </p>
                           ) : null}
@@ -413,8 +442,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                           <StatusBadge status={line.status} />
                         </TableCell>
                         <TableCell>
-                          {line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED' ? (
-                            <Badge variant="warning">{line.inspectionStatus === 'PENDING' ? 'Pending' : 'Partial'}</Badge>
+                          {line.pendingInspectionQuantity > 0 ? (
+                            <Badge variant="warning">Legacy pending · {line.pendingInspectionQuantity}</Badge>
                           ) : (
                             <span className="text-xs text-muted-foreground">—</span>
                           )}
@@ -426,7 +455,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                         ) : null}
                         {canSetLineStatus ? (
                           <TableCell>
-                            <OrderLineActions orderId={order.id} lineId={line.id} status={line.status} productTitle={line.productTitle} />
+                            <OrderLineActions orderId={order.id} lineId={line.id} status={line.status} productTitle={line.productTitle} lineQuantity={line.quantity} />
                           </TableCell>
                         ) : null}
                       </TableRow>
@@ -588,18 +617,25 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   variantLabel: entry.variantLabel,
                   sku: entry.sku,
                   quantity: entry.quantity,
+                  received: entry.received,
+                  restocked: entry.restockedQuantity,
+                  damaged: entry.damagedQuantity,
+                  outstanding: entry.outstanding,
+                  dispositionOutstanding: entry.dispositionOutstanding,
                   reasonKind: entry.reasonKind,
                   note: entry.note,
                   startedByName: entry.actorName,
                   startedAt: entry.createdAt.toISOString(),
                   receivedAt: entry.receivedAt?.toISOString() ?? null,
                   outcome: entry.outcome,
-                  inspectedByName: entry.inspectedByName,
-                  inspectedAt: entry.inspectedAt?.toISOString() ?? null,
                 }))}
                 exchanges={returnsView.exchanges.map((link) => ({
                   id: link.id,
                   quantity: link.quantity,
+                  received: link.goodsReceivedQuantity,
+                  restocked: link.goodsRestockedQuantity,
+                  damaged: link.goodsDamagedQuantity,
+                  outstanding: link.goodsOutstandingQuantity,
                   status: link.status,
                   productTitle: link.originalLine.productTitle,
                   variantLabel: link.originalLine.variantLabel,
@@ -618,12 +654,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 return meant scrolling past every other card, and the tab that
                 summarised returns had no way to do anything with them.
               */}
-              {can('returns.manage') || can('returns.inspect') || can('refunds.record') || can('exchanges.manage') ? (
+              {can('returns.manage') || can('refunds.record') || can('exchanges.manage') ? (
                 <div className="space-y-4">
                   <ReturnsPanel
                     orderId={order.id}
                     orderCode={order.code}
-                    storeName={order.store.name}
+                    defaultStoreId={defaultReturnStoreId}
+                    stores={returnStores}
                     lines={returns.lines.map((line) => ({
                       id: line.id,
                       productTitle: line.productTitle,
@@ -636,8 +673,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                       damagedQuantity: line.damagedQuantity,
                       exchangedQuantity: line.exchangedQuantity,
                       returnable: line.returnable,
-                      pendingInspection: line.pendingInspectionQuantity,
-                      inspectionStatus: line.inspectionStatus,
                       splitFromPosition: line.splitFromPosition,
                     }))}
                     entries={returns.order.returnEntries.map((entry) => ({
@@ -648,7 +683,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                       reasonKind: entry.reasonKind,
                       status: entry.status,
                       receivedAt: entry.receivedAt?.toISOString() ?? null,
-                      inspectedAt: entry.inspectedAt?.toISOString() ?? null,
+                      receivedQuantity: entry.receivedQuantity,
                       restockedQuantity: entry.restockedQuantity,
                       damagedQuantity: entry.damagedQuantity,
                       note: entry.note,
@@ -670,7 +705,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                     refunded={order.refundedAmount.toFixed(2)}
                     refundable={returns.refundable.toFixed(2)}
                     canManageReturns={can('returns.manage')}
-                    canInspect={can('returns.inspect')}
                     canRefund={can('refunds.record')}
                     canOverrideRefund={can('refunds.override')}
                     canStartReturn={returns.canStartReturn && can('returns.manage')}
@@ -679,7 +713,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   <ExchangePanel
                     orderId={order.id}
                     orderCode={order.code}
-                    storeName={order.store.name}
+                    defaultStoreId={defaultReturnStoreId}
+                    stores={returnStores}
                     lines={returns.lines
                       // Spec 10.1: only Delivered units not already in an exchange qualify.
                       .filter((line) => line.status === 'DELIVERED' && line.returnable > 0)
@@ -690,13 +725,17 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                         sku: line.sku,
                         eligible: line.returnable,
                       }))}
-                    links={returns.order.exchangeLinks.map((link) => ({
+                    links={returnsView.exchanges.map((link) => ({
                       id: link.id,
                       quantity: link.quantity,
                       status: link.status,
                       originalLineId: link.originalLineId,
                       productTitle: link.originalLine.productTitle,
                       sku: link.originalLine.sku,
+                      goodsReceivedQuantity: link.goodsReceivedQuantity,
+                      goodsRestockedQuantity: link.goodsRestockedQuantity,
+                      goodsDamagedQuantity: link.goodsDamagedQuantity,
+                      outstanding: link.goodsOutstandingQuantity,
                       goodsReceivedAt: link.goodsReceivedAt?.toISOString() ?? null,
                       exchangeOrder: link.exchangeOrder
                         ? {
@@ -706,7 +745,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                           }
                         : null,
                     }))}
-                    canExchange={returns.canExchange && can('exchanges.manage')}
+                    canManageExchanges={can('exchanges.manage')}
+                    canStartExchange={returns.canExchange && can('exchanges.manage')}
                   />
                 </div>
               ) : null}
@@ -833,7 +873,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 <CourierPanel
                   orderId={order.id}
                   orderCode={order.code}
-                  orderConfirmed={['CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED'].includes(order.internalStatus)}
+                  orderConfirmed={order.internalStatus === 'CONFIRMED'}
                   courierStatus={order.courierStatus}
                   internalStatus={order.internalStatus}
                   consignment={
@@ -867,12 +907,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             </TabsContent>
           </Tabs>
 
-          {can('returns.manage') || can('returns.inspect') || can('refunds.record') || can('exchanges.manage') ? (
+          {can('returns.manage') || can('refunds.record') || can('exchanges.manage') ? (
             <div className="space-y-4">
               <ReturnsPanel
                 orderId={order.id}
                 orderCode={order.code}
-                storeName={order.store.name}
+                defaultStoreId={defaultReturnStoreId}
+                stores={returnStores}
                 lines={returns.lines.map((line) => ({
                   id: line.id,
                   productTitle: line.productTitle,
@@ -885,8 +926,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   damagedQuantity: line.damagedQuantity,
                   exchangedQuantity: line.exchangedQuantity,
                   returnable: line.returnable,
-                  pendingInspection: line.pendingInspectionQuantity,
-                  inspectionStatus: line.inspectionStatus,
                   splitFromPosition: line.splitFromPosition,
                 }))}
                 entries={returns.order.returnEntries.map((entry) => ({
@@ -897,7 +936,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   reasonKind: entry.reasonKind,
                   status: entry.status,
                   receivedAt: entry.receivedAt?.toISOString() ?? null,
-                  inspectedAt: entry.inspectedAt?.toISOString() ?? null,
+                  receivedQuantity: entry.receivedQuantity,
                   restockedQuantity: entry.restockedQuantity,
                   damagedQuantity: entry.damagedQuantity,
                   note: entry.note,
@@ -919,7 +958,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 refunded={order.refundedAmount.toFixed(2)}
                 refundable={returns.refundable.toFixed(2)}
                 canManageReturns={can('returns.manage')}
-                canInspect={can('returns.inspect')}
                 canRefund={can('refunds.record')}
                 canOverrideRefund={can('refunds.override')}
                 canStartReturn={returns.canStartReturn && can('returns.manage')}
@@ -928,7 +966,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               <ExchangePanel
                 orderId={order.id}
                 orderCode={order.code}
-                storeName={order.store.name}
+                defaultStoreId={defaultReturnStoreId}
+                stores={returnStores}
                 lines={returns.lines
                   // Spec 10.1: only Delivered units not already in an exchange qualify.
                   .filter((line) => line.status === 'DELIVERED' && line.returnable > 0)
@@ -939,13 +978,17 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                     sku: line.sku,
                     eligible: line.returnable,
                   }))}
-                links={returns.order.exchangeLinks.map((link) => ({
+                links={returnsView.exchanges.map((link) => ({
                   id: link.id,
                   quantity: link.quantity,
                   status: link.status,
                   originalLineId: link.originalLineId,
                   productTitle: link.originalLine.productTitle,
                   sku: link.originalLine.sku,
+                  goodsReceivedQuantity: link.goodsReceivedQuantity,
+                  goodsRestockedQuantity: link.goodsRestockedQuantity,
+                  goodsDamagedQuantity: link.goodsDamagedQuantity,
+                  outstanding: link.goodsOutstandingQuantity,
                   goodsReceivedAt: link.goodsReceivedAt?.toISOString() ?? null,
                   exchangeOrder: link.exchangeOrder
                     ? {
@@ -955,7 +998,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                       }
                     : null,
                 }))}
-                canExchange={returns.canExchange && can('exchanges.manage')}
+                canManageExchanges={can('exchanges.manage')}
+                canStartExchange={returns.canExchange && can('exchanges.manage')}
               />
             </div>
           ) : null}
@@ -1087,7 +1131,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 <span className="flex items-center gap-1.5 text-muted-foreground">
                   <ShoppingBag className="size-3.5" /> Internal
                 </span>
-                <StatusBadge status={order.internalStatus} />
+                <StatusBadge status={order.internalStatus} label={internalStatusDisplay} />
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-muted-foreground">

@@ -108,14 +108,14 @@ describe('staff accounts', () => {
 });
 
 describe('roles', () => {
-  it('creates a role without administrator-only permissions', async () => {
+  it('normalizes the legacy status-override permission and drops unknown keys', async () => {
     const role = await createRole(admin, {
       name: unique('Cashier'),
       description: 'Till operator',
       permissions: ['orders.view', 'orders.create', 'orders.status_override', 'not-a-real-permission'],
     });
     const permissions = await prisma.rolePermission.findMany({ where: { roleId: role.id }, select: { permission: { select: { key: true } } } });
-    expect(permissions.map((entry) => entry.permission.key).sort()).toEqual(['orders.create', 'orders.view']);
+    expect(permissions.map((entry) => entry.permission.key).sort()).toEqual(['orders.create', 'orders.status.override', 'orders.view']);
   });
 
   it('refuses duplicate role names and edits the administrator role', async () => {

@@ -43,6 +43,8 @@ export type PermissionKey =
   | 'orders.courier'
   | 'orders.dispatch'
   | 'orders.line_status'
+  | 'orders.status.override'
+  /** Legacy database key retained for existing role grants; new grants use the dotted key. */
   | 'orders.status_override'
   | 'orders.edit_after_dispatch'
   | 'orders.stock_override'
@@ -123,7 +125,7 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'orders.courier', label: 'Send orders to courier', group: 'Orders', adminOnly: false },
   { key: 'orders.dispatch', label: 'Mark orders dispatched', group: 'Orders', adminOnly: false },
   { key: 'orders.line_status', label: 'Resolve line statuses', group: 'Orders', adminOnly: false },
-  { key: 'orders.status_override', label: 'Admin internal status override', group: 'Orders', adminOnly: true },
+  { key: 'orders.status.override', label: 'Override internal order status', group: 'Orders', adminOnly: false },
   { key: 'orders.edit_after_dispatch', label: 'Edit orders after dispatch', group: 'Orders', adminOnly: true },
   { key: 'orders.stock_override', label: 'Confirm orders despite stock shortage', group: 'Orders', adminOnly: true },
 
@@ -175,7 +177,8 @@ const PERMISSION_BY_KEY = new Map(PERMISSIONS.map((permission) => [permission.ke
  * silently disappearing.
  */
 export function permissionLabel(key: string): string {
-  const known = PERMISSION_BY_KEY.get(key as PermissionKey);
+  const canonical = key === 'orders.status_override' ? 'orders.status.override' : key;
+  const known = PERMISSION_BY_KEY.get(canonical as PermissionKey);
   if (known) return known.label;
   const [group, action] = key.split('.');
   const words = (action ?? group ?? key).replace(/_/g, ' ').replace(/\./g, ' ');
@@ -184,14 +187,22 @@ export function permissionLabel(key: string): string {
 
 /** Group name for an unknown key, so it can still be shown under a heading. */
 export function permissionGroup(key: string): string {
-  return PERMISSION_BY_KEY.get(key as PermissionKey)?.group ?? 'Other';
+  const canonical = key === 'orders.status_override' ? 'orders.status.override' : key;
+  return PERMISSION_BY_KEY.get(canonical as PermissionKey)?.group ?? 'Other';
 }
 
 export type PermissionSet = ReadonlySet<PermissionKey>;
 
 export function hasPermission(permissions: PermissionSet | string[], key: PermissionKey): boolean {
-  if (Array.isArray(permissions)) return permissions.includes(key);
-  return permissions.has(key);
+  const keys = Array.isArray(permissions) ? permissions : [...permissions];
+  if (keys.includes(key)) return true;
+  // Existing roles may still carry the pre-policy underscore key. Treat it as
+  // the canonical grant until the role is edited and saved with the dotted key.
+  return key === 'orders.status.override' && keys.includes('orders.status_override');
+}
+
+export function hasOrderStatusOverride(permissions: PermissionSet | string[]): boolean {
+  return hasPermission(permissions, 'orders.status.override') || hasPermission(permissions, 'orders.status_override');
 }
 
 export function hasAnyPermission(permissions: PermissionSet | string[], keys: PermissionKey[]): boolean {

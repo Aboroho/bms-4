@@ -33,13 +33,15 @@ describe('order internal status matrix', () => {
   it('keeps terminal delivery states from re-entering pre-dispatch states', () => {
     expect(canTransitionInternal('DELIVERED', 'CONFIRMED')).toBe(false);
     expect(canTransitionInternal('DELIVERED', 'RETURN_PROCESSING')).toBe(true);
-    expect(canTransitionInternal('RETURNED', 'EXCHANGE_PROCESSING')).toBe(true);
+    expect(canTransitionInternal('RETURNED', 'EXCHANGE_PROCESSING')).toBe(false);
+    expect(canTransitionInternal('EXCHANGED', 'RETURN_PROCESSING')).toBe(false);
   });
 
-  it('holds reservations for every pre-dispatch state', () => {
-    for (const status of ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'] as const) {
+  it('does not reserve stock for pre-orders', () => {
+    for (const status of ['PENDING', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'] as const) {
       expect(statusHoldsReservation(status)).toBe(true);
     }
+    expect(statusHoldsReservation('PRE_ORDER')).toBe(false);
     for (const status of ['DISPATCHED', 'DELIVERED', 'CANCELLED', 'RETURNED'] as const) {
       expect(statusHoldsReservation(status)).toBe(false);
     }

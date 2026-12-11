@@ -25,6 +25,7 @@ export function OrderStatusActions({
   canOverride,
   canChangeStatus,
   canOverrideStock,
+  isExchange = false,
 }: {
   orderId: string;
   currentStatus: OrderInternalStatus;
@@ -32,6 +33,7 @@ export function OrderStatusActions({
   canOverride: boolean;
   canChangeStatus: boolean;
   canOverrideStock?: boolean;
+  isExchange?: boolean;
 }) {
   const router = useRouter();
   const [target, setTarget] = React.useState<OrderInternalStatus | null>(null);
@@ -47,9 +49,31 @@ export function OrderStatusActions({
     courier: string;
     settlement: string;
   } | null>(null);
-  const allowed = allowedInternalTransitions(currentStatus);
   const allStatuses = Object.keys(INTERNAL_STATUS_LABELS) as OrderInternalStatus[];
-  const unavailable = allStatuses.filter((status) => status !== currentStatus && !allowed.includes(status));
+  const rawAllowed = allowedInternalTransitions(currentStatus);
+  // These moves have dedicated, audited workflows (booking, quantity-level
+  // delivery, return receipt, exchange linking) and are not generic status edits.
+  const workflowOnly = new Set<OrderInternalStatus>([
+    'READY_TO_DISPATCH',
+    'PARTIALLY_DELIVERED',
+    'DELIVERED',
+    'RETURN_PROCESSING',
+    'RETURNED',
+    'DAMAGED',
+    'EXCHANGE_PROCESSING',
+    'PARTIALLY_EXCHANGED',
+    'EXCHANGED',
+  ]);
+  const allowed = rawAllowed.filter((status) => !workflowOnly.has(status) && !(isExchange && status === 'CANCELLED'));
+  const unavailable = allStatuses.filter(
+    (status) =>
+      status !== currentStatus &&
+      !allowed.includes(status) &&
+      status !== 'PARTIALLY_DELIVERED' &&
+      status !== 'DELIVERED' &&
+      !(currentStatus === 'DELIVERED' && status === 'EXCHANGE_PROCESSING') &&
+      !(isExchange && status === 'CANCELLED'),
+  );
   // Only an override needs a written reason. Moving an order through its normal
   // workflow (confirm, dispatch, deliver) is routine warehouse work and must not
   // make staff invent a sentence for it; a cancellation keeps its reason because
@@ -175,11 +199,17 @@ export function OrderStatusActions({
               {overrideMode ? 'Override: ' : 'Move order to '}
               {target ? INTERNAL_STATUS_LABELS[target] : ''}
             </DialogTitle>
-            <DialogDescription>{target ? stockEffect(target) : ''}</DialogDescription>
+            <DialogDescription>
+              {overrideMode
+                ? 'This changes only the internal status. Stock, courier, settlement, line quantities, receipts and timestamps stay unchanged.'
+                : target
+                  ? stockEffect(target)
+                  : ''}
+            </DialogDescription>
           </DialogHeader>
           {overrideMode ? (
             <p className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive">
-              This bypasses the normal transition matrix. The override is recorded in the activity log with your name.
+              This bypasses the normal transition matrix. The old status, new status, reason, actor and time are recorded in status history; no other business event is created.
             </p>
           ) : null}
           {overrideMode && preview ? (

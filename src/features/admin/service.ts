@@ -43,7 +43,7 @@ export async function listUsers() {
 }
 
 export async function listRoles() {
-  return prisma.role.findMany({
+  const roles = await prisma.role.findMany({
     orderBy: [{ isAdministrator: 'desc' }, { name: 'asc' }],
     select: {
       id: true,
@@ -56,6 +56,12 @@ export async function listRoles() {
       rolePermissions: { select: { permission: { select: { key: true } } } },
     },
   });
+  return roles.map((role) => ({
+    ...role,
+    rolePermissions: role.rolePermissions.map(({ permission }) => ({
+      permission: { key: permission.key === 'orders.status_override' ? 'orders.status.override' : permission.key },
+    })),
+  }));
 }
 
 export async function listStores() {
@@ -279,7 +285,8 @@ async function ensurePermissions(keys: PermissionKey[]): Promise<Map<PermissionK
  */
 function sanitisePermissions(keys: string[]): PermissionKey[] {
   const valid = new Set(ALL_PERMISSION_KEYS);
-  const cleaned = [...new Set(keys.filter((key): key is PermissionKey => valid.has(key as PermissionKey)))];
+  const normalized = keys.map((key) => key === 'orders.status_override' ? 'orders.status.override' : key);
+  const cleaned = [...new Set(normalized.filter((key): key is PermissionKey => valid.has(key as PermissionKey)))];
   return cleaned.filter((key) => !ADMIN_ONLY_PERMISSIONS.has(key));
 }
 

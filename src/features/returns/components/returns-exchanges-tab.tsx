@@ -15,19 +15,26 @@ export type ReturnRow = {
   variantLabel: string | null;
   sku: string;
   quantity: number;
+  received: number;
+  restocked: number;
+  damaged: number;
+  outstanding: number;
+  dispositionOutstanding: number;
   reasonKind: string;
   note: string | null;
   startedByName: string | null;
   startedAt: string;
   receivedAt: string | null;
   outcome: string;
-  inspectedByName: string | null;
-  inspectedAt: string | null;
 };
 
 export type ExchangeRow = {
   id: string;
   quantity: number;
+  received: number;
+  restocked: number;
+  damaged: number;
+  outstanding: number;
   status: string;
   productTitle: string;
   variantLabel: string | null;
@@ -47,17 +54,13 @@ const REASON_LABELS: Record<string, string> = {
 };
 
 const OUTCOME_VARIANT: Record<string, 'muted' | 'success' | 'destructive' | 'warning'> = {
-  Pending: 'warning',
+  'Not received': 'warning',
+  'Partially received': 'warning',
+  'Legacy disposition pending': 'warning',
+  Received: 'success',
   Restocked: 'success',
   Damaged: 'destructive',
   Mixed: 'warning',
-};
-
-const OUTCOME_LABEL: Record<string, string> = {
-  Pending: 'Pending inspection',
-  Restocked: 'Restocked',
-  Damaged: 'Damaged',
-  Mixed: 'Partly restocked',
 };
 
 const humanize = (value: string) =>
@@ -69,10 +72,8 @@ const humanize = (value: string) =>
 /**
  * Returns & Exchanges tab (spec 9.5).
  *
- * One table for the returns — line, quantity, reason, note, who started it and
- * when, when it came back, and what inspection decided — and one for the exchange
- * events (section 10), so the whole after-sales story of an order reads in one
- * place.
+ * One table for expected/received/dispositioned return quantities and one for
+ * exchange originals, keeping replacement delivery separate from goods receipt.
  */
 export function ReturnsExchangesTab({ returns, exchanges }: { returns: ReturnRow[]; exchanges: ExchangeRow[] }) {
   return (
@@ -92,13 +93,15 @@ export function ReturnsExchangesTab({ returns, exchanges }: { returns: ReturnRow
                 <TableHeader>
                   <TableRow className="bg-muted/40 hover:bg-muted/40">
                     <TableHead className="pl-6">Line</TableHead>
-                    <TableHead className="text-right">Qty</TableHead>
+                    <TableHead className="text-right">Expected</TableHead>
+                    <TableHead className="text-right">Received</TableHead>
+                    <TableHead className="text-right">Restocked</TableHead>
+                    <TableHead className="text-right">Damaged</TableHead>
+                    <TableHead className="text-right">Outstanding</TableHead>
+                    <TableHead>Status</TableHead>
                     <TableHead>Reason</TableHead>
                     <TableHead>Note</TableHead>
-                    <TableHead>Started</TableHead>
-                    <TableHead>Received</TableHead>
-                    <TableHead>Inspection</TableHead>
-                    <TableHead className="pr-6">Inspected by</TableHead>
+                    <TableHead className="pr-6">Started</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -112,27 +115,25 @@ export function ReturnsExchangesTab({ returns, exchanges }: { returns: ReturnRow
                         </p>
                       </TableCell>
                       <TableCell className="text-right tabular-nums">{entry.quantity}</TableCell>
+                      <TableCell className="text-right tabular-nums">{entry.received}</TableCell>
+                      <TableCell className="text-right tabular-nums">{entry.restocked}</TableCell>
+                      <TableCell className="text-right tabular-nums">{entry.damaged}</TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {entry.outstanding}
+                        {entry.dispositionOutstanding > 0 ? (
+                          <p className="text-[10px] text-warning-foreground dark:text-warning">{entry.dispositionOutstanding} legacy to disposition</p>
+                        ) : null}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={OUTCOME_VARIANT[entry.outcome] ?? 'muted'}>{entry.outcome}</Badge>
+                      </TableCell>
                       <TableCell className="text-xs">{REASON_LABELS[entry.reasonKind] ?? humanize(entry.reasonKind)}</TableCell>
                       <TableCell className="max-w-[220px] whitespace-normal break-words text-xs text-muted-foreground">
                         {entry.note ?? '—'}
                       </TableCell>
-                      <TableCell className="text-xs">
+                      <TableCell className="pr-6 text-xs">
                         <p>{entry.startedByName ?? '—'}</p>
                         <p className="text-muted-foreground">{formatDateTime(entry.startedAt)}</p>
-                      </TableCell>
-                      <TableCell className="text-xs">{entry.receivedAt ? formatDateTime(entry.receivedAt) : <span className="text-muted-foreground">In transit</span>}</TableCell>
-                      <TableCell>
-                        <Badge variant={OUTCOME_VARIANT[entry.outcome] ?? 'muted'}>{OUTCOME_LABEL[entry.outcome] ?? entry.outcome}</Badge>
-                      </TableCell>
-                      <TableCell className="pr-6 text-xs">
-                        {entry.inspectedAt ? (
-                          <>
-                            <p>{entry.inspectedByName ?? '—'}</p>
-                            <p className="text-muted-foreground">{formatDateTime(entry.inspectedAt)}</p>
-                          </>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
                       </TableCell>
                     </TableRow>
                   ))}
@@ -157,12 +158,14 @@ export function ReturnsExchangesTab({ returns, exchanges }: { returns: ReturnRow
               <Table>
                 <TableHeader>
                   <TableRow className="bg-muted/40 hover:bg-muted/40">
-                    <TableHead className="pl-6">Line</TableHead>
-                    <TableHead className="text-right">Qty</TableHead>
+                    <TableHead className="pl-6">Original line</TableHead>
+                    <TableHead className="text-right">Expected</TableHead>
+                    <TableHead className="text-right">Received</TableHead>
+                    <TableHead className="text-right">Restocked</TableHead>
+                    <TableHead className="text-right">Damaged</TableHead>
+                    <TableHead className="text-right">Outstanding</TableHead>
                     <TableHead>Status</TableHead>
-                    <TableHead>Exchange order</TableHead>
-                    <TableHead>Original goods back</TableHead>
-                    <TableHead className="pr-6">Started by</TableHead>
+                    <TableHead className="pr-6">Replacement order</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -176,10 +179,16 @@ export function ReturnsExchangesTab({ returns, exchanges }: { returns: ReturnRow
                         </p>
                       </TableCell>
                       <TableCell className="text-right tabular-nums">{link.quantity}</TableCell>
+                      <TableCell className="text-right tabular-nums">{link.received}</TableCell>
+                      <TableCell className="text-right tabular-nums">{link.restocked}</TableCell>
+                      <TableCell className="text-right tabular-nums">{link.damaged}</TableCell>
+                      <TableCell className="text-right tabular-nums">{link.outstanding}</TableCell>
                       <TableCell>
-                        <Badge variant="outline">{humanize(link.status)}</Badge>
+                        <Badge variant={link.status === 'EXCHANGED' && link.outstanding > 0 ? 'warning' : 'outline'}>
+                          {link.status === 'EXCHANGED' && link.outstanding > 0 ? 'Exchanged — Good Not Received' : humanize(link.status)}
+                        </Badge>
                       </TableCell>
-                      <TableCell className="text-xs">
+                      <TableCell className="pr-6 text-xs">
                         {link.exchangeOrder ? (
                           <Link href={`/orders/${link.exchangeOrder.id}`} className="font-mono underline underline-offset-2">
                             {link.exchangeOrder.code}
@@ -187,11 +196,8 @@ export function ReturnsExchangesTab({ returns, exchanges }: { returns: ReturnRow
                         ) : (
                           <span className="text-muted-foreground">Not created</span>
                         )}
+                        {link.goodsReceivedAt ? <p className="text-muted-foreground">first original receipt {formatDateTime(link.goodsReceivedAt)}</p> : null}
                       </TableCell>
-                      <TableCell className="text-xs">
-                        {link.goodsReceivedAt ? formatDateTime(link.goodsReceivedAt) : <span className="text-warning-foreground dark:text-warning">Not received</span>}
-                      </TableCell>
-                      <TableCell className="pr-6 text-xs">{link.startedByName ?? '—'}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

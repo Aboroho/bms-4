@@ -23,6 +23,7 @@ import { formatMoney } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
 import { formatPhone } from '@/lib/validation/phone';
 import { cn } from '@/lib/utils';
+import { hasOrderStatusOverride } from '@/lib/permissions';
 
 export const metadata: Metadata = { title: 'Orders' };
 
@@ -52,6 +53,10 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const statuses = many('status').filter((value): value is OrderInternalStatus => STATUS_ORDER.includes(value as OrderInternalStatus));
   const courier = first('courier');
   const settlement = first('settlement');
+  const preorderAvailabilityValue = first('preorderAvailability');
+  const preorderAvailability = preorderAvailabilityValue === 'AVAILABLE' || preorderAvailabilityValue === 'UNAVAILABLE'
+    ? preorderAvailabilityValue as 'AVAILABLE' | 'UNAVAILABLE'
+    : undefined;
   const flag = first('flag');
   const channel = first('channel');
   const customerName = first('customerName');
@@ -73,6 +78,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     statuses: statuses.length > 0 ? statuses : undefined,
     courierStatus: courier || undefined,
     settlement: settlement || undefined,
+    preorderAvailability,
     flag: flag || undefined,
     channel: channel || undefined,
     customerName: customerName || undefined,
@@ -99,10 +105,9 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   // then authorise each target against its own permission (spec 7.2/7.6).
   const canChangeStatus =
     user.isAdministrator ||
-    ['orders.confirm', 'orders.dispatch', 'orders.hold', 'orders.cancel', 'orders.status_override'].some((permission) =>
-      user.permissions.has(permission as never),
-    );
-  const canOverride = user.isAdministrator || user.permissions.has('orders.status_override');
+    ['orders.confirm', 'orders.dispatch', 'orders.hold', 'orders.cancel'].some((permission) => user.permissions.has(permission as never)) ||
+    hasOrderStatusOverride(user.permissions);
+  const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
 
   const totalsByStatus = STATUS_ORDER.reduce(
     (accumulator, status) => {
@@ -120,6 +125,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       status: statuses,
       courier,
       settlement,
+      preorderAvailability,
       flag,
       channel,
       customerName,
@@ -243,7 +249,16 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       align: 'right',
       cell: (row) => <span className="font-medium tabular-nums">{formatMoney(row.customerCollectable)}</span>,
     },
-    { key: 'internal', header: 'Internal status', cell: (row) => <StatusBadge status={row.internalStatus} /> },
+    {
+      key: 'internal',
+      header: 'Internal status',
+      cell: (row) => (
+        <StatusBadge
+          status={row.internalStatus}
+          label={row.internalStatus === 'PRE_ORDER' && row.preOrderAvailability === 'AVAILABLE' ? 'Pre-order (Available)' : undefined}
+        />
+      ),
+    },
     {
       key: 'courier',
       header: 'Courier',
@@ -345,13 +360,15 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         channel={channel}
         courier={courierProvider}
         settlement={settlement}
+        preorderAvailability={preorderAvailability ?? ''}
+        statuses={statuses}
         paymentStatus={paymentStatus}
         district={district}
         product={product}
         isExchange={isExchange ?? ''}
         flag={flag}
         couriers={couriers}
-        activeCount={[channel, settlement, paymentStatus, district, product, isExchange, courierProvider].filter(Boolean).length}
+        activeCount={[channel, settlement, preorderAvailability, paymentStatus, district, product, isExchange, courierProvider].filter(Boolean).length}
       />
 
       {/* Persistent-warning toggles: operational alarms, not filters. */}

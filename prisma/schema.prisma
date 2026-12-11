@@ -187,6 +187,11 @@ enum InspectionOutcomeLine {
   DAMAGED
 }
 
+enum ReceiptDisposition {
+  RESTOCKED
+  DAMAGED
+}
+
 enum NotificationSeverity {
   INFO
   WARNING
@@ -361,6 +366,8 @@ model Store {
   primaryForUsers User[]             @relation("UserPrimaryStore")
   adjustments    InventoryAdjustment[]
   receipts       PurchaseReceipt[]
+  returnReceipts ReturnReceipt[]
+  exchangeGoodsReceipts ExchangeGoodsReceipt[]
   notifications  Notification[]
 }
 
@@ -912,6 +919,8 @@ model Order {
   store           Store               @relation(fields: [storeId], references: [id])
   orderDate       DateTime
   internalStatus  OrderInternalStatus @default(PENDING)
+  /// Explicit reservation ledger state. A status-only override never fabricates or releases a reservation.
+  stockReservationHeld Boolean?
   courierStatus   CourierStatus       @default(NOT_BOOKED)
   settlementStatus SettlementStatus   @default(UNSETTLED)
   customerId      String?
@@ -1096,10 +1105,13 @@ model ReturnEntry {
   reasonKind   ReturnReasonKind
   note         String?  @db.VarChar(500)
   status       String   @db.VarChar(30) @default("RETURN_PROCESSING")
+  /// Cumulative expected receipt/disposition tracking. `quantity` is the expected amount.
+  receivedQuantity Int @default(0)
   receivedAt   DateTime?
   inspectedAt  DateTime?
   restockedQuantity Int @default(0)
   damagedQuantity Int   @default(0)
+  receipts     ReturnReceipt[]
   actorId      String?
   actorName    String?  @db.VarChar(150)
   inspectedById   String?
@@ -1110,6 +1122,24 @@ model ReturnEntry {
 
   @@index([orderId])
   @@index([orderLineId])
+}
+
+/// A receipt and its stock disposition are committed together; no later inspection step.
+model ReturnReceipt {
+  id             String             @id @default(cuid())
+  returnEntryId  String
+  returnEntry    ReturnEntry        @relation(fields: [returnEntryId], references: [id], onDelete: Cascade)
+  storeId        String
+  store          Store              @relation(fields: [storeId], references: [id])
+  quantity       Int
+  disposition    ReceiptDisposition
+  note           String?            @db.VarChar(500)
+  receivedAt     DateTime           @default(now())
+  receivedById   String?
+  receivedByName String?            @db.VarChar(150)
+
+  @@index([returnEntryId, receivedAt])
+  @@index([storeId, receivedAt])
 }
 
 model ReturnInspection {
@@ -1139,9 +1169,14 @@ model ExchangeLink {
   exchangeOrder   Order?             @relation("ExchangeLinkExchangeOrder", fields: [exchangeOrderId], references: [id])
   quantity        Int
   status          ExchangeLinkStatus @default(PROCESSING)
+  /// Cumulative original-item receipt; replacement delivery is tracked separately by the exchange order.
+  goodsReceivedQuantity Int          @default(0)
+  goodsRestockedQuantity Int         @default(0)
+  goodsDamagedQuantity Int           @default(0)
   goodsReceivedAt DateTime?
   goodsReceivedById String?
   goodsReceivedByName String?        @db.VarChar(150)
+  goodsReceipts   ExchangeGoodsReceipt[]
   actorId         String?
   actorName       String?            @db.VarChar(150)
   reversalReason  String?            @db.VarChar(500)
@@ -1152,6 +1187,24 @@ model ExchangeLink {
   @@index([originalOrderId])
   @@index([originalLineId])
   @@unique([originalLineId, exchangeOrderId])
+}
+
+/// Original exchange goods received and disposed in the same transaction.
+model ExchangeGoodsReceipt {
+  id             String             @id @default(cuid())
+  exchangeLinkId String
+  exchangeLink   ExchangeLink       @relation(fields: [exchangeLinkId], references: [id], onDelete: Cascade)
+  storeId        String
+  store          Store              @relation(fields: [storeId], references: [id])
+  quantity       Int
+  disposition    ReceiptDisposition
+  note           String?            @db.VarChar(500)
+  receivedAt     DateTime           @default(now())
+  receivedById   String?
+  receivedByName String?            @db.VarChar(150)
+
+  @@index([exchangeLinkId, receivedAt])
+  @@index([storeId, receivedAt])
 }
 
 model Refund {
