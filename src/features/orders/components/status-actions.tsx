@@ -6,17 +6,15 @@ import { toast } from 'sonner';
 import { ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { changeOrderStatusAction, overridePreviewAction, stockShortagesAction } from '@/features/orders/actions';
 import { allowedInternalTransitions, INTERNAL_STATUS_LABELS } from '@/features/orders/status-rules';
 import type { OrderInternalStatus } from '@prisma/client';
 
 /**
  * Status menu built from the transition matrix. Transitions that change stock
- * explain the effect before they run, and the reason field is required for
- * overrides and cancellations.
+ * explain the effect before they run. The confirmation dialog summarizes the
+ * action; no reason is required for an allowed status change.
  */
 export function OrderStatusActions({
   orderId,
@@ -38,7 +36,6 @@ export function OrderStatusActions({
   const router = useRouter();
   const [target, setTarget] = React.useState<OrderInternalStatus | null>(null);
   const [overrideMode, setOverrideMode] = React.useState(false);
-  const [reason, setReason] = React.useState('');
   const [pending, startTransition] = React.useTransition();
   // Spec 7.6: confirming checks stock first and explains any shortfall.
   const [shortages, setShortages] = React.useState<Array<{ lineId: string; sku: string; productTitle: string; required: number; available: number; shortBy: number }> | null>(null);
@@ -77,39 +74,24 @@ export function OrderStatusActions({
       !derivedOnly.has(status) &&
       !(isExchange && status === 'CANCELLED'),
   );
-  // Only an override needs a written reason. Moving an order through its normal
-  // workflow (confirm, dispatch, deliver) is routine warehouse work and must not
-  // make staff invent a sentence for it; a cancellation keeps its reason because
-  // it is the one step that promises the customer something is off.
-  const requiresReason = overrideMode || target === 'CANCELLED';
-  const reasonOptional = !requiresReason;
-  void reasonOptional;
 
   const submit = () => {
     if (!target) return;
-    if (requiresReason && reason.trim().length < 5) {
-      toast.error('Please provide a reason of at least 5 characters.');
-      return;
-    }
     // A short pre-order cannot advance even for administrators; stock arrival
     // makes it eligible, but a staff member must still change its status.
     if (currentStatus === 'PRE_ORDER' && target !== 'CANCELLED' && shortages && shortages.length > 0) {
       toast.error('Restock every listed line before advancing this pre-order.');
       return;
     }
-    // Normal Pending -> Confirmed keeps its existing explicit stock override.
-    if (!overrideMode && target === 'CONFIRMED' && shortages && shortages.length > 0 && !canOverrideStock) {
-      toast.error('Resolve the stock shortage or move the order to Pre-order first.');
-      return;
-    }
-    const nextTarget = target;
+    // Existing behavior: confirming a pending order with shortages moves it to On Hold.
+    const nextTarget = (shortages && shortages.length > 0 && target === 'CONFIRMED' && !overrideMode) ? 'ON_HOLD' : target;
     startTransition(async () => {
-      const result = await changeOrderStatusAction({ orderId, status: nextTarget, reason: reason.trim() || null, override: overrideMode });
+      const result = await changeOrderStatusAction({ orderId, status: nextTarget, reason: null, override: overrideMode });
       if (result.ok) {
         toast.success(`Order moved to ${INTERNAL_STATUS_LABELS[nextTarget]}.`);
         setTarget(null);
-        setReason('');
         setOverrideMode(false);
+        setShortages(null);
         router.refresh();
       } else {
         toast.error(result.error);
@@ -121,11 +103,20 @@ export function OrderStatusActions({
   if (!canChangeStatus) return null;
 
   const stockEffect = (status: OrderInternalStatus) => {
-    if (status === 'DISPATCHED') return 'This consumes the reservation, reduces on-hand stock and records a SALE movement.';
-    if (status === 'CANCELLED') return 'Any held reservation is released; on-hand stock is unchanged.';
+    if (status === 'DISPATCHED') return 'This consumes the reservation, reduces on-hand stock, and records a SALE movement.';
+    if (status === 'CANCELLED') return 'Any held reservation is released. On-hand stock is unchanged.';
     if (['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'].includes(status)) return 'Stock stays reserved for this order.';
-    return 'Stock is not affected; status and history are updated.';
+    return 'Stock is not affected. Status and history are updated.';
   };
+
+  const effectiveTarget = target && shortages && shortages.length > 0 && target === 'CONFIRMED' && !overrideMode ? 'ON_HOLD' : target;
+  const actionSummary = target
+    ? overrideMode
+      ? `Force the order from ${INTERNAL_STATUS_LABELS[currentStatus]} to ${INTERNAL_STATUS_LABELS[target]}.`
+      : effectiveTarget && effectiveTarget !== target
+        ? `Move the order from ${INTERNAL_STATUS_LABELS[currentStatus]} to ${INTERNAL_STATUS_LABELS[effectiveTarget]} (stock shortage prevents confirmation).`
+        : `Move the order from ${INTERNAL_STATUS_LABELS[currentStatus]} to ${INTERNAL_STATUS_LABELS[target]}.`
+    : '';
 
   return (
     <>
@@ -144,7 +135,6 @@ export function OrderStatusActions({
               onSelect={() => {
                 setTarget(status);
                 setOverrideMode(false);
-                setReason('');
                 setShortages(null);
                 const requiresStockCheck = status === 'CONFIRMED' || (currentStatus === 'PRE_ORDER' && status !== 'CANCELLED');
                 if (requiresStockCheck) {
@@ -170,7 +160,6 @@ export function OrderStatusActions({
                   onSelect={() => {
                     setTarget(status);
                     setOverrideMode(true);
-                    setReason('');
                     setShortages(null);
                     setPreview(null);
                     const requiresStockCheck = currentStatus === 'PRE_ORDER' && status !== 'CANCELLED';
@@ -194,29 +183,52 @@ export function OrderStatusActions({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <Dialog open={Boolean(target)} onOpenChange={(open) => { if (!open) { setTarget(null); setOverrideMode(false); } }}>
-        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>
-              {overrideMode ? 'Override: ' : 'Move order to '}
-              {target ? INTERNAL_STATUS_LABELS[target] : ''}
-            </DialogTitle>
-            <DialogDescription>
+      <ResponsiveDialog
+        open={Boolean(target)}
+        onOpenChange={(open) => { if (!open) { setTarget(null); setOverrideMode(false); } }}
+        title={(effectiveTarget ?? target) ? `${overrideMode ? 'Override status' : 'Change status'} to ${INTERNAL_STATUS_LABELS[(effectiveTarget ?? target) as OrderInternalStatus]}` : 'Change status'}
+        description={actionSummary}
+        maxWidth="sm:max-w-md"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => { setTarget(null); setOverrideMode(false); }} disabled={pending}>
+              Cancel
+            </Button>
+            <Button
+              onClick={submit}
+              loading={pending}
+              disabled={checking || (currentStatus === 'PRE_ORDER' && target !== 'CANCELLED' && Boolean(shortages?.length))}
+              variant={target === 'CANCELLED' || (shortages && shortages.length > 0) ? 'destructive' : 'default'}
+            >
+              {currentStatus === 'PRE_ORDER' && target !== 'CANCELLED' && shortages?.length
+                ? 'Restock before advancing'
+                : shortages && shortages.length > 0 && target === 'CONFIRMED' && !overrideMode
+                  ? 'Confirm with override'
+                  : 'Confirm change'}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <div className="rounded-md border bg-muted/30 px-3 py-2.5 text-sm">
+            <p className="font-medium text-foreground">{actionSummary}</p>
+            <p className="mt-1 text-muted-foreground">
               {overrideMode
                 ? target === 'READY_TO_DISPATCH'
-                  ? 'Administrative status override only. It does not create or verify a courier booking; use the Courier workflow for normal dispatch readiness.'
-                  : 'This changes only the internal status. Stock, courier, settlement, line quantities, receipts and timestamps stay unchanged.'
-                : target
-                  ? stockEffect(target)
+                  ? 'Administrative status override only. It does not create or verify a courier booking.'
+                  : 'This changes only the internal status. Stock, courier, settlement, line quantities, receipts, and timestamps stay unchanged.'
+                : (effectiveTarget ?? target)
+                  ? stockEffect((effectiveTarget ?? target) as OrderInternalStatus)
                   : ''}
-            </DialogDescription>
-          </DialogHeader>
+            </p>
+          </div>
+
           {overrideMode ? (
             <p className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive">
-              This bypasses the normal transition matrix. The old status, new status, reason, actor and time are recorded in status history; no other business event is created.
+              This bypasses the normal transition matrix. The status change is recorded in history.
             </p>
           ) : null}
+
           {overrideMode && preview ? (
             <div className="space-y-2 rounded-md border p-2 text-xs">
               <table className="w-full min-w-0">
@@ -248,7 +260,9 @@ export function OrderStatusActions({
               </div>
             </div>
           ) : null}
+
           {checking ? <p className="text-xs text-muted-foreground">Checking stock…</p> : null}
+
           {shortages && shortages.length > 0 ? (
             <div className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-2">
               <p className="text-xs font-medium text-destructive">
@@ -286,31 +300,8 @@ export function OrderStatusActions({
               </p>
             </div>
           ) : null}
-          <div className="space-y-1.5">
-            <Label htmlFor="status-reason">
-              Reason {requiresReason ? <span className="text-destructive">*</span> : <span className="text-muted-foreground">(optional)</span>}
-            </Label>
-            <Textarea id="status-reason" value={reason} onChange={(event) => setReason(event.target.value)} rows={3} maxLength={500} placeholder={requiresReason ? 'Required — explain why (5+ characters)' : 'Optional note for the status history'} />
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setTarget(null)} disabled={pending}>
-              {reasonOptional ? 'Close' : 'Cancel'}
-            </Button>
-            <Button
-              onClick={submit}
-              loading={pending}
-              disabled={checking || (currentStatus === 'PRE_ORDER' && target !== 'CANCELLED' && Boolean(shortages?.length))}
-              variant={target === 'CANCELLED' ? 'destructive' : shortages && shortages.length > 0 ? 'destructive' : 'default'}
-            >
-              {currentStatus === 'PRE_ORDER' && target !== 'CANCELLED' && shortages?.length
-                ? 'Restock before advancing'
-                : shortages && shortages.length > 0
-                  ? 'Confirm with override'
-                  : 'Confirm'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        </div>
+      </ResponsiveDialog>
     </>
   );
 }

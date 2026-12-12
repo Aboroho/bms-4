@@ -25,6 +25,7 @@ import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import { hasOrderStatusOverride } from '@/lib/permissions';
 import type { CreateOrderInput, UpdateOrderInput } from '@/features/orders/schemas';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas';
+import { computeOrderProfitSnapshot } from '@/features/orders/profit';
 
 /**
  * Order lifecycle service.
@@ -526,6 +527,7 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput,
         overriddenPrices: input.lines.filter((line) => line.discountType).length,
       },
     });
+    await recalculateOrderProfitLoss(tx, order.id);
     return order;
   };
   return transaction ? create(transaction) : withTransaction(create);
@@ -1143,9 +1145,6 @@ export async function changeInternalStatus(
   user: SessionUser,
   input: { orderId: string; status: OrderInternalStatus; reason?: string | null; override?: boolean; allowStockOverride?: boolean },
 ): Promise<{ status: OrderInternalStatus }> {
-  if (input.status === 'CANCELLED' && (input.reason?.trim().length ?? 0) < 5) {
-    throw new ValidationError('A cancellation requires a reason of at least 5 characters.', { reason: ['Required'] });
-  }
   // The internal cancellation is committed first. Courier cancellation is a
   // separate best-effort provider operation, performed after the transaction so
   // it cannot trigger on a rejected status change or hold database locks.
@@ -1187,9 +1186,6 @@ export async function changeInternalStatus(
       if (!user.isAdministrator && !hasOrderStatusOverride(user.permissions)) {
         throw new ForbiddenError('You do not have permission to override order status.');
       }
-      if ((input.reason?.trim().length ?? 0) < 5) {
-        throw new ValidationError('A Ready to Dispatch override requires a reason of at least 5 characters.', { reason: ['Required'] });
-      }
       const activeLines = order.lines.filter((line) => line.status !== 'CANCELLED');
       if (from !== 'CONFIRMED' || activeLines.length === 0 || activeLines.some((line) => line.status !== 'CONFIRMED')) {
         throw new DomainError('A manual Ready to Dispatch override is allowed only for a homogeneous Confirmed order.', 'MIXED_QUANTITY_STATUS');
@@ -1207,7 +1203,6 @@ export async function changeInternalStatus(
         throw new ForbiddenError('You do not have permission to override order status.');
       }
       const reason = input.reason?.trim() ?? '';
-      if (reason.length < 5) throw new ValidationError('A status override requires a reason of at least 5 characters.', { reason: ['Required'] });
       if (from === 'PRE_ORDER' && !['PRE_ORDER', 'CANCELLED'].includes(input.status)) {
         const preOrderLines = order.lines
           .filter((line) => STOCK_ACTIVE_LINE_STATUSES.includes(line.status))
@@ -1446,6 +1441,9 @@ export async function changeInternalStatus(
       cancelCourier: input.status === 'CANCELLED' && from === 'READY_TO_DISPATCH' && !input.override,
     };
   });
+  await withTransaction(async (tx) => {
+    await recalculateOrderProfitLoss(tx, input.orderId);
+  });
 
   if (result.cancelCourier) {
     try {
@@ -1674,6 +1672,7 @@ export async function recordLineStatusChanges(
       afterData: { lines: after },
     });
     const status = await rederiveOrderStatus(tx, order.id, { user, reason: input.reason });
+    await recalculateOrderProfitLoss(tx, order.id);
     await tx.idempotencyKey.updateMany({
       where: { key: input.idempotencyKey, scope: `order.line-outcomes.${input.orderId}` },
       data: { resultRef: order.id },
@@ -2037,6 +2036,7 @@ export async function rederiveOrderStatus(
       afterData: { status: derived },
     });
   }
+  await recalculateOrderProfitLoss(tx, orderId);
   return statusChanged ? derived : null;
 }
 
@@ -2082,6 +2082,9 @@ export async function getOrderDetail(id: string) {
       courierDeductionCod: true,
       courierDeductionOther: true,
       courierDeductionReturn: true,
+      profitLossAmount: true,
+      profitLossResolved: true,
+      resolvedLineItemCost: true,
       isPriceOverridden: true,
       attentionNeeded: true,
       attentionNeededAt: true,
@@ -2152,7 +2155,7 @@ export async function getOrderDetail(id: string) {
         select: { id: true, amount: true, allocatedDeduction: true, matchedBy: true, createdAt: true, courierPayment: { select: { id: true, paymentId: true, paidAt: true, amount: true, status: true } } },
       },
       originalOrder: { select: { id: true, code: true } },
-      exchangeOrders: { select: { id: true, code: true, internalStatus: true, customerCollectable: true } },
+      exchangeOrders: { select: { id: true, code: true, internalStatus: true, customerCollectable: true, lines: { orderBy: { position: 'asc' }, select: { id: true, sku: true, quantity: true, status: true } } } },
     },
   });
   if (!order) throw new NotFoundError('Order');
@@ -2456,6 +2459,33 @@ export async function recalculateOrderTotals(tx: Tx, orderId: string): Promise<v
       customerCollectable: totals.customerCollectable,
     },
   });
+  await recalculateOrderProfitLoss(tx, orderId);
+}
+
+/** Recomputes and persists the order-level profit/loss snapshot (Financial Summary spec). */
+export async function recalculateOrderProfitLoss(tx: Tx, orderId: string): Promise<void> {
+  const order = await tx.order.findUnique({
+    where: { id: orderId },
+    select: {
+      channel: true,
+      collectedAmount: true,
+      amountPaid: true,
+      courierDeductionDelivery: true,
+      courierDeductionCod: true,
+      refundedAmount: true,
+      lines: { select: { quantity: true, status: true, productCostSnapshot: true } },
+    },
+  });
+  if (!order) return;
+  const snapshot = computeOrderProfitSnapshot(order);
+  await tx.order.update({
+    where: { id: orderId },
+    data: {
+      profitLossResolved: snapshot.resolved,
+      profitLossAmount: snapshot.profitLossAmount,
+      resolvedLineItemCost: snapshot.resolvedLineItemCost,
+    },
+  });
 }
 
 /** Records the amount collected for a delivered order (COD reconciliation). */
@@ -2482,6 +2512,7 @@ export async function recordCollectedAmount(user: SessionUser, orderId: string, 
       beforeData: { collected: order.collectedAmount?.toString() ?? null },
       afterData: { collected: collected.toString() },
     });
+    await recalculateOrderProfitLoss(tx, orderId);
   });
 }
 

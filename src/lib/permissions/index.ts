@@ -61,6 +61,7 @@ export type PermissionKey =
   | 'reports.view'
   | 'reports.export'
   | 'reports.profit'
+  | 'audit.accounting'
   | 'users.manage'
   | 'roles.manage'
   | 'employees.manage'
@@ -146,6 +147,7 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'reports.view', label: 'View reports', group: 'Insight', adminOnly: false },
   { key: 'reports.export', label: 'Export reports & CSV', group: 'Insight', adminOnly: false },
   { key: 'reports.profit', label: 'View profit & loss figures', group: 'Insight', adminOnly: false },
+  { key: 'audit.accounting', label: 'View financial summary & accounting audit', group: 'Insight', adminOnly: false },
 
   // Administration
   { key: 'users.manage', label: 'Manage users', group: 'Administration', adminOnly: false },

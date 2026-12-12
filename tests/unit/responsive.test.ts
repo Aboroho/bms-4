@@ -159,6 +159,7 @@ describe('responsive layout', () => {
       ['customer-courier', 'Customer &amp; Courier'],
       ['return-delivery', 'Return &amp; Delivery'],
       ['exchange', 'Exchange'],
+      ['financial-summary', 'Financial Summary'],
       ['related-activity', 'Related Activity'],
       ['exchange-history', 'Exchange History'],
     ]);
@@ -168,11 +169,18 @@ describe('responsive layout', () => {
     expect(page).toContain('left.createdAt.getTime() - right.createdAt.getTime()');
 
     const lineItems = page.split('<TabsContent value="line-items"')[1]?.split('</TabsContent>')[0] ?? '';
-    expect(lineItems).toContain('Product image / SKU');
-    expect(lineItems).toContain('Persisted line status');
+    expect(lineItems).toContain('Unit price (after line discount)');
+    expect(lineItems).toContain('Total (after line discount)');
+    expect(lineItems).toContain('Line status');
     expect(lineItems).not.toContain('line.productTitle');
-    expect(lineItems).not.toContain('line.unitPrice');
-    expect(lineItems).toContain('Financial Summary');
+    expect(lineItems).not.toContain('Each row is a persisted quantity split');
+    expect(lineItems).not.toContain('Financial Summary');
+    expect(lineItems).toContain('Exchange relationship');
+
+    const financialSummary = page.split('<TabsContent value="financial-summary"')[1]?.split('</TabsContent>')[0] ?? '';
+    expect(financialSummary).toContain('Order economics');
+    expect(financialSummary).toContain('Profit / loss');
+    expect(financialSummary).toContain('<RefundsPanel');
 
     const exchange = read('src/features/returns/components/exchange-panel.tsx');
     expect(exchange).toContain('SelectExchangeDialog');
@@ -233,7 +241,8 @@ describe('responsive layout', () => {
 
   it('gives the order line tables a mobile editor rather than a sideways scroll', () => {
     expect(read('src/features/orders/components/order-line-table.tsx')).toContain('md:hidden');
-    expect(read('src/app/(dashboard)/orders/[id]/page.tsx')).toContain('md:hidden');
+    // Order detail renders line items as responsive cards (no horizontal-scroll split table).
+    expect(read('src/app/(dashboard)/orders/[id]/page.tsx')).toContain('Unit price (after line discount)');
   });
 
   it('keeps mobile row navigation separate from return-cell links', () => {

@@ -955,6 +955,10 @@ model Order {
   courierDeductionCod Decimal?        @db.Decimal(14, 2)
   courierDeductionOther Decimal?      @db.Decimal(14, 2)
   courierDeductionReturn Decimal?     @db.Decimal(14, 2)
+  /// Persisted order-level profit/loss snapshot. Recomputed when order/payment/refund/courier/line outcomes change.
+  profitLossAmount        Decimal?  @db.Decimal(14, 2)
+  profitLossResolved      Boolean   @default(false)
+  resolvedLineItemCost    Decimal?  @db.Decimal(14, 2)
   isPriceOverridden Boolean           @default(false)
 
   hasPreorderShortfall Boolean        @default(false)

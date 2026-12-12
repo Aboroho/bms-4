@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { AlertTriangle, BadgeCheck, Ban, Clock, MapPin, PackageCheck, PackageSearch, Pencil, Phone, ShoppingBag, Truck, Wallet } from 'lucide-react';
+import { AlertTriangle, ArrowRight, BadgeCheck, Ban, Clock, MapPin, PackageCheck, PackageSearch, Pencil, Phone, ShoppingBag, Truck } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
@@ -9,7 +9,7 @@ import { StatusBadge } from '@/components/shared/status-badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Separator } from '@/components/ui/separator';
 import { OrderStatusActions } from '@/features/orders/components/status-actions';
@@ -22,7 +22,8 @@ import { getReturnContext, exchangeCoverage, returnsAndExchanges } from '@/featu
 import { CancelExchangeOrderButton } from '@/features/returns/components/cancel-exchange-order-button';
 import { getOrderDetail, stockShortagesFor } from '@/features/orders/service';
 import { DomainError } from '@/lib/errors';
-import { formatMoney, dec, money } from '@/lib/money';
+import { formatMoney, dec } from '@/lib/money';
+import { computeOrderProfitSnapshot } from '@/features/orders/profit';
 import { OrderLineEditor } from '@/features/orders/components/order-line-editor';
 import { LineOutcomesPanel } from '@/features/orders/components/line-outcomes-panel';
 import { ResolveAttentionButton } from '@/features/orders/components/resolve-attention-button';
@@ -60,7 +61,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     user.isAdministrator ||
     ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.dispatch'].some((permission) => user.permissions.has(permission as never));
   const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
-  const refunded = order.refundedAmount;
   const canManageCourier = user.isAdministrator || user.permissions.has('orders.courier');
   const can = (permission: string) => user.isAdministrator || user.permissions.has(permission as never);
   // Spec 7.7: orders.edit covers ordinary preparation. Once stock has left,
@@ -366,51 +366,129 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     }
   }
   const orderEditorLines = [...editorLinesByStock.values()];
-  /*
-   * Money actually kept. Collected is whatever has come in — the advance at
-   * booking, or the full amount when the courier reports delivery — minus every
-   * refund paid back out. It used to ignore refunds entirely, so an order that
-   * had been partly refunded still read as fully collected.
-   */
-  const collectedGross = order.collectedAmount ?? order.amountPaid ?? (order.courierStatus === 'DELIVERED' ? order.customerCollectable : 0);
-  const netCollected = money(dec(collectedGross ?? 0)).minus(dec(order.refundedAmount ?? 0));
   const codDue = payableAfterAdvance({ customerCollectable: order.customerCollectable, amountPaid: order.amountPaid });
+  const profitSnapshot = computeOrderProfitSnapshot({
+    channel: order.channel,
+    collectedAmount: order.collectedAmount,
+    amountPaid: order.amountPaid,
+    courierDeductionDelivery: order.courierDeductionDelivery,
+    courierDeductionCod: order.courierDeductionCod,
+    refundedAmount: order.refundedAmount,
+    lines: order.lines.map((l) => ({ quantity: l.quantity, status: l.status, productCostSnapshot: l.productCostSnapshot })),
+  });
+  const canViewFinancialSummary = user.isAdministrator || user.permissions.has('audit.accounting');
+  // Persist the profit/loss snapshot at order level (spec: not UI-only). Service mutations also
+  // recompute it; this keeps existing orders consistent when opened without a triggering mutation.
+  const storedProfit = order.profitLossAmount?.toString() ?? null;
+  const storedResolvedCost = order.resolvedLineItemCost?.toString() ?? null;
+  const nextProfit = profitSnapshot.profitLossAmount?.toString() ?? null;
+  const nextResolvedCost = profitSnapshot.resolvedLineItemCost.toString();
+  const profitChanged =
+    order.profitLossResolved !== profitSnapshot.resolved ||
+    storedProfit !== nextProfit ||
+    storedResolvedCost !== nextResolvedCost;
+  if (profitChanged) {
+    await prisma.order.update({
+      where: { id: order.id },
+      data: {
+        profitLossAmount: profitSnapshot.profitLossAmount,
+        profitLossResolved: profitSnapshot.resolved,
+        resolvedLineItemCost: profitSnapshot.resolvedLineItemCost,
+      },
+    });
+  }
+  const dispatchedCost = order.lines
+    .filter((line) => ['DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED'].includes(line.status))
+    .reduce((sum, line) => sum.plus(dec(line.productCostSnapshot ?? 0).mul(line.quantity)), dec(0));
+  const hasUnresolvedLine = order.lines.some((line) => !['DELIVERED', 'RETURNED', 'EXCHANGED', 'DAMAGED'].includes(line.status));
+  const exchangeRelationshipBlocks = [
+    ...(previousExchangeOrder ? [{
+      key: `prev-${previousExchangeOrder.id}`,
+      left: {
+        code: previousExchangeOrder.code,
+        href: `/orders/${previousExchangeOrder.id}`,
+        status: previousExchangeOrder.status,
+        isCurrent: false,
+        roleLabel: 'Original order',
+        itemLabel: 'Items selected for exchange',
+        items: previousExchangeOrder.lines.map((line) => ({ sku: line.sku, quantity: line.quantity })),
+      },
+      right: {
+        code: order.code,
+        href: `/orders/${order.id}`,
+        status: order.internalStatus,
+        isCurrent: true,
+        roleLabel: 'Current order (replacement)',
+        itemLabel: 'Exchange counterpart items',
+        items: order.lines.map((line) => ({ sku: line.sku, quantity: line.quantity })),
+      },
+    }] : []),
+    ...createdExchangeOrders.map((created) => {
+      const replacement = order.exchangeOrders.find((child) => child.id === created.id);
+      return {
+        key: `created-${created.id}`,
+        left: {
+          code: order.code,
+          href: `/orders/${order.id}`,
+          status: order.internalStatus,
+          isCurrent: true,
+          roleLabel: 'Current order (original)',
+          itemLabel: 'Items selected for exchange',
+          items: created.lines.map((line) => ({ sku: line.sku, quantity: line.quantity })),
+        },
+        right: {
+          code: created.code,
+          href: `/orders/${created.id}`,
+          status: created.status,
+          isCurrent: false,
+          roleLabel: 'Replacement order',
+          itemLabel: 'Exchange counterpart items',
+          items: (replacement?.lines ?? []).map((line) => ({ sku: line.sku, quantity: line.quantity })),
+        },
+      };
+    }),
+  ];
   const relatedActivity = [
     ...order.statusHistory.map((entry) => ({
       id: `status:${entry.id}`,
       createdAt: entry.createdAt,
-      title: `${entry.scope === 'ORDER' ? 'Order' : entry.scope.toLowerCase()} status${entry.fromStatus ? ` · ${humanize(entry.fromStatus)} →` : ' ·'} ${humanize(entry.toStatus)}`,
+      title: `${entry.scope === 'ORDER' ? 'Order' : humanize(entry.scope)} status${entry.fromStatus ? `: ${humanize(entry.fromStatus)} → ${humanize(entry.toStatus)}` : `: ${humanize(entry.toStatus)}`}`,
       detail: entry.orderLineId
-        ? `${entry.quantity ?? '—'} unit(s) · ${skuByLineId[entry.orderLineId] ?? 'line history'}`
+        ? `${entry.quantity ?? '—'} unit(s) · ${skuByLineId[entry.orderLineId] ?? 'Line history'}`
         : entry.quantity !== null ? `${entry.quantity} unit(s)` : null,
-      reason: entry.reason,
+      reason: entry.reason ?? null,
       actorName: entry.actorName,
       isSystem: entry.isSystem,
       source: 'Status history',
+      beforeData: null as unknown,
+      afterData: null as unknown,
+      reference: null as string | null,
     })),
     ...order.deliveries.map((entry) => ({
       id: `delivery:${entry.id}`,
       createdAt: entry.createdAt,
       title: humanize(entry.event),
-      detail: entry.detail,
-      reason: null,
+      detail: entry.detail ?? null,
+      reason: null as string | null,
       actorName: entry.actorName,
       isSystem: entry.isSystem,
       source: 'Delivery log',
+      beforeData: null as unknown,
+      afterData: null as unknown,
+      reference: null as string | null,
     })),
     ...order.activityLogs.map((entry) => ({
       id: `activity:${entry.id}`,
       createdAt: entry.createdAt,
       title: `${humanize(entry.module)} · ${humanize(entry.action)}`,
-      detail: [
-        entry.entityRef ? `Reference ${entry.entityRef}` : null,
-        entry.beforeData ? `Before ${auditSnapshot(entry.beforeData)}` : null,
-        entry.afterData ? `After ${auditSnapshot(entry.afterData)}` : null,
-      ].filter(Boolean).join(' · ') || null,
-      reason: entry.reason,
+      detail: null as string | null,
+      reason: entry.reason ?? null,
       actorName: entry.actorName,
       isSystem: entry.isSystem,
       source: 'Activity log',
+      beforeData: entry.beforeData ?? null,
+      afterData: entry.afterData ?? null,
+      reference: entry.entityRef ?? null,
     })),
   ].sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
 
@@ -432,6 +510,24 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
 
   return (
     <div className="space-y-5">
+      {/* Creation/dispatch timestamps above the Order ID (top of page). */}
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm">
+        <p className="inline-flex items-center gap-2 text-muted-foreground">
+          <Clock className="size-4 shrink-0" aria-hidden />
+          <span>
+            <span className="font-medium text-foreground">Created</span>{' '}
+            <span className="tabular-nums">{formatDateTime(order.createdAt)}</span>
+          </span>
+        </p>
+        <p className="inline-flex items-center gap-2 text-muted-foreground">
+          <Truck className="size-4 shrink-0" aria-hidden />
+          <span>
+            <span className="font-medium text-foreground">Dispatched</span>{' '}
+            <span className="tabular-nums">{order.dispatchedAt ? formatDateTime(order.dispatchedAt) : 'Not dispatched yet'}</span>
+          </span>
+        </p>
+      </div>
+
       <PageHeader
         title={
           /*
@@ -501,6 +597,32 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         }
       />
 
+      {/* Primary collection information (prominent, in the Order ID section). */}
+      <div className={order.channel === 'IN_STORE' ? 'grid gap-3' : 'grid gap-3 sm:grid-cols-2'}>
+        {order.channel === 'IN_STORE' ? (
+          <div className="rounded-xl border border-primary/30 bg-primary/5 px-4 py-3">
+            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Total collected</p>
+            <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">
+              {formatMoney(order.collectedAmount ?? order.amountPaid ?? order.customerCollectable)}
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">In-store sale — amount collected at the counter.</p>
+          </div>
+        ) : (
+          <>
+            <div className="rounded-xl border border-primary/30 bg-primary/5 px-4 py-3">
+              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Courier Collectable (COD)</p>
+              <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{formatMoney(codDue)}</p>
+              <p className="mt-1 text-xs text-muted-foreground">Amount the courier is expected to collect.</p>
+            </div>
+            <div className="rounded-xl border border-success/30 bg-success/5 px-4 py-3">
+              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Collected</p>
+              <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{formatMoney(order.collectedAmount ?? 0)}</p>
+              <p className="mt-1 text-xs text-muted-foreground">Actual amount collected by the courier.</p>
+            </div>
+          </>
+        )}
+      </div>
+
       {/* Spec 7.5: persistent warnings are promoted above the tabs so nobody
           has to hunt for the reason an order is stuck. */}
       {warnings.length > 0 ? (
@@ -516,45 +638,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       ) : null}
 
 
-      {/*
-        The order's dates, promoted to their own band above the tabs. They were
-        only ever rendered as small print inside other cards, which is why the
-        reported bug was "no date/time showing" — the values were on the page but
-        nowhere a reader would look for them. Placed and Created always show;
-        each milestone appears only once it happened.
-      */}
-      <div className="rounded-lg border bg-muted/40 px-3 py-2.5" aria-label="Order timeline">
-        <dl className="flex flex-wrap items-start gap-x-6 gap-y-2 text-sm">
-          {[
-            { label: 'Placed', value: order.orderDate, icon: ShoppingBag },
-            { label: 'Created', value: order.createdAt, icon: Clock },
-            { label: 'Confirmed', value: order.confirmedAt, icon: BadgeCheck },
-            { label: 'Dispatched', value: order.dispatchedAt, icon: Truck },
-            { label: 'Delivered', value: order.deliveredAt, icon: PackageCheck },
-            { label: 'Cancelled', value: order.cancelledAt, icon: Ban },
-          ]
-            .filter((entry) => entry.value)
-            .map((entry) => {
-              const Icon = entry.icon;
-              // The most recent milestone is the one that says where the order is
-              // now, so it carries the highlight rather than all six competing.
-              const isLatest = entry.label === LATEST_STAGE[order.internalStatus];
-              return (
-                <div key={entry.label} className="flex min-w-0 items-start gap-1.5">
-                  <Icon className={isLatest ? 'mt-0.5 size-3.5 shrink-0 text-primary' : 'mt-0.5 size-3.5 shrink-0 text-muted-foreground'} />
-                  <div className="min-w-0">
-                    <dt className={isLatest ? 'text-[11px] font-semibold uppercase tracking-wide text-primary' : 'text-[11px] uppercase tracking-wide text-muted-foreground'}>
-                      {entry.label}
-                    </dt>
-                    <dd className={isLatest ? 'break-words font-semibold text-foreground' : 'break-words text-foreground/80'}>
-                      {formatDateTime(entry.value)}
-                    </dd>
-                  </div>
-                </div>
-              );
-            })}
-        </dl>
-      </div>
 
       <Tabs defaultValue="line-items" className="w-full space-y-4">
         <TabsList className="flex h-auto w-full flex-nowrap justify-start gap-1 overflow-x-auto scrollbar-thin [scrollbar-width:none] sm:flex-wrap sm:overflow-visible sm:[scrollbar-width:thin]">
@@ -562,6 +645,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           <TabsTrigger value="customer-courier" className="shrink-0 flex-none sm:flex-initial">Customer &amp; Courier</TabsTrigger>
           <TabsTrigger value="return-delivery" className="shrink-0 flex-none sm:flex-initial">Return &amp; Delivery</TabsTrigger>
           <TabsTrigger value="exchange" className="shrink-0 flex-none sm:flex-initial">Exchange</TabsTrigger>
+          {canViewFinancialSummary ? <TabsTrigger value="financial-summary" className="shrink-0 flex-none sm:flex-initial">Financial Summary</TabsTrigger> : null}
           <TabsTrigger value="related-activity" className="shrink-0 flex-none sm:flex-initial">Related Activity</TabsTrigger>
           <TabsTrigger value="exchange-history" className="shrink-0 flex-none sm:flex-initial">Exchange History</TabsTrigger>
         </TabsList>
@@ -571,7 +655,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
               <div>
                 <CardTitle className="text-base">Line Items</CardTitle>
-                <p className="mt-1 text-xs text-muted-foreground">Each row is a persisted quantity split; status is shown from that line, not inferred from exchange counters.</p>
               </div>
               <OrderLineEditor
                 orderId={order.id}
@@ -599,228 +682,216 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 notes={{ internal: order.internalNote ?? null, courier: order.courierNote ?? null }}
               />
             </CardHeader>
-            <CardContent className="p-0">
-              <ul className="mobile-data-card divide-y md:hidden">
-                {order.lines.map((line) => (
-                  <li key={line.id} className="flex items-center gap-3 p-3">
-                    {line.imageUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={line.imageUrl} alt="" className="size-12 shrink-0 rounded border object-cover" />
-                    ) : (
-                      <span className="flex size-12 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
-                        <PackageSearch className="size-4" aria-hidden />
-                      </span>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <p className="break-all font-mono text-sm font-medium">{line.sku}</p>
-                      {line.variantLabel ? <p className="break-words text-xs text-muted-foreground">{line.variantLabel}</p> : null}
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                        <StatusBadge status={line.status} />
-                        <Badge variant="outline">Qty {line.quantity}</Badge>
-                        {line.splitFromPosition ? <Badge variant="muted">split from line {line.splitFromPosition}</Badge> : null}
+            <CardContent className="space-y-3">
+              {order.lines.map((line) => {
+                const effectiveUnit = line.quantity > 0 ? dec(line.lineTotal).div(line.quantity) : dec(line.unitPrice);
+                return (
+                  <div key={line.id} className="rounded-xl border bg-background p-3 shadow-sm sm:p-4">
+                    <div className="flex gap-3 sm:gap-4">
+                      {line.imageUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={line.imageUrl} alt="" className="size-16 shrink-0 rounded-lg border object-cover sm:size-20" />
+                      ) : (
+                        <span className="flex size-16 shrink-0 items-center justify-center rounded-lg border bg-muted text-muted-foreground sm:size-20">
+                          <PackageSearch className="size-5" aria-hidden />
+                        </span>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="break-all font-mono text-sm font-semibold text-foreground">{line.sku}</p>
+                            {line.variantLabel ? <p className="mt-0.5 break-words text-xs text-muted-foreground">{line.variantLabel}</p> : null}
+                          </div>
+                          <StatusBadge status={line.status} />
+                        </div>
+
+                        <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+                          <div>
+                            <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">Unit price (after line discount)</dt>
+                            <dd className="mt-0.5 font-medium tabular-nums text-foreground">{formatMoney(effectiveUnit)}</dd>
+                          </div>
+                          <div>
+                            <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">Quantity</dt>
+                            <dd className="mt-0.5 font-medium tabular-nums text-foreground">{line.quantity}</dd>
+                          </div>
+                          <div>
+                            <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">Total (after line discount)</dt>
+                            <dd className="mt-0.5 font-medium tabular-nums text-foreground">{formatMoney(line.lineTotal)}</dd>
+                          </div>
+                          <div>
+                            <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">Line status</dt>
+                            <dd className="mt-1"><StatusBadge status={line.status} /></dd>
+                          </div>
+                        </dl>
+                        {line.splitFromPosition ? <p className="mt-2 text-[11px] text-muted-foreground">Split from line {line.splitFromPosition}</p> : null}
                       </div>
                     </div>
-                  </li>
-                ))}
-              </ul>
-              <div className="hidden overflow-x-auto md:block">
-                <Table>
-                  <TableHeader>
-                    <TableRow className="bg-muted/40 hover:bg-muted/40">
-                      <TableHead className="pl-6">Product image / SKU</TableHead>
-                      <TableHead className="text-right">Quantity</TableHead>
-                      <TableHead>Persisted line status</TableHead>
-                      <TableHead className="pr-6">Quantity history</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {order.lines.map((line) => (
-                      <TableRow key={line.id}>
-                        <TableCell className="pl-6">
-                          <div className="flex items-center gap-2">
-                            {line.imageUrl ? (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img src={line.imageUrl} alt="" className="size-10 shrink-0 rounded border object-cover" />
-                            ) : (
-                              <span className="flex size-10 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground"><PackageSearch className="size-4" aria-hidden /></span>
-                            )}
-                            <div className="min-w-0">
-                              <p className="break-all font-mono text-sm font-medium">{line.sku}</p>
-                              {line.variantLabel ? <p className="text-xs text-muted-foreground">{line.variantLabel}</p> : null}
-                            </div>
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">{line.quantity}</TableCell>
-                        <TableCell><StatusBadge status={line.status} /></TableCell>
-                        <TableCell className="pr-6 text-xs text-muted-foreground">
-                          {line.splitFromPosition ? `Split from line ${line.splitFromPosition}` : 'Original quantity'}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
+                  </div>
+                );
+              })}
             </CardContent>
           </Card>
 
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(300px,0.8fr)]">
+          {exchangeRelationshipBlocks.length > 0 ? (
             <Card>
-              <CardHeader><CardTitle className="text-base">Financial Summary</CardTitle></CardHeader>
-              <CardContent className="space-y-1.5 text-sm">
-                {[
-                  ['Goods at list price', formatMoney(order.grossAmount)],
-                  ['Line discounts', `−${formatMoney(order.lineDiscountTotal)}`],
-                  ['Order discount', `−${formatMoney(order.orderDiscountAmount)}`],
-                  ['Delivery', `+${formatMoney(order.deliveryCharge)}`],
-                ].map(([label, value]) => (
-                  <div key={label} className="flex justify-between gap-3">
-                    <span className="text-muted-foreground">{label}</span>
-                    <span className="tabular-nums">{value}</span>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">Exchange relationship</CardTitle>
+                <p className="text-xs text-muted-foreground">Linked exchange transactions. Items selected for exchange and counterpart items are shown separately.</p>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {exchangeRelationshipBlocks.map((block) => (
+                  <div key={block.key} className="rounded-xl border bg-muted/10 p-3 sm:p-4">
+                    <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:items-stretch">
+                      <div className="min-w-0 rounded-lg border bg-card p-3">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{block.left.roleLabel}</p>
+                            <div className="mt-1 flex flex-wrap items-center gap-2">
+                              <Link href={block.left.href} className="font-mono text-sm font-semibold underline-offset-4 hover:underline">{block.left.code}</Link>
+                              {block.left.isCurrent ? <Badge variant="info">Current order</Badge> : null}
+                            </div>
+                          </div>
+                          <StatusBadge status={block.left.status} />
+                        </div>
+                        <div className="mt-3">
+                          <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{block.left.itemLabel}</p>
+                          {block.left.items.length === 0 ? (
+                            <p className="mt-1.5 text-xs text-muted-foreground">No line items.</p>
+                          ) : (
+                            <ul className="mt-1.5 space-y-1.5">
+                              {block.left.items.map((item, idx) => (
+                                <li key={`${item.sku}-${idx}`} className="flex items-center justify-between gap-3 rounded-md border bg-muted/20 px-2.5 py-2 text-xs">
+                                  <span className="min-w-0 break-all font-mono text-foreground">{item.sku}</span>
+                                  <span className="shrink-0 tabular-nums text-muted-foreground">Qty {item.quantity}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-center py-1 lg:py-0">
+                        <div className="flex items-center gap-2 rounded-full border bg-background px-3 py-1.5 text-xs font-medium text-muted-foreground">
+                          <span className="hidden lg:inline">Exchange</span>
+                          <ArrowRight className="size-4 rotate-90 lg:rotate-0" aria-hidden />
+                        </div>
+                      </div>
+
+                      <div className="min-w-0 rounded-lg border bg-card p-3">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{block.right.roleLabel}</p>
+                            <div className="mt-1 flex flex-wrap items-center gap-2">
+                              <Link href={block.right.href} className="font-mono text-sm font-semibold underline-offset-4 hover:underline">{block.right.code}</Link>
+                              {block.right.isCurrent ? <Badge variant="info">Current order</Badge> : null}
+                            </div>
+                          </div>
+                          <StatusBadge status={block.right.status} />
+                        </div>
+                        <div className="mt-3">
+                          <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{block.right.itemLabel}</p>
+                          {block.right.items.length === 0 ? (
+                            <p className="mt-1.5 text-xs text-muted-foreground">No line items.</p>
+                          ) : (
+                            <ul className="mt-1.5 space-y-1.5">
+                              {block.right.items.map((item, idx) => (
+                                <li key={`${item.sku}-${idx}`} className="flex items-center justify-between gap-3 rounded-md border bg-muted/20 px-2.5 py-2 text-xs">
+                                  <span className="min-w-0 break-all font-mono text-foreground">{item.sku}</span>
+                                  <span className="shrink-0 tabular-nums text-muted-foreground">Qty {item.quantity}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 ))}
-                <div className="flex justify-between gap-3 border-t pt-1.5 font-semibold">
-                  <span>Customer pays</span><span className="tabular-nums">{formatMoney(order.customerCollectable)}</span>
-                </div>
-                <div className="flex justify-between gap-3 text-muted-foreground">
-                  <span>Paid so far</span><span className="tabular-nums">−{formatMoney(collectedGross)}</span>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <span className="text-muted-foreground">Still to collect</span>
-                  <span className="tabular-nums font-medium">{formatMoney(order.customerCollectable.minus(collectedGross))}</span>
-                </div>
-                {dec(order.refundedAmount ?? 0).greaterThan(0) ? (
-                  <div className="flex justify-between gap-3 text-warning-foreground dark:text-warning">
-                    <span>Refunded</span><span className="tabular-nums">{formatMoney(order.refundedAmount)}</span>
-                  </div>
-                ) : null}
-                <div className="flex justify-between gap-3 border-t pt-1.5 font-semibold">
-                  <span>Net collected</span><span className="tabular-nums">{formatMoney(netCollected)}</span>
-                </div>
-                <div className="mt-2 rounded-md bg-muted/40 p-2 text-xs">
-                  <p>Delivery charge · {formatMoney(order.deliveryCharge)}</p>
-                  <p>Order discount · {order.orderDiscountType === 'PERCENT'
-                    ? `${order.orderDiscountValue?.toString() ?? '0'}% · ${formatMoney(order.orderDiscountAmount)}`
-                    : formatMoney(order.orderDiscountAmount)}</p>
-                  <p className="mt-1 text-muted-foreground">Change the delivery charge or order discount through Edit items; totals recalculate on save.</p>
-                </div>
               </CardContent>
             </Card>
-
-            <Card>
-              <CardHeader><CardTitle className="text-base">Payment &amp; settlement</CardTitle></CardHeader>
-              <CardContent className="space-y-2 text-sm">
-                <Row label="Items gross" value={formatMoney(order.grossAmount)} />
-                <Row label="Line discounts" value={`−${formatMoney(order.lineDiscountTotal)}`} />
-                {order.orderDiscountAmount.greaterThan(0) ? <Row label="Order discount" value={`−${formatMoney(order.orderDiscountAmount)}`} /> : null}
-                <Row label="Delivery charge" value={formatMoney(order.deliveryCharge)} />
-                <Separator />
-                <Row label="Customer pays" value={formatMoney(order.customerCollectable)} strong />
-                <Row label="Collected" value={formatMoney(order.collectedAmount ?? order.amountPaid)} />
-                <div className="rounded-md border border-primary/30 bg-primary/5 px-2.5 py-2">
-                  <p className="flex items-baseline justify-between gap-2">
-                    <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Courier collects</span>
-                    <span className="text-base font-semibold tabular-nums">{formatMoney(codDue)}</span>
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-muted-foreground">
-                    {dec(order.amountPaid ?? 0).greaterThan(0)
-                      ? `Customer pays ${formatMoney(order.customerCollectable)} less the ${formatMoney(order.amountPaid)} advance already received.`
-                      : 'The full customer payable amount, collected on delivery.'}
-                    {order.courierStatus === 'NOT_BOOKED' ? ' Not yet booked with a courier.' : ''}
-                  </p>
-                </div>
-                {refunded.greaterThan(0) ? <Row label="Refunded" value={`−${formatMoney(refunded)}`} /> : null}
-                {showCosts && order.courierDeductionDelivery ? <Row label="Courier deducted delivery" value={formatMoney(order.courierDeductionDelivery)} /> : null}
-                <p className="pt-1 text-[11px] text-muted-foreground">Refund records are managed once in Customer &amp; Courier. Refunds cannot exceed collected money without an audited override.</p>
-                {order.paymentAssociations.length > 0 ? (
-                  <div className="space-y-1 border-t pt-1.5">
-                    {order.paymentAssociations.map((association) => (
-                      <div key={association.id} className="text-[11px]">
-                        <p className="flex items-center justify-between gap-2">
-                          <span className="flex items-center gap-1">
-                            <Link href={`/payments/${association.courierPayment.id}`} className="font-mono underline-offset-2 hover:underline">{association.courierPayment.paymentId}</Link>
-                            <CopyButton value={association.courierPayment.paymentId} label="Courier payment ID" />
-                          </span>
-                          <span className="tabular-nums">{formatMoney(association.amount)}</span>
-                        </p>
-                        <p className="text-muted-foreground">
-                          Payment {association.courierPayment.paymentId} · {Number(association.allocatedDeduction) > 0
-                            ? `charges ${formatMoney(association.allocatedDeduction)} allocated`
-                            : 'no allocated charges'}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                ) : order.settlementStatus !== 'NOT_APPLICABLE' ? (
-                  <p className="border-t pt-1.5 text-[11px] text-muted-foreground">Not yet matched to a courier payment. Settlement stays UNSETTLED until it is.</p>
-                ) : null}
-              </CardContent>
-            </Card>
-          </div>
+          ) : null}
         </TabsContent>
 
         <TabsContent value="customer-courier" className="space-y-4">
-          <div className="grid gap-3 lg:grid-cols-2">
-            <div className="space-y-2 rounded-lg border bg-card p-3 text-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-medium uppercase text-muted-foreground">Customer</p>
-                <OrderCustomerEditor
-                  orderId={order.id}
-                  version={order.version}
-                  canEdit={canEditOrder}
-                  customer={{
-                    name: order.customerName,
-                    phone: order.customerPhone ?? '',
-                    altPhone: order.customerAltPhone ?? '',
-                    address: order.deliveryAddress ?? '',
-                    district: order.deliveryDistrict ?? '',
-                    upazila: order.deliveryUpazila ?? '',
-                    note: order.deliveryNote ?? '',
-                  }}
-                  notes={{ internal: order.internalNote ?? null, courier: order.courierNote ?? null }}
-                  requiresReason={requiresEditReason}
-                  deliveryCharge={order.deliveryCharge.toString()}
-                  orderDiscountType={(order.orderDiscountType as 'FIXED' | 'PERCENT' | null) ?? null}
-                  orderDiscountValue={order.orderDiscountValue?.toString() ?? null}
-                  lines={orderEditorLines.map((line) => ({
-                    stockItemId: line.stockItemId,
-                    quantity: line.quantity,
-                    unitPrice: line.unitPrice,
-                    discountType: line.discountType,
-                    discountValue: line.discountValue,
-                  }))}
-                />
+          <Card>
+            <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 space-y-0">
+              <div>
+                <CardTitle className="text-base">Customer &amp; delivery details</CardTitle>
+                <p className="mt-1 text-xs text-muted-foreground">Customer contact and delivery information for this order.</p>
               </div>
-              <p className="font-medium">{order.customerName}</p>
-              <p className="flex items-center gap-1.5 text-muted-foreground">
-                <Phone className="size-3.5" /> {formatPhone(order.customerPhone)}
-                {order.customerAltPhone ? <span className="text-xs">· alt {formatPhone(order.customerAltPhone)}</span> : null}
-              </p>
-              {order.customerId ? <Link href={`/customers/${order.customerId}`} className="text-xs underline">Open customer record</Link> : null}
-            </div>
-            <div className="space-y-2 rounded-lg border bg-card p-3 text-sm">
-              <p className="text-xs font-medium uppercase text-muted-foreground">Delivery details</p>
-              <p className="flex items-start gap-1.5">
-                <MapPin className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-                <span>{order.deliveryAddress}<br />{[order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ')}</span>
-              </p>
-              {order.deliveryNote ? <p className="text-xs text-muted-foreground">Note: {order.deliveryNote}</p> : null}
-              {order.courierNote ? <p className="text-xs text-muted-foreground">Courier note: {order.courierNote}</p> : null}
-              <p className="text-xs text-muted-foreground">Channel · {order.channel.replaceAll('_', ' ').toLowerCase()}</p>
-            </div>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-3">
-            {[
-              ['Internal', order.internalStatus, <ShoppingBag key="internal" className="size-3.5" />],
-              ['Courier', order.courierStatus, <Truck key="courier" className="size-3.5" />],
-              ['Settlement', order.settlementStatus, <Wallet key="settlement" className="size-3.5" />],
-            ].map(([label, status, icon]) => (
-              <div key={String(label)} className="flex items-center justify-between gap-2 rounded-lg border bg-card p-3 text-sm">
-                <span className="flex items-center gap-1.5 text-muted-foreground">{icon}{label}</span>
-                <StatusBadge status={String(status)} />
+              <OrderCustomerEditor
+                orderId={order.id}
+                version={order.version}
+                canEdit={canEditOrder}
+                customer={{
+                  name: order.customerName,
+                  phone: order.customerPhone ?? '',
+                  altPhone: order.customerAltPhone ?? '',
+                  address: order.deliveryAddress ?? '',
+                  district: order.deliveryDistrict ?? '',
+                  upazila: order.deliveryUpazila ?? '',
+                  note: order.deliveryNote ?? '',
+                }}
+                notes={{ internal: order.internalNote ?? null, courier: order.courierNote ?? null }}
+                requiresReason={requiresEditReason}
+                deliveryCharge={order.deliveryCharge.toString()}
+                orderDiscountType={(order.orderDiscountType as 'FIXED' | 'PERCENT' | null) ?? null}
+                orderDiscountValue={order.orderDiscountValue?.toString() ?? null}
+                lines={orderEditorLines.map((line) => ({
+                  stockItemId: line.stockItemId,
+                  quantity: line.quantity,
+                  unitPrice: line.unitPrice,
+                  discountType: line.discountType,
+                  discountValue: line.discountValue,
+                }))}
+              />
+            </CardHeader>
+            <CardContent className="grid gap-5 md:grid-cols-2">
+              <div className="space-y-4 text-sm">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Customer</p>
+                  <p className="mt-1 font-medium text-foreground">{order.customerName || 'Walk-in customer'}</p>
+                  <p className="mt-1 flex items-center gap-1.5 text-muted-foreground">
+                    <Phone className="size-3.5 shrink-0" aria-hidden />
+                    <span className="tabular-nums">{order.customerPhone ? formatPhone(order.customerPhone) : 'No phone'}</span>
+                    {order.customerPhone ? <CopyButton value={order.customerPhone} label="Phone number" /> : null}
+                  </p>
+                  {order.customerAltPhone ? (
+                    <p className="mt-1 text-xs text-muted-foreground">Alt phone: <span className="tabular-nums">{formatPhone(order.customerAltPhone)}</span></p>
+                  ) : null}
+                  {order.customerId ? <Link href={`/customers/${order.customerId}`} className="mt-2 inline-block text-xs underline underline-offset-4">Open customer record</Link> : null}
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Sales channel</p>
+                  <p className="mt-1 text-foreground">{order.channel.replaceAll('_', ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase())}</p>
+                </div>
               </div>
-            ))}
-          </div>
+              <div className="space-y-4 text-sm">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Delivery address</p>
+                  <p className="mt-1 flex items-start gap-1.5 text-foreground">
+                    <MapPin className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                    <span className="min-w-0 break-words">
+                      {order.deliveryAddress || '—'}
+                      {(order.deliveryUpazila || order.deliveryDistrict) ? <><br />{[order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ')}</> : null}
+                    </span>
+                  </p>
+                </div>
+                {order.deliveryNote ? (
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Delivery note</p>
+                    <p className="mt-1 break-words text-foreground">{order.deliveryNote}</p>
+                  </div>
+                ) : null}
+                {order.courierNote ? (
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Courier note</p>
+                    <p className="mt-1 break-words text-foreground">{order.courierNote}</p>
+                  </div>
+                ) : null}
+              </div>
+            </CardContent>
+          </Card>
 
           {!canManageCourier && order.consignment ? (
             <div className="space-y-2 rounded-lg border bg-card p-3 text-sm">
@@ -860,17 +931,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               canSync={canManageCourier}
             />
           ) : null}
-
-          <RefundsPanel
-            orderId={order.id}
-            refunds={refundPanelEntries}
-            paid={returns.paid.toFixed(2)}
-            refunded={order.refundedAmount.toFixed(2)}
-            refundable={returns.refundable.toFixed(2)}
-            canRecordRefund={can('refunds.record')}
-            canOverrideRefund={can('refunds.override')}
-            canRefundOrder={returns.canRefund}
-          />
         </TabsContent>
 
         <TabsContent value="return-delivery" className="space-y-4">
@@ -895,20 +955,216 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           />
         </TabsContent>
 
-        <TabsContent value="related-activity" className="space-y-2">
-          {relatedActivity.length === 0 ? (
-            <p className="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground">No audited activity is recorded for this order yet.</p>
-          ) : relatedActivity.map((event) => (
-            <div key={event.id} className="rounded-md border bg-card px-3 py-2 text-xs">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <p className="font-medium">{event.title}</p>
-                <p className="text-right text-muted-foreground">{event.actorName ?? 'System'} · {formatDateTime(event.createdAt)}</p>
-              </div>
-              {event.detail ? <p className="mt-1 break-words text-muted-foreground">{event.detail}</p> : null}
-              {event.reason ? <p className="mt-1 break-words">Reason: {event.reason}</p> : null}
-              <Badge variant="outline" className="mt-1 text-[10px]">{event.source}{event.isSystem ? ' · system' : ''}</Badge>
+        {canViewFinancialSummary ? (
+          <TabsContent value="financial-summary" className="space-y-4">
+            <div className="grid gap-4 xl:grid-cols-2">
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">Order economics</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2 text-sm">
+                  <Row label="Total line-item price" value={formatMoney(order.grossAmount)} />
+                  <div className="rounded-md border bg-muted/20 p-3">
+                    <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Discounts</p>
+                    <div className="space-y-1.5">
+                      <Row label="Line-level discounts" value={`−${formatMoney(order.lineDiscountTotal)}`} />
+                      <Row
+                        label="Order-level discount"
+                        value={order.orderDiscountType === 'PERCENT'
+                          ? `−${formatMoney(order.orderDiscountAmount)} (${order.orderDiscountValue?.toString() ?? '0'}%)`
+                          : `−${formatMoney(order.orderDiscountAmount)}`}
+                      />
+                    </div>
+                    <p className="mt-2 text-[11px] text-muted-foreground">Order-level discount is kept separate and not distributed across product lines.</p>
+                  </div>
+                  <Row label="Delivery charge" value={`+${formatMoney(order.deliveryCharge)}`} />
+                  <Separator />
+                  <Row label="Total amount the customer should pay" value={formatMoney(order.customerCollectable)} strong />
+                  <Row label="Total amount paid so far" value={formatMoney(order.amountPaid ?? 0)} />
+                  <div className="rounded-md border border-primary/30 bg-primary/5 px-3 py-2.5">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                        {order.channel === 'IN_STORE' ? 'Total due (expected collection)' : 'Courier collectable amount (expected COD)'}
+                      </span>
+                      <span className="text-base font-semibold tabular-nums">{formatMoney(order.customerCollectable)}</span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      Total product price after discounts + delivery charge ({formatMoney(order.grossAmount.minus(order.lineDiscountTotal).minus(order.orderDiscountAmount))} + {formatMoney(order.deliveryCharge)}).
+                    </p>
+                    {dec(order.amountPaid ?? 0).greaterThan(0) ? (
+                      <p className="mt-1 text-[11px] text-muted-foreground">
+                        Minus amount paid so far: remaining to collect {formatMoney(payableAfterAdvance({ customerCollectable: order.customerCollectable, amountPaid: order.amountPaid }))}.
+                      </p>
+                    ) : null}
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">Collection &amp; refunds</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2 text-sm">
+                  <Row
+                    label={order.channel === 'IN_STORE' ? 'Actual amount collected (in-store)' : 'Actual amount collected by the courier'}
+                    value={formatMoney(order.collectedAmount ?? (order.channel === 'IN_STORE' ? (order.amountPaid ?? 0) : 0))}
+                  />
+                  <Row label="Total refunded amount" value={`−${formatMoney(order.refundedAmount ?? 0)}`} />
+                  {order.channel !== 'IN_STORE' ? (
+                    <>
+                      <Row label="Courier delivery charge" value={formatMoney(order.courierDeductionDelivery ?? 0)} />
+                      <Row label="Courier COD charge" value={formatMoney(order.courierDeductionCod ?? 0)} />
+                      {showCosts && order.courierDeductionOther ? <Row label="Other courier deduction" value={formatMoney(order.courierDeductionOther)} /> : null}
+                      {showCosts && order.courierDeductionReturn ? <Row label="Courier return deduction" value={formatMoney(order.courierDeductionReturn)} /> : null}
+                    </>
+                  ) : null}
+                  {order.paymentAssociations.length > 0 ? (
+                    <div className="space-y-1.5 border-t pt-2">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Matched courier payments</p>
+                      {order.paymentAssociations.map((association) => (
+                        <div key={association.id} className="text-[11px]">
+                          <p className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1">
+                              <Link href={`/payments/${association.courierPayment.id}`} className="font-mono underline-offset-2 hover:underline">{association.courierPayment.paymentId}</Link>
+                              <CopyButton value={association.courierPayment.paymentId} label="Courier payment ID" />
+                            </span>
+                            <span className="tabular-nums">{formatMoney(association.amount)}</span>
+                          </p>
+                          <p className="text-muted-foreground">
+                            {Number(association.allocatedDeduction) > 0
+                              ? `Charges allocated: ${formatMoney(association.allocatedDeduction)}`
+                              : 'No allocated charges'}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : order.settlementStatus !== 'NOT_APPLICABLE' ? (
+                    <p className="border-t pt-2 text-[11px] text-muted-foreground">Not yet matched to a courier payment. Settlement stays unsettled until it is.</p>
+                  ) : null}
+                </CardContent>
+              </Card>
             </div>
-          ))}
+
+            <div className="grid gap-4 xl:grid-cols-2">
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">Inventory cost</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2 text-sm">
+                  <Row label="Total product cost of quantities dispatched from the store" value={formatMoney(dispatchedCost)} />
+                  <Row label="Resolved line-item cost (delivered/returned/exchanged/damaged)" value={formatMoney(profitSnapshot.resolvedLineItemCost)} />
+                  <p className="text-[11px] text-muted-foreground">
+                    Resolved line-item cost includes only quantities whose outcomes are delivered, returned, exchanged, or damaged.
+                  </p>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">Profit / loss</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2 text-sm">
+                  {hasUnresolvedLine || !profitSnapshot.resolved ? (
+                    <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-3 text-sm">
+                      <p className="font-medium text-foreground">Order is not resolved yet.</p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Profit/loss is not final while any line item has an outcome other than delivered, returned, exchanged, or damaged.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className={`rounded-md border px-3 py-3 ${profitSnapshot.profitLossAmount && dec(profitSnapshot.profitLossAmount).greaterThanOrEqualTo(0) ? 'border-success/30 bg-success/5' : 'border-destructive/30 bg-destructive/5'}`}>
+                      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Calculated profit / loss</p>
+                      <p className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(profitSnapshot.profitLossAmount ?? 0)}</p>
+                    </div>
+                  )}
+                  <div className="space-y-1.5 rounded-md bg-muted/30 p-3 text-xs text-muted-foreground">
+                    <p className="font-medium text-foreground/80">Calculation</p>
+                    <p>Courier collected + Paid so far − Courier delivery charge − Courier COD charge − Resolved line-item cost − Refunded amount</p>
+                    <p className="tabular-nums text-foreground/80">
+                      {formatMoney(profitSnapshot.courierCollected)} + {formatMoney(profitSnapshot.paidSoFar)} − {formatMoney(order.courierDeductionDelivery ?? 0)} − {formatMoney(order.courierDeductionCod ?? 0)} − {formatMoney(profitSnapshot.resolvedLineItemCost)} − {formatMoney(order.refundedAmount ?? 0)}
+                    </p>
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+
+            <RefundsPanel
+              orderId={order.id}
+              refunds={refundPanelEntries}
+              paid={returns.paid.toFixed(2)}
+              refunded={order.refundedAmount.toFixed(2)}
+              refundable={returns.refundable.toFixed(2)}
+              canRecordRefund={can('refunds.record')}
+              canOverrideRefund={can('refunds.override')}
+              canRefundOrder={returns.canRefund}
+            />
+          </TabsContent>
+        ) : null}
+
+        <TabsContent value="related-activity" className="space-y-4">
+          {/* Timeline moved here from above the tabs (order header now shows Created/Dispatched). */}
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">Order timeline</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <dl className="flex flex-wrap items-start gap-x-6 gap-y-3 text-sm">
+                {[
+                  { label: 'Placed', value: order.orderDate, icon: ShoppingBag },
+                  { label: 'Created', value: order.createdAt, icon: Clock },
+                  { label: 'Confirmed', value: order.confirmedAt, icon: BadgeCheck },
+                  { label: 'Dispatched', value: order.dispatchedAt, icon: Truck },
+                  { label: 'Delivered', value: order.deliveredAt, icon: PackageCheck },
+                  { label: 'Cancelled', value: order.cancelledAt, icon: Ban },
+                ]
+                  .filter((entry) => entry.value)
+                  .map((entry) => {
+                    const Icon = entry.icon;
+                    const isLatest = entry.label === LATEST_STAGE[order.internalStatus];
+                    return (
+                      <div key={entry.label} className="flex min-w-0 items-start gap-1.5">
+                        <Icon className={isLatest ? 'mt-0.5 size-3.5 shrink-0 text-primary' : 'mt-0.5 size-3.5 shrink-0 text-muted-foreground'} aria-hidden />
+                        <div className="min-w-0">
+                          <dt className={isLatest ? 'text-[11px] font-semibold uppercase tracking-wide text-primary' : 'text-[11px] uppercase tracking-wide text-muted-foreground'}>
+                            {entry.label}
+                          </dt>
+                          <dd className={isLatest ? 'break-words font-semibold text-foreground' : 'break-words text-foreground/80'}>
+                            {formatDateTime(entry.value)}
+                          </dd>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </dl>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">Activity history</CardTitle>
+              <p className="text-xs text-muted-foreground">Status changes, delivery events, and audited actions in readable form.</p>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {relatedActivity.length === 0 ? (
+                <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">No audited activity is recorded for this order yet.</p>
+              ) : relatedActivity.map((event) => (
+                <div key={event.id} className="rounded-md border bg-card px-3 py-3 text-sm">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-medium text-foreground">{event.title}</p>
+                      <p className="mt-0.5 text-xs text-muted-foreground">{event.actorName ?? 'System'} · {formatDateTime(event.createdAt)}</p>
+                    </div>
+                    <Badge variant="outline" className="shrink-0 text-[10px]">{event.source}{event.isSystem ? ' · System' : ''}</Badge>
+                  </div>
+                  {event.reference ? <p className="mt-2 text-xs text-muted-foreground"><span className="font-medium text-foreground/80">Reference:</span> {event.reference}</p> : null}
+                  {event.detail ? <p className="mt-2 break-words text-xs text-muted-foreground">{event.detail}</p> : null}
+                  {event.reason ? <p className="mt-2 break-words text-xs"><span className="font-medium text-foreground/80">Reason:</span> <span className="text-muted-foreground">{event.reason}</span></p> : null}
+                  {event.beforeData ? <div className="mt-2 rounded-md bg-muted/40 p-2"><AuditDetails label="Before" value={event.beforeData} /></div> : null}
+                  {event.afterData ? <div className="mt-2 rounded-md bg-muted/40 p-2"><AuditDetails label="After" value={event.afterData} /></div> : null}
+                </div>
+              ))}
+            </CardContent>
+          </Card>
         </TabsContent>
 
         <TabsContent value="exchange-history" className="space-y-4">
@@ -949,14 +1205,60 @@ function humanize(status: string) {
     .replace(/(^|\s)\S/g, (char) => char.toUpperCase());
 }
 
-function auditSnapshot(value: unknown): string {
-  try {
-    const serialized = JSON.stringify(value);
-    if (!serialized || serialized === '{}' || serialized === '[]') return '—';
-    return serialized.length > 500 ? `${serialized.slice(0, 497)}…` : serialized;
-  } catch {
-    return '—';
+function humanizeKey(key: string) {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replaceAll('_', ' ')
+    .toLowerCase()
+    .replace(/(^|\s)\S/g, (char) => char.toUpperCase());
+}
+
+function formatAuditValue(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '—';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '—';
+  if (typeof value === 'string') {
+    if (/^\d{4}-\d{2}-\d{2}T/.test(value)) {
+      const date = new Date(value);
+      if (!Number.isNaN(date.getTime())) return formatDateTime(date);
+    }
+    if (value.length > 160) return `${value.slice(0, 157)}…`;
+    return value;
   }
+  if (Array.isArray(value)) {
+    if (value.length === 0) return 'None';
+    return value.map((item) => formatAuditValue(item)).join(', ');
+  }
+  if (typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null);
+    if (entries.length === 0) return '—';
+    return entries.map(([k, v]) => `${humanizeKey(k)}: ${formatAuditValue(v)}`).join(' · ');
+  }
+  return String(value);
+}
+
+function AuditDetails({ label, value }: { label: string; value: unknown }) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    const text = formatAuditValue(value);
+    if (text === '—') return null;
+    return <p className="text-xs text-muted-foreground"><span className="font-medium text-foreground/80">{label}:</span> {text}</p>;
+  }
+  const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined);
+  if (entries.length === 0) return null;
+  return (
+    <div className="space-y-1">
+      <p className="text-xs font-medium text-foreground/80">{label}</p>
+      <dl className="grid gap-x-4 gap-y-1 text-xs sm:grid-cols-2">
+        {entries.map(([key, val]) => (
+          <div key={key} className="flex min-w-0 gap-1.5">
+            <dt className="shrink-0 text-muted-foreground">{humanizeKey(key)}</dt>
+            <dd className="min-w-0 break-words text-foreground/80">{formatAuditValue(val)}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
 }
 
 function Row({ label, value, strong = false }: { label: string; value: string; strong?: boolean }) {

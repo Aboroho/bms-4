@@ -13,7 +13,7 @@ import { dec, money } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import { applyStockMovements } from '@/features/inventory/service';
-import { createOrder, recordLineStatusChanges, rederiveOrderStatus, splitOrderLine } from '@/features/orders/service';
+import { createOrder, recordLineStatusChanges, rederiveOrderStatus, splitOrderLine, recalculateOrderProfitLoss } from '@/features/orders/service';
 import { statusHoldsReservation } from '@/features/orders/status';
 import type {
   CreateExchangeOrderInput,
@@ -484,6 +484,7 @@ export async function recordRefund(
       select: { id: true, code: true },
     });
     await tx.order.update({ where: { id: order.id }, data: { refundedAmount: nextTotal, version: { increment: 1 } } });
+    await recalculateOrderProfitLoss(tx, order.id);
     await tx.orderDeliveryLog.create({
       data: { orderId: order.id, event: 'REFUND_RECORDED', detail: `${refund.code} · ${amount.toFixed(2)} via ${input.method}`, actorId: user.id, actorName: user.name },
     });
