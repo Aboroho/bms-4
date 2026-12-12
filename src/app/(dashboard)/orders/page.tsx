@@ -480,13 +480,13 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
               {/* Row 1: two columns */}
               <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3">
                 <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5 -mb-2">
                     <Link href={`/orders/${row.id}`} className="font-mono text-sm font-semibold underline-offset-4 hover:underline">
                       {row.code}
                     </Link>
                     <CopyButton value={row.code} label="Order code" />
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5 mb-2">
                     {row.isExchange ? (
                       row.originalOrderId ? (
                         <Link
@@ -509,10 +509,14 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
                       status={row.internalStatus}
                       label={row.internalStatus === 'PRE_ORDER' && row.preOrderAvailability === 'AVAILABLE' ? 'Pre-order (Available)' : undefined}
                     />
+                    
+                    
+                   
+
                   </div>
-                  <div className="space-y-0.5">
+                  <div className="space-y-1.5">
                     <p className="truncate text-sm font-medium leading-tight text-foreground">{row.customerName || 'Walk-in customer'}</p>
-                    <p className="flex min-w-0 items-center gap-1 text-xs leading-tight">
+                    <p className="flex min-w-0 items-center gap-1 text-xs leading-tight h-3 mb-2">
                       <span className="truncate font-medium tabular-nums text-foreground">{row.customerPhone ? formatPhone(row.customerPhone) : 'No phone'}</span>
                       {row.customerPhone ? <CopyButton value={row.customerPhone} label="Phone number" /> : null}
                     </p>
@@ -522,6 +526,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
                         <span className="min-w-0 break-words">{location}</span>
                       </p>
                     ) : null}
+                    
                   </div>
                 </div>
 
@@ -552,6 +557,13 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
                       <Truck className="size-3 shrink-0" aria-hidden />
                       <span className="whitespace-nowrap tabular-nums">{row.dispatchedAt ? formatDate(row.dispatchedAt) : 'Not dispatched'}</span>
                     </p>
+                     <span className="inline-flex items-center gap-1 text-muted-foreground">
+                       
+                    
+                      <span className="sr-only">Courier status</span>
+                    
+                      <StatusBadge  status={row.courierStatus} />
+                    </span>
                   </div>
                 </div>
               </div>
@@ -559,9 +571,15 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
               {/* Row 2: courier booking date + courier status + every line-item status (statuses kept in place) */}
               <div className="space-y-1.5 border-t border-dashed pt-2">
                 <div className="space-y-1">
-                  <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  
+
+                  {/** *
+                   * Review later. Hidden for now
+                   
+                   <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                     <CalendarDays className="size-3 shrink-0" aria-hidden />
                     <span className="whitespace-nowrap tabular-nums">{bookingDate ? `Booked ${bookingDate}` : 'Not booked'}</span>
+                    <StatusBadge status={row.courierStatus} />
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
                     <span className="inline-flex items-center gap-1 text-muted-foreground">
@@ -570,6 +588,8 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
                     </span>
                     <StatusBadge status={row.courierStatus} />
                   </div>
+
+                  */}
                 </div>
                 {lineStatuses.length > 0 ? (
                   <div className="flex flex-wrap gap-1">

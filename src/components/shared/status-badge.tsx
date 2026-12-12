@@ -94,7 +94,7 @@ export function StatusBadge({
   className,
 }: {
   status: string | null | undefined;
-  label?: string;
+  label?: string ;
   tone?: StatusTone;
   className?: string;
 }) {
