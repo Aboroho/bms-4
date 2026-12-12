@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { Drawer, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle } from '@/components/ui/drawer';
 import { cn } from '@/lib/utils';
 
 /**
@@ -10,9 +10,9 @@ import { cn } from '@/lib/utils';
  *
  * A form with a dozen fields inside a centred modal on a phone is cramped: the
  * keyboard covers half of it and there is no room to scroll comfortably. Below
- * `md` this renders as a full-height drawer from the bottom of the screen, which
- * is where a thumb can reach and where the keyboard leaves a usable viewport. On
- * a desktop it stays an ordinary dialog.
+ * `md` this renders as a bottom snap drawer (vaul) so it's reachable by thumb
+ * and consistent with the rest of the mobile drawer experience. On desktop it
+ * stays an ordinary dialog.
  *
  * `useMediaQuery` reads matchMedia on the client only, so the first server render
  * (and hydration) always produces the dialog — the drawer appears a frame later
@@ -62,54 +62,65 @@ export function ResponsiveDialog({
   const isMobile = useIsMobile();
 
   if (isMobile && mobilePresentation === 'drawer') {
+    const snapPoints: (number | string)[] = [0.92, 1];
     return (
-      <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent
-          side="bottom"
-          className={cn(
-            // Full-screen drawer: no rounded top, no leftover strip of page behind.
-            'h-[100dvh] max-h-[100dvh] w-full gap-0 overflow-hidden rounded-none border-0 p-0',
-            className,
-          )}
-        >
-          <SheetHeader className="shrink-0 border-b px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] pr-12 text-left">
-            <SheetTitle>{title}</SheetTitle>
-            {description ? <SheetDescription className="text-xs">{description}</SheetDescription> : null}
-          </SheetHeader>
-          <div className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3', contentClassName)}>{children}</div>
-          {footer ? (
-            <SheetFooter className="shrink-0 flex-col items-stretch gap-2 border-t px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <MobileSnapDrawer
+        open={open}
+        onOpenChange={onOpenChange}
+        snapPoints={snapPoints}
+        defaultSnap={1}
+        contentClassName={cn(
+          // Full-height drawer feel while keeping snap behavior.
+          'mt-0 h-[100dvh] max-h-[100dvh] w-full gap-0 overflow-hidden rounded-none border-0 p-0',
+          className,
+        )}
+        header={
+          <DrawerHeader className="shrink-0 border-b px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] pr-12 text-left">
+            <DrawerTitle>{title}</DrawerTitle>
+            {description ? <DrawerDescription className="text-xs">{description}</DrawerDescription> : null}
+          </DrawerHeader>
+        }
+        footer={
+          footer ? (
+            <DrawerFooter className="shrink-0 flex-col items-stretch gap-2 border-t px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
               {footer}
-            </SheetFooter>
-          ) : null}
-        </SheetContent>
-      </Sheet>
+            </DrawerFooter>
+          ) : null
+        }
+      >
+        <div className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3', contentClassName)}>{children}</div>
+      </MobileSnapDrawer>
     );
   }
 
   if (isMobile && mobilePresentation === 'dialog') {
+    const snapPoints: (number | string)[] = [0.55, 0.88];
     return (
-      <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent
-          side="bottom"
-          className={cn(
-            'max-h-[88dvh] w-full gap-0 overflow-hidden rounded-t-2xl border-x-0 border-b-0 p-0',
-            className,
-          )}
-        >
-          <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-muted-foreground/30" aria-hidden />
-          <SheetHeader className="shrink-0 border-b px-4 pb-3 pt-2 pr-12 text-left">
-            <SheetTitle className="text-base leading-snug">{title}</SheetTitle>
-            {description ? <SheetDescription className="text-xs">{description}</SheetDescription> : null}
-          </SheetHeader>
-          <div className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4', contentClassName)}>{children}</div>
-          {footer ? (
-            <SheetFooter className="shrink-0 border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <MobileSnapDrawer
+        open={open}
+        onOpenChange={onOpenChange}
+        snapPoints={snapPoints}
+        defaultSnap={0.88}
+        contentClassName={cn(
+          'max-h-[96dvh] w-full gap-0 overflow-hidden rounded-t-2xl border-x-0 border-b-0 p-0',
+          className,
+        )}
+        header={
+          <DrawerHeader className="shrink-0 border-b px-4 pb-3 pt-2 pr-12 text-left">
+            <DrawerTitle className="text-base leading-snug">{title}</DrawerTitle>
+            {description ? <DrawerDescription className="text-xs">{description}</DrawerDescription> : null}
+          </DrawerHeader>
+        }
+        footer={
+          footer ? (
+            <DrawerFooter className="shrink-0 border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
               <div className="flex w-full flex-col-reverse gap-2">{footer}</div>
-            </SheetFooter>
-          ) : null}
-        </SheetContent>
-      </Sheet>
+            </DrawerFooter>
+          ) : null
+        }
+      >
+        <div className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4', contentClassName)}>{children}</div>
+      </MobileSnapDrawer>
     );
   }
 
@@ -124,5 +135,51 @@ export function ResponsiveDialog({
         {footer ? <DialogFooter className="shrink-0 flex-col-reverse gap-2 border-t px-4 py-3 sm:flex-row sm:items-center sm:justify-end sm:px-5">{footer}</DialogFooter> : null}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function MobileSnapDrawer({
+  open,
+  onOpenChange,
+  snapPoints,
+  defaultSnap,
+  contentClassName,
+  header,
+  children,
+  footer,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  snapPoints: (number | string)[];
+  defaultSnap: number | string;
+  contentClassName?: string;
+  header: React.ReactNode;
+  children: React.ReactNode;
+  footer?: React.ReactNode;
+}) {
+  const [snap, setSnap] = React.useState<number | string | null>(defaultSnap);
+
+  React.useEffect(() => {
+    if (open) setSnap(defaultSnap);
+  }, [open, defaultSnap]);
+
+  return (
+    <Drawer
+      open={open}
+      onOpenChange={(next) => {
+        onOpenChange(next);
+        if (next) setSnap(defaultSnap);
+      }}
+      snapPoints={snapPoints}
+      activeSnapPoint={snap}
+      setActiveSnapPoint={setSnap}
+      fadeFromIndex={0}
+    >
+      <DrawerContent className={contentClassName}>
+        {header}
+        {children}
+        {footer}
+      </DrawerContent>
+    </Drawer>
   );
 }

@@ -406,20 +406,25 @@ export function InventoryTable({
  * One product on a phone: photo, name, the figures that decide an action, then a
  * disclosure with everything the desktop columns would have shown.
  */
-function MobileProductCard({
+export function MobileProductCard({
   row,
   showCosts,
   showInTransit,
   canAdjust,
   canTransfer,
+  defaultOpen = false,
+  showCatalogueLink = true,
 }: {
   row: ProductStockRow;
   showCosts: boolean;
   showInTransit: boolean;
   canAdjust: boolean;
   canTransfer: boolean;
+  defaultOpen?: boolean;
+  /** Show a clear link to the product catalogue page. */
+  showCatalogueLink?: boolean;
 }) {
-  const [open, setOpen] = React.useState(false);
+  const [open, setOpen] = React.useState(defaultOpen);
   return (
     <div className="rounded-xl border bg-card">
       <div className="flex items-start gap-2.5 p-3">
@@ -432,8 +437,20 @@ function MobileProductCard({
           </span>
         )}
         <div className="min-w-0 flex-1">
-          <p className="break-words text-sm font-medium">{row.title}</p>
-          <p className="break-all font-mono text-xs text-muted-foreground">{row.baseSku}</p>
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <p className="break-words text-sm font-medium">{row.title}</p>
+              <p className="break-all font-mono text-xs text-muted-foreground">{row.baseSku}</p>
+            </div>
+            {showCatalogueLink ? (
+              <Link
+                href={`/products/${row.productId}`}
+                className="shrink-0 text-xs font-medium text-primary underline-offset-4 hover:underline"
+              >
+                View product
+              </Link>
+            ) : null}
+          </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             <StockIndicator status={row.status} compact />
             <span className={cn('text-xs font-medium tabular-nums', availableClass(row.available))}>
@@ -522,9 +539,11 @@ function MobileProductCard({
                 <Link href={`/transfers/new?productId=${row.productId}`}>Transfer</Link>
               </Button>
             ) : null}
-            <Button asChild size="sm" variant="outline" className="h-8">
-              <Link href={`/products/${row.productId}`}>View product</Link>
-            </Button>
+            {showCatalogueLink ? (
+              <Button asChild size="sm" variant="outline" className="h-8">
+                <Link href={`/products/${row.productId}`}>View product</Link>
+              </Button>
+            ) : null}
           </div>
         </div>
       ) : null}

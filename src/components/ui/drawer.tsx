@@ -30,7 +30,12 @@ function DrawerOverlay({ className, ...props }: React.ComponentProps<typeof Draw
   );
 }
 
-function DrawerContent({ className, children, ...props }: React.ComponentProps<typeof DrawerPrimitive.Content>) {
+function DrawerContent({
+  className,
+  children,
+  showHandle = true,
+  ...props
+}: React.ComponentProps<typeof DrawerPrimitive.Content> & { showHandle?: boolean }) {
   return (
     <DrawerPortal>
       <DrawerOverlay />
@@ -42,7 +47,7 @@ function DrawerContent({ className, children, ...props }: React.ComponentProps<t
         )}
         {...props}
       >
-        <div className="mx-auto mt-3 mb-1 h-1.5 w-10 shrink-0 rounded-full bg-muted-foreground/30" aria-hidden />
+        {showHandle ? <div className="mx-auto mt-3 mb-1 h-1.5 w-10 shrink-0 rounded-full bg-muted-foreground/30" aria-hidden /> : null}
         {children}
       </DrawerPrimitive.Content>
     </DrawerPortal>

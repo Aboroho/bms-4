@@ -1,18 +1,19 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { AlertTriangle, CalendarDays, MapPin, Plus, ShoppingBag, Truck } from 'lucide-react';
+import { AlertTriangle, Plus, ShoppingBag } from 'lucide-react';
 import type { OrderInternalStatus, OrderLineStatus } from '@prisma/client';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
-import { OrderRowActions, type RowActionTarget } from '@/features/orders/components/order-row-actions';
+import { OrderListCard, rowTargets, rowWarnings } from '@/features/orders/components/order-list-card';
+import { OrderRowActions } from '@/features/orders/components/order-row-actions';
 import { OrderExpandedRow, OrderExpandedRowMobile } from '@/features/orders/components/order-expanded-row';
 import { Pagination } from '@/components/shared/pagination';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { listOrders, orderStatusCountsFor, type OrderListRow } from '@/features/orders/service';
-import { INTERNAL_STATUS_LABELS, allowedInternalTransitions } from '@/features/orders/status';
+import { INTERNAL_STATUS_LABELS } from '@/features/orders/status';
 import { OrderBulkBar } from '@/features/orders/components/order-bulk-bar';
 import { OrderFilters } from '@/features/orders/components/order-filters';
 import { STATUS_ORDER } from '@/features/orders/status-rules';
@@ -338,13 +339,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       key: 'warnings',
       header: 'Warnings',
       cell: (row) => {
-        const warnings: string[] = [];
-        if (row.courierSyncStatus === 'REQUIRED') warnings.push('Courier Sync Required');
-        if (row.courierStatus === 'UNKNOWN') warnings.push('Courier conflict');
-        if (row.attentionNeeded) warnings.push('Courier delivery needs review');
-        if (hasOutstandingExchangeGoods(row)) warnings.push('Exchanged goods not received');
-        if (row.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED'))
-          warnings.push('Pending inspection');
+        const warnings = rowWarnings(row);
         if (warnings.length === 0) return <span className="text-xs text-muted-foreground">—</span>;
         return (
           <span className="flex items-center gap-0.5" title={warnings.join(' · ')}>
@@ -466,159 +461,9 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         mobileDisclosureClassName="overflow-hidden rounded-xl border bg-card shadow-sm"
         mobileDisclosureOpenClassName="border-primary/25 shadow-md ring-1 ring-primary/10"
         mobileDetailLabel={(row) => `Show details for ${row.code}`}
-        mobileCard={(row) => {
-          const location = [row.deliveryUpazila, row.deliveryDistrict].filter(Boolean).join(', ');
-          const lineStatuses = lineStatusSummary(row);
-          const codAmount = formatMoney(row.customerCollectable);
-          const canSelect = canBookCourier || canChangeStatus;
-          const bookingDate = row.consignment?.submittedAt ? formatDate(row.consignment.submittedAt) : null;
-          return (
-            <div className="space-y-2.5">
-              {/* Row 1: two columns */}
-              <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5 -mb-2">
-                    <Link href={`/orders/${row.id}`} className="font-mono text-sm font-semibold underline-offset-4 hover:underline">
-                      {row.code}
-                    </Link>
-                    <CopyButton value={row.code} label="Order code" />
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 mb-2">
-                    {row.isExchange ? (
-                      row.originalOrderId ? (
-                        <Link
-                          href={`/orders/${row.originalOrderId}`}
-                          className="inline-flex rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 text-[10px] font-semibold text-info hover:underline"
-                        >
-                          Exchange
-                        </Link>
-                      ) : (
-                        <span className="inline-flex rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 text-[10px] font-semibold text-info">
-                          Exchange
-                        </span>
-                      )
-                    ) : (
-                      <span className="inline-flex rounded-full border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
-                        Regular
-                      </span>
-                    )}
-                    <StatusBadge
-                      status={row.internalStatus}
-                      label={row.internalStatus === 'PRE_ORDER' && row.preOrderAvailability === 'AVAILABLE' ? 'Pre-order (Available)' : undefined}
-                    />
-                    
-                    
-                   
-
-                  </div>
-                  <div className="space-y-1.5">
-                    <p className="truncate text-sm font-medium leading-tight text-foreground">{row.customerName || 'Walk-in customer'}</p>
-                    <p className="flex min-w-0 items-center gap-1 text-xs leading-tight h-3 mb-2">
-                      <span className="truncate font-medium tabular-nums text-foreground">{row.customerPhone ? formatPhone(row.customerPhone) : 'No phone'}</span>
-                      {row.customerPhone ? <CopyButton value={row.customerPhone} label="Phone number" /> : null}
-                    </p>
-                    {location ? (
-                      <p className="flex min-w-0 items-start gap-1 text-[11px] leading-tight text-muted-foreground">
-                        <MapPin className="mt-0.5 size-3 shrink-0" aria-hidden />
-                        <span className="min-w-0 break-words">{location}</span>
-                      </p>
-                    ) : null}
-                    
-                  </div>
-                </div>
-
-                <div className="flex min-w-[7.5rem] max-w-[42vw] flex-col items-end gap-1.5 text-right">
-                  <div className="flex items-start justify-end gap-2">
-                    <div className="min-w-0">
-                      <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">COD</p>
-                      <p className="text-sm font-semibold tabular-nums text-foreground">{codAmount}</p>
-                    </div>
-                    {canSelect ? (
-                      <label className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md border bg-background hover:bg-accent" title={`Select ${row.code}`}>
-                        <input
-                          type="checkbox"
-                          data-bulk-form="orders-bulk"
-                          value={row.id}
-                          aria-label={`Select ${row.code}`}
-                          className="size-4 rounded border-input accent-primary"
-                        />
-                      </label>
-                    ) : null}
-                  </div>
-                  <div className="space-y-1 text-[11px] text-muted-foreground">
-                    <p className="flex items-center justify-end gap-1">
-                      <CalendarDays className="size-3 shrink-0" aria-hidden />
-                      <span className="whitespace-nowrap tabular-nums">{formatDate(row.createdAt)}</span>
-                    </p>
-                    <p className="flex items-center justify-end gap-1" title={row.dispatchedAt ? `Dispatched ${formatDate(row.dispatchedAt)}` : 'Not dispatched yet'}>
-                      <Truck className="size-3 shrink-0" aria-hidden />
-                      <span className="whitespace-nowrap tabular-nums">{row.dispatchedAt ? formatDate(row.dispatchedAt) : 'Not dispatched'}</span>
-                    </p>
-                     <span className="inline-flex items-center gap-1 text-muted-foreground">
-                       
-                    
-                      <span className="sr-only">Courier status</span>
-                    
-                      <StatusBadge  status={row.courierStatus} />
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Row 2: courier booking date + courier status + every line-item status (statuses kept in place) */}
-              <div className="space-y-1.5 border-t border-dashed pt-2">
-                <div className="space-y-1">
-                  
-
-                  {/** *
-                   * Review later. Hidden for now
-                   
-                   <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    <CalendarDays className="size-3 shrink-0" aria-hidden />
-                    <span className="whitespace-nowrap tabular-nums">{bookingDate ? `Booked ${bookingDate}` : 'Not booked'}</span>
-                    <StatusBadge status={row.courierStatus} />
-                  </p>
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    <span className="inline-flex items-center gap-1 text-muted-foreground">
-                      <Truck className="size-3.5 shrink-0" aria-hidden />
-                      <span className="sr-only">Courier status</span>
-                    </span>
-                    <StatusBadge status={row.courierStatus} />
-                  </div>
-
-                  */}
-                </div>
-                {lineStatuses.length > 0 ? (
-                  <div className="flex flex-wrap gap-1">
-                    {lineStatuses.map((entry) => (
-                      <span
-                        key={entry.status}
-                        className="inline-flex items-center rounded-full border bg-muted/30 px-1.5 py-0.5 text-[10px] font-medium text-foreground"
-                      >
-                        <span className="text-muted-foreground">{entry.label}</span>
-                        <span className="ml-1 tabular-nums">{entry.quantity}</span>
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-[11px] text-muted-foreground">No line items</p>
-                )}
-              </div>
-
-              {/* Row 3: actions + View */}
-              <div className="flex items-center justify-end border-t border-dashed pt-2">
-                <OrderRowActions
-                  orderId={row.id}
-                  code={row.code}
-                  status={row.internalStatus}
-                  total={row.customerCollectable.toString()}
-                  targets={rowTargets(row)}
-                  warnings={rowWarnings(row)}
-                />
-              </div>
-            </div>
-          );
-        }}
+        mobileCard={(row) => (
+          <OrderListCard row={row} canSelect={canBookCourier || canChangeStatus} />
+        )}
         bulkBar={
           <OrderBulkBar
             orderIds={rows.map((row) => row.id)}
@@ -654,110 +499,3 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   );
 }
 
-/**
- * What each row action actually does, in words staff understand.
- *
- * The list used to show bare status names, so "Confirm" gave no hint that it
- * re-checks stock, or that "Dispatch" is the point of no return for editing.
- * Cancelling stays off the list: it needs a reason and a decision, so it lives on
- * the detail page where the whole order is in view.
- */
-const ACTION_EFFECTS: Partial<Record<OrderInternalStatus, string>> = {
-  CONFIRMED: 'Stock is re-checked and the reservation is kept. The order is now ready to book with a courier.',
-  ON_HOLD: 'The order is paused and its stock reservation is released, so the units can be sold to someone else.',
-  PRE_ORDER: 'The order is flagged as waiting for stock. It cannot be sent to the courier until the units are available.',
-  PENDING: 'The order returns to the start of the queue. Stock is reserved again if any is available.',
-  DISPATCHED: 'On-hand stock leaves the store now. This cannot be undone without a return, and editing needs extra permission.',
-  DELIVERED: 'The parcel is marked as delivered. The customer is treated as having received everything.',
-  RETURN_PROCESSING: 'Expected return quantities are recorded. Physical receipt and stock disposition are recorded separately; refunds remain a separate decision.',
-  EXCHANGE_PROCESSING: 'Selected original quantities are linked after the replacement order saves. Physical receipt of the original goods remains separate from replacement delivery.',
-};
-
-/** Only the moves worth offering inline; the detail page owns everything else. */
-function rowTargets(row: OrderListRow): RowActionTarget[] {
-  const skip = new Set([
-    'RETURN_PROCESSING',
-    'RETURNED',
-    'DAMAGED',
-    'EXCHANGE_PROCESSING',
-    'PARTIALLY_EXCHANGED',
-    'EXCHANGED',
-    'CANCELLED',
-  ]);
-  if (skip.has(row.internalStatus)) return [];
-  const shortLines = row.lines.filter((line) => line.status === 'ON_HOLD' || line.status === 'PRE_ORDER');
-  return allowedInternalTransitions(row.internalStatus).filter((status) => status !== 'READY_TO_DISPATCH').map((status) => ({
-    status,
-    effect: ACTION_EFFECTS[status] ?? 'The order moves to this status. Stock rules and the transition matrix still apply.',
-    warnings:
-      status === 'DISPATCHED' && shortLines.length > 0
-        ? [`${shortLines.length} line(s) are still waiting for stock — dispatching now will take on-hand stock negative.`]
-        : status === 'CONFIRMED' && shortLines.length > 0
-          ? [`${shortLines.length} line(s) exceed available stock; confirming may fail unless stock arrives.`]
-          : undefined,
-  }));
-}
-
-/** Whether any linked original exchange quantity is still physically outstanding. */
-function hasOutstandingExchangeGoods(row: OrderListRow): boolean {
-  return [...row.exchangeLinks, ...row.exchangeLinksAsNew].some((link) => {
-    if (link.status === 'CANCELLED' || !link.exchangeOrderId) return false;
-    // Older receipts had only a timestamp; treat those as a full receipt.
-    const received = link.goodsReceivedAt && link.goodsReceivedQuantity === 0 ? link.quantity : link.goodsReceivedQuantity;
-    return received < link.quantity;
-  });
-}
-
-/** Row-level alarms, shown in the action dialog so context is not lost. */
-function rowWarnings(row: OrderListRow): string[] {
-  const warnings: string[] = [];
-  if (row.courierSyncStatus === 'REQUIRED') warnings.push('Courier sync required');
-  if (row.courierStatus === 'UNKNOWN') warnings.push('Courier conflict');
-  if (row.attentionNeeded) warnings.push('Courier delivery needs review');
-  if (hasOutstandingExchangeGoods(row)) warnings.push('Exchanged goods not received');
-  if (row.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED'))
-    warnings.push('Pending inspection');
-  return warnings;
-}
-
-function formatLineStatusLabel(status: string): string {
-  return (INTERNAL_STATUS_LABELS as Record<string, string>)[status] ?? status.replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-/** Every line-item status present on the order, grouped by status (no statuses missed). */
-function lineStatusSummary(row: OrderListRow): Array<{ status: OrderLineStatus; label: string; quantity: number }> {
-  const totals = new Map<OrderLineStatus, number>();
-  for (const line of row.lines) {
-    totals.set(line.status, (totals.get(line.status) ?? 0) + line.quantity);
-  }
-  const knownOrder: OrderLineStatus[] = [
-    'PENDING',
-    'PRE_ORDER',
-    'ON_HOLD',
-    'CONFIRMED',
-    'READY_TO_DISPATCH',
-    'DISPATCHED',
-    'DELIVERED',
-    'RETURN_PROCESSING',
-    'RETURNED',
-    'DAMAGED',
-    'EXCHANGE_PROCESSING',
-    'EXCHANGED',
-    'CANCELLED',
-  ];
-  const seen = new Set<OrderLineStatus>();
-  const result: Array<{ status: OrderLineStatus; label: string; quantity: number }> = [];
-  for (const status of knownOrder) {
-    const quantity = totals.get(status) ?? 0;
-    if (quantity > 0) {
-      seen.add(status);
-      result.push({ status, label: formatLineStatusLabel(status), quantity });
-    }
-  }
-  for (const [status, quantity] of totals.entries()) {
-    if (!seen.has(status) && quantity > 0) {
-      result.push({ status, label: formatLineStatusLabel(status), quantity });
-    }
-  }
-  return result;
-}

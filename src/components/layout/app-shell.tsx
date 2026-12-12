@@ -2,14 +2,13 @@
 
 import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { Package2, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Menu, Package2, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
 import { SidebarNav } from "@/components/layout/sidebar";
 import { NavigationProgress } from "@/components/shared/navigation-progress";
 import { StoreSelect, Topbar } from "@/components/layout/topbar";
-import { MobileBottomNav } from "@/components/layout/mobile-bottom-nav";
 import type { NavGroup } from "@/features/auth/navigation";
 import { setActiveStoreAction } from "@/features/auth/store-actions";
 import { toast } from "sonner";
@@ -109,41 +108,27 @@ export function AppShell({
           />
         </aside>
 
-        {/* Mobile drawer */}
-        <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
-          <SheetContent
-            side="left"
-            className="w-[280px] bg-sidebar p-0 text-sidebar-foreground"
-            showClose={false}
-          >
-            <SheetTitle className="sr-only">Navigation</SheetTitle>
-            <SidebarNav
-              groups={groups}
-              collapsed={false}
-              onNavigate={() => setMobileOpen(false)}
-              businessName={businessName}
-              user={{ name: user.name, roleName: user.roleName }}
-              /*
-               * The top bar's store switch is hidden below sm, which left a phone
-               * with no way to change store at all. This is the same control, with
-               * the same handler, in the place a phone can reach it.
-               */
-              storeSwitcher={
-                <div className="space-y-1">
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Store</p>
-                  <StoreSelect
-                    stores={stores}
-                    activeStoreId={activeStoreId}
-                    isAdministrator={user.isAdministrator}
-                    pending={storePending}
-                    onValueChange={onStoreChange}
-                    className="w-full"
-                  />
-                </div>
-              }
-            />
-          </SheetContent>
-        </Sheet>
+        {/* Mobile navigation drawer (snap drawer). */}
+        <MobileNavDrawer
+          open={mobileOpen}
+          onOpenChange={setMobileOpen}
+          groups={groups}
+          businessName={businessName}
+          user={{ name: user.name, roleName: user.roleName }}
+          storeSwitcher={
+            <div className="space-y-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Store</p>
+              <StoreSelect
+                stores={stores}
+                activeStoreId={activeStoreId}
+                isAdministrator={user.isAdministrator}
+                pending={storePending}
+                onValueChange={onStoreChange}
+                className="w-full"
+              />
+            </div>
+          }
+        />
 
         <div className="flex min-w-0 flex-1 flex-col">
           <Topbar
@@ -155,26 +140,31 @@ export function AppShell({
             notificationsUnread={notificationsUnread}
             leading={
               <>
-                <button
-                  type="button"
-                  className="flex min-w-0 items-center gap-2 rounded-md text-left focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 md:hidden"
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="shrink-0 md:hidden"
                   onClick={() => setMobileOpen(true)}
                   aria-label="Open menu"
+                  aria-expanded={mobileOpen}
                 >
+                  <Menu className="size-5" aria-hidden />
+                </Button>
+                <div className="flex min-w-0 items-center gap-2 md:hidden">
                   <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
                     <Package2 className="size-4" aria-hidden />
                   </span>
                   <span className="min-w-0">
-                    <span className="block max-w-[140px] truncate text-sm font-semibold leading-tight tracking-tight">
+                    <span className="block max-w-[120px] truncate text-sm font-semibold leading-tight tracking-tight">
                       {businessName}
                     </span>
-                    <span className="block max-w-[140px] truncate text-[10px] leading-tight text-muted-foreground">
+                    <span className="block max-w-[120px] truncate text-[10px] leading-tight text-muted-foreground">
                       {activeStoreId === "all"
                         ? "All stores"
                         : stores.find((store) => store.id === activeStoreId)?.name ?? "Select store"}
                     </span>
                   </span>
-                </button>
+                </div>
                 <Button
                   variant="ghost"
                   size="icon"
@@ -193,17 +183,67 @@ export function AppShell({
           />
           <main
             id="main-content"
-            className="min-w-0 flex-1 px-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-4 sm:px-6 sm:pt-6 md:pb-6"
+            className="min-w-0 flex-1 px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-4 sm:px-6 sm:pt-6 md:pb-6"
           >
             <div className="mx-auto w-full max-w-[1400px]">{children}</div>
           </main>
         </div>
-        <MobileBottomNav
-          groups={groups}
-          onMorePress={() => setMobileOpen(true)}
-          moreActive={mobileOpen}
-        />
       </div>
     </>
+  );
+}
+
+const NAV_SNAP_POINTS: (number | string)[] = [0.55, 0.92];
+
+function MobileNavDrawer({
+  open,
+  onOpenChange,
+  groups,
+  businessName,
+  user,
+  storeSwitcher,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  groups: NavGroup[];
+  businessName: string;
+  user: { name: string; roleName: string };
+  storeSwitcher?: React.ReactNode;
+}) {
+  const [snap, setSnap] = React.useState<number | string | null>(NAV_SNAP_POINTS[1]);
+
+  React.useEffect(() => {
+    if (open) setSnap(NAV_SNAP_POINTS[1]);
+  }, [open]);
+
+  return (
+    <Drawer
+      open={open}
+      onOpenChange={(next) => {
+        onOpenChange(next);
+        if (next) setSnap(NAV_SNAP_POINTS[1]);
+      }}
+      snapPoints={NAV_SNAP_POINTS}
+      activeSnapPoint={snap}
+      setActiveSnapPoint={setSnap}
+      fadeFromIndex={0}
+    >
+      <DrawerContent className="max-h-[96dvh]">
+        <DrawerHeader className="sr-only">
+          <DrawerTitle>Navigation</DrawerTitle>
+          <DrawerDescription>Browse the application sections.</DrawerDescription>
+        </DrawerHeader>
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <SidebarNav
+            groups={groups}
+            collapsed={false}
+            onNavigate={() => onOpenChange(false)}
+            businessName={businessName}
+            user={user}
+            storeSwitcher={storeSwitcher}
+          />
+        </div>
+      </DrawerContent>
+    </Drawer>
   );
 }

@@ -126,8 +126,13 @@ export async function getInventoryOverview(params: {
   pageSize: number;
   /** Whether unit costs may be shown at all (costs.view). */
   includeValue: boolean;
+  /** Restrict to specific products (used by exact-match global search). */
+  productIds?: string[];
 }): Promise<{ rows: ProductStockRow[]; total: number; summary: InventorySummary }> {
   const itemFilters: Prisma.StockItemWhereInput[] = [];
+  if (params.productIds?.length) {
+    itemFilters.push({ productId: { in: params.productIds } });
+  }
   if (params.q) {
     itemFilters.push({
       OR: [

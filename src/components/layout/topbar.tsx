@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { Bell, ChevronDown, LogOut, Store as StoreIcon, User } from 'lucide-react';
+import { Bell, ChevronDown, LogOut, Search, Store as StoreIcon, User } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -85,28 +85,33 @@ export function Topbar({
         <RouteProgress />
       </React.Suspense>
       {leading}
-      <div className="ml-auto flex items-center gap-1.5">
-        <div className="hidden items-center gap-1.5 sm:flex">
-          <StoreIcon className={cn('size-4 text-muted-foreground', storePending && 'animate-pulse text-primary')} aria-hidden />
-          <StoreSelect
-            stores={stores}
-            activeStoreId={activeStoreId}
-            isAdministrator={user.isAdministrator}
-            pending={storePending}
-            onValueChange={onStoreChange}
-            className="w-[170px]"
-          />
-        </div>
-        <Button variant="ghost" size="icon" className="relative text-muted-foreground" asChild>
-          <Link href="/notifications" aria-label={`Notifications${notificationsUnread ? `, ${notificationsUnread} unread` : ''}`}>
-            <Bell className="size-4" />
-            {notificationsUnread > 0 ? (
-              <span className="absolute right-1.5 top-1.5 flex min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-semibold leading-4 text-destructive-foreground">
-                {notificationsUnread > 99 ? '99+' : notificationsUnread}
-              </span>
-            ) : null}
-          </Link>
-        </Button>
+        <div className="ml-auto flex items-center gap-1.5">
+          <div className="hidden items-center gap-1.5 sm:flex">
+            <StoreIcon className={cn('size-4 text-muted-foreground', storePending && 'animate-pulse text-primary')} aria-hidden />
+            <StoreSelect
+              stores={stores}
+              activeStoreId={activeStoreId}
+              isAdministrator={user.isAdministrator}
+              pending={storePending}
+              onValueChange={onStoreChange}
+              className="w-[170px]"
+            />
+          </div>
+          <Button variant="ghost" size="icon" className="text-muted-foreground" asChild>
+            <Link href="/search" aria-label="Search orders and products">
+              <Search className="size-4" />
+            </Link>
+          </Button>
+          <Button variant="ghost" size="icon" className="relative text-muted-foreground" asChild>
+            <Link href="/notifications" aria-label={`Notifications${notificationsUnread ? `, ${notificationsUnread} unread` : ''}`}>
+              <Bell className="size-4" />
+              {notificationsUnread > 0 ? (
+                <span className="absolute right-1.5 top-1.5 flex min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-semibold leading-4 text-destructive-foreground">
+                  {notificationsUnread > 99 ? '99+' : notificationsUnread}
+                </span>
+              ) : null}
+            </Link>
+          </Button>
         <ThemeToggle />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
