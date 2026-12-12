@@ -62,7 +62,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
   const refunded = order.refundedAmount;
   const canManageCourier = user.isAdministrator || user.permissions.has('orders.courier');
-  const preOrderAvailable = order.internalStatus === 'PRE_ORDER' ? (await stockShortagesFor(order.id, user)).length === 0 : false;
   const can = (permission: string) => user.isAdministrator || user.permissions.has(permission as never);
   // Spec 7.7: orders.edit covers ordinary preparation. Once stock has left,
   // money is settled, or a courier parcel is live, details edits also need the
@@ -84,10 +83,21 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // Use the focused editor for booked orders; the full form is intentionally
   // hidden because it cannot preserve a live courier booking.
   const showFullOrderEdit = canEditOrder && !hasDispatchedHistory;
-  // The line editor's picker needs the same options the create form uses; only
-  // fetch them when the current user is allowed to edit these lines.
-  const catalogueOptions = canEditLineItems ? await getCatalogueOptions() : { categories: [], brands: [] };
-  const returns = await getReturnContext(order.id);
+
+  // Independent reads: run together to cut order-detail latency without changing behavior.
+  const [preOrderAvailable, catalogueOptions, returns, returnStores] = await Promise.all([
+    order.internalStatus === 'PRE_ORDER'
+      ? stockShortagesFor(order.id, user).then((shortages) => shortages.length === 0)
+      : Promise.resolve(false),
+    canEditLineItems ? getCatalogueOptions() : Promise.resolve({ categories: [], brands: [] }),
+    getReturnContext(order.id),
+    prisma.store.findMany({
+      where: { isActive: true, ...(user.isAdministrator ? {} : { id: { in: user.storeIds } }) },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    }),
+  ]);
+
   const exchangeReceiptLinks = [...returns.order.exchangeLinks, ...returns.order.exchangeLinksAsNew];
   const outstandingExchangeGoods = exchangeReceiptLinks
     .filter((link) => link.status !== 'CANCELLED')
@@ -100,11 +110,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     : ['EXCHANGED', 'PARTIALLY_EXCHANGED'].includes(order.internalStatus) && outstandingExchangeGoods > 0
       ? 'Exchanged — Good Not Received'
       : undefined;
-  const returnStores = await prisma.store.findMany({
-    where: { isActive: true, ...(user.isAdministrator ? {} : { id: { in: user.storeIds } }) },
-    select: { id: true, name: true },
-    orderBy: { name: 'asc' },
-  });
   const defaultReturnStoreId = returnStores.some((store) => store.id === order.store.id)
     ? order.store.id
     : returnStores[0]?.id ?? '';

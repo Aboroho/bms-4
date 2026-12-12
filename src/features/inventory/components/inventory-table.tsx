@@ -191,7 +191,7 @@ export function InventoryTable({
                       )}
                       {row.imageUrl ? (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img
+                        <img loading="lazy" decoding="async"
                           src={row.imageUrl}
                           alt=""
                           className="size-8 rounded border object-cover"
@@ -287,7 +287,7 @@ export function InventoryTable({
                           <div className="flex items-start gap-2">
                             {variant.imageUrl ? (
                               // eslint-disable-next-line @next/next/no-img-element
-                              <img
+                              <img loading="lazy" decoding="async"
                                 src={variant.imageUrl}
                                 alt=""
                                 className="size-8 shrink-0 rounded border object-cover"
@@ -425,7 +425,7 @@ function MobileProductCard({
       <div className="flex items-start gap-2.5 p-3">
         {row.imageUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={row.imageUrl} alt="" className="size-10 shrink-0 rounded border object-cover" />
+          <img loading="lazy" decoding="async" src={row.imageUrl} alt="" className="size-10 shrink-0 rounded border object-cover" />
         ) : (
           <span className="flex size-10 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
             <Package className="size-4" aria-hidden />

@@ -95,7 +95,7 @@ export function OrderLineTable({
               <div className="flex items-start gap-2">
                 {line.imageUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={line.imageUrl} alt="" className="size-10 shrink-0 rounded border object-cover" />
+                  <img loading="lazy" decoding="async" src={line.imageUrl} alt="" className="size-10 shrink-0 rounded border object-cover" />
                 ) : (
                   <span className="flex size-10 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
                     <PackageSearch className="size-4" aria-hidden />
@@ -221,7 +221,7 @@ export function OrderLineTable({
                     */}
                     {line.imageUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
-                      <img src={line.imageUrl} alt="" className="mt-0.5 size-9 shrink-0 rounded border object-cover" />
+                      <img loading="lazy" decoding="async" src={line.imageUrl} alt="" className="mt-0.5 size-9 shrink-0 rounded border object-cover" />
                     ) : (
                       <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
                         <PackageSearch className="size-3.5" aria-hidden />

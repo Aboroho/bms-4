@@ -160,6 +160,7 @@ export async function getInventoryOverview(params: {
       variantLabel: true,
       imageUrl: true,
       lowStockThreshold: true,
+      averageCost: true,
       product: {
         select: {
           id: true,
@@ -193,12 +194,8 @@ export async function getInventoryOverview(params: {
 
   const stockItemIds = stockItems.map((item) => item.id);
   const averageCostByStockItem = new Map<string, number>();
-  if (params.includeValue && stockItemIds.length > 0) {
-    const costs = await prisma.stockItem.findMany({
-      where: { id: { in: stockItemIds } },
-      select: { id: true, averageCost: true },
-    });
-    for (const stock of costs) {
+  if (params.includeValue) {
+    for (const stock of stockItems) {
       if (stock.averageCost !== null) averageCostByStockItem.set(stock.id, dec(stock.averageCost).toNumber());
     }
   }

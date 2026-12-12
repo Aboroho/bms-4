@@ -58,25 +58,26 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   const canAdjust = user.isAdministrator || user.permissions.has('inventory.adjust');
   const canTransfer = user.isAdministrator || user.permissions.has('transfers.create');
 
-  const [categories, brands] = await Promise.all([
-    prisma.category.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true } }),
-    prisma.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true } }),
-  ]);
-
   // "Pending inspection" is a bucket filter, not a status filter.
   const stockStatus = tab === 'PENDING' ? 'ALL' : tab === 'ALL' ? filterStatus || 'ALL' : tab;
-  const { rows, total, summary } = await getInventoryOverview({
-    storeId: scopedStoreId,
-    stores: inventoryStores.map(({ id, name }) => ({ id, name })),
-    storeTotalLabel: user.isAdministrator ? 'Business-wide total' : 'Visible-store total',
-    q,
-    categoryId,
-    brandId,
-    stockStatus,
-    page,
-    pageSize: PAGE_SIZE,
-    includeValue: showCosts,
-  });
+
+  // Independent reads: filter options and inventory overview do not depend on each other.
+  const [categories, brands, { rows, total, summary }] = await Promise.all([
+    prisma.category.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true } }),
+    prisma.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true } }),
+    getInventoryOverview({
+      storeId: scopedStoreId,
+      stores: inventoryStores.map(({ id, name }) => ({ id, name })),
+      storeTotalLabel: user.isAdministrator ? 'Business-wide total' : 'Visible-store total',
+      q,
+      categoryId,
+      brandId,
+      stockStatus,
+      page,
+      pageSize: PAGE_SIZE,
+      includeValue: showCosts,
+    }),
+  ]);
 
   const pendingOnly = tab === 'PENDING';
   const visibleRows = pendingOnly ? rows.filter((row) => row.pendingInspection > 0) : rows;

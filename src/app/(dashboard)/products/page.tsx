@@ -72,7 +72,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
         <div className="flex min-w-0 items-center gap-2.5">
           {row.primaryImage ? (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={row.primaryImage} alt="" className="size-9 shrink-0 rounded-md border object-cover" />
+            <img loading="lazy" decoding="async" src={row.primaryImage} alt="" className="size-9 shrink-0 rounded-md border object-cover" />
           ) : (
             <span className="flex size-9 shrink-0 items-center justify-center rounded-md border bg-muted text-muted-foreground">
               <Package className="size-4" aria-hidden />
@@ -178,7 +178,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
           <div className="flex items-start gap-3">
             {row.primaryImage ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={row.primaryImage} alt="" className="size-12 shrink-0 rounded-lg border object-cover" />
+              <img loading="lazy" decoding="async" src={row.primaryImage} alt="" className="size-12 shrink-0 rounded-lg border object-cover" />
             ) : (
               <span className="flex size-12 shrink-0 items-center justify-center rounded-lg border bg-muted text-muted-foreground">
                 <Package className="size-5" aria-hidden />

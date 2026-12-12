@@ -24,7 +24,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { FullScreenDialog } from '@/components/shared/fullscreen-dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { EmptyState } from '@/components/ui/empty-state';
-import { orderPickerAvailabilityAction, orderProductDetailAction, searchOrderProductsAction } from '@/features/orders/picker-actions';
+import { orderPickerAvailabilityAction, searchOrderProductsAction } from '@/features/orders/picker-actions';
 import type { PickerProduct, PickerVariant } from '@/features/orders/picker';
 import { formatMoney } from '@/lib/money';
 import { cn } from '@/lib/utils';
@@ -101,6 +101,8 @@ export function OrderProductPicker({
   const [choices, setChoices] = React.useState<Record<string, Record<string, string>>>({});
   const [available, setAvailable] = React.useState<Record<string, number>>({});
   const [panelOpen, setPanelOpen] = React.useState(true);
+  const onAvailabilityChangeRef = React.useRef(onAvailabilityChange);
+  onAvailabilityChangeRef.current = onAvailabilityChange;
 
   React.useEffect(() => {
     const handle = setTimeout(() => setDebounced(query.trim()), 220);
@@ -140,17 +142,26 @@ export function OrderProductPicker({
   }, [open, debounced, categoryId, brandId, availability, storeId, page]);
 
   // Selected lines decide which stock items need availability figures.
+  // Key by stable id set so quantity edits don't refetch the same availability.
+  const lineIdsKey = React.useMemo(() => {
+    const ids = [...new Set(lines.map((line) => line.stockItemId))].sort();
+    return ids.join(',');
+  }, [lines]);
+
   React.useEffect(() => {
     if (!open) return;
-    const ids = lines.map((line) => line.stockItemId);
+    const ids = lineIdsKey ? lineIdsKey.split(',') : [];
     if (ids.length === 0) return;
+    let cancelled = false;
     void orderPickerAvailabilityAction({ stockItemIds: ids, storeId }).then((result) => {
-      if (result.ok) {
-        setAvailable((current) => ({ ...current, ...result.data }));
-        onAvailabilityChange?.(result.data);
-      }
+      if (cancelled || !result.ok) return;
+      setAvailable((current) => ({ ...current, ...result.data }));
+      onAvailabilityChangeRef.current?.(result.data);
     });
-  }, [open, lines, storeId, onAvailabilityChange]);
+    return () => {
+      cancelled = true;
+    };
+  }, [open, lineIdsKey, storeId]);
 
   // Reopening clears transient UI but keeps the caller's selection intact.
   React.useEffect(() => {
@@ -164,9 +175,10 @@ export function OrderProductPicker({
     setExpanded([]);
   }, [open]);
 
-  const ensureDetail = async (product: PickerProduct) => {
+  const ensureDetail = (product: PickerProduct) => {
     if (detail[product.id]) return detail[product.id];
     // List rows already carry axes and variants; keep them so expansion is instant.
+    // No extra detail fetch: search results use the same picker shape.
     setDetail((current) => ({
       ...current,
       [product.id]: current[product.id] ?? product,
@@ -176,13 +188,10 @@ export function OrderProductPicker({
       void orderPickerAvailabilityAction({ stockItemIds: ids, storeId }).then((result) => {
         if (result.ok) {
           setAvailable((current) => ({ ...current, ...result.data }));
-          onAvailabilityChange?.(result.data);
+          onAvailabilityChangeRef.current?.(result.data);
         }
       });
     }
-    void orderProductDetailAction(product.id).then((result) => {
-      if (result.ok && result.data) setDetail((current) => ({ ...current, [product.id]: result.data! }));
-    });
     return product;
   };
 
@@ -331,7 +340,7 @@ export function OrderProductPicker({
                   <div key={line.variantId} className="flex items-center gap-2 rounded-md border bg-background p-1.5">
                     {line.imageUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
-                      <img src={line.imageUrl} alt="" className="size-9 shrink-0 rounded border object-cover" />
+                      <img loading="lazy" decoding="async" src={line.imageUrl} alt="" className="size-9 shrink-0 rounded border object-cover" />
                     ) : (
                       <span className="flex size-9 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
                         <PackageSearch className="size-4" aria-hidden />
@@ -483,7 +492,7 @@ export function OrderProductPicker({
                     >
                       {product.imageUrl ? (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img src={product.imageUrl} alt="" className="size-10 shrink-0 rounded-md border object-cover" />
+                        <img loading="lazy" decoding="async" src={product.imageUrl} alt="" className="size-10 shrink-0 rounded-md border object-cover" />
                       ) : (
                         <span className="flex size-10 shrink-0 items-center justify-center rounded-md border bg-muted text-muted-foreground">
                           <PackageSearch className="size-4" aria-hidden />
@@ -562,7 +571,7 @@ export function OrderProductPicker({
                                       >
                                         {swatch ? (
                                           // eslint-disable-next-line @next/next/no-img-element
-                                          <img src={swatch} alt="" className="size-4 rounded-full border object-cover" />
+                                          <img loading="lazy" decoding="async" src={swatch} alt="" className="size-4 rounded-full border object-cover" />
                                         ) : null}
                                         {value.value}
                                       </button>
@@ -581,7 +590,7 @@ export function OrderProductPicker({
                                   */}
                                   {resolved.imageUrl || product$.imageUrl ? (
                                     // eslint-disable-next-line @next/next/no-img-element
-                                    <img
+                                    <img loading="lazy" decoding="async"
                                       src={resolved.imageUrl ?? product$.imageUrl ?? ''}
                                       alt=""
                                       className="size-10 shrink-0 rounded border object-cover"

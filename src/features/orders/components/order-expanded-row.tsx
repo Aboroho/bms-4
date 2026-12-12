@@ -49,7 +49,7 @@ export function OrderExpandedRow({ order }: { order: OrderListRow }) {
               <li key={line.id} className="flex flex-wrap items-center gap-2.5 px-2.5 py-2">
                 {line.stockItem?.imageUrl || line.stockItem?.product.primaryImage ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img
+                  <img loading="lazy" decoding="async"
                     src={line.stockItem.imageUrl ?? line.stockItem.product.primaryImage ?? ''}
                     alt=""
                     className="size-9 shrink-0 rounded border object-cover"
