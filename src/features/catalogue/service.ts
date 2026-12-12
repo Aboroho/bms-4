@@ -5,6 +5,7 @@ import { prisma, type Tx } from '@/lib/db';
 import { PRODUCT_ATTRIBUTE_IMAGE_SELECT, resolveVariantImage } from '@/features/catalogue/image-inheritance';
 import { slugifyProductTitle } from '@/features/catalogue/slug';
 import { withTransaction, isUniqueConstraintError } from '@/lib/db-utils';
+import { allocateUniqueVariantBarcode, isBarcodeUniqueConflict } from '@/lib/barcode';
 import { ConflictError, DomainError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { reserveIdempotencyKey, recordIdempotencyResult } from '@/lib/idempotency';
@@ -58,6 +59,7 @@ const productSelect = {
     select: {
       id: true,
       sku: true,
+      barcode: true,
       label: true,
       sellingPrice: true,
       discountPrice: true,
@@ -73,7 +75,7 @@ const productSelect = {
     },
     orderBy: { position: 'asc' },
   },
-  stockItems: { select: { id: true, sku: true, variantId: true, isActive: true, listPrice: true, sellingPrice: true, discountPrice: true, imageUrl: true } },
+  stockItems: { select: { id: true, sku: true, barcode: true, variantId: true, isActive: true, listPrice: true, sellingPrice: true, discountPrice: true, imageUrl: true } },
   costHistory: {
     select: { id: true, previousCost: true, newCost: true, reason: true, source: true, changedAt: true, changedById: true },
     orderBy: { changedAt: 'desc' },
@@ -84,6 +86,16 @@ const productSelect = {
 export type ProductDetail = Prisma.ProductGetPayload<{ select: typeof productSelect }>;
 
 type Actor = Pick<SessionUser, 'id' | 'name' | 'isAdministrator'> & { permissions?: PermissionSet };
+
+async function nextSellableBarcode(tx: Tx): Promise<string> {
+  return allocateUniqueVariantBarcode(tx, async (barcode) => {
+    const [stockItem, variant] = await Promise.all([
+      tx.stockItem.findFirst({ where: { barcode }, select: { id: true } }),
+      tx.productVariant.findFirst({ where: { barcode }, select: { id: true } }),
+    ]);
+    return Boolean(stockItem || variant);
+  });
+}
 
 function requiresCostVisibility(user: Actor): boolean {
   if (user.isAdministrator) return true;
@@ -132,7 +144,11 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
   }
 
   try {
-    const result = await withTransaction(async (tx) => {
+    const result = await (async () => {
+      let lastBarcodeError: unknown;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        try {
+          return await withTransaction(async (tx) => {
       await reserveIdempotencyKey(tx, input.idempotencyKey, 'product.create');
 
       const category = await tx.category.findUnique({ where: { id: input.categoryId }, select: { id: true, isActive: true } });
@@ -205,9 +221,11 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
       await applyAttributeImages(tx, product.id, input.attributeImages ?? []);
 
       if (input.productType === 'REGULAR') {
+        const barcode = await nextSellableBarcode(tx);
         await tx.stockItem.create({
           data: {
             sku: input.baseSku,
+            barcode,
             productId: product.id,
             title: input.title,
             variantLabel: null,
@@ -233,10 +251,12 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
 
           const resolved = await resolveVariantValues(tx, variantInput.attributeValueIds ?? {}, productAttributeRows);
           const label = attributeIds.length === 0 ? DEFAULT_VARIANT_LABEL : resolved.label;
+          const barcode = await nextSellableBarcode(tx);
           const variant = await tx.productVariant.create({
             data: {
               productId: product.id,
               sku: variantInput.sku,
+              barcode,
               label,
               sellingPrice: decOrNull(variantInput.sellingPrice),
               discountPrice: decOrNull(input.discountPrice),
@@ -268,6 +288,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
           await tx.stockItem.create({
             data: {
               sku: variantInput.sku,
+              barcode,
               productId: product.id,
               variantId: variant.id,
               title: input.title,
@@ -318,6 +339,14 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
       });
       return { id: product.id };
     });
+        } catch (e) {
+          lastBarcodeError = e;
+          if (!isBarcodeUniqueConflict(e) || attempt === 4) throw e;
+          // Barcode collision (rare race) — sequence advanced; retry with a fresh allocation.
+        }
+      }
+      throw lastBarcodeError;
+    })();
     return result;
   } catch (error) {
     throw translateProductError(error, input.baseSku);
@@ -463,7 +492,11 @@ async function resolveVariantValues(
 export async function updateProduct(user: SessionUser, input: UpdateProductInput): Promise<{ id: string }> {
   const showCosts = requiresCostVisibility(user);
   try {
-    await withTransaction(async (tx) => {
+    await (async () => {
+      let lastBarcodeError: unknown;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        try {
+          return await withTransaction(async (tx) => {
       const current = await tx.product.findUnique({
         where: { id: input.productId },
         select: {
@@ -565,6 +598,13 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
         afterData: { title: input.title, variants: input.variants.length },
       });
     });
+        } catch (e) {
+          lastBarcodeError = e;
+          if (!isBarcodeUniqueConflict(e) || attempt === 4) throw e;
+        }
+      }
+      throw lastBarcodeError;
+    })();
     return { id: input.productId };
   } catch (error) {
     throw translateProductError(error, input.baseSku);
@@ -591,10 +631,12 @@ async function syncVariants(
     select: {
       id: true,
       sku: true,
+      barcode: true,
       purchaseCost: true,
       stockItem: {
         select: {
           id: true,
+          barcode: true,
           imageUrl: true,
           _count: { select: { movements: true, orderLines: true, purchaseLines: true, transferLines: true } },
           stockBalances: { select: { onHand: true, reserved: true, damaged: true, pendingInspection: true } },
@@ -645,10 +687,17 @@ async function syncVariants(
         productImage: product.primaryImage,
       });
       if (current.stockItem) {
+        // Barcode is immutable after generation. Backfill only when missing.
+        const existingBarcode = current.barcode ?? current.stockItem.barcode ?? null;
+        const ensuredBarcode = existingBarcode ?? (await nextSellableBarcode(tx));
+        if (!current.barcode) {
+          await tx.productVariant.update({ where: { id: current.id }, data: { barcode: ensuredBarcode } });
+        }
         await tx.stockItem.update({
           where: { id: current.stockItem.id },
           data: {
             sku: inputVariant.sku,
+            ...(!current.stockItem.barcode ? { barcode: ensuredBarcode } : {}),
             title: product.title,
             variantLabel: label === DEFAULT_VARIANT_LABEL ? null : label,
             listPrice: product.sellingPrice,
@@ -668,9 +717,14 @@ async function syncVariants(
           });
         }
       } else {
+        const barcode = current.barcode ?? (await nextSellableBarcode(tx));
+        if (!current.barcode) {
+          await tx.productVariant.update({ where: { id: current.id }, data: { barcode } });
+        }
         const created = await tx.stockItem.create({
           data: {
             sku: inputVariant.sku,
+            barcode,
             productId,
             variantId: current.id,
             title: product.title,
@@ -697,10 +751,12 @@ async function syncVariants(
       // New variant added to an existing product
       const resolvedRows = await resolveVariantValueRows(tx, inputVariant.attributeValueIds ?? {}, attributeRows);
       const label = resolvedRows.length ? (await labelsForValues(tx, resolvedRows)).join(' / ') : DEFAULT_VARIANT_LABEL;
+      const barcode = await nextSellableBarcode(tx);
       const created = await tx.productVariant.create({
         data: {
           productId,
           sku: inputVariant.sku,
+          barcode,
           label,
           sellingPrice: decOrNull(inputVariant.sellingPrice),
           purchaseCost: showCosts ? decOrNull(inputVariant.purchaseCost) : null,
@@ -716,6 +772,7 @@ async function syncVariants(
       await tx.stockItem.create({
         data: {
           sku: inputVariant.sku,
+          barcode,
           productId,
           variantId: created.id,
           title: product.title,

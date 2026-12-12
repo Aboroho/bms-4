@@ -66,7 +66,10 @@ export type PermissionKey =
   | 'roles.manage'
   | 'employees.manage'
   | 'settings.manage'
-  | 'activity.view';
+  | 'activity.view'
+  | 'price_tags.print'
+  | 'invoices.print'
+  | 'pos.settings';
 
 export type PermissionDefinition = {
   key: PermissionKey;
@@ -84,6 +87,7 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'products.restore', label: 'Restore archived products', group: 'Catalogue', adminOnly: false },
   { key: 'products.delete', label: 'Permanently delete products', group: 'Catalogue', adminOnly: false },
   { key: 'costs.view', label: 'View purchase costs & valuation', group: 'Catalogue', adminOnly: false },
+  { key: 'price_tags.print', label: 'Print price tags', group: 'Catalogue', adminOnly: false },
   { key: 'catalog_settings.manage', label: 'Manage categories, brands & attributes', group: 'Catalogue', adminOnly: false },
 
   // Inventory
@@ -127,6 +131,7 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'orders.status.override', label: 'Override internal order status', group: 'Orders', adminOnly: false },
   { key: 'orders.edit_after_dispatch', label: 'Edit orders after dispatch', group: 'Orders', adminOnly: true },
   { key: 'orders.stock_override', label: 'Confirm orders despite stock shortage', group: 'Orders', adminOnly: true },
+  { key: 'invoices.print', label: 'Print invoices', group: 'Orders', adminOnly: false },
 
   // Returns & exchanges
   { key: 'returns.manage', label: 'Start & receive returns', group: 'Returns', adminOnly: false },
@@ -154,6 +159,7 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'roles.manage', label: 'Manage roles & permissions', group: 'Administration', adminOnly: false },
   { key: 'employees.manage', label: 'Manage employees', group: 'Administration', adminOnly: false },
   { key: 'settings.manage', label: 'Manage settings', group: 'Administration', adminOnly: false },
+  { key: 'pos.settings', label: 'Manage POS printing settings', group: 'Administration', adminOnly: false },
   { key: 'activity.view', label: 'View activity history', group: 'Administration', adminOnly: false },
 ];
 

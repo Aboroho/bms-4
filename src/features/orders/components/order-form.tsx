@@ -6,7 +6,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { toast } from 'sonner';
-import { AlertTriangle, PackagePlus, ShoppingBag } from 'lucide-react';
+import { AlertTriangle, PackagePlus, Printer, ScanBarcode, ShoppingBag } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { FORM_ACTION_BAR_SPACE, MobileFormActions } from '@/components/shared/mobile-form-actions';
 import { Input } from '@/components/ui/input';
@@ -22,6 +22,8 @@ import { INTERNAL_STATUS_LABELS } from '@/features/orders/status-rules';
 import { CustomerPanel } from '@/features/orders/components/customer-panel';
 import { OrderLineTable, type OrderDraftLine } from '@/features/orders/components/order-line-table';
 import { OrderProductPicker, type PickedOrderLine } from '@/features/orders/components/order-product-picker';
+import { ScanProductDialog } from '@/features/pos/components/scan-product-dialog';
+import type { ScannedVariantResult } from '@/features/pos/actions';
 import { createOrderAction, updateOrderAction } from '@/features/orders/actions';
 import { orderPickerAvailabilityAction } from '@/features/orders/picker-actions';
 import { pendingOrdersAction } from '@/features/customers/actions';
@@ -110,6 +112,7 @@ export function OrderForm({
   exchange,
   categories = [],
   brands = [],
+  canPrintInvoice = false,
 }: {
   stores: Array<{ id: string; name: string }>;
   activeStoreId: string;
@@ -119,6 +122,8 @@ export function OrderForm({
   exchange?: ExchangeContext;
   categories?: Array<{ id: string; name: string }>;
   brands?: Array<{ id: string; name: string }>;
+  /** Shows the in-store "Create & Print Invoice" action when permitted. */
+  canPrintInvoice?: boolean;
 }) {
   const router = useRouter();
   const isEdit = Boolean(initial);
@@ -157,6 +162,7 @@ export function OrderForm({
     setAvailable((current) => ({ ...current, ...reported }));
   }, []);
   const [pickerOpen, setPickerOpen] = React.useState(false);
+  const [scanOpen, setScanOpen] = React.useState(false);
   /*
    * Lines carry the availability they were added with, which is a snapshot. Once
    * the picker reports the real figure, or the chosen store changes, every line
@@ -218,15 +224,15 @@ export function OrderForm({
     },
     [],
   );
-  const [submitIntent, setSubmitIntent] = React.useState<'save' | 'another'>('save');
+  const [submitIntent, setSubmitIntent] = React.useState<'save' | 'another' | 'save-print'>('save');
   /*
    * The intent is read after an await, when the closure may still hold the value
    * from the render that started the submit. A ref is updated synchronously by
    * the click, so "Save & Create New" cannot be mistaken for "Create" and
    * navigate away from the form it was supposed to clear.
    */
-  const intentRef = React.useRef<'save' | 'another'>('save');
-  const chooseIntent = (next: 'save' | 'another') => {
+  const intentRef = React.useRef<'save' | 'another' | 'save-print'>('save');
+  const chooseIntent = (next: 'save' | 'another' | 'save-print') => {
     intentRef.current = next;
     setSubmitIntent(next);
   };
@@ -238,7 +244,7 @@ export function OrderForm({
    */
   const [initialStatus, setInitialStatus] = React.useState<'PENDING' | 'PRE_ORDER' | 'ON_HOLD'>('PENDING');
   /** Set only after staff have seen the open-order warning and chosen to proceed. */
-  const [forceCreate, setForceCreate] = React.useState(false);
+  const forceCreateRef = React.useRef(false);
   const [idempotencyKey] = React.useState(() => generateIdempotencyKey());
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
@@ -322,6 +328,84 @@ export function OrderForm({
         };
       }),
     );
+  };
+
+  const handleScanAdd = (item: ScannedVariantResult) => {
+    // Always record the live availability from the scan lookup.
+    setAvailable((current) => ({ ...current, [item.stockItemId]: item.available }));
+    const onHand = item.available;
+    const existingLine = lines.find((line) => line.key === item.variantId);
+
+    if (inStore && onHand <= 0) {
+      return { ok: false as const, message: `${item.sku} is out of stock at this store and cannot be sold in-store.` };
+    }
+    const nextQty = (existingLine ? Number(existingLine.quantity) || 0 : 0) + 1;
+    if (inStore && nextQty > onHand) {
+      return { ok: false as const, message: `Only ${onHand} available for ${item.sku} at this store. Quantity not increased.` };
+    }
+
+    if (existingLine) {
+      const nextLines = lines.map((line) => line.key === item.variantId ? { ...line, quantity: String(nextQty), available: onHand } : line);
+      setLines(nextLines);
+      setPicked((current) => {
+        const exists = current.find((p) => p.variantId === item.variantId);
+        if (exists) return current.map((p) => p.variantId === item.variantId ? { ...p, quantity: nextQty } : p);
+        // Line existed (e.g. from manual add) but picked wasn't in sync - keep in sync.
+        return [...current, {
+          variantId: item.variantId,
+          stockItemId: item.stockItemId,
+          sku: item.sku,
+          productTitle: item.productTitle,
+          variantLabel: item.variantLabel,
+          imageUrl: item.imageUrl,
+          chips: [],
+          unitPrice: existingLine.unitPrice,
+          listPrice: existingLine.listPrice,
+          quantity: nextQty,
+        }];
+      });
+      setErrors((previous) => ({ ...previous, lines: '' }));
+      if (!inStore && nextQty > onHand) {
+        const shortBy = nextQty - Math.max(onHand, 0);
+        return { ok: true as const, tone: 'warning' as const, message: `${item.sku} quantity increased to ${nextQty}. Short by ${shortBy} at this store — order will require pre-order handling.` };
+      }
+      return { ok: true as const, tone: 'success' as const, message: `${item.sku} quantity increased to ${nextQty}.` };
+    }
+
+    const newLine: OrderDraftLine = {
+      key: item.variantId,
+      stockItemId: item.stockItemId,
+      sku: item.sku,
+      title: item.productTitle,
+      variantLabel: item.variantLabel,
+      imageUrl: item.imageUrl,
+      chips: [],
+      available: onHand,
+      listPrice: item.listPrice,
+      quantity: '1',
+      unitPrice: item.unitPrice,
+      discountType: 'FIXED',
+      discountValue: '',
+    };
+    setLines((current) => [...current, newLine]);
+    setPicked((current) => [...current, {
+      variantId: item.variantId,
+      stockItemId: item.stockItemId,
+      sku: item.sku,
+      productTitle: item.productTitle,
+      variantLabel: item.variantLabel,
+      imageUrl: item.imageUrl,
+      chips: [],
+      unitPrice: item.unitPrice,
+      listPrice: item.listPrice,
+      quantity: 1,
+    }]);
+    setErrors((previous) => ({ ...previous, lines: '' }));
+
+    if (!inStore && onHand <= 0) {
+      return { ok: true as const, tone: 'warning' as const, message: `${item.sku} added. No stock available at this store — this line will be short.` };
+    }
+    return { ok: true as const, tone: 'success' as const, message: `${item.sku} added to order.` };
   };
 
   const channel = form.watch('channel');
@@ -434,6 +518,7 @@ export function OrderForm({
   };
 
   const sendOrder = async (values: FormValues) => {
+    const intent = intentRef.current;
     setServerError(null);
     if (!validate()) return;
     if (totals.customerCollectable.lessThan(0)) {
@@ -476,11 +561,15 @@ export function OrderForm({
       setCheckingPending(false);
       const openOrders = pending.ok ? pending.data : [];
       setPendingOrders(openOrders);
-      if (openOrders.length > 0 && !forceCreate) {
+      if (openOrders.length > 0 && !forceCreateRef.current) {
         setPendingDialogOpen(true);
         return;
       }
     }
+    // Past validation/confirmation gates: consume the intent so a later retry uses the clicked action.
+    intentRef.current = 'save';
+    setSubmitIntent('save');
+
     setPending(true);
     // The three branches return different payloads (create, edit, exchange), so
     // the result is read structurally rather than through one action's type.
@@ -510,33 +599,46 @@ export function OrderForm({
       if (initial) {
         toast.success(`Order ${initial.code} updated.`);
         router.push(`/orders/${initial.orderId}`);
-      } else {
-        // Create returns `id`; the exchange action returns `orderId` for the same thing.
-        const payload = (result as { data: { id?: string; orderId?: string; code: string } }).data;
-        const created = { id: payload.id ?? payload.orderId ?? '', code: payload.code };
-        if (exchange) {
-          // Spec 10.2: show the new order and the way back to the original.
-          toast.success(`Exchange order ${created.code} created for ${exchange.originalOrderCode}.`, {
-            action: {
-              label: 'Open original',
-              onClick: () => router.push(`/orders/${exchange.originalOrderId}`),
-            },
-          });
-          router.push(`/orders/${created.id}`);
-          router.refresh();
-          return;
-        }
-        if (intentRef.current === 'another') {
-          // Keep trading: channel, store and date survive; the customer, basket
-          // and notes do not. The toast proves the save happened before the
-          // form clears, so an empty form is never mistaken for a failed save.
-          toast.success(`Order ${created.code} created — ready for the next one.`);
-          resetForAnother();
-          return;
-        }
-        toast.success(`Order ${created.code} created.`);
-        router.push(`/orders/${created.id}`);
+        router.refresh();
+        return;
       }
+
+      // Create returns `id`; the exchange action returns `orderId` for the same thing.
+      const payload = (result as { data: { id?: string; orderId?: string; code: string } }).data;
+      const created = { id: payload.id ?? payload.orderId ?? '', code: payload.code };
+
+      if (exchange) {
+        // Spec 10.2: show the new order and the way back to the original.
+        toast.success(`Exchange order ${created.code} created for ${exchange.originalOrderCode}.`, {
+          action: {
+            label: 'Open original',
+            onClick: () => router.push(`/orders/${exchange.originalOrderId}`),
+          },
+        });
+        router.push(`/orders/${created.id}`);
+        router.refresh();
+        return;
+      }
+
+      if (intent === 'save-print') {
+        // Order is saved first; the print view loads the saved record and triggers printing.
+        toast.success(`Order ${created.code} created.`);
+        router.refresh();
+        router.replace(`/print/orders/${created.id}/invoice?format=thermal&autoprint=1&returnTo=${encodeURIComponent(`/orders/${created.id}`)}`);
+        return;
+      }
+
+      if (intent === 'another') {
+        // Keep trading: channel, store and date survive; the customer, basket
+        // and notes do not. The toast proves the save happened before the
+        // form clears, so an empty form is never mistaken for a failed save.
+        toast.success(`Order ${created.code} created — ready for the next one.`);
+        resetForAnother();
+        return;
+      }
+
+      toast.success(`Order ${created.code} created.`);
+      router.push(`/orders/${created.id}`);
       router.refresh();
       return;
     }
@@ -630,7 +732,7 @@ export function OrderForm({
     setInitialStatus('PENDING');
     chooseIntent('save');
     setPending(false);
-    setForceCreate(false);
+    forceCreateRef.current = false;
     setPendingOrders(null);
     setPendingDialogOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -860,11 +962,16 @@ export function OrderForm({
         </Card>
 
         <Card>
-          <CardHeader className="flex-row items-center justify-between">
+          <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
             <CardTitle className="text-base">Items</CardTitle>
-            <Button type="button" size="sm" variant="outline" onClick={() => setPickerOpen(true)}>
-              <PackagePlus className="size-4" /> Add products
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button type="button" size="sm" variant="outline" className="hidden md:inline-flex" onClick={() => setScanOpen(true)} disabled={!storeId}>
+                <ScanBarcode className="size-4" /> Scan product
+              </Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => setPickerOpen(true)}>
+                <PackagePlus className="size-4" /> Add products
+              </Button>
+            </div>
           </CardHeader>
           <CardContent className="space-y-2" id="stage-items">
             {/*
@@ -933,6 +1040,13 @@ export function OrderForm({
         onAvailabilityChange={applyAvailability}
         categories={categories}
         brands={brands}
+      />
+      <ScanProductDialog
+        open={scanOpen}
+        onOpenChange={setScanOpen}
+        storeId={storeId}
+        inStore={inStore}
+        onAdd={handleScanAdd}
       />
 
       <div className="space-y-4 lg:sticky lg:top-20 lg:self-start">
@@ -1040,7 +1154,15 @@ export function OrderForm({
         <div className="flex flex-col gap-2">
           {/* The desktop pair; on a phone the bar below does the same job. */}
           <div className="hidden flex-col gap-2 lg:flex">
-            <Button type="submit" loading={(pending || checkingPending) && submitIntent === 'save'} onClick={() => chooseIntent('save')}>
+            {inStore && !isEdit && !exchange && canPrintInvoice ? (
+              <Button type="submit" loading={(pending || checkingPending) && submitIntent === 'save-print'} onClick={() => chooseIntent('save-print')} disabled={pending || checkingPending}>
+                {!pending && !checkingPending ? <Printer className="size-4" /> : null}{' '}
+                {pending || checkingPending
+                  ? checkingPending ? 'Checking open orders…' : 'Creating order…'
+                  : 'Create & Print Invoice'}
+              </Button>
+            ) : null}
+            <Button type="submit" variant={inStore && !isEdit && !exchange && canPrintInvoice ? 'secondary' : 'default'} loading={(pending || checkingPending) && submitIntent === 'save'} onClick={() => chooseIntent('save')} disabled={pending || checkingPending}>
               {!pending && !checkingPending ? <ShoppingBag className="size-4" /> : null}{' '}
               {pending || checkingPending
                 ? checkingPending
@@ -1066,7 +1188,9 @@ export function OrderForm({
             <p className="text-center text-xs text-muted-foreground">
               {isEdit
                 ? 'Saving re-prices the lines and reconciles stock reservations. Courier booking stays a separate step.'
-                : 'Creating an order reserves stock. It does not book a courier — that is a separate step.'}
+                : inStore && !exchange
+                  ? 'In-store sales are saved as delivered and fully paid. "Create & Print Invoice" saves first, then opens the thermal invoice.'
+                  : 'Creating an order reserves stock. It does not book a courier — that is a separate step.'}
             </p>
             <Button type="button" variant="outline" onClick={() => router.back()}>
               Cancel
@@ -1097,13 +1221,26 @@ export function OrderForm({
             {pending && submitIntent === 'another' ? 'Saving…' : 'Save & New'}
           </Button>
         ) : null}
+        {inStore && !isEdit && !exchange && canPrintInvoice ? (
+          <Button
+            type="submit"
+            variant="secondary"
+            loading={(pending || checkingPending) && submitIntent === 'save'}
+            onClick={() => chooseIntent('save')}
+            disabled={pending || checkingPending}
+            className="shrink-0"
+          >
+            {pending && submitIntent === 'save' ? 'Creating…' : 'Create'}
+          </Button>
+        ) : null}
         <Button
           type="submit"
-          loading={(pending || checkingPending) && submitIntent === 'save'}
-          onClick={() => chooseIntent('save')}
+          loading={(pending || checkingPending) && (inStore && !isEdit && !exchange && canPrintInvoice ? submitIntent === 'save-print' : submitIntent === 'save')}
+          onClick={() => chooseIntent(inStore && !isEdit && !exchange && canPrintInvoice ? 'save-print' : 'save')}
+          disabled={pending || checkingPending}
           className="min-w-0 flex-1"
         >
-          {!pending && !checkingPending ? <ShoppingBag className="size-4" /> : null}{' '}
+          {!pending && !checkingPending ? (inStore && !isEdit && !exchange && canPrintInvoice ? <Printer className="size-4" /> : <ShoppingBag className="size-4" />) : null}{' '}
           {pending || checkingPending
             ? checkingPending
               ? 'Checking…'
@@ -1112,7 +1249,9 @@ export function OrderForm({
                 : 'Creating…'
             : isEdit
               ? 'Save changes'
-              : 'Create order'}
+              : inStore && !exchange && canPrintInvoice
+                ? 'Create & Print'
+                : 'Create order'}
         </Button>
       </MobileFormActions>
 
@@ -1154,7 +1293,7 @@ export function OrderForm({
               variant="destructive"
               onClick={() => {
                 setPendingDialogOpen(false);
-                setForceCreate(true);
+                forceCreateRef.current = true;
                 // Re-run the normal submit path with the warning acknowledged.
                 void submitOrder();
               }}

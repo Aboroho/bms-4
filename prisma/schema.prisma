@@ -395,6 +395,13 @@ model AppSetting {
   updatedAt DateTime @updatedAt
 }
 
+/// Monotonic counters used for collision-resistant allocations (e.g. internal EAN-13 barcodes).
+model BarcodeSequence {
+  /// Sequence name, e.g. "variant_ean13".
+  id      String @id @db.VarChar(30)
+  counter Int
+}
+
 // ---------------------------------------------------------------------------
 // Catalogue
 // ---------------------------------------------------------------------------
@@ -532,6 +539,8 @@ model ProductVariant {
   productId     String
   product       Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
   sku           String      @unique @db.VarChar(80)
+  /// Internal EAN-13-compatible barcode (13 numeric chars, incl. check digit). Immutable after assignment.
+  barcode       String?     @unique @db.Char(13)
   label         String      @db.VarChar(200)
   purchaseCost  Decimal?    @db.Decimal(14, 2)
   sellingPrice  Decimal?    @db.Decimal(14, 2)
@@ -568,6 +577,8 @@ model ProductVariantAttribute {
 model StockItem {
   id            String         @id @default(cuid())
   sku           String         @unique @db.VarChar(80)
+  /// Internal EAN-13 barcode (13 numeric chars). Immutable; unique across all sellable items/outlets.
+  barcode       String?        @unique @db.Char(13)
   productId     String
   product       Product        @relation(fields: [productId], references: [id])
   variantId     String?        @unique

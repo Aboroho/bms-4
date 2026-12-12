@@ -31,6 +31,7 @@ export const NAV_GROUPS: NavGroup[] = [
     label: 'Catalog',
     items: [
       { label: 'Products', href: '/products', icon: 'Package', permission: 'products.view' },
+      { label: 'Price Tags', href: '/price-tags', icon: 'Printer', permission: 'price_tags.print' },
       { label: 'Inventory', href: '/inventory', icon: 'Boxes', permission: 'inventory.view', exact: true },
       { label: 'Transfers', href: '/transfers', icon: 'ArrowLeftRight', permission: 'transfers.view' },
       { label: 'Adjustments', href: '/inventory/adjustments', icon: 'SlidersHorizontal', permission: 'inventory.view' },
@@ -54,6 +55,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Employees', href: '/admin/employees', icon: 'IdCard', permission: 'employees.manage' },
       { label: 'Courier Settings', href: '/settings/courier', icon: 'Truck', permission: 'settings.manage' },
       { label: 'Catalog Settings', href: '/settings/catalog', icon: 'Tags', permission: 'catalog_settings.manage' },
+      { label: 'Price Tag Settings', href: '/settings/price-tags', icon: 'Printer', permission: 'pos.settings' },
+      { label: 'Invoice Settings', href: '/settings/invoice', icon: 'Settings', permission: 'pos.settings' },
       { label: 'General Settings', href: '/settings/general', icon: 'Settings', permission: 'settings.manage' },
       { label: 'Activity', href: '/activity', icon: 'History', permission: 'activity.view' },
     ],

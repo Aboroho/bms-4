@@ -6,6 +6,7 @@ import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
+import { CopyButton } from '@/components/shared/copy-button';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -205,6 +206,7 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
                     <TableRow className="bg-muted/40 hover:bg-muted/40">
                       <TableHead>Variant</TableHead>
                       <TableHead>SKU</TableHead>
+                      <TableHead>Barcode</TableHead>
                       <TableHead className="text-right">List price</TableHead>
                       <TableHead className="text-right">Selling price</TableHead>
                       {showCosts ? <TableHead className="text-right">Cost</TableHead> : null}
@@ -216,6 +218,7 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
                       const variant = product.variants.find((candidate) => candidate.id === item.variantId);
                       const imageUrl = imageForStockItem(item);
                       const itemBalances = scopedBalances.filter((balance) => balance.stockItemId === item.id);
+                      const barcode = variant?.barcode ?? item.barcode ?? null;
                       return (
                         <TableRow key={item.id}>
                           <TableCell>
@@ -236,6 +239,16 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
                             </div>
                           </TableCell>
                           <TableCell className="font-mono text-xs">{item.sku}</TableCell>
+                          <TableCell>
+                            {barcode ? (
+                              <span className="inline-flex items-center gap-1">
+                                <span className="font-mono text-xs tabular-nums">{barcode}</span>
+                                <CopyButton value={barcode} label="Barcode" />
+                              </span>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">Not assigned</span>
+                            )}
+                          </TableCell>
                           <TableCell className="text-right tabular-nums">{formatMoney(item.listPrice)}</TableCell>
                           <TableCell className="text-right tabular-nums">{formatMoney(item.sellingPrice)}</TableCell>
                           {showCosts ? (

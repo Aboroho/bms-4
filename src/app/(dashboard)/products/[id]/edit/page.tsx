@@ -63,6 +63,7 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
             key: variant.id,
             id: variant.id,
             sku: variant.sku,
+            barcode: variant.barcode,
             label: variant.label,
             attributeValueIds: Object.fromEntries(variant.attributes.map((attribute) => [attribute.attributeId, attribute.attributeValueId])),
             sellingPrice: variant.sellingPrice?.toString() ?? product.sellingPrice.toString(),

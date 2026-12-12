@@ -35,6 +35,7 @@ import { formatDateTime } from '@/lib/dates';
 import { CopyButton } from '@/components/shared/copy-button';
 import { formatPhone } from '@/lib/validation/phone';
 import { hasOrderStatusOverride } from '@/lib/permissions';
+import { InvoicePrintButton } from '@/features/pos/components/invoice-print-button';
 import { PRE_DISPATCH_STATUSES, RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/features/orders/status-rules';
 import type { OrderInternalStatus } from '@prisma/client';
 
@@ -62,6 +63,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.dispatch'].some((permission) => user.permissions.has(permission as never));
   const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
   const canManageCourier = user.isAdministrator || user.permissions.has('orders.courier');
+  const canPrintInvoice = user.isAdministrator || user.permissions.has('invoices.print');
   const can = (permission: string) => user.isAdministrator || user.permissions.has(permission as never);
   // Spec 7.7: orders.edit covers ordinary preparation. Once stock has left,
   // money is settled, or a courier parcel is live, details edits also need the
@@ -570,6 +572,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 canDelete={can('orders.delete')}
               />
             ) : null}
+            {canPrintInvoice ? <InvoicePrintButton orderId={order.id} /> : null}
             {showFullOrderEdit ? (
               <Button asChild variant="outline" size="sm">
                 <Link href={`/orders/${order.id}/edit`}>

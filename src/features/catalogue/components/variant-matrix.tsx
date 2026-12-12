@@ -23,6 +23,8 @@ export type VariantRow = {
   key: string;
   id?: string;
   sku: string;
+  /** Immutable internal EAN-13 barcode (read-only, assigned by server). */
+  barcode?: string | null;
   label: string;
   attributeValueIds: Record<string, string>;
   sellingPrice: string;
@@ -193,6 +195,7 @@ export function VariantMatrix({
           existing && customSkus.has(existing.key)
             ? existing.sku
             : skuFor(baseSku, label),
+        barcode: existing?.barcode ?? null,
         label,
         attributeValueIds: combination,
         sellingPrice: existing?.sellingPrice ?? defaultPrice,
@@ -507,6 +510,17 @@ export function VariantMatrix({
                     aria-label={`SKU for ${row.label}`}
                   />
                 </label>
+                {row.barcode ? (
+                  <div className="space-y-1">
+                    <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Barcode (EAN-13)</span>
+                    <p className="rounded-md border bg-muted/30 px-2.5 py-2 font-mono text-xs tabular-nums text-foreground">{row.barcode}</p>
+                  </div>
+                ) : row.id ? (
+                  <div className="space-y-1">
+                    <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Barcode (EAN-13)</span>
+                    <p className="text-xs text-muted-foreground">Not assigned yet (run barcode backfill).</p>
+                  </div>
+                ) : null}
                 <div className="grid grid-cols-2 gap-2">
                   <label className="block space-y-1">
                     <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Selling price</span>
@@ -558,6 +572,7 @@ export function VariantMatrix({
                   <th className="px-3 py-2">Image</th>
                   <th className="px-3 py-2">Variant</th>
                   <th className="px-3 py-2">SKU</th>
+                  <th className="px-3 py-2">Barcode</th>
                   <th className="px-3 py-2">Selling price</th>
                   {showCosts ? (
                     <th className="px-3 py-2">Purchase cost</th>
@@ -633,6 +648,13 @@ export function VariantMatrix({
                         <p className="mt-0.5 text-[10px] text-muted-foreground">
                           follows the base SKU
                         </p>
+                      )}
+                    </td>
+                    <td className="px-3 py-2">
+                      {row.barcode ? (
+                        <span className="font-mono text-xs tabular-nums text-muted-foreground" title="Immutable internal EAN-13 barcode">{row.barcode}</span>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">{row.id ? 'Pending backfill' : 'Auto on save'}</span>
                       )}
                     </td>
                     <td className="px-3 py-2">

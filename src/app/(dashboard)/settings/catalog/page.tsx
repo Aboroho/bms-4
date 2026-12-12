@@ -24,6 +24,8 @@ export default async function CatalogueSettingsPage() {
           { href: '/settings/general', label: 'General' },
           { href: '/settings/catalog', label: 'Catalogue' },
           { href: '/settings/courier', label: 'Courier' },
+          { href: '/settings/price-tags', label: 'Price tags' },
+          { href: '/settings/invoice', label: 'Invoice' },
           { href: '/admin/users', label: 'Users' },
           { href: '/admin/roles', label: 'Roles' },
         ]}

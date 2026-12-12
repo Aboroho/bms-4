@@ -89,6 +89,7 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
         activeStoreId={context.isAllStores ? '' : context.activeStoreId}
         categories={filters.categories}
         brands={filters.brands}
+        canPrintInvoice={user.isAdministrator || user.permissions.has('invoices.print')}
         exchange={
           draft
             ? {
