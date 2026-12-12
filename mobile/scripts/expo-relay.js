@@ -14,8 +14,12 @@
  * phone resolves against the preview domain it already trusts — so the
  * manifest, JS bundle, and HMR WebSocket all flow through the proxy.
  *
- * Usage: node scripts/expo-relay.js [listenPort] [metroPort]
- *   default: listen 8082 -> metro 127.0.0.1:8081
+ * Requests under `/api/**` are routed to the Next.js backend instead of
+ * Metro, so the phone only ever needs ONE reachable origin (the relay's own
+ * preview URL) for both the JS bundle and the REST API.
+ *
+ * Usage: node scripts/expo-relay.js [listenPort] [metroPort] [apiPort]
+ *   default: listen 8082 -> metro 127.0.0.1:8081, api 127.0.0.1:3000
  */
 'use strict';
 
@@ -25,6 +29,12 @@ const net = require('net');
 const LISTEN_PORT = Number(process.argv[2] || 8082);
 const METRO_HOST = '127.0.0.1';
 const METRO_PORT = Number(process.argv[3] || 8081);
+const API_HOST = '127.0.0.1';
+const API_PORT = Number(process.argv[4] || 3000);
+
+function isApiPath(url) {
+  return url === '/api' || url.startsWith('/api/');
+}
 
 function withForwarded(headers, host) {
   const out = { ...headers };
@@ -38,11 +48,13 @@ function withForwarded(headers, host) {
 const server = http.createServer((req, res) => {
   const host = req.headers.host || `localhost:${LISTEN_PORT}`;
   const headers = withForwarded(req.headers, host);
+  const target = isApiPath(req.url || '')
+    ? { host: API_HOST, port: API_PORT }
+    : { host: METRO_HOST, port: METRO_PORT };
 
   const upstream = http.request(
     {
-      host: METRO_HOST,
-      port: METRO_PORT,
+      ...target,
       method: req.method,
       path: req.url,
       headers,
@@ -81,6 +93,6 @@ server.on('upgrade', (req, socket, head) => {
 
 server.listen(LISTEN_PORT, '0.0.0.0', () => {
   console.log(
-    `expo-relay: listening on 0.0.0.0:${LISTEN_PORT} -> ${METRO_HOST}:${METRO_PORT} (Forwarded header injected)`,
+    `expo-relay: listening on 0.0.0.0:${LISTEN_PORT} -> metro ${METRO_HOST}:${METRO_PORT}, api ${API_HOST}:${API_PORT} (/api/*), Forwarded header injected`,
   );
 });
