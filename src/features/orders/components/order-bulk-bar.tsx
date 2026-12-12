@@ -230,7 +230,7 @@ export function OrderBulkBar({
               variant="outline"
               disabled={bookableSelected === 0 || booking}
               onClick={bookAll}
-              className="h-8 shrink-0 gap-1 whitespace-nowrap px-2 text-[11px] sm:h-9 sm:gap-1.5 sm:px-3 sm:text-sm"
+              className="h-8 min-h-9 shrink-0 gap-1 whitespace-nowrap px-2 text-[11px] sm:h-8 sm:min-h-0 sm:gap-1.5 sm:px-2.5 sm:text-xs"
               title={
                 selected.length === 0
                   ? 'Select at least one confirmed order.'
@@ -239,7 +239,7 @@ export function OrderBulkBar({
                     : `Send ${bookableSelected} confirmed order${bookableSelected === 1 ? '' : 's'} to the courier`
               }
             >
-              {booking ? <Loader2 className="size-3.5 animate-spin sm:size-4" /> : <Truck className="size-3.5 sm:size-4" />} Send to Courier
+              {booking ? <Loader2 className="size-3 animate-spin sm:size-3.5" /> : <Truck className="size-3 sm:size-3.5" />} Send to Courier
               {selected.length > 0 ? <span className="tabular-nums">({bookableSelected})</span> : ''}
             </Button>
           ) : null}
@@ -249,13 +249,13 @@ export function OrderBulkBar({
               size="sm"
               variant="outline"
               disabled={selected.length === 0}
-              className="h-8 shrink-0 gap-1 whitespace-nowrap px-2 text-[11px] sm:h-9 sm:gap-1.5 sm:px-3 sm:text-sm"
+              className="h-8 min-h-9 shrink-0 gap-1 whitespace-nowrap px-2 text-[11px] sm:h-8 sm:min-h-0 sm:gap-1.5 sm:px-2.5 sm:text-xs"
               onClick={() => {
                 setResult(null);
                 setStatusOpen(true);
               }}
             >
-              <Send className="size-3.5 sm:size-4" /> Change Status
+              <Send className="size-3 sm:size-3.5" /> Change Status
             </Button>
           ) : null}
         </div>

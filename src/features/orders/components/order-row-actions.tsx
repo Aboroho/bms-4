@@ -90,15 +90,15 @@ export function OrderRowActions({
   return (
     <div className="flex flex-wrap items-center justify-end gap-1">
       {targets.length > 0 ? (
-        <Button type="button" size="sm" variant="success" className="h-8 gap-1 px-2 text-xs sm:h-9 sm:px-3 sm:text-sm" onClick={() => openFor(targets[0]!.status)}>
-          <Check className="size-3.5" /> {INTERNAL_STATUS_LABELS[targets[0]!.status]}
+        <Button type="button" size="sm" variant="success" className="h-8 min-h-9 gap-1 px-2 text-[11px] leading-none sm:h-8 sm:min-h-0 sm:px-2.5 sm:text-xs" onClick={() => openFor(targets[0]!.status)}>
+          <Check className="size-3 sm:size-3.5" /> {INTERNAL_STATUS_LABELS[targets[0]!.status]}
         </Button>
       ) : null}
       {targets.length > 1 ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" size="sm" variant="outline" className="h-8 px-1.5 sm:h-9" aria-label={`More actions for ${code}`}>
-              <ChevronDown className="size-3.5" />
+            <Button type="button" size="sm" variant="outline" className="h-8 min-h-9 px-1.5 sm:h-8 sm:min-h-0" aria-label={`More actions for ${code}`}>
+              <ChevronDown className="size-3 sm:size-3.5" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
@@ -110,9 +110,9 @@ export function OrderRowActions({
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
-      <Button asChild size="sm" variant="outline" className="h-8 gap-1 px-2 text-xs sm:h-9 sm:px-3 sm:text-sm">
+      <Button asChild size="sm" variant="outline" className="h-8 min-h-9 gap-1 px-2 text-[11px] leading-none sm:h-8 sm:min-h-0 sm:px-2.5 sm:text-xs">
         <Link href={`/orders/${orderId}`}>
-          <ExternalLink className="size-3.5" /> View
+          <ExternalLink className="size-3 sm:size-3.5" /> View
         </Link>
       </Button>
 
@@ -124,10 +124,10 @@ export function OrderRowActions({
         description="Review what this does before it is applied."
         footer={
           <>
-            <Button type="button" variant="outline" className="h-9" onClick={() => setOpen(false)} disabled={pending}>
+            <Button type="button" variant="outline" className="h-9 min-h-9 sm:min-h-0" onClick={() => setOpen(false)} disabled={pending}>
               Cancel
             </Button>
-            <Button type="button" className="h-9" onClick={() => void confirm()} loading={pending} disabled={pending}>
+            <Button type="button" className="h-9 min-h-9 sm:min-h-0" onClick={() => void confirm()} loading={pending} disabled={pending}>
               {chosen ? `Yes, ${INTERNAL_STATUS_LABELS[chosen.status].toLowerCase()}` : 'Confirm'}
             </Button>
           </>
@@ -143,7 +143,7 @@ export function OrderRowActions({
               {chosen ? INTERNAL_STATUS_LABELS[chosen.status] : '—'}
             </span>
             <span className="ml-auto text-xs text-muted-foreground">
-              Customer pays <span className="font-medium tabular-nums text-foreground">{formatMoney(total)}</span>
+              Customer pays <span className="font-semibold tabular-nums text-foreground">{formatMoney(total)}</span>
             </span>
           </div>
 

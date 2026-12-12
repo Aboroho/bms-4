@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { ChevronRight, PackageSearch, Truck } from 'lucide-react';
+import { ChevronRight, MapPin, MessageSquare, PackageSearch, Store, Truck } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { INTERNAL_STATUS_LABELS } from '@/features/orders/status-rules';
@@ -67,9 +67,9 @@ export function OrderExpandedRow({ order }: { order: OrderListRow }) {
                   <p className="break-all font-mono text-[11px] text-muted-foreground">{line.sku}</p>
                 </div>
                 <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                  {line.quantity} × {formatMoney(line.unitPrice)}
+                  {line.quantity} × <span className="font-medium text-foreground">{formatMoney(line.unitPrice)}</span>
                 </span>
-                <span className="w-20 shrink-0 text-right text-sm font-medium tabular-nums">{formatMoney(line.lineTotal)}</span>
+                <span className="w-20 shrink-0 text-right text-sm font-semibold tabular-nums text-foreground">{formatMoney(line.lineTotal)}</span>
                 <StatusBadge status={line.status} className="shrink-0" />
               </li>
             ))}
@@ -131,7 +131,7 @@ const CHANNEL_LABELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE:
 /**
  * Mobile expanded order details.
  *
- * Compact, card-based line items and clear order context. Desktop keeps using
+ * Single compact info card + compact line-item cards. Desktop keeps using
  * OrderExpandedRow (which includes courier/recent-activity sections).
  */
 export function OrderExpandedRowMobile({ order }: { order: OrderListRow }) {
@@ -139,18 +139,29 @@ export function OrderExpandedRowMobile({ order }: { order: OrderListRow }) {
 
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-3">
-        <div className="min-w-0 rounded-lg border bg-background p-2.5">
-          <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Customer address</p>
-          <p className="mt-1 break-words text-sm text-foreground">{address || '—'}</p>
-        </div>
-        <div className="min-w-0 rounded-lg border bg-background p-2.5">
-          <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Sales channel</p>
-          <p className="mt-1 text-sm text-foreground">{CHANNEL_LABELS[order.channel] ?? order.channel}</p>
-        </div>
-        <div className="min-w-0 rounded-lg border bg-background p-2.5">
-          <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Outlet</p>
-          <p className="mt-1 break-words text-sm text-foreground">{order.store.name}</p>
+      <div className="rounded-lg border bg-background p-2.5">
+        <div className="space-y-2">
+          <div className="flex items-start gap-2">
+            <MapPin className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            <div className="min-w-0">
+              <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Address</p>
+              <p className="break-words text-sm leading-snug text-foreground">{address || '—'}</p>
+            </div>
+          </div>
+          <div className="flex items-start gap-2">
+            <MessageSquare className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            <div className="min-w-0">
+              <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Sales channel</p>
+              <p className="text-sm text-foreground">{CHANNEL_LABELS[order.channel] ?? order.channel}</p>
+            </div>
+          </div>
+          <div className="flex items-start gap-2">
+            <Store className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            <div className="min-w-0">
+              <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Outlet</p>
+              <p className="break-words text-sm text-foreground">{order.store.name}</p>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -174,9 +185,9 @@ export function OrderExpandedRowMobile({ order }: { order: OrderListRow }) {
             <div className="min-w-0 flex-1 space-y-1">
               <p className="break-all font-mono text-[11px] text-muted-foreground">{line.sku}</p>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                <span>Qty <span className="font-medium tabular-nums text-foreground">{line.quantity}</span></span>
-                <span>Unit <span className="font-medium tabular-nums text-foreground">{formatMoney(line.unitPrice)}</span></span>
-                <span>Total <span className="font-medium tabular-nums text-foreground">{formatMoney(line.lineTotal)}</span></span>
+                <span>Qty <span className="font-semibold tabular-nums text-foreground">{line.quantity}</span></span>
+                <span>Unit <span className="font-semibold tabular-nums text-foreground">{formatMoney(line.unitPrice)}</span></span>
+                <span>Total <span className="font-semibold tabular-nums text-foreground">{formatMoney(line.lineTotal)}</span></span>
               </div>
               <StatusBadge status={line.status} className="text-[10px]" />
             </div>

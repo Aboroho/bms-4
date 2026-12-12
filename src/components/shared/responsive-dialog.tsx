@@ -43,8 +43,8 @@ export function ResponsiveDialog({
   maxWidth = 'max-w-lg',
   /**
    * How the dialog presents on mobile. 'drawer' (default) is a full-height
-   * bottom sheet for larger forms. 'dialog' keeps the compact centered dialog
-   * on mobile too — used for confirmations that should not take the whole screen.
+   * bottom sheet for larger forms. 'dialog' uses a compact full-width bottom
+   * sheet on mobile (not full-screen) for confirmations/actions.
    */
   mobilePresentation = 'drawer',
 }: {
@@ -80,6 +80,32 @@ export function ResponsiveDialog({
           {footer ? (
             <SheetFooter className="shrink-0 flex-col items-stretch gap-2 border-t px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
               {footer}
+            </SheetFooter>
+          ) : null}
+        </SheetContent>
+      </Sheet>
+    );
+  }
+
+  if (isMobile && mobilePresentation === 'dialog') {
+    return (
+      <Sheet open={open} onOpenChange={onOpenChange}>
+        <SheetContent
+          side="bottom"
+          className={cn(
+            'max-h-[88dvh] w-full gap-0 overflow-hidden rounded-t-2xl border-x-0 border-b-0 p-0',
+            className,
+          )}
+        >
+          <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-muted-foreground/30" aria-hidden />
+          <SheetHeader className="shrink-0 border-b px-4 pb-3 pt-2 pr-12 text-left">
+            <SheetTitle className="text-base leading-snug">{title}</SheetTitle>
+            {description ? <SheetDescription className="text-xs">{description}</SheetDescription> : null}
+          </SheetHeader>
+          <div className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4', contentClassName)}>{children}</div>
+          {footer ? (
+            <SheetFooter className="shrink-0 border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+              <div className="flex w-full flex-col-reverse gap-2">{footer}</div>
             </SheetFooter>
           ) : null}
         </SheetContent>

@@ -47,8 +47,8 @@ export function SendAllToCourier({ count, filterQ, district }: { count: number; 
 
   return (
     <>
-      <Button type="button" size="sm" variant="success" className="gap-1.5" onClick={() => setOpen(true)}>
-        <Truck className="size-4" /> Send all to courier ({count})
+      <Button type="button" size="sm" variant="success" className="h-8 min-h-9 gap-1 px-2 text-[11px] sm:h-8 sm:min-h-0 sm:gap-1.5 sm:px-2.5 sm:text-xs" onClick={() => setOpen(true)}>
+        <Truck className="size-3.5 sm:size-4" /> Send all to courier ({count})
       </Button>
 
       <ResponsiveDialog
@@ -59,6 +59,7 @@ export function SendAllToCourier({ count, filterQ, district }: { count: number; 
             setResult(null);
           }
         }}
+        mobilePresentation="dialog"
         title={result ? 'Booking finished' : `Send ${count} confirmed order${count === 1 ? '' : 's'} to the courier?`}
         description={
           result

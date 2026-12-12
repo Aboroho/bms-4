@@ -63,7 +63,7 @@ const ORDER_LIST_SELECT = {
   exchangeLinks: { select: { quantity: true, status: true, exchangeOrderId: true, goodsReceivedQuantity: true, goodsReceivedAt: true } },
   exchangeLinksAsNew: { select: { quantity: true, status: true, exchangeOrderId: true, goodsReceivedQuantity: true, goodsReceivedAt: true } },
   courierSyncStatus: true,
-  consignment: { select: { consignmentId: true, trackingCode: true, provider: true } },
+  consignment: { select: { consignmentId: true, trackingCode: true, provider: true, submittedAt: true } },
   /*
    * Where the parcel goes. The district and thana are what a courier asks for
    * first, and they were only visible after opening the order.

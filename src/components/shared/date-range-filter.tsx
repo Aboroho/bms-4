@@ -96,7 +96,7 @@ export function DateRangeFilter({
       <input type="hidden" name="to" value={end} form={formId} />
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
-          <Button type="button" variant="outline" className="h-9 min-w-0 justify-start gap-2 whitespace-normal font-normal">
+          <Button type="button" variant="outline" className="h-8 min-h-9 min-w-0 justify-start gap-1.5 whitespace-normal px-2.5 text-xs font-normal sm:h-9 sm:min-h-0 sm:gap-2 sm:px-3 sm:text-sm">
             <CalendarRange className="size-4 text-muted-foreground" />
             <span className="min-w-0 break-words">{formatLabel(start, end)}</span>
           </Button>

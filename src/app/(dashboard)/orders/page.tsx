@@ -229,7 +229,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       cell: (row) => (
         <div className="min-w-0">
           <p className="truncate text-sm font-medium">{row.customerName}</p>
-          <p className="flex items-center gap-0.5 text-xs tabular-nums text-muted-foreground">
+          <p className="flex items-center gap-0.5 text-xs font-medium tabular-nums text-foreground">
             {formatPhone(row.customerPhone)}
             <CopyButton value={row.customerPhone} label="Phone number" />
           </p>
@@ -246,7 +246,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       key: 'phone',
       header: 'Phone',
       hideOnMobile: true,
-      cell: (row) => <span className="tabular-nums text-sm">{formatPhone(row.customerPhone)}</span>,
+      cell: (row) => <span className="text-sm font-medium tabular-nums text-foreground">{formatPhone(row.customerPhone)}</span>,
     },
     {
       key: 'channel',
@@ -259,7 +259,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       key: 'total',
       header: 'Total amount',
       align: 'right',
-      cell: (row) => <span className="font-medium tabular-nums">{formatMoney(row.customerCollectable)}</span>,
+      cell: (row) => <span className="font-semibold tabular-nums text-foreground">{formatMoney(row.customerCollectable)}</span>,
     },
     {
       key: 'internal',
@@ -474,6 +474,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
           const lineStatuses = lineStatusSummary(row);
           const codAmount = formatMoney(row.customerCollectable);
           const canSelect = canBookCourier || canChangeStatus;
+          const bookingDate = row.consignment?.submittedAt ? formatDate(row.consignment.submittedAt) : null;
           return (
             <div className="space-y-2.5">
               {/* Row 1: two columns */}
@@ -484,42 +485,44 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
                       {row.code}
                     </Link>
                     <CopyButton value={row.code} label="Order code" />
-                    {row.isExchange ? (
-                    row.originalOrderId ? (
-                      <Link
-                        href={`/orders/${row.originalOrderId}`}
-                        className="inline-flex rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 text-[10px] font-semibold text-info hover:underline"
-                      >
-                        Exchange
-                      </Link>
-                    ) : (
-                      <span className="inline-flex rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 text-[10px] font-semibold text-info">
-                        Exchange
-                      </span>
-                    )
-                  ) : (
-                    <span className="inline-flex rounded-full border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
-                      Regular
-                    </span>
-                  )}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {row.isExchange ? (
+                      row.originalOrderId ? (
+                        <Link
+                          href={`/orders/${row.originalOrderId}`}
+                          className="inline-flex rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 text-[10px] font-semibold text-info hover:underline"
+                        >
+                          Exchange
+                        </Link>
+                      ) : (
+                        <span className="inline-flex rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 text-[10px] font-semibold text-info">
+                          Exchange
+                        </span>
+                      )
+                    ) : (
+                      <span className="inline-flex rounded-full border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                        Regular
+                      </span>
+                    )}
                     <StatusBadge
                       status={row.internalStatus}
                       label={row.internalStatus === 'PRE_ORDER' && row.preOrderAvailability === 'AVAILABLE' ? 'Pre-order (Available)' : undefined}
                     />
                   </div>
-                  <p className="truncate text-sm font-medium text-foreground">{row.customerName || 'Walk-in customer'}</p>
-                  <p className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-                    <span className="truncate tabular-nums">{row.customerPhone ? formatPhone(row.customerPhone) : 'No phone'}</span>
-                    {row.customerPhone ? <CopyButton value={row.customerPhone} label="Phone number" /> : null}
-                  </p>
-                  {location ? (
-                    <p className="flex min-w-0 items-start gap-1 text-[11px] text-muted-foreground">
-                      <MapPin className="mt-0.5 size-3 shrink-0" aria-hidden />
-                      <span className="min-w-0 break-words">{location}</span>
+                  <div className="space-y-0.5">
+                    <p className="truncate text-sm font-medium leading-tight text-foreground">{row.customerName || 'Walk-in customer'}</p>
+                    <p className="flex min-w-0 items-center gap-1 text-xs leading-tight">
+                      <span className="truncate font-medium tabular-nums text-foreground">{row.customerPhone ? formatPhone(row.customerPhone) : 'No phone'}</span>
+                      {row.customerPhone ? <CopyButton value={row.customerPhone} label="Phone number" /> : null}
                     </p>
-                  ) : null}
+                    {location ? (
+                      <p className="flex min-w-0 items-start gap-1 text-[11px] leading-tight text-muted-foreground">
+                        <MapPin className="mt-0.5 size-3 shrink-0" aria-hidden />
+                        <span className="min-w-0 break-words">{location}</span>
+                      </p>
+                    ) : null}
+                  </div>
                 </div>
 
                 <div className="flex min-w-[7.5rem] max-w-[42vw] flex-col items-end gap-1.5 text-right">
@@ -553,14 +556,20 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
                 </div>
               </div>
 
-              {/* Row 2: courier status + every line-item status */}
+              {/* Row 2: courier booking date + courier status + every line-item status (statuses kept in place) */}
               <div className="space-y-1.5 border-t border-dashed pt-2">
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <span className="inline-flex items-center gap-1 text-muted-foreground">
-                    <Truck className="size-3.5 shrink-0" aria-hidden />
-                    <span className="sr-only">Courier status</span>
-                  </span>
-                  <StatusBadge status={row.courierStatus} />
+                <div className="space-y-1">
+                  <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <CalendarDays className="size-3 shrink-0" aria-hidden />
+                    <span className="whitespace-nowrap tabular-nums">{bookingDate ? `Booked ${bookingDate}` : 'Not booked'}</span>
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <span className="inline-flex items-center gap-1 text-muted-foreground">
+                      <Truck className="size-3.5 shrink-0" aria-hidden />
+                      <span className="sr-only">Courier status</span>
+                    </span>
+                    <StatusBadge status={row.courierStatus} />
+                  </div>
                 </div>
                 {lineStatuses.length > 0 ? (
                   <div className="flex flex-wrap gap-1">
