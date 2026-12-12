@@ -72,10 +72,22 @@ export function ExpandableRowPair({
  * because its columns are renderer functions. It can hand this control already
  * rendered card/detail nodes, but it cannot own the disclosure state itself.
  */
-export function MobileDisclosure({ detail, label, children }: { detail: React.ReactNode; label: string; children: React.ReactNode }) {
+export function MobileDisclosure({
+  detail,
+  label,
+  children,
+  className,
+  openClassName,
+}: {
+  detail: React.ReactNode;
+  label: string;
+  children: React.ReactNode;
+  className?: string;
+  openClassName?: string;
+}) {
   const [open, setOpen] = React.useState(false);
   return (
-    <div>
+    <div className={cn(className, open && openClassName)}>
       <div className="p-4">{children}</div>
       <button
         type="button"

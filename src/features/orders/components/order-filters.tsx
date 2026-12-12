@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { DateRangeFilter } from '@/components/shared/date-range-filter';
+import { useIsMobile } from '@/components/shared/responsive-dialog';
 
 
 /**
@@ -103,10 +104,13 @@ export function OrderFilters({
     setApplying(false);
   }, [channel, settlement, paymentStatus, district, product, isExchange, preorderAvailability, courier, from, to, flag, lineStatus]);
 
+  const isMobile = useIsMobile();
+  const hasAnyFilter = activeCount > 0 || Boolean(q || from || to || flag);
+
   return (
     <div className="space-y-2">
       {/* Standalone search — its own action. */}
-      <form onSubmit={runSearch} role="search" className="flex items-center gap-2 rounded-xl border bg-card p-2">
+      <form onSubmit={runSearch} role="search" className="flex w-full max-w-[340px] items-center gap-1.5 rounded-xl border bg-card p-1.5 sm:max-w-none sm:gap-2 sm:p-2">
         <div className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
           <Input
@@ -115,7 +119,7 @@ export function OrderFilters({
             value={term}
             onChange={(event) => setTerm(event.target.value)}
             placeholder="Order no, phone, name, or consignment"
-            className="border-0 bg-transparent pl-8 shadow-none focus-visible:ring-0"
+            className="h-9 border-0 bg-transparent pl-8 pr-8 shadow-none focus-visible:ring-0 sm:h-10"
             aria-label="Search orders"
           />
           {term ? (
@@ -135,32 +139,43 @@ export function OrderFilters({
             </button>
           ) : null}
         </div>
-        <Button type="submit" size="sm" className="shrink-0 gap-1.5" disabled={searching || (term.trim() === q.trim() && Boolean(q))}>
+        <Button
+          type="submit"
+          size="sm"
+          className="h-9 shrink-0 gap-1.5 px-2.5 sm:h-9 sm:px-3"
+          aria-label="Search orders"
+          disabled={searching || (term.trim() === q.trim() && Boolean(q))}
+        >
           {searching ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
-          {searching ? 'Searching…' : 'Search'}
+          <span className="hidden sm:inline">{searching ? 'Searching…' : 'Search'}</span>
         </Button>
       </form>
 
-      {/* Date range (visible) + filter drawer trigger. */}
-      <div className="flex flex-col gap-2 rounded-xl border bg-card p-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <DateRangeFilter from={from} to={to} label="Order date" formId={formId} />
+      {/* Date range (visible) + filter drawer trigger. Kept in one row on mobile. */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-2 sm:flex-nowrap sm:p-3">
+        <div className="min-w-0 flex-1">
+          <DateRangeFilter from={from} to={to} label="Order date" formId={formId} className="w-full sm:w-auto" />
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {activeCount > 0 || q || from || to ? (
-            <Button type="button" size="sm" variant="ghost" asChild className="gap-1.5 text-muted-foreground">
-              <Link href={clearHref}>
+        <div className="flex shrink-0 items-center gap-1.5 sm:ml-auto sm:gap-2">
+          {hasAnyFilter ? (
+            <Button type="button" size="sm" variant="ghost" asChild className="h-8 gap-1 px-2 text-muted-foreground sm:h-9 sm:px-3">
+              <Link href={clearHref} aria-label="Clear filters">
                 <X className="size-4" />
-                Clear
+                <span className="hidden sm:inline">Clear</span>
               </Link>
             </Button>
           ) : null}
 
           <Sheet open={open} onOpenChange={setOpen}>
             <SheetTrigger asChild>
-              <Button type="button" variant={hasAdvanced ? 'default' : 'outline'} className="gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={hasAdvanced ? 'default' : 'outline'}
+                className="h-8 gap-1.5 px-2.5 sm:h-9 sm:px-3"
+              >
                 <SlidersHorizontal className="size-4" />
-                Filters
+                <span>Filters</span>
                 {hasAdvanced ? (
                   <Badge variant="secondary" className="ml-0.5 min-w-5 justify-center px-1.5 py-0 text-[10px]">
                     {activeCount}
@@ -168,8 +183,15 @@ export function OrderFilters({
                 ) : null}
               </Button>
             </SheetTrigger>
-            <SheetContent side="right" className="w-full max-w-full gap-0 p-0 sm:max-w-md">
-              <SheetHeader className="border-b pr-12">
+            <SheetContent
+              side={isMobile ? 'bottom' : 'right'}
+              className={
+                isMobile
+                  ? 'h-[80dvh] max-h-[80dvh] gap-0 overflow-hidden rounded-t-2xl border-x-0 border-b-0 p-0'
+                  : 'w-full max-w-full gap-0 p-0 sm:max-w-md'
+              }
+            >
+              <SheetHeader className="shrink-0 border-b pr-12 text-left">
                 <SheetTitle>Filter orders</SheetTitle>
                 <SheetDescription>Narrow the list by channel, courier, settlement, location, and more.</SheetDescription>
               </SheetHeader>
@@ -286,7 +308,7 @@ export function OrderFilters({
                     <Input name="product" defaultValue={product} placeholder="Name or SKU" className="w-full" aria-label="Product or variant" />
                   </FilterField>
                 </div>
-                <SheetFooter className="border-t bg-background p-4">
+                <SheetFooter className="shrink-0 border-t bg-background p-4">
                   <div className="flex w-full flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                     <Button type="button" variant="outline" className="w-full sm:w-auto" asChild>
                       <Link href={clearHref}>Reset filters</Link>
@@ -301,7 +323,27 @@ export function OrderFilters({
             </SheetContent>
           </Sheet>
 
-          <Button type="submit" form={formId} variant="secondary" className="gap-1.5" disabled={applying}>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className="h-8 gap-1.5 px-2.5 sm:h-9 sm:px-3"
+            disabled={applying}
+            onClick={() => {
+              setApplying(true);
+              const params = new URLSearchParams(currentQuery.toString());
+              const fromInput = document.querySelector<HTMLInputElement>(`input[name="from"][form="${formId}"]`);
+              const toInput = document.querySelector<HTMLInputElement>(`input[name="to"][form="${formId}"]`);
+              const nextFrom = fromInput?.value ?? from;
+              const nextTo = toInput?.value ?? to;
+              if (nextFrom) params.set('from', nextFrom);
+              else params.delete('from');
+              if (nextTo) params.set('to', nextTo);
+              else params.delete('to');
+              params.delete('page');
+              router.push(params.toString() ? `/orders?${params.toString()}` : '/orders');
+            }}
+          >
             {applying ? <Loader2 className="size-4 animate-spin" /> : <Filter className="size-4" />}
             {applying ? 'Applying…' : 'Apply'}
           </Button>

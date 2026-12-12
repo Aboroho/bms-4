@@ -56,6 +56,7 @@ const ORDER_LIST_SELECT = {
   collectedAmount: true,
   orderDate: true,
   createdAt: true,
+  dispatchedAt: true,
   isExchange: true,
   originalOrderId: true,
   attentionNeeded: true,
@@ -67,6 +68,7 @@ const ORDER_LIST_SELECT = {
    * Where the parcel goes. The district and thana are what a courier asks for
    * first, and they were only visible after opening the order.
    */
+  deliveryAddress: true,
   deliveryDistrict: true,
   deliveryUpazila: true,
   refunds: { select: { id: true } },

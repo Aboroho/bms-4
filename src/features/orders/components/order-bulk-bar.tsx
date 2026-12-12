@@ -204,8 +204,8 @@ export function OrderBulkBar({
 
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 text-sm sm:gap-2">
           <input
             type="checkbox"
             id="orders-select-all"
@@ -215,10 +215,14 @@ export function OrderBulkBar({
             aria-label="Select every order on this page"
           />
           <label htmlFor="orders-select-all" className="cursor-pointer select-none text-muted-foreground">
-            {selected.length === 0 ? 'Select all on this page' : `${selected.length} selected`}
+            {selected.length === 0 ? (
+              <span className="hidden sm:inline">Select all on this page</span>
+            ) : (
+              <span className="text-xs tabular-nums sm:text-sm">{selected.length} selected</span>
+            )}
           </label>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
           {canBookCourier ? (
             <Button
               type="button"
@@ -226,6 +230,7 @@ export function OrderBulkBar({
               variant="outline"
               disabled={bookableSelected === 0 || booking}
               onClick={bookAll}
+              className="h-8 shrink-0 gap-1 whitespace-nowrap px-2 text-[11px] sm:h-9 sm:gap-1.5 sm:px-3 sm:text-sm"
               title={
                 selected.length === 0
                   ? 'Select at least one confirmed order.'
@@ -234,8 +239,8 @@ export function OrderBulkBar({
                     : `Send ${bookableSelected} confirmed order${bookableSelected === 1 ? '' : 's'} to the courier`
               }
             >
-              {booking ? <Loader2 className="size-4 animate-spin" /> : <Truck className="size-4" />} Send to Courier
-              {selected.length > 0 ? ` (${bookableSelected})` : ''}
+              {booking ? <Loader2 className="size-3.5 animate-spin sm:size-4" /> : <Truck className="size-3.5 sm:size-4" />} Send to Courier
+              {selected.length > 0 ? <span className="tabular-nums">({bookableSelected})</span> : ''}
             </Button>
           ) : null}
           {canChangeStatus ? (
@@ -244,18 +249,19 @@ export function OrderBulkBar({
               size="sm"
               variant="outline"
               disabled={selected.length === 0}
+              className="h-8 shrink-0 gap-1 whitespace-nowrap px-2 text-[11px] sm:h-9 sm:gap-1.5 sm:px-3 sm:text-sm"
               onClick={() => {
                 setResult(null);
                 setStatusOpen(true);
               }}
             >
-              <Send className="size-4" /> Change Status
+              <Send className="size-3.5 sm:size-4" /> Change Status
             </Button>
           ) : null}
         </div>
       </div>
 
-      {/* A two-column-wide form with a preview table: full drawer on a phone. */}
+      {/* Compact action dialog on mobile (not full screen). */}
       <ResponsiveDialog
         open={statusOpen}
         onOpenChange={(open) => {
@@ -267,6 +273,7 @@ export function OrderBulkBar({
             setPreview(null);
           }
         }}
+        mobilePresentation="dialog"
         title="Change status"
         description={`${selected.length} ${selected.length === 1 ? 'order' : 'orders'} selected. Every order is validated first; blocked ones are left untouched.`}
         maxWidth="sm:max-w-2xl"

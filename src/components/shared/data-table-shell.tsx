@@ -83,6 +83,13 @@ export function DataTable<T>({
   bulkBar,
   emptyClearHref,
   expandRow,
+  mobileExpandRow,
+  mobileDetailLabel,
+  mobileContainerClassName,
+  mobileItemClassName,
+  mobileDisclosureClassName,
+  mobileDisclosureOpenClassName,
+  mobileCardRendersSelection,
 }: {
   columns: Column<T>[];
   rows: T[];
@@ -105,6 +112,15 @@ export function DataTable<T>({
   emptyClearHref?: string | null;
   /** Render a row that expands in place (order lines, history, and so on). */
   expandRow?: ExpandRow;
+  /** Mobile-only expand content (falls back to expandRow content). */
+  mobileExpandRow?: (row: T) => React.ReactNode;
+  mobileDetailLabel?: (row: T) => string;
+  mobileContainerClassName?: string;
+  mobileItemClassName?: string;
+  mobileDisclosureClassName?: string;
+  mobileDisclosureOpenClassName?: string;
+  /** When true, the mobileCard renders its own selection control (no auto control). */
+  mobileCardRendersSelection?: boolean;
 }) {
   if (rows.length === 0) {
     const action =
@@ -241,7 +257,7 @@ export function DataTable<T>({
        * card stays readable without hiding the underlying data; row selection
        * and expandable detail remain available on the card.
        */}
-      <div className="divide-y md:hidden">
+      <div className={cn('md:hidden', mobileContainerClassName ?? 'divide-y')}>
         {rows.map((row) => {
           const rowKey = getRowKey(row);
           const interactive = columns.some((column) => column.interactive || column.key === 'select');
@@ -257,14 +273,15 @@ export function DataTable<T>({
               ))}
             </dl>
           ) : null;
-          const expandedDetail = expandRow?.content[rowKey];
+          const expandedDetail = mobileExpandRow ? mobileExpandRow(row) : expandRow?.content[rowKey];
           const detail = hiddenDetails && expandedDetail ? (
             <div className="space-y-3">
               {hiddenDetails}
               <div className="border-t pt-3">{expandedDetail}</div>
             </div>
           ) : hiddenDetails ?? expandedDetail;
-          const detailLabel = expandRow?.labels?.[rowKey] ?? (hiddenDetails ? 'More details' : 'Show details');
+          const detailLabel = mobileDetailLabel ? mobileDetailLabel(row) : (expandRow?.labels?.[rowKey] ?? (hiddenDetails ? 'More details' : 'Show details'));
+          const showAutoSelection = selectionColumn && !mobileCardRendersSelection;
           return (
             <MobileRow
               key={rowKey}
@@ -276,12 +293,19 @@ export function DataTable<T>({
                */
               detail={detail}
               detailLabel={detailLabel}
+              className={mobileItemClassName}
+              disclosureClassName={mobileDisclosureClassName}
+              disclosureOpenClassName={mobileDisclosureOpenClassName}
             >
               {mobileCard ? (
-                <div className="flex min-w-0 items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">{mobileCard(row)}</div>
-                  {selectionColumn ? <MobileSelectionControl row={row} column={selectionColumn} /> : null}
-                </div>
+                showAutoSelection ? (
+                  <div className="flex min-w-0 items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">{mobileCard(row)}</div>
+                    <MobileSelectionControl row={row} column={selectionColumn} />
+                  </div>
+                ) : (
+                  mobileCard(row)
+                )
               ) : (
                 <MobileColumns row={row} columns={columns} />
               )}
@@ -323,15 +347,26 @@ function MobileRow({
   detail,
   detailLabel,
   children,
+  className,
+  disclosureClassName,
+  disclosureOpenClassName,
 }: {
   href?: string;
   detail?: React.ReactNode;
   detailLabel?: string;
   children: React.ReactNode;
+  className?: string;
+  disclosureClassName?: string;
+  disclosureOpenClassName?: string;
 }) {
   if (detail) {
     return (
-      <MobileDisclosure detail={detail} label={detailLabel ?? 'Show details'}>
+      <MobileDisclosure
+        detail={detail}
+        label={detailLabel ?? 'Show details'}
+        className={cn('bg-card', className, disclosureClassName)}
+        openClassName={disclosureOpenClassName}
+      >
         {href ? (
           <Link href={href} className="mobile-data-card block space-y-1.5">
             {children}
@@ -342,10 +377,10 @@ function MobileRow({
       </MobileDisclosure>
     );
   }
-  const className = 'mobile-data-card block space-y-1.5 p-4';
-  if (!href) return <div className={className}>{children}</div>;
+  const base = cn('mobile-data-card block space-y-1.5 p-4', className);
+  if (!href) return <div className={base}>{children}</div>;
   return (
-    <Link href={href} className={className}>
+    <Link href={href} className={base}>
       {children}
     </Link>
   );

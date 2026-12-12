@@ -125,3 +125,71 @@ export function OrderExpandedRow({ order }: { order: OrderListRow }) {
     </div>
   );
 }
+
+const CHANNEL_LABELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other' };
+
+/**
+ * Mobile expanded order details.
+ *
+ * Compact, card-based line items and clear order context. Desktop keeps using
+ * OrderExpandedRow (which includes courier/recent-activity sections).
+ */
+export function OrderExpandedRowMobile({ order }: { order: OrderListRow }) {
+  const address = [order.deliveryAddress, order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ');
+
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-3">
+        <div className="min-w-0 rounded-lg border bg-background p-2.5">
+          <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Customer address</p>
+          <p className="mt-1 break-words text-sm text-foreground">{address || '—'}</p>
+        </div>
+        <div className="min-w-0 rounded-lg border bg-background p-2.5">
+          <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Sales channel</p>
+          <p className="mt-1 text-sm text-foreground">{CHANNEL_LABELS[order.channel] ?? order.channel}</p>
+        </div>
+        <div className="min-w-0 rounded-lg border bg-background p-2.5">
+          <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Outlet</p>
+          <p className="mt-1 break-words text-sm text-foreground">{order.store.name}</p>
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        {order.lines.map((line) => (
+          <div key={line.id} className="flex items-start gap-2.5 rounded-lg border bg-background p-2.5">
+            {line.stockItem?.imageUrl || line.stockItem?.product.primaryImage ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                loading="lazy"
+                decoding="async"
+                src={line.stockItem.imageUrl ?? line.stockItem.product.primaryImage ?? ''}
+                alt=""
+                className="size-12 shrink-0 rounded-md border object-cover"
+              />
+            ) : (
+              <span className="flex size-12 shrink-0 items-center justify-center rounded-md border bg-muted text-muted-foreground">
+                <PackageSearch className="size-4" aria-hidden />
+              </span>
+            )}
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="break-all font-mono text-[11px] text-muted-foreground">{line.sku}</p>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                <span>Qty <span className="font-medium tabular-nums text-foreground">{line.quantity}</span></span>
+                <span>Unit <span className="font-medium tabular-nums text-foreground">{formatMoney(line.unitPrice)}</span></span>
+                <span>Total <span className="font-medium tabular-nums text-foreground">{formatMoney(line.lineTotal)}</span></span>
+              </div>
+              <StatusBadge status={line.status} className="text-[10px]" />
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <Link
+        href={`/orders/${order.id}`}
+        className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+      >
+        Open the full order <ChevronRight className="size-3.5" />
+      </Link>
+    </div>
+  );
+}

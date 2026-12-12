@@ -12,6 +12,7 @@ export function PageHeader({
   actions,
   badge,
   className,
+  descriptionClassName,
 }: {
   title: React.ReactNode;
   description?: React.ReactNode;
@@ -19,6 +20,7 @@ export function PageHeader({
   actions?: React.ReactNode;
   badge?: React.ReactNode;
   className?: string;
+  descriptionClassName?: string;
 }) {
   return (
     <div className={cn('flex flex-col gap-3 pb-5 sm:flex-row sm:items-start sm:justify-between', className)}>
@@ -47,7 +49,7 @@ export function PageHeader({
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{title}</h1>
           {badge}
         </div>
-        {description ? <p className="max-w-3xl text-sm text-muted-foreground">{description}</p> : null}
+        {description ? <p className={cn("max-w-3xl text-sm text-muted-foreground", descriptionClassName)}>{description}</p> : null}
       </div>
       {actions ? <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">{actions}</div> : null}
     </div>

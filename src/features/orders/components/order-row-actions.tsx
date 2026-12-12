@@ -88,16 +88,16 @@ export function OrderRowActions({
   };
 
   return (
-    <div className="flex items-center justify-end gap-1">
+    <div className="flex flex-wrap items-center justify-end gap-1">
       {targets.length > 0 ? (
-        <Button type="button" size="sm" variant="success" className="gap-1" onClick={() => openFor(targets[0]!.status)}>
+        <Button type="button" size="sm" variant="success" className="h-8 gap-1 px-2 text-xs sm:h-9 sm:px-3 sm:text-sm" onClick={() => openFor(targets[0]!.status)}>
           <Check className="size-3.5" /> {INTERNAL_STATUS_LABELS[targets[0]!.status]}
         </Button>
       ) : null}
       {targets.length > 1 ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" size="sm" variant="outline" className="px-1.5" aria-label={`More actions for ${code}`}>
+            <Button type="button" size="sm" variant="outline" className="h-8 px-1.5 sm:h-9" aria-label={`More actions for ${code}`}>
               <ChevronDown className="size-3.5" />
             </Button>
           </DropdownMenuTrigger>
@@ -110,23 +110,24 @@ export function OrderRowActions({
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
-      <Button asChild size="sm" variant="outline" className="hidden gap-1 md:inline-flex">
+      <Button asChild size="sm" variant="outline" className="h-8 gap-1 px-2 text-xs sm:h-9 sm:px-3 sm:text-sm">
         <Link href={`/orders/${orderId}`}>
-          <ExternalLink className="size-3.5" /> Open
+          <ExternalLink className="size-3.5" /> View
         </Link>
       </Button>
 
       <ResponsiveDialog
         open={open}
         onOpenChange={setOpen}
+        mobilePresentation="dialog"
         title={chosen ? `Move ${code} to ${INTERNAL_STATUS_LABELS[chosen.status]}` : code}
         description="Review what this does before it is applied."
         footer={
           <>
-            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
+            <Button type="button" variant="outline" className="h-9" onClick={() => setOpen(false)} disabled={pending}>
               Cancel
             </Button>
-            <Button type="button" onClick={() => void confirm()} loading={pending} disabled={pending}>
+            <Button type="button" className="h-9" onClick={() => void confirm()} loading={pending} disabled={pending}>
               {chosen ? `Yes, ${INTERNAL_STATUS_LABELS[chosen.status].toLowerCase()}` : 'Confirm'}
             </Button>
           </>

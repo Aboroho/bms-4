@@ -41,6 +41,12 @@ export function ResponsiveDialog({
   contentClassName,
   /** Desktop maximum width; the mobile drawer always spans the full screen. */
   maxWidth = 'max-w-lg',
+  /**
+   * How the dialog presents on mobile. 'drawer' (default) is a full-height
+   * bottom sheet for larger forms. 'dialog' keeps the compact centered dialog
+   * on mobile too — used for confirmations that should not take the whole screen.
+   */
+  mobilePresentation = 'drawer',
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -51,10 +57,11 @@ export function ResponsiveDialog({
   className?: string;
   contentClassName?: string;
   maxWidth?: string;
+  mobilePresentation?: 'drawer' | 'dialog';
 }) {
   const isMobile = useIsMobile();
 
-  if (isMobile) {
+  if (isMobile && mobilePresentation === 'drawer') {
     return (
       <Sheet open={open} onOpenChange={onOpenChange}>
         <SheetContent
@@ -88,7 +95,7 @@ export function ResponsiveDialog({
           {description ? <DialogDescription className="text-xs">{description}</DialogDescription> : null}
         </DialogHeader>
         <div className={cn('min-h-0 flex-1 overflow-y-auto px-5 py-4', contentClassName)}>{children}</div>
-        {footer ? <DialogFooter className="shrink-0 flex-row items-center justify-end gap-2 border-t px-5 py-3">{footer}</DialogFooter> : null}
+        {footer ? <DialogFooter className="shrink-0 flex-col-reverse gap-2 border-t px-4 py-3 sm:flex-row sm:items-center sm:justify-end sm:px-5">{footer}</DialogFooter> : null}
       </DialogContent>
     </Dialog>
   );

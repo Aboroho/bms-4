@@ -36,7 +36,7 @@ export function StatusChips({
   className?: string;
 }) {
   return (
-    <div className={cn('scrollbar-thin flex items-center gap-1.5 overflow-x-auto pb-0.5', className)}>
+    <div className={cn('scrollbar-thin flex items-center gap-1.5 overflow-x-auto pb-2 md:pb-0.5', className)}>
       <Link
         href={hrefFor(null)}
         aria-current={statuses.length === 0 ? 'true' : undefined}
