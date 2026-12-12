@@ -245,16 +245,14 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     {
       key: 'phone',
       header: 'Phone',
-      hideOnMobile: true,
       cell: (row) => <span className="text-sm font-medium tabular-nums text-foreground">{formatPhone(row.customerPhone)}</span>,
     },
     {
       key: 'channel',
       header: 'Channel',
-      hideOnMobile: true,
       cell: (row) => <span className="text-sm">{CHANNELS[row.channel] ?? row.channel}</span>,
     },
-    { key: 'store', header: 'Store', hideOnMobile: true, cell: (row) => <span className="text-sm">{row.store.name}</span> },
+    { key: 'store', header: 'Store', cell: (row) => <span className="text-sm">{row.store.name}</span> },
     {
       key: 'total',
       header: 'Total amount',
@@ -302,7 +300,6 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     {
       key: 'courier',
       header: 'Courier',
-      hideOnMobile: true,
       /*
        * The consignment id sits above the status: it is the reference staff read
        * out to the courier, and hunting for it in the detail page mid-call was
@@ -336,7 +333,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         </div>
       ),
     },
-    { key: 'settlement', header: 'Settlement', hideOnMobile: true, cell: (row) => <StatusBadge status={row.settlementStatus} /> },
+    { key: 'settlement', header: 'Settlement', cell: (row) => <StatusBadge status={row.settlementStatus} /> },
     {
       key: 'warnings',
       header: 'Warnings',
