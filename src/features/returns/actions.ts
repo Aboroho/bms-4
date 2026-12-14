@@ -2,24 +2,22 @@
 
 import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
-import {
-  cancelExchangeOrderSchema,
-  cancelExchangeSchema,
-  createExchangeOrderSchema,
-  markReturnedSchema,
-  receiveExchangeGoodsSchema,
-  recordRefundSchema,
-} from '@/features/returns/schemas';
-import {
-  cancelExchange,
-  cancelExchangeOrder,
-  createExchangeOrder,
-  markReturned,
-  receiveExchangeGoods,
-  recordRefund,
-} from '@/features/returns/service';
+import { completeExchangeSchema, createReturnSchema, cancelExchangeSchema } from '@/features/returns/schemas';
+import { cancelExchange, completeExchange, createExchange } from '@/features/returns/exchange-service';
 
-const orderRefresh = (orderId: string) => {
+/*
+ * Returns and exchanges.
+ *
+ * There is no separate return-request workflow (policy §9): a return is a line
+ * moving to Return processing through the order transition service, and the
+ * dispositions (Returned / Damaged / Lost) are further line transitions.
+ *
+ * An *exchange* is the one case that needs its own document, because it creates
+ * a replacement order that must be linked back to the original. That is what
+ * this module writes.
+ */
+
+const refresh = (orderId: string) => {
   revalidatePath(`/orders/${orderId}`);
   revalidatePath('/orders');
   revalidatePath('/returns');
@@ -27,79 +25,51 @@ const orderRefresh = (orderId: string) => {
   revalidatePath('/inventory');
 };
 
-export const recordRefundAction = guardedAction(
-  { permissions: ['refunds.record'], schema: recordRefundSchema, module: 'refunds', action: 'CREATE', entityType: 'Refund' },
+export const createExchangeAction = guardedAction(
+  { permissions: ['exchanges.create'], schema: createReturnSchema, module: 'exchanges', action: 'CREATE', entityType: 'OrderExchange' },
   async ({ input, user }) => {
-    const result = await recordRefund(user, input, { canOverride: user.isAdministrator || user.permissions.has('refunds.override') });
-    orderRefresh(input.orderId);
+    const result = await createExchange(user, {
+      originalOrderId: input.orderId,
+      originalLineId: input.lineId,
+      quantity: input.quantity,
+      reason: input.reason ?? null,
+      replacementLines: input.replacementLines,
+      deliveryAddress: input.deliveryAddress ?? null,
+      deliveryDistrict: input.deliveryDistrict ?? null,
+      deliveryUpazila: input.deliveryUpazila ?? null,
+      deliveryNote: input.deliveryNote ?? null,
+      deliveryCharge: input.deliveryCharge ?? '0',
+      idempotencyKey: input.idempotencyKey,
+    });
+    refresh(input.orderId);
+    revalidatePath(`/orders/${result.replacementOrderId}`);
     return result;
   },
 );
 
-export const createExchangeOrderAction = guardedAction(
-  { permissions: ['orders.create', 'exchanges.manage'], schema: createExchangeOrderSchema, module: 'exchanges', action: 'CREATE_ORDER', entityType: 'Order' },
+/** Completing an exchange is what makes the replacement order real. */
+export const completeExchangeAction = guardedAction(
+  { permissions: ['exchanges.complete'], schema: completeExchangeSchema, module: 'exchanges', action: 'COMPLETE', entityType: 'OrderExchange' },
   async ({ input, user }) => {
-    const result = await createExchangeOrder(user, input);
-    orderRefresh(result.originalOrderId);
-    revalidatePath(`/orders/${result.orderId}`);
-    return result;
+    await completeExchange(user, { exchangeId: input.exchangeId, note: input.note ?? null });
+    revalidatePath('/returns');
+    revalidatePath('/orders');
+    return { id: input.exchangeId };
   },
 );
 
+/**
+ * Cancelling an exchange returns the original line to Delivered.
+ *
+ * The service does that through the transition service, so the stock movement is
+ * recorded rather than unmade.
+ */
 export const cancelExchangeAction = guardedAction(
-  {
-    permissions: ['exchanges.manage'],
-    schema: cancelExchangeSchema,
-    module: 'exchanges',
-    action: 'CANCEL',
-    entityType: 'ExchangeLink',
-  },
+  { permissions: ['exchanges.cancel'], schema: cancelExchangeSchema, module: 'exchanges', action: 'CANCEL', entityType: 'OrderExchange' },
   async ({ input, user }) => {
-    const result = await cancelExchange(user, input.exchangeLinkId, input.reason);
-    orderRefresh(result.orderId);
-    return { id: input.exchangeLinkId, orderId: result.orderId };
-  },
-);
-
-/** Return receipt and disposition are saved together before this action succeeds. */
-export const markReturnedAction = guardedAction(
-  { permissions: ['returns.manage'], schema: markReturnedSchema, module: 'returns', action: 'RECEIVE_AND_DISPOSITION', entityType: 'ReturnEntry' },
-  async ({ input, user }) => {
-    const result = await markReturned(user, input);
-    orderRefresh(result.orderId);
-    return result;
-  },
-);
-
-/** Spec 10.4: cancelling the replacement hands the units back to Delivered. */
-export const cancelExchangeOrderAction = guardedAction(
-  {
-    permissions: ['exchanges.manage'],
-    schema: cancelExchangeOrderSchema,
-    module: 'exchanges',
-    action: 'CANCEL_ORDER',
-    entityType: 'Order',
-  },
-  async ({ input, user }) => {
-    const result = await cancelExchangeOrder(user, input.exchangeOrderId, input.reason);
-    orderRefresh(input.exchangeOrderId);
-    if (result.originalOrderId) orderRefresh(result.originalOrderId);
-    return result;
-  },
-);
-
-/** Replacement delivery and original-item receipt are tracked independently. */
-export const receiveExchangeGoodsAction = guardedAction(
-  {
-    permissions: ['exchanges.manage'],
-    schema: receiveExchangeGoodsSchema,
-    module: 'exchanges',
-    action: 'RECEIVE_GOODS',
-    entityType: 'ExchangeLink',
-  },
-  async ({ input, user }) => {
-    const result = await receiveExchangeGoods(user, input);
-    for (const relatedOrderId of result.relatedOrderIds) orderRefresh(relatedOrderId);
-    return result;
+    await cancelExchange(user, { exchangeId: input.exchangeId, reason: input.reason });
+    revalidatePath('/returns');
+    revalidatePath('/orders');
+    return { id: input.exchangeId };
   },
 );

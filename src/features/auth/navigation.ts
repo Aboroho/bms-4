@@ -24,7 +24,8 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: 'Create Order', href: '/orders/new', icon: 'PlusCircle', permission: 'orders.create' },
       { label: 'Orders', href: '/orders', icon: 'ShoppingBag', permission: 'orders.view', exact: true },
-      { label: 'Returns', href: '/returns', icon: 'RotateCcw', permission: 'returns.manage' },
+      /* Returns are a view over order lines, so reading them is orders.view. */
+      { label: 'Return & Delivery', href: '/returns', icon: 'RotateCcw', permission: 'orders.view' },
     ],
   },
   {
@@ -33,7 +34,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Products', href: '/products', icon: 'Package', permission: 'products.view' },
       { label: 'Price Tags', href: '/price-tags', icon: 'Printer', permission: 'price_tags.print' },
       { label: 'Inventory', href: '/inventory', icon: 'Boxes', permission: 'inventory.view', exact: true },
-      { label: 'Transfers', href: '/transfers', icon: 'ArrowLeftRight', permission: 'transfers.view' },
+      { label: 'Transfers', href: '/transfers', icon: 'ArrowLeftRight', permission: 'inventory.transfer.view' },
       { label: 'Adjustments', href: '/inventory/adjustments', icon: 'SlidersHorizontal', permission: 'inventory.view' },
     ],
   },
@@ -45,15 +46,13 @@ export const NAV_GROUPS: NavGroup[] = [
     ],
   },
   { label: 'People', items: [{ label: 'Customers', href: '/customers', icon: 'Users', permission: 'customers.view' }] },
-  { label: 'Payments', items: [{ label: 'Courier Payment', href: '/payments', icon: 'Wallet', permission: 'payments.view' }] },
-  { label: 'Insight', items: [{ label: 'Reports', href: '/reports', icon: 'BarChart3', permission: 'reports.view' }] },
   {
     label: 'Administration',
     items: [
       { label: 'Users', href: '/admin/users', icon: 'UserCog', permission: 'users.manage' },
       { label: 'Roles', href: '/admin/roles', icon: 'ShieldCheck', permission: 'roles.manage' },
       { label: 'Employees', href: '/admin/employees', icon: 'IdCard', permission: 'employees.manage' },
-      { label: 'Courier Settings', href: '/settings/courier', icon: 'Truck', permission: 'settings.manage' },
+      { label: 'Courier Settings', href: '/settings/courier', icon: 'Truck', permission: 'courier.settings.manage' },
       { label: 'Catalog Settings', href: '/settings/catalog', icon: 'Tags', permission: 'catalog_settings.manage' },
       { label: 'Price Tag Settings', href: '/settings/price-tags', icon: 'Printer', permission: 'pos.settings' },
       { label: 'Invoice Settings', href: '/settings/invoice', icon: 'Settings', permission: 'pos.settings' },

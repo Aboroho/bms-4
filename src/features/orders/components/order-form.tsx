@@ -28,7 +28,6 @@ import { createOrderAction, updateOrderAction } from '@/features/orders/actions'
 import { orderPickerAvailabilityAction } from '@/features/orders/picker-actions';
 import { pendingOrdersAction } from '@/features/customers/actions';
 import type { PendingOrderMatch } from '@/features/customers/service';
-import { createExchangeOrderAction } from '@/features/returns/actions';
 import type { CustomerMatch } from '@/features/customers/service';
 import { formatMoney, dec } from '@/lib/money';
 import { payableAfterAdvance } from '@/features/orders/pricing';
@@ -56,30 +55,6 @@ const CHANNELS = [
   { value: 'OTHER', label: 'Other' },
 ] as const;
 
-export type ExchangeContext = {
-  originalOrderId: string;
-  originalOrderCode: string;
-  selections: Array<{ orderLineId: string; quantity: number }>;
-  /** The selected original quantities, shown read-only for reference. */
-  items: Array<{
-    productTitle: string;
-    variantLabel: string | null;
-    sku: string;
-    quantity: number;
-  }>;
-  customer: {
-    id: string | null;
-    name: string;
-    phone: string;
-    altPhone: string;
-    address: string;
-    district: string;
-    upazila: string;
-    note: string;
-  };
-  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER';
-  storeId: string;
-};
 
 export type OrderFormInitial = {
   orderId: string;
@@ -109,7 +84,6 @@ export function OrderForm({
   stores,
   activeStoreId,
   initial,
-  exchange,
   categories = [],
   brands = [],
   canPrintInvoice = false,
@@ -118,8 +92,6 @@ export function OrderForm({
   activeStoreId: string;
   /** Present when editing an existing order instead of creating one. */
   initial?: OrderFormInitial;
-  /** Spec 10.2: creating the replacement order for an exchange. */
-  exchange?: ExchangeContext;
   categories?: Array<{ id: string; name: string }>;
   brands?: Array<{ id: string; name: string }>;
   /** Shows the in-store "Create & Print Invoice" action when permitted. */
@@ -128,13 +100,6 @@ export function OrderForm({
   const router = useRouter();
   const isEdit = Boolean(initial);
   const [lines, setLines] = React.useState<OrderDraftLine[]>(initial?.lines ?? []);
-  // Spec 10.2: the exchange form starts empty — the new items are chosen here.
-  const exchangeDefaults = exchange
-    ? {
-        storeId: exchange.storeId,
-        channel: exchange.channel,
-      }
-    : null;
   // The picker owns variant identity; the table owns the money. Keeping both in
   // sync means reopening the picker always shows the real quantities.
   const [picked, setPicked] = React.useState<PickedOrderLine[]>(
@@ -188,14 +153,14 @@ export function OrderForm({
   const [checkingPending, setCheckingPending] = React.useState(false);
   const [pendingDialogOpen, setPendingDialogOpen] = React.useState(false);
   const [customer, setCustomer] = React.useState({
-    id: (initial?.customer.id ?? exchange?.customer.id ?? null) as string | null,
-    name: initial?.customer.name ?? exchange?.customer.name ?? '',
-    phone: initial?.customer.phone ?? exchange?.customer.phone ?? '',
-    altPhone: initial?.customer.altPhone ?? exchange?.customer.altPhone ?? '',
-    address: initial?.customer.address ?? exchange?.customer.address ?? '',
-    district: initial?.customer.district ?? exchange?.customer.district ?? '',
-    upazila: initial?.customer.upazila ?? exchange?.customer.upazila ?? '',
-    note: initial?.customer.note ?? exchange?.customer.note ?? '',
+    id: (initial?.customer.id ?? null) as string | null,
+    name: initial?.customer.name ?? '',
+    phone: initial?.customer.phone ?? '',
+    altPhone: initial?.customer.altPhone ?? '',
+    address: initial?.customer.address ?? '',
+    district: initial?.customer.district ?? '',
+    upazila: initial?.customer.upazila ?? '',
+    note: initial?.customer.note ?? '',
     saveCustomer: true,
   });
   // Keep the whole profile (not just its id) so the panel can show *which*
@@ -248,8 +213,8 @@ export function OrderForm({
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: {
-      storeId: exchangeDefaults?.storeId ?? (activeStoreId || stores[0]?.id || ''),
-      channel: initial?.channel ?? exchangeDefaults?.channel ?? 'FACEBOOK',
+      storeId: activeStoreId || stores[0]?.id || '',
+      channel: initial?.channel ?? 'FACEBOOK',
       orderDate: initial?.orderDate ?? toDateInputValue(new Date()),
       deliveryCharge: initial?.deliveryCharge ?? '',
       orderDiscountType: initial?.orderDiscountType ?? 'FIXED',
@@ -546,7 +511,7 @@ export function OrderForm({
       orderDiscountValue: values.orderDiscountValue || null,
     };
     // Create only, and only once: an open order on this phone pauses the save.
-    if (!initial && !exchange) {
+    if (!initial) {
       setCheckingPending(true);
       const phoneToCheck = customer.phone.trim();
       const pending = await pendingOrdersAction({
@@ -566,7 +531,7 @@ export function OrderForm({
     setSubmitIntent('save');
 
     setPending(true);
-    // The three branches return different payloads (create, edit, exchange), so
+    // Create and edit return different payloads, so
     // the result is read structurally rather than through one action's type.
     let result: Awaited<ReturnType<typeof dispatch>>;
     try {
@@ -598,23 +563,8 @@ export function OrderForm({
         return;
       }
 
-      // Create returns `id`; the exchange action returns `orderId` for the same thing.
-      const payload = (result as { data: { id?: string; orderId?: string; code: string } }).data;
-      const created = { id: payload.id ?? payload.orderId ?? '', code: payload.code };
-
-      if (exchange) {
-        // Spec 10.2: show the new order and the way back to the original.
-        toast.success(`Exchange order ${created.code} created for ${exchange.originalOrderCode}.`, {
-          action: {
-            label: 'Open original',
-            onClick: () => router.push(`/orders/${exchange.originalOrderId}`),
-          },
-        });
-        router.push(`/orders/${created.id}`);
-        router.refresh();
-        return;
-      }
-
+      // Create-only here: returning early above means `initial` is undefined.
+      const created = result.data as { id: string; code: string };
       if (intent === 'save-print') {
         // Order is saved first; the print view loads the saved record and triggers printing.
         toast.success(`Order ${created.code} created.`);
@@ -662,20 +612,7 @@ export function OrderForm({
           expectedVersion: initial.expectedVersion,
           idempotencyKey: `${idempotencyKey}-edit-${initial.expectedVersion}`,
         })
-      : exchange
-        ? createExchangeOrderAction({
-            ...shared,
-            originalOrderId: exchange.originalOrderId,
-            selections: exchange.selections,
-            storeId: values.storeId,
-            channel: values.channel,
-            orderDate: values.orderDate,
-            customerId: customer.id,
-            saveCustomer: customer.id ? false : customer.saveCustomer,
-            amountPaid: values.amountPaid || null,
-            idempotencyKey,
-          })
-        : createOrderAction({
+      : createOrderAction({
             ...shared,
             storeId: values.storeId,
             channel: values.channel,
@@ -879,7 +816,7 @@ export function OrderForm({
               not things that can happen; the service refuses both regardless of
               what a client sends.
             */}
-            {!inStore && !isEdit && !exchange ? (
+            {!inStore && !isEdit ? (
               <FormField
                 id="initialStatus"
                 label="Start as"
@@ -1146,7 +1083,7 @@ export function OrderForm({
         <div className="flex flex-col gap-2">
           {/* The desktop pair; on a phone the bar below does the same job. */}
           <div className="hidden flex-col gap-2 lg:flex">
-            {inStore && !isEdit && !exchange && canPrintInvoice ? (
+            {inStore && !isEdit && canPrintInvoice ? (
               <Button type="submit" loading={(pending || checkingPending) && submitIntent === 'save-print'} onClick={() => chooseIntent('save-print')} disabled={pending || checkingPending}>
                 {!pending && !checkingPending ? <Printer className="size-4" /> : null}{' '}
                 {pending || checkingPending
@@ -1154,7 +1091,7 @@ export function OrderForm({
                   : 'Create & Print Invoice'}
               </Button>
             ) : null}
-            <Button type="submit" variant={inStore && !isEdit && !exchange && canPrintInvoice ? 'secondary' : 'default'} loading={(pending || checkingPending) && submitIntent === 'save'} onClick={() => chooseIntent('save')} disabled={pending || checkingPending}>
+            <Button type="submit" variant={inStore && !isEdit && canPrintInvoice ? 'secondary' : 'default'} loading={(pending || checkingPending) && submitIntent === 'save'} onClick={() => chooseIntent('save')} disabled={pending || checkingPending}>
               {!pending && !checkingPending ? <ShoppingBag className="size-4" /> : null}{' '}
               {pending || checkingPending
                 ? checkingPending
@@ -1180,7 +1117,7 @@ export function OrderForm({
             <p className="text-center text-xs text-muted-foreground">
               {isEdit
                 ? 'Saving re-prices the lines and reconciles stock reservations. Courier booking stays a separate step.'
-                : inStore && !exchange
+                : inStore
                   ? 'In-store sales are saved as delivered and fully paid. "Create & Print Invoice" saves first, then opens the thermal invoice.'
                   : 'Creating an order reserves stock. It does not book a courier — that is a separate step.'}
             </p>
@@ -1213,7 +1150,7 @@ export function OrderForm({
             {pending && submitIntent === 'another' ? 'Saving…' : 'Save & New'}
           </Button>
         ) : null}
-        {inStore && !isEdit && !exchange && canPrintInvoice ? (
+        {inStore && !isEdit && canPrintInvoice ? (
           <Button
             type="submit"
             variant="secondary"
@@ -1227,12 +1164,12 @@ export function OrderForm({
         ) : null}
         <Button
           type="submit"
-          loading={(pending || checkingPending) && (inStore && !isEdit && !exchange && canPrintInvoice ? submitIntent === 'save-print' : submitIntent === 'save')}
-          onClick={() => chooseIntent(inStore && !isEdit && !exchange && canPrintInvoice ? 'save-print' : 'save')}
+          loading={(pending || checkingPending) && (inStore && !isEdit && canPrintInvoice ? submitIntent === 'save-print' : submitIntent === 'save')}
+          onClick={() => chooseIntent(inStore && !isEdit && canPrintInvoice ? 'save-print' : 'save')}
           disabled={pending || checkingPending}
           className="min-w-0 flex-1"
         >
-          {!pending && !checkingPending ? (inStore && !isEdit && !exchange && canPrintInvoice ? <Printer className="size-4" /> : <ShoppingBag className="size-4" />) : null}{' '}
+          {!pending && !checkingPending ? (inStore && !isEdit && canPrintInvoice ? <Printer className="size-4" /> : <ShoppingBag className="size-4" />) : null}{' '}
           {pending || checkingPending
             ? checkingPending
               ? 'Checking…'
@@ -1241,7 +1178,7 @@ export function OrderForm({
                 : 'Creating…'
             : isEdit
               ? 'Save changes'
-              : inStore && !exchange && canPrintInvoice
+              : inStore && canPrintInvoice
                 ? 'Create & Print'
                 : 'Create order'}
         </Button>
