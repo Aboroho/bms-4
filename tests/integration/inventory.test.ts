@@ -3,7 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { applyMovements, getAvailability } from '@/features/inventory/service';
+import { applyMovements, getAvailability, getInAirTotals } from '@/features/inventory/service';
 import { createAdjustment, getAdjustment, listAdjustments, postAdjustment, reverseAdjustment } from '@/features/inventory/adjustments';
 import { getInventoryOverview } from '@/features/inventory/stock-list';
 import { withTransaction } from '@/lib/db-utils';
@@ -403,6 +403,95 @@ describe('inventory overview', () => {
     expect(storeTwoView.rows[0]!.variants[0]).toMatchObject({ onHand: 0, booked: 0, available: 0, status: 'OUT' });
     // The breakdown still lists the other store, so staff can see where stock is.
     expect(storeTwoView.rows[0]!.variants[0]!.byStore[0]).toMatchObject({ storeId, onHand: 5, booked: 2 });
+  });
+
+  it('breaks every bucket down per store, including In air and Lost in air', async () => {
+    const secondStore = await createStore(prisma, 'Store 2');
+    const stores = [
+      { id: storeId, name: 'Store 1' },
+      { id: secondStore.id, name: 'Store 2' },
+    ];
+    await withTransaction(async (tx) => {
+      await applyMovements(tx, [move({ quantity: 6 })], context);
+      await applyMovements(tx, [move({ source: 'ON_HAND', destination: 'BOOKED', quantity: 2, type: 'ORDER_STATUS' })], context);
+      await applyMovements(tx, [move({ source: 'ON_HAND', destination: 'DAMAGED', quantity: 1, type: 'ORDER_STATUS' })], context);
+      await applyMovements(tx, [move({ source: 'ON_HAND', destination: 'OUTGOING_TRANSIT', quantity: 1, type: 'ORDER_STATUS' })], context);
+      // Store 2 has its own purchase in air, and one unit lost in air.
+      await applyMovements(tx, [
+        {
+          stockItemId,
+          sourceBucket: 'NULL',
+          destinationBucket: 'IN_AIR',
+          sourceStoreId: null,
+          destinationStoreId: secondStore.id,
+          quantity: 3,
+          type: 'PURCHASE_ORDER',
+          referenceType: 'PURCHASE',
+          referenceId: unique('movement'),
+          reason: 'Ledger test movement',
+        },
+      ], context);
+      await applyMovements(tx, [
+        {
+          stockItemId,
+          sourceBucket: 'IN_AIR',
+          destinationBucket: 'LOST_IN_AIR',
+          sourceStoreId: secondStore.id,
+          destinationStoreId: secondStore.id,
+          quantity: 1,
+          type: 'PURCHASE_COMPLETION',
+          referenceType: 'PURCHASE',
+          referenceId: unique('movement'),
+          reason: 'Ledger test movement',
+        },
+      ], context);
+    });
+
+    const overview = await getInventoryOverview({ storeId: null, stores, storeTotalLabel: 'Business-wide total', page: 1, pageSize: 30, includeValue: false });
+    const variant = overview.rows[0]!.variants[0]!;
+    expect(variant.byStore).toEqual([
+      expect.objectContaining({
+        storeId,
+        storeName: 'Store 1',
+        onHand: 2,
+        booked: 2,
+        available: 0,
+        damaged: 1,
+        incomingTransit: 0,
+        outgoingTransit: 1,
+        inAir: 0,
+        lostInAir: 0,
+        complete: 0,
+        lost: 0,
+      }),
+      expect.objectContaining({
+        storeId: secondStore.id,
+        storeName: 'Store 2',
+        onHand: 0,
+        booked: 0,
+        available: 0,
+        damaged: 0,
+        incomingTransit: 0,
+        outgoingTransit: 0,
+        inAir: 2,
+        lostInAir: 1,
+        complete: 0,
+        lost: 0,
+      }),
+    ]);
+    // The variant totals still add both stores together.
+    expect(variant).toMatchObject({ onHand: 2, booked: 2, damaged: 1, outgoingTransit: 1, inAir: 2, lostInAir: 1 });
+    expect(overview.summary).toMatchObject({ inAir: 2, lostInAir: 1 });
+    expect(await getInAirTotals([stockItemId], secondStore.id)).toEqual(
+      new Map([[stockItemId, { inAir: 2, lostInAir: 1 }]]),
+    );
+
+    // Scoping the headline figures to one store filters its totals but keeps
+    // the other store visible in the breakdown.
+    const scoped = await getInventoryOverview({ storeId: secondStore.id, stores, storeTotalLabel: 'Business-wide total', page: 1, pageSize: 30, includeValue: false });
+    expect(scoped.rows[0]!.variants[0]).toMatchObject({ onHand: 0, inAir: 2, lostInAir: 1 });
+    expect(scoped.rows[0]!.variants[0]!.byStore).toHaveLength(2);
+    expect(scoped.summary).toMatchObject({ inAir: 2, lostInAir: 1 });
   });
 
   it('marks a variant OUT at zero available and NEGATIVE below it', async () => {

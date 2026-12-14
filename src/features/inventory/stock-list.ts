@@ -11,8 +11,8 @@ import { PRODUCT_ATTRIBUTE_IMAGE_SELECT, attributeImageMap, resolveStockItemImag
  * Stock items are the root of this read model rather than balance rows: a new
  * product has a SKU before it has any balance rows, and still needs to appear as
  * zero stock. Balances are read per bucket; the main columns follow the selected
- * store, while the Null / In air / Lost in air buckets are business-wide and
- * therefore shown once, not per store.
+ * store. Null has no balance; every counted bucket, including In air / Lost in
+ * air, belongs to its own store and is shown in that store's breakdown.
  *
  * The list is paginated server-side. Balances for the whole catalogue are read in
  * a single query and grouped in memory, because a shoes-and-bags catalogue is
@@ -32,6 +32,9 @@ export type StoreStock = {
   outgoingTransit: number;
   complete: number;
   lost: number;
+  /** In-air and lost-in-air balances belong to the store that ordered the stock. */
+  inAir: number;
+  lostInAir: number;
 };
 
 export type VariantStock = {
@@ -278,6 +281,8 @@ export async function getInventoryOverview(params: {
           outgoingTransit: bucketAt(store.id, 'OUTGOING_TRANSIT'),
           complete: bucketAt(store.id, 'COMPLETE'),
           lost: bucketAt(store.id, 'LOST'),
+          inAir: bucketAt(store.id, 'IN_AIR'),
+          lostInAir: bucketAt(store.id, 'LOST_IN_AIR'),
         };
       });
 
@@ -290,10 +295,11 @@ export async function getInventoryOverview(params: {
       const outgoingTransit = sum('outgoingTransit');
       const complete = sum('complete');
       const lost = sum('lost');
-      // In air / Lost in air are per store; this summary adds them up. Null has
-      // no balance at all (policy §1).
-      const inAir = byStore.reduce((total, store) => total + bucketAt(store.storeId, 'IN_AIR'), 0);
-      const lostInAir = byStore.reduce((total, store) => total + bucketAt(store.storeId, 'LOST_IN_AIR'), 0);
+      // In air / Lost in air are per store; this summary adds up the stores in
+      // scope just like the other headline buckets. Null has no balance at all
+      // (policy §1).
+      const inAir = sum('inAir');
+      const lostInAir = sum('lostInAir');
       const available = onHand - booked;
       const threshold = item.lowStockThreshold ?? product.lowStockThreshold ?? null;
       const status = statusOf(available, threshold);

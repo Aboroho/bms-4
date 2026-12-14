@@ -442,12 +442,19 @@ export async function getPurchasingAvailability(
  * In air / Lost in air summed across every store, for screens that show the
  * business as a whole. Null is excluded because it holds no quantity.
  */
-export async function getInAirTotals(stockItemIds: string[]): Promise<Map<string, { inAir: number; lostInAir: number }>> {
+export async function getInAirTotals(
+  stockItemIds: string[],
+  storeId?: string | null,
+): Promise<Map<string, { inAir: number; lostInAir: number }>> {
   const result = new Map<string, { inAir: number; lostInAir: number }>();
   if (stockItemIds.length === 0) return result;
   for (const id of stockItemIds) result.set(id, { inAir: 0, lostInAir: 0 });
   const rows = await prisma.inventoryBalance.findMany({
-    where: { stockItemId: { in: stockItemIds }, bucket: { in: ['IN_AIR', 'LOST_IN_AIR'] } },
+    where: {
+      stockItemId: { in: stockItemIds },
+      bucket: { in: ['IN_AIR', 'LOST_IN_AIR'] },
+      ...(storeId ? { storeId } : {}),
+    },
     select: { stockItemId: true, bucket: true, quantity: true },
   });
   for (const row of rows) {

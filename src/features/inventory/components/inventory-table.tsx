@@ -23,6 +23,7 @@ import { formatMoney } from "@/lib/money";
 import type {
   ProductStockRow,
   StockStatus,
+  StoreStock,
   VariantStock,
 } from "@/features/inventory/stock-list";
 
@@ -66,44 +67,248 @@ function availableClass(available: number) {
   return "text-success font-medium";
 }
 
+type StoreBuckets = Pick<
+  StoreStock,
+  | "onHand"
+  | "booked"
+  | "available"
+  | "damaged"
+  | "incomingTransit"
+  | "outgoingTransit"
+  | "inAir"
+  | "lostInAir"
+  | "complete"
+  | "lost"
+>;
+
+/** Movement ledger link, optionally narrowed to one store and/or one bucket. */
+function movementHref(stockItemId: string, storeId?: string | null, bucket?: string) {
+  const query = new URLSearchParams();
+  if (storeId) query.set("store", storeId);
+  if (bucket) query.set("bucket", bucket);
+  const suffix = query.toString();
+  const base = `/inventory/variants/${stockItemId}/movements`;
+  return suffix ? `${base}?${suffix}` : base;
+}
+
+/**
+ * One stock figure. The number links to the movement ledger, filtered to the
+ * same store and bucket when it has one, so a count can be audited in one tap.
+ */
+function BucketFigure({
+  label,
+  value,
+  highlight,
+  href,
+  hint,
+}: {
+  label: string;
+  value: React.ReactNode;
+  highlight?: string;
+  href?: string;
+  hint?: string;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col" title={hint}>
+      <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">
+        {label}
+      </dt>
+      <dd className={cn("tabular-nums", highlight ?? "text-foreground")}>
+        {href ? (
+          <Link
+            href={href}
+            className="underline-offset-2 hover:underline"
+            title={hint}
+          >
+            {value}
+          </Link>
+        ) : (
+          value
+        )}
+      </dd>
+    </div>
+  );
+}
+
+function StoreBucketFigures({
+  stockItemId,
+  buckets,
+  storeId,
+  scopeLabel,
+}: {
+  stockItemId: string;
+  buckets: StoreBuckets;
+  storeId: string | null;
+  scopeLabel: string;
+}) {
+  const link = (bucket?: string) => movementHref(stockItemId, storeId, bucket);
+  const transit = buckets.incomingTransit + buckets.outgoingTransit;
+  return (
+    <dl className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs sm:grid-cols-4">
+      <BucketFigure
+        label="On hand"
+        value={buckets.onHand}
+        href={link("ON_HAND")}
+        hint={`${scopeLabel} · On hand movements`}
+      />
+      <BucketFigure
+        label="Booked"
+        value={buckets.booked}
+        href={link("BOOKED")}
+        hint={`${scopeLabel} · Booked movements`}
+      />
+      <BucketFigure
+        label="Available"
+        value={buckets.available}
+        highlight={availableClass(buckets.available)}
+        hint="On hand − Booked"
+      />
+      <BucketFigure
+        label="Damaged"
+        value={buckets.damaged}
+        href={link("DAMAGED")}
+        hint={`${scopeLabel} · Damaged movements`}
+      />
+      <div className="flex min-w-0 flex-col">
+        <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">
+          In transit
+        </dt>
+        <dd className="tabular-nums">
+          {transit}
+          <span className="block text-[10px] font-normal text-muted-foreground">
+            <Link
+              href={link("INCOMING_TRANSIT")}
+              className="underline-offset-2 hover:underline"
+              title={`${scopeLabel} · Incoming transit movements`}
+            >
+              {buckets.incomingTransit} in
+            </Link>
+            {" · "}
+            <Link
+              href={link("OUTGOING_TRANSIT")}
+              className="underline-offset-2 hover:underline"
+              title={`${scopeLabel} · Outgoing transit movements`}
+            >
+              {buckets.outgoingTransit} out
+            </Link>
+          </span>
+        </dd>
+      </div>
+      <BucketFigure
+        label="In air"
+        value={buckets.inAir}
+        href={link("IN_AIR")}
+        hint={`${scopeLabel} · In air movements`}
+      />
+      <BucketFigure
+        label="Lost in air"
+        value={buckets.lostInAir}
+        href={link("LOST_IN_AIR")}
+        hint={`${scopeLabel} · Lost in air movements`}
+      />
+      <BucketFigure
+        label="Complete"
+        value={buckets.complete}
+        href={link("COMPLETE")}
+        hint={`${scopeLabel} · Complete movements`}
+      />
+      <BucketFigure
+        label="Lost"
+        value={buckets.lost}
+        href={link("LOST")}
+        hint={`${scopeLabel} · Lost movements`}
+      />
+    </dl>
+  );
+}
+
+/**
+ * Variant drill-down: every store the user can see, with every ledger bucket
+ * (not just the sellable ones), a visible-store total, and a ledger link for
+ * each figure and store. Shared by the desktop expanded row and the mobile
+ * product card so both surfaces tell the same story.
+ */
 function StockByStore({ variant }: { variant: VariantStock }) {
   if (variant.byStore.length === 0) return null;
-  const totals = variant.byStore.reduce(
-    (sum, store) => ({ onHand: sum.onHand + store.onHand, booked: sum.booked + store.booked, available: sum.available + store.available }),
-    { onHand: 0, booked: 0, available: 0 },
+  const totals: StoreBuckets = variant.byStore.reduce(
+    (sum, store) => ({
+      onHand: sum.onHand + store.onHand,
+      booked: sum.booked + store.booked,
+      available: sum.available + store.available,
+      damaged: sum.damaged + store.damaged,
+      incomingTransit: sum.incomingTransit + store.incomingTransit,
+      outgoingTransit: sum.outgoingTransit + store.outgoingTransit,
+      inAir: sum.inAir + store.inAir,
+      lostInAir: sum.lostInAir + store.lostInAir,
+      complete: sum.complete + store.complete,
+      lost: sum.lost + store.lost,
+    }),
+    {
+      onHand: 0,
+      booked: 0,
+      available: 0,
+      damaged: 0,
+      incomingTransit: 0,
+      outgoingTransit: 0,
+      inAir: 0,
+      lostInAir: 0,
+      complete: 0,
+      lost: 0,
+    },
   );
   return (
-    <div className="mt-2 overflow-hidden rounded-md border">
-      <table className="w-full text-xs">
-        <thead className="bg-muted/40 text-muted-foreground">
-          <tr>
-            <th className="px-2 py-1 text-left font-medium">Store</th>
-            <th className="px-2 py-1 text-right font-medium">On-hand</th>
-            <th className="px-2 py-1 text-right font-medium">Booked</th>
-            <th className="px-2 py-1 text-right font-medium">Available</th>
-          </tr>
-        </thead>
-        <tbody>
-          {variant.byStore.map((store) => (
-            <tr key={store.storeId} className="border-t">
-              <td className="px-2 py-1">{store.storeName}</td>
-              <td className="px-2 py-1 text-right tabular-nums">{store.onHand}</td>
-              <td className="px-2 py-1 text-right tabular-nums">{store.booked}</td>
-              <td className={cn("px-2 py-1 text-right tabular-nums", availableClass(store.available))}>
-                {store.available}
-              </td>
-            </tr>
-          ))}
-          <tr className="border-t bg-muted/30 font-semibold">
-            <td className="px-2 py-1">{variant.byStoreTotalLabel}</td>
-            <td className="px-2 py-1 text-right tabular-nums">{totals.onHand}</td>
-            <td className="px-2 py-1 text-right tabular-nums">{totals.booked}</td>
-            <td className={cn("px-2 py-1 text-right tabular-nums", availableClass(totals.available))}>
-              {totals.available}
-            </td>
-          </tr>
-        </tbody>
-      </table>
+    <div className="mt-2 space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          Stock by store
+        </p>
+        <Link
+          href={movementHref(variant.stockItemId)}
+          className="shrink-0 text-[11px] font-medium text-primary underline-offset-4 hover:underline"
+        >
+          All movements
+        </Link>
+      </div>
+      <div className="space-y-1.5">
+        {variant.byStore.map((store) => (
+          <div
+            key={store.storeId}
+            className="rounded-md border bg-background/60 p-2"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="min-w-0 truncate text-xs font-medium">
+                {store.storeName}
+              </p>
+              <Link
+                href={movementHref(variant.stockItemId, store.storeId)}
+                className="shrink-0 text-[11px] font-medium text-primary underline-offset-4 hover:underline"
+                title={`${store.storeName} movements for ${variant.sku}`}
+              >
+                Movements
+              </Link>
+            </div>
+            <StoreBucketFigures
+              stockItemId={variant.stockItemId}
+              buckets={store}
+              storeId={store.storeId}
+              scopeLabel={store.storeName}
+            />
+          </div>
+        ))}
+        <div className="rounded-md border bg-muted/30 p-2">
+          <div className="flex items-center justify-between gap-2">
+            <p className="min-w-0 truncate text-xs font-semibold">
+              {variant.byStoreTotalLabel}
+            </p>
+          </div>
+          <StoreBucketFigures
+            stockItemId={variant.stockItemId}
+            buckets={totals}
+            storeId={null}
+            scopeLabel={variant.byStoreTotalLabel}
+          />
+        </div>
+      </div>
     </div>
   );
 }
@@ -280,8 +485,8 @@ export function InventoryTable({
 
                 {isOpen
                   ? row.variants.map((variant) => (
+                      <React.Fragment key={variant.stockItemId}>
                       <TableRow
-                        key={variant.stockItemId}
                         className="bg-muted/20 align-top"
                       >
                         <TableCell className="pl-11">
@@ -319,7 +524,6 @@ export function InventoryTable({
                                   ))
                                 )}
                               </span>
-                              <StockByStore variant={variant} />
                             </div>
                           </div>
                         </TableCell>
@@ -341,8 +545,19 @@ export function InventoryTable({
                           {variant.damaged}
                         </TableCell>
                         {showInTransit ? (
-                          <TableCell className="text-right tabular-nums">
-                            —
+                          <TableCell
+                            className="text-right tabular-nums"
+                            title={`${variant.incomingTransit} incoming · ${variant.outgoingTransit} outgoing`}
+                          >
+                            <span className="block">
+                              {variant.incomingTransit + variant.outgoingTransit}
+                            </span>
+                            {variant.incomingTransit + variant.outgoingTransit > 0 ? (
+                              <span className="block text-[10px] font-normal text-muted-foreground">
+                                {variant.incomingTransit} in ·{" "}
+                                {variant.outgoingTransit} out
+                              </span>
+                            ) : null}
                           </TableCell>
                         ) : null}
                         <TableCell>
@@ -383,6 +598,15 @@ export function InventoryTable({
                           </div>
                         </TableCell>
                       </TableRow>
+                      <TableRow className="bg-muted/10">
+                        <TableCell
+                          colSpan={8 + (showInTransit ? 1 : 0) + (showCosts ? 1 : 0)}
+                          className="px-3 pb-3 pt-0 md:pl-11"
+                        >
+                          <StockByStore variant={variant} />
+                        </TableCell>
+                      </TableRow>
+                      </React.Fragment>
                     ))
                   : null}
               </React.Fragment>
@@ -504,6 +728,32 @@ export function MobileProductCard({
                       </span>
                     </div>
                   </div>
+                  <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
+                    <StockFigure label="On hand" value={variant.onHand} />
+                    <StockFigure label="Booked" value={variant.booked} />
+                    <StockFigure
+                      label="Available"
+                      value={variant.available}
+                      highlight={availableClass(variant.available)}
+                    />
+                    <StockFigure label="Damaged" value={variant.damaged} />
+                    {showInTransit ? (
+                      <div className="flex min-w-0 flex-col">
+                        <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                          In transit
+                        </dt>
+                        <dd className="tabular-nums">
+                          {variant.incomingTransit + variant.outgoingTransit}
+                          {variant.incomingTransit + variant.outgoingTransit > 0 ? (
+                            <span className="block text-[10px] text-muted-foreground">
+                              {variant.incomingTransit} in ·{" "}
+                              {variant.outgoingTransit} out
+                            </span>
+                          ) : null}
+                        </dd>
+                      </div>
+                    ) : null}
+                  </dl>
                   <StockByStore variant={variant} />
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {canAdjust ? (

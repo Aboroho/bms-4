@@ -11,8 +11,8 @@ export type MovementTypeName = InventoryMovementType;
 export const NO_BALANCE_BUCKETS: BucketName[] = ['NULL'];
 /** Every bucket that carries a real per-store balance. */
 export const STORE_BUCKETS: BucketName[] = ['IN_AIR', 'LOST_IN_AIR', 'ON_HAND', 'BOOKED', 'INCOMING_TRANSIT', 'OUTGOING_TRANSIT', 'DAMAGED', 'COMPLETE', 'LOST'];
-/** Kept for callers that still ask "is this one of the purchasing buckets?". */
-export const BUSINESS_WIDE_BUCKETS: BucketName[] = ['IN_AIR', 'LOST_IN_AIR'];
+/** Every counted bucket is store-scoped; Null alone has no balance. */
+export const BUSINESS_WIDE_BUCKETS: BucketName[] = [];
 
 export function isBusinessWideBucket(bucket: BucketName): boolean {
   return BUSINESS_WIDE_BUCKETS.includes(bucket);

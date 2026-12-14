@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { changeOrderStatusAction, overridePreviewAction, stockShortagesAction } from '@/features/orders/actions';
@@ -13,8 +14,11 @@ import type { OrderStatus } from '@prisma/client';
 
 /**
  * Status menu built from the transition matrix. Transitions that change stock
- * explain the effect before they run. The confirmation dialog summarizes the
- * action; no reason is required for an allowed status change.
+ * explain the effect before they run. Dispatch is offered from Ready to
+ * dispatch while a live courier booking exists (the same handover the courier
+ * card records). A reason of at least 5 characters is required for a
+ * cancellation or any override; every dialog shows the reason box so the move
+ * can carry an optional note.
  */
 export function OrderStatusActions({
   orderId,
@@ -24,6 +28,7 @@ export function OrderStatusActions({
   canChangeStatus,
   isExchange = false,
   booked = false,
+  consignmentCancelled = false,
 }: {
   orderId: string;
   currentStatus: OrderStatus;
@@ -33,10 +38,13 @@ export function OrderStatusActions({
   isExchange?: boolean;
   /** A courier booking exists, so Pending and Confirmed are no longer reachable (§3.2). */
   booked?: boolean;
+  /** The courier booking was cancelled, so dispatch is refused until a live parcel is booked. */
+  consignmentCancelled?: boolean;
 }) {
   const router = useRouter();
   const [target, setTarget] = React.useState<OrderStatus | null>(null);
   const [overrideMode, setOverrideMode] = React.useState(false);
+  const [reason, setReason] = React.useState('');
   const [pending, startTransition] = React.useTransition();
   // Spec 7.6: confirming checks stock first and explains any shortfall.
   const [shortages, setShortages] = React.useState<Array<{ lineId: string; sku: string; productTitle: string; required: number; available: number; shortBy: number }> | null>(null);
@@ -49,11 +57,9 @@ export function OrderStatusActions({
   } | null>(null);
   const allStatuses = Object.keys(ORDER_STATUS_LABELS) as OrderStatus[];
   const rawAllowed = allowedOrderTransitions(currentStatus);
-  // These moves have dedicated, audited workflows (booking, the physical dispatch
-  // handover on the courier card, quantity-level delivery, return receipt,
-  // exchange linking) and are not generic status edits.
+  // These moves have dedicated, audited workflows (quantity-level delivery,
+  // return receipt, exchange linking) and are not generic status edits.
   const derivedOnly = new Set<OrderStatus>([
-    'DISPATCHED',
     'DELIVERED',
     'PARTIALLY_DELIVERED',
     'RETURN_PROCESSING',
@@ -64,6 +70,9 @@ export function OrderStatusActions({
     'EXCHANGED',
     'MIXED',
   ]);
+  // Dispatch appears in the workflow list only when the handover can actually
+  // happen: Ready to dispatch, with a courier booking that has not been cancelled.
+  const dispatchOffered = currentStatus === 'READY_TO_DISPATCH' && booked && !consignmentCancelled;
   /*
    * §3.2: once the courier holds the parcel the order cannot go back to Pending
    * or Confirmed — On hold and Pre-order are the only pauses. Hiding the two
@@ -72,17 +81,22 @@ export function OrderStatusActions({
   const allowed = rawAllowed.filter((status) =>
     status !== 'READY_TO_DISPATCH' &&
     !derivedOnly.has(status) &&
+    !(status === 'DISPATCHED' && !dispatchOffered) &&
     !(isExchange && status === 'CANCELLED') &&
     !(booked && (status === 'PENDING' || status === 'CONFIRMED')),
   );
   const unavailable = allStatuses.filter(
     (status) =>
       status !== currentStatus &&
+      // Dispatch and Ready to dispatch are workflow actions; an override cannot
+      // create a courier booking or a physical handover, so they are never forced.
+      status !== 'DISPATCHED' &&
       (status !== 'READY_TO_DISPATCH' || (canOverride && currentStatus === 'CONFIRMED')) &&
       !allowed.includes(status) &&
       !derivedOnly.has(status) &&
       !(isExchange && status === 'CANCELLED'),
   );
+  const reasonRequired = Boolean(target) && (target === 'CANCELLED' || overrideMode);
 
   const submit = () => {
     if (!target) return;
@@ -92,14 +106,19 @@ export function OrderStatusActions({
       toast.error('Restock every listed line before advancing this pre-order.');
       return;
     }
+    if (reasonRequired && reason.trim().length < 5) {
+      toast.error(target === 'CANCELLED' ? 'Provide a cancellation reason of at least 5 characters.' : 'Provide an override reason of at least 5 characters.');
+      return;
+    }
     // Existing behavior: confirming a pending order with shortages moves it to On Hold.
     const nextTarget = (shortages && shortages.length > 0 && target === 'CONFIRMED' && !overrideMode) ? 'ON_HOLD' : target;
     startTransition(async () => {
-      const result = await changeOrderStatusAction({ orderId, status: nextTarget, reason: null, override: overrideMode });
+      const result = await changeOrderStatusAction({ orderId, status: nextTarget, reason: reason.trim() || null, override: overrideMode });
       if (result.ok) {
-        toast.success(`Order moved to ${ORDER_STATUS_LABELS[nextTarget]}.`);
+        toast.success(nextTarget === 'DISPATCHED' ? 'Parcel dispatched.' : `Order moved to ${ORDER_STATUS_LABELS[nextTarget]}.`);
         setTarget(null);
         setOverrideMode(false);
+        setReason('');
         setShortages(null);
         router.refresh();
       } else {
@@ -121,6 +140,7 @@ export function OrderStatusActions({
    * a courier — that is the line-level delivery workflow.
    */
   const stockEffect = (status: OrderStatus) => {
+    if (status === 'DISPATCHED') return 'The parcel leaves the store: every Ready to dispatch line becomes Dispatched and its units move from Booked to Outgoing transit.';
     if (status === 'CANCELLED') return 'Booked units return to On hand, so they can be sold again. Nothing physically moves.';
     if (status === 'PRE_ORDER' || status === 'ON_HOLD') return 'Units leave Booked and return to On hand, but stay promised to this order.';
     if (status === 'PENDING' || status === 'CONFIRMED') return 'Units move from On hand to Booked for this store. They stay on the shelf until the parcel leaves.';
@@ -159,6 +179,7 @@ export function OrderStatusActions({
               onSelect={() => {
                 setTarget(status);
                 setOverrideMode(false);
+                setReason('');
                 setShortages(null);
                 const requiresStockCheck = status === 'CONFIRMED' || (currentStatus === 'PRE_ORDER' && status !== 'CANCELLED');
                 if (requiresStockCheck) {
@@ -184,6 +205,7 @@ export function OrderStatusActions({
                   onSelect={() => {
                     setTarget(status);
                     setOverrideMode(true);
+                    setReason('');
                     setShortages(null);
                     setPreview(null);
                     const requiresStockCheck = currentStatus === 'PRE_ORDER' && status !== 'CANCELLED';
@@ -209,19 +231,19 @@ export function OrderStatusActions({
 
       <ResponsiveDialog
         open={Boolean(target)}
-        onOpenChange={(open) => { if (!open) { setTarget(null); setOverrideMode(false); } }}
+        onOpenChange={(open) => { if (!open) { setTarget(null); setOverrideMode(false); setReason(''); } }}
         title={(effectiveTarget ?? target) ? `${overrideMode ? 'Override status' : 'Change status'} to ${ORDER_STATUS_LABELS[(effectiveTarget ?? target) as OrderStatus]}` : 'Change status'}
         description={actionSummary}
         maxWidth="sm:max-w-md"
         footer={
           <>
-            <Button variant="outline" onClick={() => { setTarget(null); setOverrideMode(false); }} disabled={pending}>
+            <Button variant="outline" onClick={() => { setTarget(null); setOverrideMode(false); setReason(''); }} disabled={pending}>
               Cancel
             </Button>
             <Button
               onClick={submit}
               loading={pending}
-              disabled={checking || (currentStatus === 'PRE_ORDER' && target !== 'CANCELLED' && Boolean(shortages?.length))}
+              disabled={checking || (reasonRequired && reason.trim().length < 5) || (currentStatus === 'PRE_ORDER' && target !== 'CANCELLED' && Boolean(shortages?.length))}
               variant={target === 'CANCELLED' || (shortages && shortages.length > 0) ? 'destructive' : 'default'}
             >
               {currentStatus === 'PRE_ORDER' && target !== 'CANCELLED' && shortages?.length
@@ -238,9 +260,7 @@ export function OrderStatusActions({
             <p className="font-medium text-foreground">{actionSummary}</p>
             <p className="mt-1 text-muted-foreground">
               {overrideMode
-                ? target === 'READY_TO_DISPATCH'
-                  ? 'Administrative status override only. It does not create or verify a courier booking.'
-                  : 'Stock movements follow the normal workflow, but the move is not restricted by the transition matrix. Courier, settlement, line quantities, receipts and timestamps are untouched.'
+                ? 'Stock movements follow the normal workflow, but the move is not restricted by the transition matrix. Courier, settlement, line quantities, receipts and timestamps are untouched.'
                 : (effectiveTarget ?? target)
                   ? stockEffect((effectiveTarget ?? target) as OrderStatus)
                   : ''}
@@ -284,6 +304,18 @@ export function OrderStatusActions({
               </div>
             </div>
           ) : null}
+
+          <label className="block space-y-1">
+            <span className="text-xs font-medium text-muted-foreground">
+              Reason {reasonRequired ? <span className="text-destructive">*</span> : <span className="text-muted-foreground">(optional)</span>}
+            </span>
+            <Input
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+              placeholder={target === 'CANCELLED' ? 'Why is this order being cancelled?' : overrideMode ? 'Why is this status being forced?' : 'Optional note for the activity log'}
+              maxLength={500}
+            />
+          </label>
 
           {checking ? <p className="text-xs text-muted-foreground">Checking stock…</p> : null}
 

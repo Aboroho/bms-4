@@ -339,8 +339,9 @@ describe('changeOrderStatus', () => {
 
     // A second dispatch is refused outright.
     await expect(markOrderDispatched(clerk, { orderId: id })).rejects.toMatchObject({ code: 'ORDER_NOT_READY_TO_DISPATCH' });
-    // Moving the order by hand is refused too: dispatch has its own action.
-    await expect(changeOrderStatus(clerk, { orderId: id, status: 'DISPATCHED' })).rejects.toMatchObject({ code: 'VALIDATION' });
+    // Dispatch through the status menu shares the same gate: an order that is
+    // no longer Ready to dispatch cannot be dispatched a second time.
+    await expect(changeOrderStatus(clerk, { orderId: id, status: 'DISPATCHED' })).rejects.toMatchObject({ code: 'ORDER_NOT_READY_TO_DISPATCH' });
   });
 
   it('refuses to dispatch twice, and never releases the reservation a second time', async () => {
@@ -395,6 +396,70 @@ describe('changeOrderStatus', () => {
       });
     }
     expect((await prisma.order.findUniqueOrThrow({ where: { id } })).status).toBe('CONFIRMED');
+  });
+
+  it('dispatches a Ready to dispatch order through the status change, like the courier card', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(clerk, { orderId: id, status: 'CONFIRMED' });
+    await bookOrder(id);
+
+    // A checkout without the permission is refused: dispatch has its own right.
+    const withoutDispatch = await createUserContext(prisma, { permissions: ['orders.confirm', 'orders.hold', 'orders.cancel'], storeIds: [storeId] });
+    await expect(changeOrderStatus(withoutDispatch, { orderId: id, status: 'DISPATCHED' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    // An administrator override cannot force the physical handover.
+    await expect(changeOrderStatus(admin, { orderId: id, status: 'DISPATCHED', override: true, reason: 'Force it out' })).rejects.toMatchObject({ code: 'VALIDATION' });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id } })).status).toBe('READY_TO_DISPATCH');
+
+    const result = await changeOrderStatus(clerk, { orderId: id, status: 'DISPATCHED', reason: 'Handed to the courier' });
+    expect(result).toEqual({ from: 'READY_TO_DISPATCH', to: 'DISPATCHED', affectedLines: 1 });
+    const dispatched = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+    expect(dispatched.status).toBe('DISPATCHED');
+    expect(dispatched.lines[0]!.status).toBe('DISPATCHED');
+    expect(dispatched.dispatchedAt).toBeInstanceOf(Date);
+    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 0, outgoingTransit: 2 });
+    // The same history the courier card's dispatch writes: one order fact, one line stamp.
+    expect(await prisma.orderStatusHistory.count({ where: { orderId: id, toStatus: 'DISPATCHED', scope: 'ORDER' } })).toBe(1);
+    expect(await prisma.orderStatusHistory.count({ where: { orderId: id, toStatus: 'DISPATCHED', scope: 'LINE' } })).toBe(1);
+    const history = await prisma.orderStatusHistory.findFirstOrThrow({
+      where: { orderId: id, toStatus: 'DISPATCHED', scope: 'ORDER' },
+      select: { fromStatus: true, reason: true },
+    });
+    expect(history).toMatchObject({ fromStatus: 'READY_TO_DISPATCH', reason: 'Handed to the courier' });
+    const actions = (await prisma.activityLog.findMany({ where: { entityId: id }, orderBy: { createdAt: 'asc' } })).map((entry) => entry.action);
+    expect(actions).toContain('ORDER_DISPATCHED');
+  });
+
+  it('refuses dispatch order-level when the courier was never booked or the booking was cancelled', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(clerk, { orderId: id, status: 'CONFIRMED' });
+    // Confirmed but not booked is not Ready to dispatch.
+    await expect(changeOrderStatus(clerk, { orderId: id, status: 'DISPATCHED' })).rejects.toMatchObject({ code: 'ORDER_NOT_READY_TO_DISPATCH' });
+
+    await bookOrder(id);
+    // Pull the parcel at the courier: the order stays Ready to dispatch, but the
+    // booking is gone, so the handover must use a live parcel.
+    await prisma.courierConsignment.update({ where: { orderId: id }, data: { cancelledAt: new Date(), status: 'cancelled' } });
+    await prisma.order.update({ where: { id }, data: { courierStatus: 'CANCELLED' } });
+    await expect(changeOrderStatus(clerk, { orderId: id, status: 'DISPATCHED' })).rejects.toMatchObject({ code: 'COURIER_NOT_BOOKED' });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id } })).status).toBe('READY_TO_DISPATCH');
+    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2, outgoingTransit: 0 });
+  });
+
+  it('requires a reason of at least 5 characters for a cancellation or any override', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    // Override with a missing or short reason is refused, and nothing changes.
+    await expect(changeOrderStatus(admin, { orderId: id, status: 'CONFIRMED', override: true })).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(changeOrderStatus(admin, { orderId: id, status: 'CONFIRMED', override: true, reason: 'no' })).rejects.toMatchObject({ code: 'VALIDATION' });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id } })).status).toBe('PENDING');
+    await changeOrderStatus(admin, { orderId: id, status: 'CONFIRMED', override: true, reason: 'Confirmed on the phone' });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id } })).status).toBe('CONFIRMED');
+    // An ordinary move carries an optional note.
+    await changeOrderStatus(clerk, { orderId: id, status: 'ON_HOLD', reason: 'Customer asked to wait' });
+    const history = await prisma.orderStatusHistory.findFirstOrThrow({
+      where: { orderId: id, toStatus: 'ON_HOLD', scope: 'ORDER' },
+      select: { reason: true },
+    });
+    expect(history.reason).toBe('Customer asked to wait');
   });
 
   it('records ORDER history and activity without touching courier or settlement', async () => {
@@ -649,6 +714,48 @@ describe('bulk order actions (spec 7.2)', () => {
     expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('PENDING');
   });
 
+  it('offers Dispatch in bulk only for Ready to dispatch rows with a live booking', async () => {
+    const ready = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(clerk, { orderId: ready.id, status: 'CONFIRMED' });
+    await bookOrder(ready.id);
+    expect(commonTargets(['READY_TO_DISPATCH', 'READY_TO_DISPATCH'])).toContain('DISPATCHED');
+    // Any status that is not Ready to dispatch drops it from the common list.
+    expect(commonTargets(['READY_TO_DISPATCH', 'CONFIRMED'])).not.toContain('DISPATCHED');
+
+    const notBooked = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(clerk, { orderId: notBooked.id, status: 'CONFIRMED' });
+    // Ready to dispatch but the courier booking was cancelled: dispatch is refused.
+    const cancelledBooking = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(clerk, { orderId: cancelledBooking.id, status: 'CONFIRMED' });
+    await bookOrder(cancelledBooking.id);
+    await prisma.courierConsignment.update({ where: { orderId: cancelledBooking.id }, data: { cancelledAt: new Date(), status: 'cancelled' } });
+    await prisma.order.update({ where: { id: cancelledBooking.id }, data: { courierStatus: 'CANCELLED' } });
+
+    const preview = await previewBulkStatus(admin, { orderIds: [ready.id, notBooked.id, cancelledBooking.id], target: 'DISPATCHED' });
+    expect(preview.eligible.map((entry) => entry.orderId)).toEqual([ready.id]);
+    expect(preview.blocked).toHaveLength(2);
+    expect(preview.blocked.find((entry) => entry.orderId === notBooked.id)?.reason).toContain('only a Ready to dispatch order can be dispatched');
+    expect(preview.blocked.find((entry) => entry.orderId === cancelledBooking.id)?.reason).toContain('courier booking was cancelled');
+    expect(preview.unitsToDispatch).toBe(2);
+    expect(preview.unitsToRelease).toBe(0);
+
+    // The override path still refuses Dispatch outright.
+    const overridePreviewResult = await previewBulkStatus(admin, { orderIds: [ready.id], target: 'DISPATCHED', override: true });
+    expect(overridePreviewResult.eligible).toHaveLength(0);
+    expect(overridePreviewResult.blocked[0]?.reason).toContain('stock-aware standard workflow');
+
+    const result = await bulkChangeStatus(clerk, { orderIds: [ready.id, notBooked.id, cancelledBooking.id], target: 'DISPATCHED', reason: 'Loaded on the pickup van' });
+    expect(result.updated.map((entry) => entry.orderId)).toEqual([ready.id]);
+    expect(result.failed).toHaveLength(2);
+    const dispatched = await prisma.order.findUniqueOrThrow({ where: { id: ready.id }, include: { lines: true } });
+    expect(dispatched.status).toBe('DISPATCHED');
+    expect(dispatched.lines[0]!.status).toBe('DISPATCHED');
+    // Two other orders still hold the rest of the stock: the confirmed one and
+    // the Ready order whose courier booking was cancelled.
+    expect(await balanceOf()).toMatchObject({ onHand: 4, booked: 4, outgoingTransit: 2 });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: notBooked.id } })).status).toBe('CONFIRMED');
+  });
+
   it('refuses courier booking for orders that are not confirmed', async () => {
     const order = await createOrder(clerk, baseOrder());
     const courierClerk = await createUserContext(prisma, { permissions: ['orders.courier'], storeIds: [storeId] });
@@ -883,6 +990,36 @@ describe('cancelling, reinstating and deleting', () => {
     const restored = await getOrderDetail(order.id);
     expect(restored.status).toBe('PENDING');
     expect(restored.lines.every((line) => line.status !== 'CANCELLED')).toBe(true);
+  });
+
+  it('reopens a booked cancelled order only to On hold or Pre-order, never Pending or Confirmed', async () => {
+    const order = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(admin, { orderId: order.id, status: 'CONFIRMED' });
+    await bookOrder(order.id);
+    await changeOrderStatus(admin, { orderId: order.id, status: 'CANCELLED', reason: 'Customer changed their mind' });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('CANCELLED');
+
+    // §3.2: the booking still exists, so the order can never go back to Pending or Confirmed.
+    await expect(changeOrderStatus(admin, { orderId: order.id, status: 'PENDING' })).rejects.toMatchObject({ code: 'ORDER_BOOKED' });
+    await expect(changeOrderStatus(admin, { orderId: order.id, status: 'CONFIRMED' })).rejects.toMatchObject({ code: 'ORDER_BOOKED' });
+    // Not even an administrator override lifts the booking rule.
+    await expect(changeOrderStatus(admin, { orderId: order.id, status: 'PENDING', override: true, reason: 'Force it back' })).rejects.toMatchObject({ code: 'ORDER_BOOKED' });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('CANCELLED');
+
+    await changeOrderStatus(admin, { orderId: order.id, status: 'ON_HOLD', reason: 'Customer asked to wait' });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('ON_HOLD');
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 0 });
+  });
+
+  it('reopens an unbooked cancelled order to any pre-dispatch status, including On hold and Pre-order', async () => {
+    const order = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(admin, { orderId: order.id, status: 'CANCELLED', reason: 'Customer changed their mind' });
+    await changeOrderStatus(admin, { orderId: order.id, status: 'ON_HOLD', reason: 'Customer asked to wait' });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('ON_HOLD');
+    await changeOrderStatus(admin, { orderId: order.id, status: 'CANCELLED', reason: 'Still not wanted' });
+    await changeOrderStatus(admin, { orderId: order.id, status: 'PRE_ORDER', reason: 'Waiting for the next shipment' });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('PRE_ORDER');
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 0 });
   });
 
   it('deletes a cancelled order and leaves the customer record alone', async () => {

@@ -59,7 +59,7 @@ const ORDER_LIST_SELECT = {
   originalOrderId: true,
   attentionNeeded: true,
   courierSyncStatus: true,
-  consignment: { select: { consignmentId: true, trackingCode: true, provider: true, submittedAt: true } },
+  consignment: { select: { consignmentId: true, trackingCode: true, provider: true, submittedAt: true, cancelledAt: true } },
   deliveryAddress: true,
   deliveryDistrict: true,
   deliveryUpazila: true,
@@ -711,7 +711,7 @@ type OrderForTransition = {
   status: OrderStatus;
   version: number;
   courierStatus: CourierStatus;
-  consignment: { id: string } | null;
+  consignment: { id: string; cancelledAt: Date | null } | null;
   lines: Array<{ id: string; stockItemId: string; status: OrderLineStatus; quantity: number; returnedQuantity: number; exchangedQuantity: number }>;
 };
 
@@ -720,7 +720,7 @@ async function loadOrderForTransition(tx: Tx, orderId: string): Promise<OrderFor
     where: { id: orderId },
     select: {
       id: true, code: true, storeId: true, status: true, version: true, courierStatus: true,
-      consignment: { select: { id: true } },
+      consignment: { select: { id: true, cancelledAt: true } },
       lines: { orderBy: { position: 'asc' }, select: { id: true, stockItemId: true, status: true, quantity: true, returnedQuantity: true, exchangedQuantity: true } },
     },
   });
@@ -735,27 +735,135 @@ function requirePermission(user: SessionUser, permission: string): void {
 }
 
 /**
- * Moves the whole order to a pre-dispatch status by moving every active line
- * quantity. Cancellation releases reservations and leaves the courier booking
- * untouched (staff are warned, the parcel is preserved).
+ * The physical handover, inside the caller's transaction (policy §3.3.5).
+ *
+ * Shared by the dispatch action (`markOrderDispatched`) and the general status
+ * change (`changeOrderStatus` with target `DISPATCHED`) so both paths stamp
+ * every Ready to dispatch line, move its units `Booked → Outgoing transit`,
+ * record `dispatchedAt`, and write the same history, delivery log, profit and
+ * activity rows exactly once.
+ */
+async function dispatchOrderTx(
+  tx: Tx,
+  user: SessionUser,
+  order: OrderForTransition,
+  reason: string,
+): Promise<{ from: OrderStatus; moved: number }> {
+  /*
+   * §3.4: Dispatched is only reachable from Ready to dispatch, and only with a
+   * live courier booking (a cancelled consignment is not a booking). Both are
+   * checked here rather than trusted from the caller, so a stale screen cannot
+   * dispatch an unbooked parcel, and an override can never force it.
+   */
+  if (order.status !== 'READY_TO_DISPATCH') {
+    throw new DomainError(
+      `Only a Ready to dispatch order can be dispatched (currently ${ORDER_STATUS_LABELS[order.status].toLowerCase()}).`,
+      'ORDER_NOT_READY_TO_DISPATCH',
+    );
+  }
+  if (order.courierStatus === 'NOT_BOOKED' || !order.consignment) {
+    throw new DomainError('Book the courier before marking this order dispatched.', 'COURIER_NOT_BOOKED');
+  }
+  if (order.consignment.cancelledAt || order.courierStatus === 'CANCELLED') {
+    throw new DomainError(
+      'The courier booking for this order was cancelled. Book a live parcel before marking it dispatched.',
+      'COURIER_NOT_BOOKED',
+    );
+  }
+  const candidates = order.lines.filter((line) => line.status === 'READY_TO_DISPATCH');
+  if (candidates.length === 0) throw new DomainError('No line is ready to dispatch.', 'NOTHING_TO_DISPATCH');
+
+  const transitions = candidates.map((line) => ({
+    line,
+    request: { lineId: line.id, quantity: line.quantity, targetStatus: 'DISPATCHED' as OrderLineStatus },
+  }));
+  await applyLineTransitions(tx, { userId: user.id, userName: user.name }, {
+    orderId: order.id,
+    orderCode: order.code,
+    orderStoreId: order.storeId,
+    transitions,
+    reason,
+    orderLevelMove: true,
+  });
+  const dispatchedAt = new Date();
+  await tx.order.update({
+    where: { id: order.id },
+    data: { dispatchedAt, status: 'DISPATCHED' },
+  });
+  await tx.orderStatusHistory.create({
+    data: {
+      orderId: order.id,
+      fromStatus: order.status,
+      toStatus: 'DISPATCHED',
+      scope: 'ORDER',
+      reason,
+      actorId: user.id,
+      actorName: user.name,
+    },
+  });
+  await tx.orderDeliveryLog.create({
+    data: { orderId: order.id, event: 'DISPATCHED', detail: reason, actorId: user.id, actorName: user.name },
+  });
+  await recalculateOrderProfitLoss(tx, order.id);
+  await recordActivity(tx, user, {
+    module: 'orders',
+    action: 'ORDER_DISPATCHED',
+    entityType: 'Order',
+    entityId: order.id,
+    entityRef: order.code,
+    storeId: order.storeId,
+    reason,
+    beforeData: { status: order.status },
+    afterData: { status: 'DISPATCHED', lines: candidates.length },
+  });
+  return { from: order.status, moved: candidates.length };
+}
+
+/**
+ * Moves the whole order to a pre-dispatch status — or records the physical
+ * dispatch — by moving every active line quantity. Cancellation releases
+ * reservations and leaves the courier booking untouched (staff are warned, the
+ * parcel is preserved). A reason of at least 5 characters is required for a
+ * cancellation or any override; other moves may carry an optional note.
  */
 export async function changeOrderStatus(
   user: SessionUser,
   input: { orderId: string; status: OrderStatus; reason?: string | null; override?: boolean },
 ): Promise<{ from: OrderStatus; to: OrderStatus; affectedLines: number }> {
-  if (!ORDER_WORKFLOW_TARGETS.includes(input.status)) {
+  // Dispatch is a workflow action, not a freely picked status: it bypasses the
+  // manual-target guard below and is authorised by orders.mark_dispatched.
+  const dispatching = input.status === 'DISPATCHED';
+  if (!dispatching && !ORDER_WORKFLOW_TARGETS.includes(input.status)) {
     throw new ValidationError(`${ORDER_STATUS_LABELS[input.status]} is derived from line quantities and cannot be set directly.`);
   }
   const override = Boolean(input.override) && (user.isAdministrator || hasOrderStatusOverride(user.permissions));
   if (input.override && !override) throw new ForbiddenError('You do not have permission to override order status.');
-  if (!override) requirePermission(user, input.status === 'CANCELLED' ? 'orders.cancel' : input.status === 'ON_HOLD' ? 'orders.hold' : 'orders.confirm');
-  if (input.status === 'CANCELLED' && (input.reason?.trim().length ?? 0) < 5 && !override) {
+  if (dispatching) {
+    // The handover depends on a real courier booking and moves stock; an
+    // override would relabel the order without either, so it is never allowed.
+    if (input.override) {
+      throw new ValidationError('Dispatch is the physical courier handover and cannot be forced with a status override.');
+    }
+    requirePermission(user, 'orders.mark_dispatched');
+  } else if (!override) {
+    requirePermission(user, input.status === 'CANCELLED' ? 'orders.cancel' : input.status === 'ON_HOLD' ? 'orders.hold' : 'orders.confirm');
+  }
+  const reasonText = input.reason?.trim() ?? '';
+  if (input.status === 'CANCELLED' && reasonText.length < 5) {
     throw new ValidationError('A cancellation reason of at least 5 characters is required.', { reason: ['Required'] });
+  }
+  if (override && reasonText.length < 5) {
+    throw new ValidationError('An override reason of at least 5 characters is required.', { reason: ['Required'] });
   }
 
   return withTransaction(async (tx) => {
     const order = await loadOrderForTransition(tx, input.orderId);
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+
+    if (dispatching) {
+      const result = await dispatchOrderTx(tx, user, order, reasonText || 'Parcel dispatched');
+      return { from: result.from, to: 'DISPATCHED' as OrderStatus, affectedLines: result.moved };
+    }
 
     if (['DISPATCHED', 'RETURN_PROCESSING', 'EXCHANGE_PROCESSING'].includes(order.status) && input.status !== 'CANCELLED') {
       throw new DomainError('A dispatched order can only change through its line quantities.', 'DERIVED_STATUS');
@@ -764,10 +872,11 @@ export async function changeOrderStatus(
     /*
      * §3.2: once a courier holds the parcel an order can never go back to
      * Pending or Confirmed — the booking exists and the goods are promised to a
-     * courier. On hold and Pre-order are the only pauses available.
+     * courier. On hold and Pre-order are the only pauses available, including
+     * when reopening a cancelled order that still keeps its booking.
      */
     const booked = order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment);
-    if (booked && (input.status === 'PENDING' || input.status === 'CONFIRMED') && order.status !== 'CANCELLED') {
+    if (booked && (input.status === 'PENDING' || input.status === 'CONFIRMED')) {
       throw new DomainError(
         'A booked order cannot return to Pending or Confirmed. Use On hold or Pre-order to pause it.',
         'ORDER_BOOKED',
@@ -802,7 +911,7 @@ export async function changeOrderStatus(
         orderCode: order.code,
         orderStoreId: order.storeId,
         transitions,
-        reason: input.reason ?? 'Order cancelled',
+        reason: reasonText || 'Order cancelled',
         orderLevelMove: true,
       });
       if (irreversible.length > 0) {
@@ -816,7 +925,7 @@ export async function changeOrderStatus(
           },
         });
       }
-      await tx.order.update({ where: { id: order.id }, data: { cancelledAt: new Date(), cancelReason: input.reason ?? null } });
+      await tx.order.update({ where: { id: order.id }, data: { cancelledAt: new Date(), cancelReason: reasonText || null } });
     } else {
       /*
        * Reopening a cancelled order (§3.1) moves its cancelled lines back, so
@@ -847,14 +956,14 @@ export async function changeOrderStatus(
           orderCode: order.code,
           orderStoreId: order.storeId,
           transitions,
-          reason: `Order moved to ${ORDER_STATUS_LABELS[input.status]}`,
+          reason: reasonText || `Order moved to ${ORDER_STATUS_LABELS[input.status]}`,
           orderLevelMove: true,
         });
       }
       if (input.status === 'CONFIRMED') await tx.order.update({ where: { id: order.id }, data: { confirmedAt: new Date() } });
     }
 
-    await rederiveOrderStatusTx(tx, order.id, { user, reason: `Order moved to ${ORDER_STATUS_LABELS[input.status]}` });
+    await rederiveOrderStatusTx(tx, order.id, { user, reason: reasonText || `Order moved to ${ORDER_STATUS_LABELS[input.status]}` });
     await recalculateOrderProfitLoss(tx, order.id);
     const after = await tx.order.findUniqueOrThrow({ where: { id: order.id }, select: { status: true } });
     await recordActivity(tx, user, {
@@ -864,7 +973,7 @@ export async function changeOrderStatus(
       entityId: order.id,
       entityRef: order.code,
       storeId: order.storeId,
-      reason: input.reason ?? null,
+      reason: reasonText || null,
       beforeData: { status: order.status },
       afterData: { status: after.status },
     });
@@ -1078,67 +1187,8 @@ export async function markOrderDispatched(
   return withTransaction(async (tx) => {
     const order = await loadOrderForTransition(tx, input.orderId);
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
-    /*
-     * §3.4: Dispatched is only reachable from Ready to dispatch, and only a
-     * booked order can be ready. Both are checked here rather than trusted from
-     * the caller, so a stale screen cannot dispatch an unbooked parcel.
-     */
-    if (order.status !== 'READY_TO_DISPATCH') {
-      throw new DomainError(
-        `Only a Ready to dispatch order can be dispatched (currently ${ORDER_STATUS_LABELS[order.status].toLowerCase()}).`,
-        'ORDER_NOT_READY_TO_DISPATCH',
-      );
-    }
-    if (order.courierStatus === 'NOT_BOOKED' || !order.consignment) {
-      throw new DomainError('Book the courier before marking this order dispatched.', 'COURIER_NOT_BOOKED');
-    }
-    const candidates = order.lines.filter((line) => line.status === 'READY_TO_DISPATCH');
-    if (candidates.length === 0) throw new DomainError('No line is ready to dispatch.', 'NOTHING_TO_DISPATCH');
-
-    const transitions = candidates.map((line) => ({
-      line,
-      request: { lineId: line.id, quantity: line.quantity, targetStatus: 'DISPATCHED' as OrderLineStatus },
-    }));
-    await applyLineTransitions(tx, { userId: user.id, userName: user.name }, {
-      orderId: order.id,
-      orderCode: order.code,
-      orderStoreId: order.storeId,
-      transitions,
-      reason: input.note ?? 'Parcel dispatched',
-      orderLevelMove: true,
-    });
-    const dispatchedAt = new Date();
-    await tx.order.update({
-      where: { id: order.id },
-      data: { dispatchedAt, status: 'DISPATCHED' },
-    });
-    await tx.orderStatusHistory.create({
-      data: {
-        orderId: order.id,
-        fromStatus: order.status,
-        toStatus: 'DISPATCHED',
-        scope: 'ORDER',
-        reason: input.note ?? 'Parcel dispatched',
-        actorId: user.id,
-        actorName: user.name,
-      },
-    });
-    await tx.orderDeliveryLog.create({
-      data: { orderId: order.id, event: 'DISPATCHED', detail: input.note ?? null, actorId: user.id, actorName: user.name },
-    });
-    await recalculateOrderProfitLoss(tx, order.id);
-    await recordActivity(tx, user, {
-      module: 'orders',
-      action: 'ORDER_DISPATCHED',
-      entityType: 'Order',
-      entityId: order.id,
-      entityRef: order.code,
-      storeId: order.storeId,
-      reason: input.note ?? null,
-      beforeData: { status: order.status },
-      afterData: { status: 'DISPATCHED', lines: candidates.length },
-    });
-    return { moved: candidates.length };
+    const result = await dispatchOrderTx(tx, user, order, input.note?.trim() || 'Parcel dispatched');
+    return { moved: result.moved };
   });
 }
 
@@ -1688,7 +1738,7 @@ export async function setCourierStatusFromProvider(
 
 export async function resolveDeliveryAttention(user: SessionUser, orderId: string, reason: string): Promise<void> {
   if (reason.trim().length < 5) throw new ValidationError('A resolution reason of at least 5 characters is required.', { reason: ['Required'] });
-  if (!user.isAdministrator && !(['orders.mark_dispatched', 'returns.process', 'returns.outcome', 'orders.dispatch'] as const).some((permission) => user.permissions.has(permission))) {
+  if (!user.isAdministrator && !(['orders.mark_dispatched', 'returns.delivery_result', 'returns.process', 'returns.outcome', 'orders.dispatch'] as const).some((permission) => user.permissions.has(permission))) {
     throw new ForbiddenError('You need delivery or return permissions to resolve this attention flag.');
   }
   await withTransaction(async (tx) => {

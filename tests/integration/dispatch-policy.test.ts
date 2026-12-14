@@ -202,7 +202,7 @@ describe('dispatch is recorded once, on the order', () => {
   it('cannot be recorded by a plain status change, a bulk action, or twice', async () => {
     const { id } = await dispatchedOrder();
 
-    await expect(changeOrderStatus(admin, { orderId: id, status: 'DISPATCHED' })).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(changeOrderStatus(admin, { orderId: id, status: 'DISPATCHED' })).rejects.toMatchObject({ code: 'ORDER_NOT_READY_TO_DISPATCH' });
     await expect(markOrderDispatched(admin, { orderId: id })).rejects.toMatchObject({ code: 'ORDER_NOT_READY_TO_DISPATCH' });
     expect(await orderStatus(id)).toBe('DISPATCHED');
     // Still exactly one handover: the units sit with the courier once.

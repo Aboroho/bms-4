@@ -31,6 +31,7 @@ export function OrderLifecycleActions({
   canCancel,
   canRestore,
   canDelete,
+  booked = false,
 }: {
   orderId: string;
   code: string;
@@ -38,6 +39,8 @@ export function OrderLifecycleActions({
   canCancel: boolean;
   canRestore: boolean;
   canDelete: boolean;
+  /** A courier booking still exists, so reopening goes to On hold instead of Pending (§3.2). */
+  booked?: boolean;
 }) {
   const router = useRouter();
   const [mode, setMode] = React.useState<Mode | null>(null);
@@ -54,6 +57,10 @@ export function OrderLifecycleActions({
     setError(null);
   };
 
+  // A booked order can never go back to Pending or Confirmed (§3.2): the
+  // booking exists, so reopening it pauses On hold instead.
+  const restoreTarget: OrderStatus = booked ? 'ON_HOLD' : 'PENDING';
+
   const run = async () => {
     if (!mode) return;
     if (reason.trim().length < 5) {
@@ -66,7 +73,7 @@ export function OrderLifecycleActions({
       mode === 'cancel'
         ? await cancelOrderAction({ orderId, reason: reason.trim() })
         : mode === 'restore'
-          ? await changeOrderStatusAction({ orderId, status: 'PENDING', reason: reason.trim() })
+          ? await changeOrderStatusAction({ orderId, status: restoreTarget, reason: reason.trim() })
           : await deleteOrderAction({ orderId, reason: reason.trim() });
     setPending(false);
     if (!result.ok) {
@@ -78,7 +85,13 @@ export function OrderLifecycleActions({
       router.push('/orders');
       return;
     }
-    toast.success(mode === 'cancel' ? `${code} cancelled.` : `${code} is back in the pending queue.`);
+    toast.success(
+      mode === 'cancel'
+        ? `${code} cancelled.`
+        : booked
+          ? `${code} is back on hold — its courier booking is still live.`
+          : `${code} is back in the pending queue.`,
+    );
     setMode(null);
     router.refresh();
   };
@@ -90,12 +103,19 @@ export function OrderLifecycleActions({
         'The reservation on these units is released so they can be sold again. The order stays in the list as cancelled and can be reinstated or deleted later.',
       confirm: 'Cancel order',
     },
-    restore: {
-      title: `Reinstate ${code}?`,
-      description:
-        'The order goes back to Pending, where it re-runs the normal stock checks. Stock is reserved again if it is available.',
-      confirm: 'Reinstate as pending',
-    },
+    restore: booked
+      ? {
+          title: `Reinstate ${code}?`,
+          description:
+            'This order still has a courier booking, so it reopens On hold instead of Pending. Resume it to Ready to dispatch from the courier card once its stock is reserved.',
+          confirm: 'Reinstate as on hold',
+        }
+      : {
+          title: `Reinstate ${code}?`,
+          description:
+            'The order goes back to Pending, where it re-runs the normal stock checks. Stock is reserved again if it is available.',
+          confirm: 'Reinstate as pending',
+        },
     delete: {
       title: `Delete ${code} permanently?`,
       description:

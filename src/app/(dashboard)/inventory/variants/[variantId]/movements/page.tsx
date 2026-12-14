@@ -53,8 +53,8 @@ export default async function VariantMovementsPage({
     listMovements({ stockItemId: variantId, storeId: storeId || null, bucket: bucket || null, movementType: movementType || null, actorId: actorId || null, page, pageSize: PAGE_SIZE }),
     movementActors(variantId),
     movementStoreOptions(),
-    // In air and Lost in air are per store now; this screen shows them summed.
-    getInAirTotals([variantId]),
+    // Scope In air and Lost in air to the selected store, or sum visible stores.
+    getInAirTotals([variantId], storeId || null),
   ]);
   const perStore = await Promise.all(stores.map(async (store) => ({ store, availability: (await getAvailability(store.id, [variantId])).get(variantId)! })));
   const balances = inAirTotals.get(variantId) ?? { inAir: 0, lostInAir: 0 };

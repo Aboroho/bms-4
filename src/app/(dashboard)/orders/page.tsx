@@ -112,7 +112,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   // then authorise each target against its own permission (spec 7.2/7.6).
   const canChangeStatus =
     user.isAdministrator ||
-    ['orders.confirm', 'orders.dispatch', 'orders.hold', 'orders.cancel'].some((permission) => user.permissions.has(permission as never)) ||
+    ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.mark_dispatched', 'orders.book_courier'].some((permission) => user.permissions.has(permission as never)) ||
     hasOrderStatusOverride(user.permissions);
   const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
   const canSeeNeedsAttention =

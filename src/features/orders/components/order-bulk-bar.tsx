@@ -328,7 +328,7 @@ export function OrderBulkBar({
                   <SelectValue placeholder="Choose any status" />
                 </SelectTrigger>
                 <SelectContent>
-                  {(Object.keys(ORDER_STATUS_LABELS) as OrderStatus[]).filter((status) => !BULK_WORKFLOW_ONLY_TARGETS.has(status) && !isManualOrderStatus(status)).map((status) => (
+                  {(Object.keys(ORDER_STATUS_LABELS) as OrderStatus[]).filter((status) => !BULK_WORKFLOW_ONLY_TARGETS.has(status) && !isManualOrderStatus(status) && status !== 'DISPATCHED').map((status) => (
                     <SelectItem key={status} value={status}>
                       {ORDER_STATUS_LABELS[status]}
                     </SelectItem>
@@ -397,8 +397,9 @@ export function OrderBulkBar({
               <div className="rounded-md bg-muted/40 p-2 text-[11px] text-muted-foreground">
                 {preview.unitsToReserve > 0 ? `${preview.unitsToReserve} units will be reserved. ` : ''}
                 {preview.unitsToRelease > 0 ? `${preview.unitsToRelease} units will be released. ` : ''}
+                {preview.unitsToDispatch > 0 ? `${preview.unitsToDispatch} units will move to Outgoing transit (dispatch). ` : ''}
                 {preview.courierCalls > 0 ? `${preview.courierCalls} courier call(s) may be made. ` : ''}
-                {preview.unitsToReserve + preview.unitsToRelease + preview.courierCalls === 0
+                {preview.unitsToReserve + preview.unitsToRelease + preview.unitsToDispatch + preview.courierCalls === 0
                   ? 'No stock or courier consequences.'
                   : ''}
               </div>

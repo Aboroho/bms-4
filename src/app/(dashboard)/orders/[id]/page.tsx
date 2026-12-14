@@ -61,7 +61,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
   const canChangeStatus =
     user.isAdministrator ||
-    ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.dispatch'].some((permission) => user.permissions.has(permission as never));
+    ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.mark_dispatched', 'orders.book_courier'].some((permission) => user.permissions.has(permission as never));
   const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
   const canManageCourier = user.isAdministrator || user.permissions.has('orders.courier');
   const canPrintInvoice = user.isAdministrator || user.permissions.has('invoices.print');
@@ -81,8 +81,10 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // Courier-booked lines are administrator-only; manually dispatched orders can
   // also be corrected by staff who hold the explicit after-dispatch permission.
   const canEditLineItems = hasCourierStatus ? user.isAdministrator : canEditOrder;
-  const canResolveAttention = user.isAdministrator || ['orders.dispatch', 'returns.manage', 'returns.inspect'].some((permission) => user.permissions.has(permission as never));
-  const canRecordDelivery = user.isAdministrator || user.permissions.has('orders.dispatch');
+  const canResolveAttention =
+    user.isAdministrator ||
+    ['returns.delivery_result', 'returns.process', 'returns.outcome', 'orders.mark_dispatched'].some((permission) => user.permissions.has(permission as never));
+  const canRecordDelivery = user.isAdministrator || user.permissions.has('returns.delivery_result');
   // Use the focused editor for booked orders; the full form is intentionally
   // hidden because it cannot preserve a live courier booking.
   const showFullOrderEdit = canEditOrder && !hasDispatchedHistory;
@@ -568,6 +570,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 canCancel={can('orders.cancel')}
                 canRestore={can('orders.cancel')}
                 canDelete={can('orders.delete')}
+                booked={order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment)}
               />
             ) : null}
             {canPrintInvoice ? <InvoicePrintButton orderId={order.id} /> : null}
@@ -592,6 +595,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               canChangeStatus={canChangeStatus}
               isExchange={order.isExchange}
               booked={order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment)}
+              consignmentCancelled={Boolean(order.consignment?.cancelledAt) || order.courierStatus === 'CANCELLED'}
             />
             {order.attentionNeeded ? <ResolveAttentionButton orderId={order.id} canResolve={canResolveAttention} /> : null}
           </>

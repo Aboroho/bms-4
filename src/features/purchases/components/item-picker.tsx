@@ -26,7 +26,7 @@ export type PickedStockItem = {
 export function ItemPicker({
   storeId,
   onPick,
-  excludeIds = [],
+  excludeIds,
   placeholder = 'Search by product name or SKU…',
   showAvailability = true,
 }: {
@@ -42,7 +42,26 @@ export function ItemPicker({
   const [results, setResults] = React.useState<PickedStockItem[]>([]);
   const [error, setError] = React.useState<string | null>(null);
 
+  /*
+   * Identity stability. `excludeIds = []` used to mint a fresh array on every
+   * render, which re-ran the search effect on every keystroke in the parent
+   * form — results, loading skeleton and dropdown all unmounted and remounted,
+   * so the whole adjustment line flickered while typing. The exclude list is
+   * kept in a ref and compared by content; a new search only starts when the
+   * query, the open state, the store or the *contents* of the exclusion list
+   * actually change. The fetched list is always filtered by the latest ref, so
+   * an item becomes excluded immediately without triggering a refetch.
+   */
+  const excludeRef = React.useRef<string[]>(excludeIds ?? []);
+  excludeRef.current = excludeIds ?? [];
+
+  const storeRef = React.useRef(storeId);
   React.useEffect(() => {
+    if (storeRef.current !== storeId) {
+      // Rows from another store would be wrong; clear rather than dim them.
+      storeRef.current = storeId;
+      setResults([]);
+    }
     if (!open) return;
     // `cancelled` guards against a slow earlier search landing after a newer
     // one and showing results for a query the user has already moved on from.
@@ -54,7 +73,8 @@ export function ItemPicker({
         const result = await searchStockItemsAction({ query, storeId });
         if (cancelled) return;
         if (result.ok) {
-          setResults(result.data.filter((item) => !excludeIds.includes(item.id)));
+          const latest = excludeRef.current;
+          setResults(result.data.filter((item) => !latest.includes(item.id)));
         } else {
           setError(result.error);
           setResults([]);
@@ -72,7 +92,9 @@ export function ItemPicker({
       cancelled = true;
       clearTimeout(handle);
     };
-  }, [query, open, storeId, excludeIds]);
+  }, [query, open, storeId]);
+
+  const visibleResults = results.filter((item) => !excludeRef.current.includes(item.id));
 
   return (
     <div className="relative">
@@ -99,18 +121,32 @@ export function ItemPicker({
       </div>
       {open ? (
         <div id="item-picker-results" className="absolute z-30 mt-1 max-h-[320px] w-full overflow-y-auto rounded-lg border bg-popover p-1 shadow-lg">
+          {/*
+            The previously fetched rows stay on screen while the next search is
+            in flight (dimmed, not replaced by a skeleton): swapping the list
+            for placeholders on every keystroke is what made the dropdown
+            visibly jump. The skeleton only appears before the first result.
+          */}
           {loading ? (
-            <div className="space-y-2 p-2">
-              {Array.from({ length: 3 }).map((_, index) => (
-                <Skeleton key={index} className="h-9 w-full" />
-              ))}
+            <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-0.5 overflow-hidden rounded-t-lg bg-primary/20">
+              <div className="h-full w-1/3 animate-pulse bg-primary" />
             </div>
-          ) : error ? (
+          ) : null}
+          {error ? (
             <p className="p-3 text-sm text-destructive">{error}</p>
-          ) : results.length === 0 ? (
-            <p className="p-3 text-sm text-muted-foreground">No matching items. Create the product first, then order it.</p>
+          ) : visibleResults.length === 0 ? (
+            loading ? (
+              <div className="space-y-2 p-2">
+                {Array.from({ length: 3 }).map((_, index) => (
+                  <Skeleton key={index} className="h-9 w-full" />
+                ))}
+              </div>
+            ) : (
+              <p className="p-3 text-sm text-muted-foreground">No matching items. Create the product first, then order it.</p>
+            )
           ) : (
-            results.map((item) => (
+            <div className={loading ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
+            {visibleResults.map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -135,7 +171,8 @@ export function ItemPicker({
                   <span className="tabular-nums">{formatMoney(item.price)}</span>
                 </span>
               </button>
-            ))
+            ))}
+            </div>
           )}
         </div>
       ) : null}

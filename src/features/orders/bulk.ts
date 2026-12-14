@@ -1,6 +1,6 @@
 import 'server-only';
 
-import type { OrderStatus, Prisma } from '@prisma/client';
+import type { CourierStatus, OrderStatus, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import type { SessionUser } from '@/lib/auth/session';
 import { changeOrderStatus, stockShortagesFor } from '@/features/orders/service';
@@ -28,6 +28,8 @@ export type BulkPreview = {
   /** Units that will be reserved or released by the move. */
   unitsToReserve: number;
   unitsToRelease: number;
+  /** Units that leave Booked for Outgoing transit because the move is a dispatch. */
+  unitsToDispatch: number;
   /** External courier calls the move implies (booking or cancelling a parcel). */
   courierCalls: number;
 };
@@ -49,7 +51,6 @@ const WORKFLOW_ONLY_BULK_TARGETS = new Set<OrderStatus>([
 ]);
 
 const DERIVED_ONLY_BULK_TARGETS = new Set<OrderStatus>([
-  'DISPATCHED',
   'DELIVERED',
   'PARTIALLY_DELIVERED',
   'RETURN_PROCESSING',
@@ -71,7 +72,11 @@ const BULK_TARGETS = new Set<OrderStatus>(MANUAL_ORDER_STATUSES);
 export function commonTargets(statuses: OrderStatus[]): OrderStatus[] {
   if (statuses.length === 0) return [];
   const [first, ...rest] = statuses;
-  const candidates = allowedOrderTransitions(first!).filter((status) => status !== first && BULK_TARGETS.has(status) && !WORKFLOW_ONLY_BULK_TARGETS.has(status));
+  // Dispatch is a workflow action rather than a manual header edit, but it is
+  // still bulk-applicable: the transition matrix only offers it from Ready to
+  // dispatch, so selecting any other status alongside it drops it again.
+  const isBulkTarget = (status: OrderStatus) => BULK_TARGETS.has(status) || status === 'DISPATCHED';
+  const candidates = allowedOrderTransitions(first!).filter((status) => status !== first && isBulkTarget(status) && !WORKFLOW_ONLY_BULK_TARGETS.has(status));
   return candidates.filter((status) => rest.every((from) => allowedOrderTransitions(from).includes(status)));
 }
 
@@ -83,7 +88,15 @@ export function commonTargets(statuses: OrderStatus[]): OrderStatus[] {
  * cancellation, not an internal status flip. Confirmation re-checks stock.
  */
 async function blockReasonFor(
-  order: { id: string; code: string; status: OrderStatus; storeId: string; isExchange: boolean },
+  order: {
+    id: string;
+    code: string;
+    status: OrderStatus;
+    storeId: string;
+    isExchange: boolean;
+    courierStatus: CourierStatus;
+    consignment: { cancelledAt: Date | null } | null;
+  },
   target: OrderStatus,
   override: boolean,
   allowStockOverride: boolean,
@@ -91,6 +104,22 @@ async function blockReasonFor(
   const from = order.status;
   if (override && target === 'DISPATCHED') {
     return `${order.code}: bulk Dispatch must use the stock-aware standard workflow, not the status-only override.`;
+  }
+  if (target === 'DISPATCHED' && !override) {
+    /*
+     * Dispatch is the physical handover, so it has the same preconditions as
+     * the courier card: the parcel is Ready to dispatch and a live (not
+     * cancelled) courier booking exists. A bulk move cannot conjure either.
+     */
+    if (from !== 'READY_TO_DISPATCH') {
+      return `${order.code} is ${STATUS_FLOW_LABEL(from)}; only a Ready to dispatch order can be dispatched.`;
+    }
+    if (order.courierStatus === 'NOT_BOOKED' || !order.consignment) {
+      return `${order.code}: book the courier before marking it dispatched.`;
+    }
+    if (order.consignment.cancelledAt || order.courierStatus === 'CANCELLED') {
+      return `${order.code}: the courier booking was cancelled; book a live parcel before dispatching.`;
+    }
   }
   if (target === 'READY_TO_DISPATCH') {
     return `${order.code}: Ready to Dispatch is reached through individual courier booking, never through a bulk status change.`;
@@ -112,6 +141,15 @@ async function blockReasonFor(
   }
   if (!override && target === 'CANCELLED' && ['DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURNED', 'RETURN_PROCESSING'].includes(from)) {
     return `${order.code} is ${STATUS_FLOW_LABEL(from)}; cancellation is not allowed after dispatch.`;
+  }
+  /*
+   * §3.2: once a courier holds the parcel the order can never return to Pending
+   * or Confirmed — including when reopening a cancelled order that keeps its
+   * booking. On hold and Pre-order are the only pauses, and no override lifts it.
+   */
+  const booked = order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment);
+  if (booked && (target === 'PENDING' || target === 'CONFIRMED')) {
+    return `${order.code} is booked with a courier and cannot return to Pending or Confirmed; use On hold or Pre-order instead.`;
   }
   const allowed = allowedOrderTransitions(from).includes(target);
   if (!allowed && !override) {
@@ -192,6 +230,7 @@ export async function previewBulkStatus(
       storeId: true,
       isExchange: true,
       courierStatus: true,
+      consignment: { select: { cancelledAt: true } },
       lines: { select: { quantity: true, status: true } },
     },
   });
@@ -228,8 +267,7 @@ export async function previewBulkStatus(
       reason = `${order.code} has delivered, dispatched, return, damage, or exchange quantities; use a quantity workflow instead of a bulk header change.`;
     }
     if (!reason && input.target === 'DISPATCHED') {
-      if (activeStatuses.length === 0 || new Set(activeStatuses).size !== 1 ||
-        activeStatuses.some((status) => !PRE_DISPATCH_LINE_STATUSES.has(status))) {
+      if (activeStatuses.length === 0 || activeStatuses.some((status) => status !== 'READY_TO_DISPATCH')) {
         reason = `${order.code} contains mixed or non-dispatchable line quantities; resolve them in the order workflow first.`;
       }
     }
@@ -245,6 +283,7 @@ export async function previewBulkStatus(
   // Consequences, computed only from orders that will actually change.
   let unitsToReserve = 0;
   let unitsToRelease = 0;
+  let unitsToDispatch = 0;
   let courierCalls = 0;
   for (const entry of eligible) {
     const order = byId.get(entry.orderId)!;
@@ -257,7 +296,9 @@ export async function previewBulkStatus(
     const targetHolds = input.target === 'PENDING' || input.target === 'CONFIRMED';
     const heldAfter = targetHolds ? units : 0;
     if (heldAfter > heldNow) unitsToReserve += heldAfter - heldNow;
-    if (heldNow > heldAfter) unitsToRelease += heldNow - heldAfter;
+    // Dispatch moves the reserved units with the courier instead of releasing them.
+    if (input.target === 'DISPATCHED') unitsToDispatch += units;
+    else if (heldNow > heldAfter) unitsToRelease += heldNow - heldAfter;
     // Booking/cancelling consignments is an external call, surfaced as a warning.
     if (input.target === 'READY_TO_DISPATCH' || (input.target === 'CANCELLED' && order.courierStatus !== 'NOT_BOOKED')) courierCalls += 1;
   }
@@ -269,6 +310,7 @@ export async function previewBulkStatus(
     blocked,
     unitsToReserve,
     unitsToRelease,
+    unitsToDispatch,
     courierCalls,
   };
 }

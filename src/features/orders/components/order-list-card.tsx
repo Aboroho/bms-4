@@ -34,15 +34,23 @@ export function rowTargets(row: OrderListRow): RowActionTarget[] {
   ]);
   if (skip.has(row.status)) return [];
   const shortLines = row.lines.filter((line) => line.status === 'ON_HOLD' || line.status === 'PRE_ORDER');
+  // Dispatch is the physical handover: only a Ready to dispatch order with a
+  // live (not cancelled) courier booking can take it, exactly as the service
+  // and the courier card enforce.
+  const liveBooking = Boolean(row.consignment) && !row.consignment?.cancelledAt && row.courierStatus !== 'NOT_BOOKED' && row.courierStatus !== 'CANCELLED';
+  const booked = row.courierStatus !== 'NOT_BOOKED' || Boolean(row.consignment);
+  const notReadyLines = row.lines.filter((line) => line.status !== 'CANCELLED' && line.status !== 'READY_TO_DISPATCH');
   return allowedOrderTransitions(row.status)
     .filter((status) => status !== 'READY_TO_DISPATCH')
+    .filter((status) => status !== 'DISPATCHED' || liveBooking)
+    .filter((status) => !(booked && (status === 'PENDING' || status === 'CONFIRMED')))
     .map((status) => ({
       status,
       effect:
         ACTION_EFFECTS[status] ?? 'The order moves to this status. Stock rules and the transition matrix still apply.',
       warnings:
-        status === 'DISPATCHED' && shortLines.length > 0
-          ? [`${shortLines.length} line(s) are not Ready to dispatch yet — there are no booked units to move out for them.`]
+        status === 'DISPATCHED' && notReadyLines.length > 0
+          ? [`${notReadyLines.length} line(s) are not Ready to dispatch yet — dispatch only moves quantities that are Ready to dispatch.`]
           : status === 'CONFIRMED' && shortLines.length > 0
             ? [`${shortLines.length} line(s) exceed available stock; the server refuses the booking (Not enough stock in On hand) unless stock arrives first.`]
             : undefined,

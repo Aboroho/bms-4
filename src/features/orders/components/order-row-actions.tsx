@@ -57,7 +57,8 @@ export function OrderRowActions({
   const [pending, setPending] = React.useState(false);
 
   const chosen = targets.find((entry) => entry.status === target) ?? null;
-  const needsReason = Boolean(chosen?.warnings?.length);
+  // A cancellation always needs a reason; other moves accept an optional note.
+  const needsReason = target === 'CANCELLED';
   const currentTone = STATUS_TONE_CLASSES[statusTone(status)] as string;
 
   const openFor = (next: OrderStatus) => {
@@ -69,7 +70,7 @@ export function OrderRowActions({
   const confirm = async () => {
     if (!target) return;
     if (needsReason && reason.trim().length < 5) {
-      toast.error('Add a short reason — this move needs one.');
+      toast.error('Add a cancellation reason of at least 5 characters.');
       return;
     }
     setPending(true);
@@ -171,17 +172,17 @@ export function OrderRowActions({
             </div>
           ) : null}
 
-          {needsReason ? (
-            <label className="block space-y-1">
-              <span className="text-xs font-medium">Reason (required)</span>
-              <Input
-                value={reason}
-                onChange={(event) => setReason(event.target.value)}
-                placeholder="Why is this happening? e.g. Customer asked to delay"
-                maxLength={500}
-              />
-            </label>
-          ) : null}
+          <label className="block space-y-1">
+            <span className="text-xs font-medium">
+              Reason {needsReason ? <span className="text-destructive">*</span> : <span className="text-muted-foreground">(optional)</span>}
+            </span>
+            <Input
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+              placeholder={needsReason ? 'Why is this order being cancelled?' : 'Optional note for the activity log'}
+              maxLength={500}
+            />
+          </label>
 
           <p className="text-[11px] text-muted-foreground">
             Confirm on its own only moves the order — it does not book a courier or take payment.
