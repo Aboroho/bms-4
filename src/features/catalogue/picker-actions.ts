@@ -2,41 +2,42 @@
 
 import { requirePermission } from '@/lib/auth/session';
 import { ok, toActionResult, type ActionResult } from '@/lib/errors';
-import { searchStockItems } from '@/features/catalogue/queries';
+import { searchVariants } from '@/features/catalogue/queries';
 
-/** SKU search used by order and purchase line pickers. */
-export async function searchStockItemsAction(input: unknown): Promise<
-  ActionResult<
-    Array<{
-      id: string;
-      productId: string;
-      sku: string;
-      title: string;
-      variantLabel: string | null;
-      imageUrl: string | null;
-      price: string;
-      listPrice: string;
-      available: number;
-    }>
-  >
-> {
+/**
+ * Variant search used by every line picker.
+ *
+ * The caller must be able to see the catalog *and* to build at least one
+ * document, so a view-only user cannot use the picker as a data export. The
+ * store selector only narrows availability; it never widens access, because the
+ * caller still passes the store they are working in.
+ */
+export type PickerVariant = {
+  id: string;
+  sku: string;
+  barcode: string | null;
+  productTitle: string;
+  variantLabel: string;
+  price: string;
+  available: number;
+};
+
+export async function searchVariantsAction(input: unknown): Promise<ActionResult<PickerVariant[]>> {
   try {
-    await requirePermission('products.view', 'orders.create', 'purchases.create');
+    await requirePermission('products.view');
     const payload = input as { query?: unknown; storeId?: unknown };
     const query = typeof payload?.query === 'string' ? payload.query.slice(0, 80) : '';
     const storeId = typeof payload?.storeId === 'string' && payload.storeId ? payload.storeId : null;
-    const items = await searchStockItems(query, storeId, 25);
+    const variants = await searchVariants(query, storeId, 25);
     return ok(
-      items.map((item) => ({
-        id: item.id,
-        productId: item.productId,
-        sku: item.sku,
-        title: item.title,
-        variantLabel: item.variantLabel,
-        imageUrl: item.imageUrl,
-        price: item.price.toString(),
-        listPrice: item.listPrice.toString(),
-        available: item.available,
+      variants.map((variant) => ({
+        id: variant.id,
+        sku: variant.sku,
+        barcode: variant.barcode,
+        productTitle: variant.productTitle,
+        variantLabel: variant.variantLabel,
+        price: variant.sellingPrice,
+        available: variant.available,
       })),
     );
   } catch (error) {

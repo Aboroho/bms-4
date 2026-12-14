@@ -6,8 +6,7 @@ import { toast } from 'sonner';
 import { Loader2, Truck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
-import { bulkBookAllConfirmedAction } from '@/features/orders/actions';
-import type { BulkResult } from '@/features/orders/bulk';
+import { bookConsignmentAction } from '@/features/courier/actions';
 
 /**
  * "Send all to courier" — the sweep for the Confirmed filter.
@@ -20,7 +19,13 @@ import type { BulkResult } from '@/features/orders/bulk';
  * It is deliberately offered only on the Confirmed filter: on any other view the
  * button would silently act on rows that are not on screen.
  */
-export function SendAllToCourier({ count, filterQ, district }: { count: number; filterQ?: string; district?: string }) {
+type BulkResult = {
+  updated: Array<{ orderId: string; code: string }>;
+  failed: Array<{ orderId: string; code: string; reason: string }>;
+};
+
+export function SendAllToCourier({ orderIds }: { orderIds: Array<{ id: string; code: string }> }) {
+  const count = orderIds.length;
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
   const [pending, setPending] = React.useState(false);
@@ -28,19 +33,25 @@ export function SendAllToCourier({ count, filterQ, district }: { count: number; 
 
   if (count === 0) return null;
 
+  /*
+   * Booked one at a time, on purpose. A courier rejects individual parcels for
+   * its own reasons (address, phone, COD), and each booking is its own
+   * transaction, so one failure must not roll back the successes.
+   */
   const run = async () => {
     setPending(true);
-    const response = await bulkBookAllConfirmedAction({ filterQ, district, limit: Math.min(count, 200) });
-    setPending(false);
-    if (!response.ok) {
-      toast.error(response.error);
-      return;
+    const outcome: BulkResult = { updated: [], failed: [] };
+    for (const order of orderIds) {
+      const response = await bookConsignmentAction({ orderId: order.id });
+      if (response.ok) outcome.updated.push({ orderId: order.id, code: order.code });
+      else outcome.failed.push({ orderId: order.id, code: order.code, reason: response.error });
     }
-    setResult(response.data);
-    if (response.data.updated.length > 0) {
-      toast.success(`${response.data.updated.length} order${response.data.updated.length === 1 ? '' : 's'} sent to the courier.`);
+    setPending(false);
+    setResult(outcome);
+    if (outcome.updated.length > 0) {
+      toast.success(`${outcome.updated.length} order${outcome.updated.length === 1 ? '' : 's'} sent to the courier.`);
       router.refresh();
-    } else if (response.data.failed.length > 0) {
+    } else if (outcome.failed.length > 0) {
       toast.error('None of the confirmed orders could be booked. See the reasons.');
     }
   };
@@ -109,8 +120,8 @@ export function SendAllToCourier({ count, filterQ, district }: { count: number; 
           </div>
         ) : (
           <ul className="space-y-1.5 rounded-md border p-2.5 text-xs text-muted-foreground">
-            <li>• Only orders already Confirmed and without a parcel are included.</li>
-            <li>• Your store scope and the current filters apply — nothing from another branch is touched.</li>
+            <li>• Orders booked here are the ones currently shown, already confirmed and without a parcel.</li>
+            <li>• A successful booking is the only way a line reaches Ready to Dispatch.</li>
             <li>• Each parcel collects the amount still owed, after any advance.</li>
           </ul>
         )}

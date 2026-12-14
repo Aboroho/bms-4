@@ -48,7 +48,7 @@ const formSchema = z.object({
 });
 type FormValues = z.infer<typeof formSchema>;
 
-type PurchaseLineInput = { stockItemId: string; quantity: number; plannedUnitCost: string | null };
+type PurchaseLineInput = { variantId: string; quantity: number; unitCost: string | null };
 
 export type PurchaseFormInitial = {
   purchaseId: string;
@@ -140,7 +140,7 @@ export function PurchaseForm({
 
   // Picking base products only ever adds whole products; duplicates are
   // filtered out here as well as in the picker itself.
-  const addProducts = (picked: Array<{ id: string; title: string; baseSku: string; imageUrl: string | null; categoryName: string; brandName: string | null; variants: Array<{ stockItemId: string; sku: string; label: string; chips: string[]; imageUrl: string | null; defaultUnitCost: string | null }> }>) => {
+  const addProducts = (picked: Array<{ id: string; title: string; baseSku: string; imageUrl: string | null; categoryName: string; brandName: string | null; variants: Array<{ variantId: string; sku: string; label: string; chips: string[]; imageUrl: string | null; defaultUnitCost: string | null }> }>) => {
     setProducts((previous) => {
       const additions: DraftProduct[] = picked
         .filter((product) => !previous.some((existing) => existing.productId === product.id))
@@ -153,7 +153,7 @@ export function PurchaseForm({
           brandName: product.brandName,
           baseCost: '',
           variants: product.variants.map((variant) => ({
-            stockItemId: variant.stockItemId,
+            variantId: variant.variantId,
             sku: variant.sku,
             label: variant.label,
             chips: variant.chips,
@@ -174,9 +174,9 @@ export function PurchaseForm({
         product.variants
           .filter((variant) => Number(variant.quantity) > 0)
           .map((variant) => ({
-            stockItemId: variant.stockItemId,
+            variantId: variant.variantId,
             quantity: Number(variant.quantity),
-            plannedUnitCost: variant.unitCost || null,
+            unitCost: variant.unitCost || null,
           })),
       ),
     [products],
@@ -248,6 +248,13 @@ export function PurchaseForm({
     }
     const result = await createPurchaseAction({
       ...values,
+      // The form speaks "supplier"; the policy table calls the same party a vendor.
+      vendorId: values.supplierId || null,
+      vendorName: values.supplierName || null,
+      vendorContactPerson: values.supplierContactPerson || null,
+      vendorPhone: values.supplierPhone || undefined,
+      vendorEmail: values.supplierEmail || '',
+      vendorAddress: values.supplierAddress || null,
       supplierId: values.supplierId || null,
       supplierName: values.supplierName || null,
       supplierContactPerson: values.supplierContactPerson || null,

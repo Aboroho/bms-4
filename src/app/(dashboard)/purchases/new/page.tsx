@@ -17,7 +17,7 @@ export default async function NewPurchasePage() {
   await getSettings();
   // Suppliers are optional here: a purchase can still be recorded against a
   // name typed by hand, but the directory is offered when the user may read it.
-  const canSeeSuppliers = user.isAdministrator || user.permissions.has('suppliers.view');
+  const canSeeSuppliers = user.isAdministrator || user.permissions.has('vendors.view');
   const suppliers = canSeeSuppliers ? await activeSupplierOptions() : [];
   const filters = await purchasePickerFilters();
   return (

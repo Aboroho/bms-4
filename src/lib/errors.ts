@@ -66,6 +66,13 @@ export class IntegrationError extends DomainError {
   }
 }
 
+export class IntegrityError extends DomainError {
+  constructor(message: string, options?: { code?: string; details?: unknown }) {
+    super(message, options?.code ?? 'INTEGRITY', { details: options?.details });
+    this.name = 'IntegrityError';
+  }
+}
+
 export function isDomainError(error: unknown): error is DomainError {
   return error instanceof DomainError;
 }

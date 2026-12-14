@@ -6,18 +6,27 @@ import { prisma } from '@/lib/db';
 async function getCourierStatus(request: Request) {
   const trackingCode = new URL(request.url).searchParams.get('trackingCode')?.trim();
   if (!trackingCode) return NextResponse.json({ error: 'trackingCode is required' }, { status: 400 });
-  const consignment = await prisma.courierConsignment.findFirst({
+  const booking = await prisma.courierBooking.findFirst({
     where: { trackingCode },
-    select: { provider: true, trackingCode: true, status: true, submittedAt: true, order: { select: { code: true, courierStatus: true } } },
+    orderBy: { submittedAt: 'desc' },
+    select: {
+      provider: true,
+      trackingCode: true,
+      status: true,
+      submittedAt: true,
+      cancelledAt: true,
+      order: { select: { code: true, courierStatus: true } },
+    },
   });
-  if (!consignment) return NextResponse.json({ error: 'No parcel found for that tracking code' }, { status: 404 });
+  if (!booking) return NextResponse.json({ error: 'No parcel found for that tracking code' }, { status: 404 });
   return NextResponse.json({
-    trackingCode: consignment.trackingCode,
-    orderCode: consignment.order.code,
-    provider: consignment.provider,
-    status: consignment.status,
-    courierStatus: consignment.order.courierStatus,
-    bookedAt: consignment.submittedAt,
+    trackingCode: booking.trackingCode,
+    orderCode: booking.order.code,
+    provider: booking.provider,
+    status: booking.status,
+    courierStatus: booking.order.courierStatus,
+    bookedAt: booking.submittedAt,
+    cancelledAt: booking.cancelledAt,
   });
 }
 

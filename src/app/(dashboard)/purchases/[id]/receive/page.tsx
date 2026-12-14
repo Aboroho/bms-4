@@ -2,14 +2,13 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
-import { requirePermission } from '@/lib/auth/session';
+import { getStoreContext, requirePermission } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { ReceiveForm } from '@/features/purchases/components/receive-form';
-import { getPurchaseDetail } from '@/features/purchases/service';
-import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
+import { getPurchaseDetail } from '@/features/purchases/purchase-service';
 import { toDateInputValue } from '@/lib/dates';
 import { loadOr404 } from '@/lib/not-found';
 
@@ -31,16 +30,16 @@ export default async function ReceivePurchasePage({ params }: { params: Promise<
 
   // Nothing left to receive, or a closed purchase: send people back to the
   // record instead of showing a form that cannot be submitted.
-  if (purchase.status === 'RECEIVED' || purchase.status === 'CANCELLED') redirect(`/purchases/${id}`);
+  if (purchase.status === 'COMPLETE') redirect(`/purchases/${id}`);
 
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
-  const canOverReceive = user.isAdministrator || user.permissions.has('purchases.receive_over');
+  const storeContext = await getStoreContext();
 
   return (
     <div className="space-y-5">
       <PageHeader
         title={`Receive ${purchase.code}`}
-        description={`Record what actually arrived from ${purchase.supplier?.name ?? purchase.supplierName}. Receiving updates stock and the weighted average cost.`}
+        description={`Record what actually arrived from ${purchase.vendorName}. Receiving moves stock out of In air and onto the store's On hand shelf; the supplier's price is kept on the receipt, never written onto the product.`}
         breadcrumbs={[
           { label: 'Purchases', href: '/purchases' },
           { label: purchase.code, href: `/purchases/${purchase.id}` },
@@ -61,31 +60,27 @@ export default async function ReceivePurchasePage({ params }: { params: Promise<
       <ReceiveForm
         purchaseId={purchase.id}
         purchaseCode={purchase.code}
-        supplierName={purchase.supplier?.name ?? purchase.supplierName ?? 'the supplier'}
-        canOverReceive={canOverReceive}
+        supplierName={purchase.vendorName}
+        stores={storeContext.stores.map((store) => ({ id: store.id, name: store.name }))}
+        defaultStoreId={
+          storeContext.isAllStores
+            ? (purchase.storeId ?? storeContext.stores[0]?.id ?? null)
+            : (storeContext.activeStoreId ?? null)
+        }
         showCosts={showCosts}
         receivedAtDefault={toDateInputValue(new Date())}
         lines={purchase.lines.map((line) => ({
           id: line.id,
-          productId: line.stockItem.productId,
+          productId: line.variant.product.id,
           snapshotSku: line.snapshotSku,
           snapshotTitle: line.snapshotTitle,
           snapshotVariantLabel: line.snapshotVariantLabel,
-          imageUrl: resolveStockItemImage({
-            stockItemImage: line.stockItem.imageUrl,
-            variant: line.stockItem.variant
-              ? {
-                  imageUrl: line.stockItem.variant.imageUrl,
-                  attributeValueIds: line.stockItem.variant.attributes.map((attribute) => attribute.attributeValueId),
-                }
-              : null,
-            attributeImages: attributeImageMap(line.stockItem.product.attributes),
-            productImage: line.stockItem.product.primaryImage,
-          }),
-          chips: line.stockItem.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
-          quantity: line.quantity,
+          imageUrl: line.variant.imageUrl ?? line.variant.product.primaryImage,
+          chips: [line.variant.label].filter(Boolean),
+          quantity: line.orderedQuantity,
           receivedQuantity: line.receivedQuantity,
-          plannedUnitCost: showCosts && line.plannedUnitCost !== null ? String(line.plannedUnitCost) : null,
+          lostQuantity: line.lostQuantity,
+          plannedUnitCost: showCosts && line.unitCost !== null ? String(line.unitCost) : null,
         }))}
       />
     </div>

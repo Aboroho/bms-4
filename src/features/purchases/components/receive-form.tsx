@@ -47,8 +47,8 @@ type ReceivableProduct = {
  * A purchase can arrive in several shipments, so this page is built to be
  * revisited: each line shows ordered / already received / remaining, defaults
  * the quantity to the remainder, and lets staff record what actually arrived
- * plus what it actually cost. Over-receipt is blocked locally unless the user
- * holds `purchases.receive_over`, and then it demands a reason. Nothing is
+ * plus what it actually cost. A receipt can never exceed what is still pending:
+ * the policy has no over-receipt, because ordered quantity is the contract. Nothing is
  * written until the whole form is submitted, so a half-filled page is safe to
  * abandon.
  */
@@ -57,7 +57,8 @@ export function ReceiveForm({
   purchaseCode,
   supplierName,
   lines,
-  canOverReceive,
+  stores,
+  defaultStoreId,
   showCosts,
   receivedAtDefault,
 }: {
@@ -65,7 +66,9 @@ export function ReceiveForm({
   purchaseCode: string;
   supplierName: string;
   lines: ReceivableLine[];
-  canOverReceive: boolean;
+  /** Stores this user may receive into. The first is selected by default. */
+  stores: Array<{ id: string; name: string }>;
+  defaultStoreId: string | null;
   showCosts: boolean;
   receivedAtDefault: string;
 }) {
@@ -73,7 +76,7 @@ export function ReceiveForm({
   const [pending, startTransition] = React.useTransition();
   const [note, setNote] = React.useState("");
   const [receivedAt, setReceivedAt] = React.useState(receivedAtDefault);
-  const [overReason, setOverReason] = React.useState("");
+  const [storeId, setStoreId] = React.useState(defaultStoreId ?? stores[0]?.id ?? "");
   const [error, setError] = React.useState<string | null>(null);
   // Receiving mirrors the purchase: base products first, variants on expand.
   const grouped = React.useMemo<ReceivableProduct[]>(() => {
@@ -173,16 +176,12 @@ export function ReceiveForm({
       setError("Enter at least one received quantity.");
       return;
     }
-    if (hasOver && !canOverReceive) {
-      setError(
-        "You cannot receive above the ordered quantity. Ask a manager for the over-receipt permission.",
-      );
+    if (hasOver) {
+      setError("A receipt cannot exceed the quantity still pending. Reduce the quantity, or close the purchase and raise a new one.");
       return;
     }
-    if (hasOver && overReason.trim().length < 5) {
-      setError(
-        "Receiving above the ordered quantity needs a reason of at least 5 characters.",
-      );
+    if (!storeId) {
+      setError("Choose the store the goods are arriving at.");
       return;
     }
     if (showCosts && rows.some((row) => row.requested > 0 && row.cost === "")) {
@@ -195,21 +194,21 @@ export function ReceiveForm({
     startTransition(async () => {
       const result = await receivePurchaseAction({
         purchaseId,
+        storeId,
         receivedAt: receivedAt || null,
         note: note.trim() || null,
-        overReceiptReason: hasOver ? overReason.trim() : null,
         idempotencyKey: `receive-${purchaseId}-${Date.now()}`,
         lines: rows
           .filter((row) => row.requested > 0)
           .map((row) => ({
             purchaseLineId: row.id,
             quantity: row.requested,
-            actualUnitCost: row.cost || row.plannedUnitCost || "0",
+            actualUnitCost: row.cost || row.plannedUnitCost || null,
           })),
       });
       if (result.ok) {
         toast.success(
-          `Goods received against ${purchaseCode}. Stock and average cost updated.`,
+          `Goods received against ${purchaseCode}. They are now On hand at the store.`,
         );
         router.push(`/purchases/${purchaseId}`);
         router.refresh();
@@ -438,7 +437,7 @@ export function ReceiveForm({
                                     ),
                                   })
                                 }
-                                disabled={alreadyComplete && !canOverReceive}
+                                disabled={alreadyComplete}
                               />
                             </label>
                             {showCosts ? (
@@ -497,22 +496,41 @@ export function ReceiveForm({
       </Card>
 
       <div id="stage-review" className="scroll-mt-32 space-y-4">
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Receiving store</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <label htmlFor="receive-store" className="sr-only">
+              Store
+            </label>
+            <select
+              id="receive-store"
+              value={storeId}
+              onChange={(event) => setStoreId(event.target.value)}
+              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+            >
+              {stores.map((store) => (
+                <option key={store.id} value={store.id}>
+                  {store.name}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1.5 text-xs text-muted-foreground">
+              Goods land On hand at this store. The ledger records the movement from In air, business-wide.
+            </p>
+          </CardContent>
+        </Card>
+
         {hasOver ? (
           <Alert variant="warning">
             <AlertTriangle className="size-4" />
-            <AlertTitle>Receiving more than was ordered</AlertTitle>
-            <AlertDescription className="space-y-2">
+            <AlertTitle>More than was ordered</AlertTitle>
+            <AlertDescription>
               <p>
-                This needs the over-receipt permission and a written reason.
-                Extra units are tracked separately so the supplier can be billed
-                for them.
+                A receipt cannot exceed what is still pending on a line. Reduce the
+                quantity, or close the purchase and raise a new one for the extra goods.
               </p>
-              <Textarea
-                value={overReason}
-                onChange={(event) => setOverReason(event.target.value)}
-                placeholder="Why is more arriving than was ordered?"
-                rows={2}
-              />
             </AlertDescription>
           </Alert>
         ) : null}

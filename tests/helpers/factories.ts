@@ -9,26 +9,60 @@ export function unique(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${counter}`;
 }
 
+/**
+ * Wipes transactional data while keeping the seeded permissions, roles,
+ * administrator, default store and system actor intact (tests rely on the seed
+ * being present, exactly like a freshly deployed install).
+ */
 export async function resetDatabase(prisma: PrismaClient): Promise<void> {
-  // Exchange orders and categories point back to parent rows, so their self-FKs
-  // must be cleared before the rows can go.
-  await prisma.$executeRawUnsafe('UPDATE `Order` SET originalOrderId = NULL');
+  await prisma.$executeRawUnsafe('UPDATE `User` SET primaryStoreId = NULL WHERE isSystem = 0');
   await prisma.$executeRawUnsafe('UPDATE `Category` SET parentId = NULL');
-  // Child-first deletion keeps FK constraints satisfied.
   const tables = [
-    'OrderPaymentAssociation', 'CourierPayment', 'CourierEvent', 'CourierStatusOverride', 'CourierConsignment', 'Notification',
-    'Refund', 'ExchangeLink', 'ReturnInspection', 'ReturnEntry', 'OrderDeliveryLog', 'OrderStatusHistory',
+    'CourierStatusEvent',
+    'CourierBooking',
+    'Notification',
+    'OrderExchange',
     'OrderLine',
-    'Order', 'PurchaseReceiptLine', 'PurchaseReceipt', 'PurchaseLine', 'Purchase', 'Supplier',
-    'TransferLine', 'Transfer', 'InventoryAdjustment', 'InventoryMovement', 'InventoryStockBalance',
-    'PurchaseCostHistory', 'ProductImage', 'ProductVariantAttribute', 'ProductAttributeValue',
-    'ProductAttribute', 'StockItem', 'ProductVariant', 'Product', 'AttributeValue', 'Attribute',
-    'Category', 'Brand', 'CustomerAddress', 'Customer', 'CourierAccount',
-    'IdempotencyKey', 'DocumentSequence', 'ActivityLog', 'AppSetting', 'Employee', 'UserStore',
-    'User', 'Role', 'Permission', 'Session', 'Account', 'Verification', 'Store',
+    'OrderStatusHistory',
+    'Order',
+    'PurchaseReceiptLine',
+    'PurchaseReceipt',
+    'PurchaseLine',
+    'Purchase',
+    'Vendor',
+    'TransferLine',
+    'Transfer',
+    'AdjustmentLine',
+    'Adjustment',
+    'InventoryMovement',
+    'StoreBalance',
+    'BusinessBalance',
+    'ProductImage',
+    'ProductVariantAttribute',
+    'ProductAttributeValue',
+    'ProductAttribute',
+    'ProductVariant',
+    'Product',
+    'AttributeValue',
+    'Attribute',
+    'Category',
+    'Brand',
+    'CustomerAddress',
+    'Customer',
+    'CourierAccount',
+    'IdempotencyKey',
+    'ActivityLog',
+    'Employee',
+    'UserStore',
+    'Account',
+    'Session',
+    'Verification',
+    'Store',
+    'BarcodeSequence',
+    'DocumentSequence',
   ];
-  // DELETE (not TRUNCATE) so the whole reset can share one connection and run
-  // as a single transaction; TRUNCATE is DDL and implicitly commits.
+  // DELETE (not TRUNCATE) so the reset is one transaction; the seed-owned rows
+  // (User, Role, Permission, AppSetting) are deliberately preserved.
   await prisma.$transaction(tables.map((table) => prisma.$executeRawUnsafe(`DELETE FROM \`${table}\``)));
 }
 
@@ -81,15 +115,65 @@ export async function createCategory(prisma: PrismaClient, name = unique('Catego
   return prisma.category.create({ data: { name, slug: unique('cat') } });
 }
 
-export async function createAttribute(prisma: PrismaClient, name: string, values: string[]) {
-  const attribute = await prisma.attribute.create({ data: { name: unique(name), slug: unique('attr') } });
-  const createdValues = [];
-  for (const [index, value] of values.entries()) {
-    createdValues.push(
-      await prisma.attributeValue.create({ data: { attributeId: attribute.id, value, slug: unique('val'), position: index } }),
-    );
-  }
-  return { ...attribute, values: createdValues };
+export async function createVariant(
+  prisma: PrismaClient,
+  options: {
+    purchaseCost?: string;
+    sellingPrice?: string;
+    title?: string;
+    label?: string;
+  } = {},
+) {
+  const category = options.title ? null : await createCategory(prisma);
+  const product = await prisma.product.create({
+    data: {
+      title: options.title ?? unique('Product'),
+      slug: unique('product'),
+      baseSku: unique('BASE'),
+      productType: 'REGULAR',
+      categoryId: category?.id ?? (await createCategory(prisma)).id,
+      sellingPrice: options.sellingPrice ?? '1000.00',
+    },
+  });
+  const variant = await prisma.productVariant.create({
+    data: {
+      productId: product.id,
+      sku: unique('SKU'),
+      label: options.label ?? 'Default',
+      purchaseCost: options.purchaseCost ? new Prisma.Decimal(options.purchaseCost) : null,
+      sellingPrice: options.sellingPrice ?? '1000.00',
+    },
+  });
+  return { product, variant };
+}
+
+export async function createVendor(prisma: PrismaClient, name = unique('Vendor')) {
+  return prisma.vendor.create({ data: { code: unique('VEN').toUpperCase().slice(0, 20), name } });
+}
+
+/** Puts stock on hand by posting a NULL -> ON_HAND adjustment-style movement. */
+export async function stockIn(
+  prisma: PrismaClient,
+  input: { variantId: string; storeId: string; quantity: number },
+) {
+  const { postMovements } = await import('@/features/inventory/movement-service');
+  return prisma.$transaction((tx) =>
+    postMovements(
+      tx,
+      [
+        {
+          variantId: input.variantId,
+          from: { bucket: 'NULL', storeId: null },
+          to: { bucket: 'ON_HAND', storeId: input.storeId },
+          quantity: input.quantity,
+          referenceType: 'ADJUSTMENT',
+          referenceId: 'test-setup',
+          reason: 'Test stock',
+        },
+      ],
+      { id: null, name: 'Test setup', isSystem: true },
+    ),
+  );
 }
 
 export function decimal(value: string | number): Prisma.Decimal {

@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/table";
 
 export type DraftVariant = {
-  stockItemId: string;
+  variantId: string;
   sku: string;
   label: string;
   chips: string[];
@@ -129,7 +129,7 @@ export function PurchaseProductList({
 
   const patchVariant = (
     productId: string,
-    stockItemId: string,
+    variantId: string,
     patch: Partial<DraftVariant>,
   ) =>
     onChange(
@@ -138,7 +138,7 @@ export function PurchaseProductList({
           ? {
               ...product,
               variants: product.variants.map((variant) =>
-                variant.stockItemId === stockItemId
+                variant.variantId === variantId
                   ? { ...variant, ...patch }
                   : variant,
               ),
@@ -175,7 +175,7 @@ export function PurchaseProductList({
   /** A typed variant cost wins from now on; clearing it hands control back. */
   const setVariantCost = (
     productId: string,
-    stockItemId: string,
+    variantId: string,
     value: string,
   ) =>
     onChange(
@@ -184,7 +184,7 @@ export function PurchaseProductList({
           ? {
               ...product,
               variants: product.variants.map((variant) =>
-                variant.stockItemId === stockItemId
+                variant.variantId === variantId
                   ? { ...variant, unitCost: value, costLocked: value !== "" }
                   : variant,
               ),
@@ -357,7 +357,7 @@ export function PurchaseProductList({
                             ? amountOf(variant.quantity, variant.unitCost)
                             : null;
                         return (
-                          <TableRow key={variant.stockItemId}>
+                          <TableRow key={variant.variantId}>
                             <TableCell>
                               <div className="flex flex-wrap items-center gap-1.5">
                                 {variant.imageUrl ? (
@@ -404,7 +404,7 @@ export function PurchaseProductList({
                                 onChange={(event) =>
                                   patchVariant(
                                     product.productId,
-                                    variant.stockItemId,
+                                    variant.variantId,
                                     {
                                       quantity: event.target.value.replace(
                                         /[^\d]/g,
@@ -427,7 +427,7 @@ export function PurchaseProductList({
                                   onChange={(event) =>
                                     setVariantCost(
                                       product.productId,
-                                      variant.stockItemId,
+                                      variant.variantId,
                                       event.target.value.replace(/[^\d.]/g, ""),
                                     )
                                   }
@@ -462,8 +462,8 @@ export function PurchaseProductList({
                                   patchProduct(product.productId, {
                                     variants: product.variants.filter(
                                       (candidate) =>
-                                        candidate.stockItemId !==
-                                        variant.stockItemId,
+                                        candidate.variantId !==
+                                        variant.variantId,
                                     ),
                                   })
                                 }

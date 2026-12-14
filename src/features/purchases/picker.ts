@@ -2,15 +2,15 @@ import 'server-only';
 
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
-import { PRODUCT_ATTRIBUTE_IMAGE_SELECT, attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
+import { PRODUCT_ATTRIBUTE_IMAGE_SELECT, attributeImageMap } from '@/features/catalogue/image-inheritance';
 
 /**
- * Base-product catalogue used by the purchase picker (spec 5, "Add Products").
+ * Base-product catalogue used by the purchase picker.
  *
- * Purchasing happens at product level even when the product has variants: the
+ * Purchasing happens at product level even when a product has variants: the
  * buyer picks "Speedline Running Shoe", then sets quantities per size inside
- * the form. Only finished, sellable units are bought, so products without a
- * stock item are left out — there is nothing to put on a purchase line.
+ * the form. A purchase line always points at a variant, because the variant is
+ * the stock-bearing identity — the product is only how you find it.
  */
 
 export const PRODUCT_PICKER_PAGE_SIZE = 12;
@@ -24,42 +24,76 @@ export type PurchasePickerProduct = {
   brandName: string | null;
   /** Variant rows shown when the product is expanded, already cost-defaulted. */
   variants: Array<{
-    stockItemId: string;
+    variantId: string;
     sku: string;
     label: string;
     /** Attribute chips such as "Black", "39". */
     chips: string[];
     /** Variant photo, or the product photo when it has none. */
     imageUrl: string | null;
-    /** Variant's own Purchase Cost when it has one, else the product's. */
+    /** The variant's current cost; purchases treat it as a suggestion only. */
     defaultUnitCost: string | null;
   }>;
 };
 
-/** Purchases only ever hold sellable stock items, so a product needs at least one. */
-const HAS_STOCK_ITEM: Prisma.ProductWhereInput = { stockItems: { some: { isActive: true } } };
+/** A product needs at least one buyable variant to appear in the picker. */
+const HAS_VARIANT: Prisma.ProductWhereInput = { variants: { some: { isActive: true } } };
 
-type PurchaseStockItemImage = {
-  imageUrl: string | null;
-  variant: { imageUrl: string | null; attributes: Array<{ attributeValueId: string }> } | null;
-};
+const VARIANT_SELECT = {
+  id: true,
+  sku: true,
+  label: true,
+  purchaseCost: true,
+  imageUrl: true,
+  attributes: {
+    orderBy: { attributeValue: { attribute: { position: 'asc' } } },
+    select: { attributeValueId: true, attributeValue: { select: { value: true } } },
+  },
+} satisfies Prisma.ProductVariantSelect;
 
-function effectiveImageForStockItem(
-  item: PurchaseStockItemImage,
-  productImage: string | null,
-  attributeImages: ReadonlyMap<string, string | null>,
-): string | null {
-  return resolveStockItemImage({
-    stockItemImage: item.imageUrl,
-    variant: item.variant
-      ? {
-          imageUrl: item.variant.imageUrl,
-          attributeValueIds: item.variant.attributes.map((attribute) => attribute.attributeValueId),
-        }
-      : null,
-    attributeImages,
-    productImage,
-  });
+const PRODUCT_SELECT = {
+  id: true,
+  title: true,
+  baseSku: true,
+  primaryImage: true,
+  category: { select: { name: true } },
+  brand: { select: { name: true } },
+  attributes: {
+    orderBy: { attribute: { position: 'asc' } },
+    select: PRODUCT_ATTRIBUTE_IMAGE_SELECT,
+  },
+  variants: {
+    where: { isActive: true },
+    orderBy: { position: 'asc' },
+    select: VARIANT_SELECT,
+  },
+} satisfies Prisma.ProductSelect;
+
+type PickedProduct = Prisma.ProductGetPayload<{ select: typeof PRODUCT_SELECT }>;
+
+function toPickerProduct(product: PickedProduct): PurchasePickerProduct {
+  // Attribute-level photos still exist on the product, so a variant without its
+  // own picture falls back through attribute → product exactly as elsewhere.
+  const attributeImages = attributeImageMap(product.attributes);
+  return {
+    id: product.id,
+    title: product.title,
+    baseSku: product.baseSku,
+    imageUrl: product.primaryImage,
+    categoryName: product.category.name,
+    brandName: product.brand?.name ?? null,
+    variants: product.variants.map((variant) => ({
+      variantId: variant.id,
+      sku: variant.sku,
+      label: variant.label,
+      chips: variant.attributes.map((attribute) => attribute.attributeValue.value),
+      imageUrl:
+        variant.imageUrl ??
+        variant.attributes.map((attribute) => attributeImages.get(attribute.attributeValueId)).find(Boolean) ??
+        product.primaryImage,
+      defaultUnitCost: variant.purchaseCost?.toString() ?? null,
+    })),
+  };
 }
 
 export async function listPurchasePickerProducts(params: {
@@ -72,9 +106,15 @@ export async function listPurchasePickerProducts(params: {
   const pageSize = Math.min(Math.max(params.pageSize ?? PRODUCT_PICKER_PAGE_SIZE, 1), 50);
   const where: Prisma.ProductWhereInput = {
     status: 'ACTIVE',
-    ...HAS_STOCK_ITEM,
+    ...HAS_VARIANT,
     ...(params.q
-      ? { OR: [{ title: { contains: params.q } }, { baseSku: { contains: params.q } }] }
+      ? {
+          OR: [
+            { title: { contains: params.q } },
+            { baseSku: { contains: params.q } },
+            { variants: { some: { sku: { contains: params.q } } } },
+          ],
+        }
       : {}),
     ...(params.categoryId ? { categoryId: params.categoryId } : {}),
     ...(params.brandId ? { brandId: params.brandId } : {}),
@@ -86,43 +126,7 @@ export async function listPurchasePickerProducts(params: {
       skip: (Math.max(params.page, 1) - 1) * pageSize,
       take: pageSize,
       orderBy: { title: 'asc' },
-      select: {
-        id: true,
-        title: true,
-        baseSku: true,
-        primaryImage: true,
-        purchaseCost: true,
-        attributes: {
-          orderBy: { attribute: { position: 'asc' } },
-          select: PRODUCT_ATTRIBUTE_IMAGE_SELECT,
-        },
-        category: { select: { name: true } },
-        brand: { select: { name: true } },
-        stockItems: {
-          where: { isActive: true },
-          orderBy: { variant: { position: 'asc' } },
-          select: {
-            id: true,
-            sku: true,
-            variantLabel: true,
-            imageUrl: true,
-            variant: {
-              select: {
-                label: true,
-                purchaseCost: true,
-                imageUrl: true,
-                attributes: {
-                  orderBy: { attributeValue: { attribute: { position: 'asc' } } },
-                  select: {
-                    attributeValueId: true,
-                    attributeValue: { select: { value: true } },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
+      select: PRODUCT_SELECT,
     }),
     prisma.product.count({ where }),
   ]);
@@ -131,92 +135,20 @@ export async function listPurchasePickerProducts(params: {
     page: Math.max(params.page, 1),
     pageCount: Math.max(1, Math.ceil(total / pageSize)),
     total,
-    rows: products.map((product) => {
-      const attributeImages = attributeImageMap(product.attributes);
-      return {
-        id: product.id,
-        title: product.title,
-        baseSku: product.baseSku,
-        imageUrl: product.primaryImage,
-        categoryName: product.category.name,
-        brandName: product.brand?.name ?? null,
-        variants: product.stockItems.map((item) => ({
-          stockItemId: item.id,
-          sku: item.sku,
-          label: item.variant?.label ?? item.variantLabel ?? 'Default',
-          chips: item.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
-          imageUrl: effectiveImageForStockItem(item, product.primaryImage, attributeImages),
-          defaultUnitCost:
-            item.variant?.purchaseCost?.toString() ?? product.purchaseCost?.toString() ?? null,
-        })),
-      };
-    }),
+    rows: products.map(toPickerProduct),
   };
 }
 
 /**
  * One product with its variant rows, used when a picked product is expanded
- * inside the form. Returns null when the product is gone or no longer sellable.
+ * inside the form. Returns null when the product is gone or no longer buyable.
  */
 export async function purchasePickerProduct(productId: string): Promise<PurchasePickerProduct | null> {
   const product = await prisma.product.findFirst({
-    where: { id: productId, status: 'ACTIVE', ...HAS_STOCK_ITEM },
-    select: {
-      id: true,
-      title: true,
-      baseSku: true,
-      primaryImage: true,
-      purchaseCost: true,
-      attributes: {
-        orderBy: { attribute: { position: 'asc' } },
-        select: PRODUCT_ATTRIBUTE_IMAGE_SELECT,
-      },
-      category: { select: { name: true } },
-      brand: { select: { name: true } },
-      stockItems: {
-        where: { isActive: true },
-        orderBy: { variant: { position: 'asc' } },
-        select: {
-          id: true,
-          sku: true,
-          variantLabel: true,
-          imageUrl: true,
-          variant: {
-            select: {
-              label: true,
-              purchaseCost: true,
-              imageUrl: true,
-              attributes: {
-                orderBy: { attributeValue: { attribute: { position: 'asc' } } },
-                select: {
-                  attributeValueId: true,
-                  attributeValue: { select: { value: true } },
-                },
-              },
-            },
-          },
-        },
-      },
-    },
+    where: { id: productId, status: 'ACTIVE', ...HAS_VARIANT },
+    select: PRODUCT_SELECT,
   });
-  if (!product) return null;
-  const attributeImages = attributeImageMap(product.attributes);
-  return {
-    id: product.id,
-    title: product.title,
-    baseSku: product.baseSku,
-    imageUrl: product.primaryImage,
-    categoryName: product.category.name,
-    brandName: product.brand?.name ?? null,
-    variants: product.stockItems.map((item) => ({
-      stockItemId: item.id,
-      sku: item.sku,
-      label: item.variant?.label ?? item.variantLabel ?? 'Default',
-      chips: item.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
-      imageUrl: effectiveImageForStockItem(item, product.primaryImage, attributeImages),
-      defaultUnitCost: item.variant?.purchaseCost?.toString() ?? product.purchaseCost?.toString() ?? null,
-    })),
-  };
+  return product ? toPickerProduct(product) : null;
 }
 
 /** Filter sources for the picker. Only active categories and brands are offered. */

@@ -8,17 +8,18 @@
     "start": "next start",
     "lint": "eslint",
     "postinstall": "bash scripts/db-generate.sh || true",
-    "db:generate": "bash scripts/with-engines.sh prisma generate",
-    "db:migrate": "bash scripts/db-migrate.sh",
-    "db:reset": "bash scripts/db-reset.sh",
+    "db:generate": "bash scripts/db-generate.sh",
+    "db:migrate": "node scripts/migrate.mjs",
+    "db:reset": "node scripts/db-reset.mjs",
+    "db:reset:dev": "node scripts/db-reset.mjs --dev",
     "db:seed": "tsx prisma/seed.ts",
+    "db:seed:dev": "tsx prisma/seed-dev.ts",
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",
     "test:integration": "node scripts/test-db.mjs && vitest run tests/integration",
     "typecheck": "tsc --noEmit",
     "db:test:setup": "node scripts/test-db.mjs",
-    "test:e2e": "node scripts/e2e.mjs",
-    "test:ui": "vitest run --config vitest.ui.config.mts"
+    "test:e2e": "node scripts/e2e.mjs"
   },
   "dependencies": {
     "@date-fns/tz": "^1.5.0",

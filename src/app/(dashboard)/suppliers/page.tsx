@@ -16,8 +16,8 @@ import { formatPhone } from '@/lib/validation/phone';
 export const metadata: Metadata = { title: 'Suppliers' };
 
 export default async function SuppliersPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const user = await requirePermission('suppliers.view');
-  const canManage = user.isAdministrator || user.permissions.has('suppliers.manage');
+  const user = await requirePermission('vendors.view');
+  const canManage = user.isAdministrator || user.permissions.has('vendors.manage');
   const params = await searchParams;
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
   const q = first('q');

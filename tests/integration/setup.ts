@@ -2,8 +2,10 @@ import { PrismaMariaDb } from '@prisma/adapter-mariadb';
 import { PrismaClient } from '@prisma/client';
 
 /**
- * Integration tests run against a real MySQL/MariaDB database (bms_test).
- * DATABASE_URL must point there; the schema is pushed by `npm run db:test:setup`.
+ * Integration tests run against a real MySQL/MariaDB database (bms_test),
+ * prepared by `npm run db:test:setup` (baseline migration + production seed).
+ * The seeded roles/permissions/administrator stay in place; `resetDatabase`
+ * clears transactional data between suites.
  */
 export function createTestClient(): PrismaClient {
   const url = process.env.DATABASE_URL;
@@ -15,9 +17,11 @@ export function createTestClient(): PrismaClient {
     user: decodeURIComponent(parsed.username),
     password: decodeURIComponent(parsed.password),
     database: parsed.pathname.replace(/^\//, ''),
-    connectionLimit: 5,
+    connectionLimit: 10,
     timezone: 'Z',
     decimalAsNumber: false,
   });
   return new PrismaClient({ adapter });
 }
+
+export const testClient = createTestClient();

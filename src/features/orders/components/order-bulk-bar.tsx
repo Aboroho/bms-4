@@ -3,57 +3,49 @@
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { AlertTriangle, Check, ChevronDown, Copy, Loader2, Send, Truck } from 'lucide-react';
+import { AlertTriangle, Check, Loader2, Send, Truck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { bulkCourierBookingAction, bulkOrderStatusAction, previewBulkStatusAction } from '@/features/orders/actions';
-import { allowedInternalTransitions, INTERNAL_STATUS_LABELS } from '@/features/orders/status-rules';
-import type { OrderInternalStatus } from '@prisma/client';
-import type { BulkPreview, BulkResult } from '@/features/orders/bulk';
-
-const BULK_WORKFLOW_ONLY_TARGETS = new Set<OrderInternalStatus>([
-  'READY_TO_DISPATCH', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED',
-  'DAMAGED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED', 'MIXED',
-]);
+import { orderActionAction } from '@/features/orders/actions';
+import { bookConsignmentAction } from '@/features/courier/actions';
+import { ORDER_ACTIONS } from '@/features/orders/line-policy';
 
 /**
- * Bulk order bar (spec 7.2).
+ * Bulk order bar.
  *
- * The Change Status dialog is a preview, not a promise: it shows what is
- * eligible and what is blocked *before* anything is written, then reports per
- * order afterwards. Blocked orders never stop the others.
+ * Batch operations run the same policy as single-order actions: every order is
+ * asked to move its lines to a target status, and the service decides what is
+ * eligible. Nothing here writes a status directly, so an order that cannot move
+ * is reported as blocked and the rest still proceed.
  */
+type BulkOutcome = { orderId: string; label: string; ok: boolean; message?: string };
+
+const BATCH_ACTIONS = ORDER_ACTIONS.filter((action) =>
+  ['confirm', 'preorder', 'hold', 'cancel', 'dispatch'].includes(action.key),
+);
+
 export function OrderBulkBar({
   orderIds,
   currentStatuses,
   canBookCourier,
   canChangeStatus,
-  canOverride,
 }: {
   orderIds: string[];
-  /** Status of every selectable order, so the target list is never empty before a preview. */
-  currentStatuses: Record<string, OrderInternalStatus>;
+  /** Derived status per order, used only to pre-filter what is plausible. */
+  currentStatuses: Record<string, string>;
   canBookCourier: boolean;
   canChangeStatus: boolean;
-  canOverride: boolean;
 }) {
   const router = useRouter();
   const [selected, setSelected] = React.useState<string[]>([]);
-  const [booking, setBooking] = React.useState(false);
-  const [statusOpen, setStatusOpen] = React.useState(false);
-  const [target, setTarget] = React.useState<OrderInternalStatus | ''>('');
-  const [override, setOverride] = React.useState(false);
+  const [actionOpen, setActionOpen] = React.useState(false);
+  const [bookingOpen, setBookingOpen] = React.useState(false);
+  const [target, setTarget] = React.useState<string>('confirm');
   const [reason, setReason] = React.useState('');
-  const [preview, setPreview] = React.useState<BulkPreview | null>(null);
-  const [previewing, setPreviewing] = React.useState(false);
-  const [applying, setApplying] = React.useState(false);
-  const [result, setResult] = React.useState<BulkResult | null>(null);
-  const [showBlocked, setShowBlocked] = React.useState(false);
-  const [showFailed, setShowFailed] = React.useState(false);
+  const [running, setRunning] = React.useState(false);
+  const [outcomes, setOutcomes] = React.useState<BulkOutcome[] | null>(null);
 
   const formId = 'orders-bulk';
   const idSignature = orderIds.join('|');
@@ -74,13 +66,6 @@ export function OrderBulkBar({
     return () => boxes.forEach((box) => box.removeEventListener('change', sync));
   }, [idSignature]);
 
-  /*
-   * Only a confirmed order can go to a courier: the parcel has to exist before it
-   * can be booked. Selecting anything else used to fail per order after the fact;
-   * now the button says so up front.
-   */
-  const confirmedSelected = selected.filter((id) => currentStatuses[id] === 'CONFIRMED');
-  const bookableSelected = confirmedSelected.length;
   const allSelected = orderIds.length > 0 && selected.length === orderIds.length;
   const toggleAll = () => {
     const boxes = document.querySelectorAll<HTMLInputElement>(`input[data-bulk-form="${formId}"]`);
@@ -95,363 +80,206 @@ export function OrderBulkBar({
       box.checked = false;
     });
     setSelected([]);
+    setOutcomes(null);
   };
-
-  const runPreview = React.useCallback(
-    async (nextTarget: OrderInternalStatus, isOverride: boolean) => {
-      setPreviewing(true);
-      const response = await previewBulkStatusAction({ orderIds: selected, target: nextTarget, override: isOverride });
-      setPreviewing(false);
-      if (response.ok) {
-        setPreview(response.data);
-        return;
-      }
-      setPreview(null);
-      toast.error(response.error);
-    },
-    [selected],
-  );
-
-  const chooseTarget = (value: string) => {
-    if (value === '__override__') {
-      setOverride(true);
-      setTarget('');
-      setPreview(null);
-      return;
-    }
-    setOverride(false);
-    const nextTarget = value as OrderInternalStatus;
-    setTarget(nextTarget);
-    setPreview(null);
-    void runPreview(nextTarget, false);
-  };
-
-  const chooseOverrideTarget = (value: string) => {
-    const nextTarget = value as OrderInternalStatus;
-    setTarget(nextTarget);
-    setPreview(null);
-    void runPreview(nextTarget, true);
-  };
-
-  // Routine workflow moves need no reason; an override or a cancellation does.
-  const reasonRequired = override || target === 'CANCELLED';
 
   /**
-   * Statuses every selected order can reach without an override, computed
-   * locally from the shared transition matrix.
-   *
-   * The dialog used to open with an empty dropdown because this list only
-   * arrived with a preview, and a preview needs a target — a deadlock. The
-   * matrix is the same one the service enforces, so the choices are identical
-   * and the preview still decides who is eligible.
+   * Only orders that are still pre-dispatch can be booked, and only once. The
+   * list is filtered here so the button is honest before the work starts.
    */
-  const commonTargets = React.useMemo(() => {
-    const selectedStatuses = selected.map((id) => currentStatuses[id]).filter(Boolean);
-    if (selectedStatuses.length === 0) return [] as OrderInternalStatus[];
-    const [first, ...rest] = selectedStatuses;
-    return allowedInternalTransitions(first).filter(
-      (status) => status !== first && !BULK_WORKFLOW_ONLY_TARGETS.has(status) && rest.every((from) => allowedInternalTransitions(from).includes(status)),
-    );
-  }, [selected, currentStatuses]);
+  const bookableSelected = selected.filter((id) => currentStatuses[id] === 'READY_TO_DISPATCH');
 
-  const apply = async () => {
-    if (!target) return;
-    setApplying(true);
-    const response = await bulkOrderStatusAction({ orderIds: selected, target, reason: reason.trim() || null, override });
-    setApplying(false);
-    if (!response.ok) {
-      toast.error(response.error);
-      return;
-    }
-    setResult(response.data);
-    setStatusOpen(false);
-    setTarget('');
-    setOverride(false);
-    setReason('');
-    setPreview(null);
-    if (response.data.updated.length > 0) clearSelection();
-    router.refresh();
+  const runBatchAction = () => {
+    setRunning(true);
+    setOutcomes(null);
+    void (async () => {
+      const results: BulkOutcome[] = [];
+      for (const orderId of selected) {
+        // Sequential on purpose: each order locks its own rows, and a failure
+        // must not roll back the orders that already moved.
+        const response = await orderActionAction({
+          orderId,
+          action: target as 'confirm',
+          reason: reason.trim() || undefined,
+        });
+        results.push({
+          orderId,
+          label: BATCH_ACTIONS.find((action) => action.key === target)?.label ?? target,
+          ok: response.ok,
+          message: response.ok ? response.data.orderStatus : response.error,
+        });
+      }
+      setRunning(false);
+      setOutcomes(results);
+      const succeeded = results.filter((entry) => entry.ok).length;
+      if (succeeded > 0) {
+        toast.success(`${succeeded} of ${results.length} orders updated`);
+        router.refresh();
+      }
+      if (succeeded === 0) toast.error('None of the selected orders could be updated');
+    })();
   };
 
-  const bookAll = async () => {
-    setBooking(true);
-    // Only confirmed orders are sent: the server would reject the rest anyway,
-    // and a partial failure list is a worse experience than booking the ones
-    // that can go.
-    const response = await bulkCourierBookingAction({ orderIds: confirmedSelected });
-    setBooking(false);
-    if (!response.ok) {
-      toast.error(response.error);
-      return;
-    }
-    setResult(response.data);
-    if (response.data.updated.length > 0) clearSelection();
-    router.refresh();
+  const runBatchBooking = () => {
+    setRunning(true);
+    setOutcomes(null);
+    void (async () => {
+      const results: BulkOutcome[] = [];
+      for (const orderId of bookableSelected) {
+        const response = await bookConsignmentAction({ orderId });
+        results.push({
+          orderId,
+          label: 'Courier booking',
+          ok: response.ok,
+          message: response.ok ? (response.data.trackingCode ?? 'Booked') : response.error,
+        });
+      }
+      setRunning(false);
+      setOutcomes(results);
+      const succeeded = results.filter((entry) => entry.ok).length;
+      if (succeeded > 0) {
+        toast.success(`${succeeded} of ${results.length} consignments booked`);
+        router.refresh();
+      }
+      if (succeeded === 0) toast.error('No consignment could be booked');
+    })();
   };
 
-  const copyFailed = async () => {
-    if (!result) return;
-    const text = result.failed.map((entry) => `${entry.code}: ${entry.reason}`).join('\n');
-    try {
-      await navigator.clipboard.writeText(text);
-      toast.success('Failure list copied.');
-    } catch {
-      toast.error('Could not copy to the clipboard.');
-    }
-  };
-
-  if (!canBookCourier && !canChangeStatus) return null;
+  if (orderIds.length === 0) return null;
 
   return (
     <>
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex shrink-0 items-center gap-1.5 text-sm sm:gap-2">
-          <input
-            type="checkbox"
-            id="orders-select-all"
-            checked={allSelected}
-            onChange={toggleAll}
-            className="size-4 rounded border-input accent-primary"
-            aria-label="Select every order on this page"
-          />
-          <label htmlFor="orders-select-all" className="cursor-pointer select-none text-muted-foreground">
-            {selected.length === 0 ? (
-              <span className="hidden sm:inline">Select all on this page</span>
-            ) : (
-              <span className="text-xs tabular-nums sm:text-sm">{selected.length} selected</span>
-            )}
-          </label>
-        </div>
-        <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
-          {canBookCourier ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={bookableSelected === 0 || booking}
-              onClick={bookAll}
-              className="h-8 min-h-9 shrink-0 gap-1 whitespace-nowrap px-2 text-[11px] sm:h-8 sm:min-h-0 sm:gap-1.5 sm:px-2.5 sm:text-xs"
-              title={
-                selected.length === 0
-                  ? 'Select at least one confirmed order.'
-                  : bookableSelected === 0
-                    ? 'Only confirmed orders can be sent to a courier.'
-                    : `Send ${bookableSelected} confirmed order${bookableSelected === 1 ? '' : 's'} to the courier`
-              }
-            >
-              {booking ? <Loader2 className="size-3 animate-spin sm:size-3.5" /> : <Truck className="size-3 sm:size-3.5" />} Send to Courier
-              {selected.length > 0 ? <span className="tabular-nums">({bookableSelected})</span> : ''}
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={allSelected} onChange={toggleAll} aria-label="Select all orders" />
+          <span className="text-muted-foreground">{selected.length > 0 ? `${selected.length} selected` : 'Select all'}</span>
+        </label>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {canChangeStatus ? (
+            <Button size="sm" variant="outline" disabled={selected.length === 0} onClick={() => setActionOpen(true)}>
+              <Check className="size-4" /> Change status
             </Button>
           ) : null}
-          {canChangeStatus ? (
+          {canBookCourier ? (
             <Button
-              type="button"
               size="sm"
-              variant="outline"
-              disabled={selected.length === 0}
-              className="h-8 min-h-9 shrink-0 gap-1 whitespace-nowrap px-2 text-[11px] sm:h-8 sm:min-h-0 sm:gap-1.5 sm:px-2.5 sm:text-xs"
-              onClick={() => {
-                setResult(null);
-                setStatusOpen(true);
-              }}
+              disabled={bookableSelected.length === 0}
+              onClick={() => setBookingOpen(true)}
+              title={bookableSelected.length === 0 ? 'Only delivered-to-courier orders can be booked' : undefined}
             >
-              <Send className="size-3 sm:size-3.5" /> Change Status
+              <Truck className="size-4" /> Book {bookableSelected.length > 0 ? `(${bookableSelected.length})` : ''}
+            </Button>
+          ) : null}
+          {selected.length > 0 ? (
+            <Button size="sm" variant="ghost" onClick={clearSelection}>
+              Clear
             </Button>
           ) : null}
         </div>
       </div>
 
-      {/* Compact action dialog on mobile (not full screen). */}
       <ResponsiveDialog
-        open={statusOpen}
-        onOpenChange={(open) => {
-          setStatusOpen(open);
-          if (!open) {
-            setTarget('');
-            setOverride(false);
-            setReason('');
-            setPreview(null);
-          }
-        }}
-        mobilePresentation="dialog"
+        open={actionOpen}
+        onOpenChange={setActionOpen}
         title="Change status"
-        description={`${selected.length} ${selected.length === 1 ? 'order' : 'orders'} selected. Every order is validated first; blocked ones are left untouched.`}
-        maxWidth="sm:max-w-2xl"
+        description="Each order moves its own lines. Orders that cannot take this step are reported, and the rest still update."
         footer={
-          <>
-            <Button type="button" variant="ghost" onClick={() => setStatusOpen(false)}>
-              Cancel
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setActionOpen(false)} disabled={running}>
+              Close
             </Button>
-            <Button
-              type="button"
-              loading={applying}
-              disabled={!preview || preview.eligible.length === 0 || (reasonRequired && reason.trim().length < 5)}
-              onClick={apply}
-            >
-              Apply to {preview?.eligible.length ?? 0} eligible {preview?.eligible.length === 1 ? 'order' : 'orders'}
+            <Button onClick={runBatchAction} disabled={running || selected.length === 0}>
+              {running ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />} Apply to {selected.length}
             </Button>
-          </>
+          </div>
         }
       >
-        <div className="space-y-3">
-          <div className="space-y-1">
-            <label htmlFor="bulk-target" className="text-xs font-medium text-muted-foreground">
-              Target status
-            </label>
-            <Select value={override ? '__override__' : target} onValueChange={chooseTarget}>
-              <SelectTrigger id="bulk-target">
-                <SelectValue placeholder="Choose a status" />
-              </SelectTrigger>
-              <SelectContent>
-                {(preview?.reachable.length ? preview.reachable : commonTargets).map((status) => (
-                  <SelectItem key={status} value={status}>
-                    {INTERNAL_STATUS_LABELS[status]}
-                  </SelectItem>
-                ))}
-                {(preview?.reachable.length ? preview.reachable : commonTargets).length === 0 ? (
-                  <SelectItem value="__none__" disabled>
-                    No status is common to every selected order
-                  </SelectItem>
-                ) : null}
-                {canOverride ? <SelectItem value="__override__">Any status (administrator override)</SelectItem> : null}
-              </SelectContent>
-            </Select>
-          </div>
-
-          {override ? (
-            <div className="space-y-1">
-              <label htmlFor="bulk-override-target" className="text-xs font-medium text-muted-foreground">
-                Override target
-              </label>
-              <Select value={target} onValueChange={chooseOverrideTarget}>
-                <SelectTrigger id="bulk-override-target">
-                  <SelectValue placeholder="Choose any status" />
-                </SelectTrigger>
-                <SelectContent>
-                  {(Object.keys(INTERNAL_STATUS_LABELS) as OrderInternalStatus[]).filter((status) => !BULK_WORKFLOW_ONLY_TARGETS.has(status) && status !== 'DISPATCHED').map((status) => (
-                    <SelectItem key={status} value={status}>
-                      {INTERNAL_STATUS_LABELS[status]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <p className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive">
-                This bypasses the workflow. Stock, courier and settlement records are not changed automatically.
-              </p>
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <span className="text-sm font-medium">Action</span>
+            <div className="flex flex-wrap gap-2">
+              {BATCH_ACTIONS.map((action) => (
+                <button
+                  key={action.key}
+                  type="button"
+                  onClick={() => setTarget(action.key)}
+                  className={`rounded-md border px-3 py-1.5 text-sm ${
+                    target === action.key ? 'border-primary bg-primary/10 font-medium' : 'bg-background'
+                  }`}
+                >
+                  {action.label}
+                </button>
+              ))}
             </div>
-          ) : null}
-
-          <div className="space-y-1">
-            <label htmlFor="bulk-reason" className="text-xs font-medium text-muted-foreground">
-              Reason{' '}
-              {reasonRequired ? (
-                <span className="text-destructive">*</span>
-              ) : (
-                <span className="text-muted-foreground">(not needed for a normal status move)</span>
-              )}
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor="bulk-reason" className="text-sm font-medium">
+              Reason
             </label>
             <Textarea
               id="bulk-reason"
               value={reason}
               onChange={(event) => setReason(event.target.value)}
+              placeholder="Optional, recorded on every order"
               rows={2}
-              maxLength={500}
-              placeholder={reasonRequired ? 'Required — stored on every updated order' : 'Optional note for the activity log'}
             />
           </div>
-
-          {previewing ? (
-            <p className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Loader2 className="size-3.5 animate-spin" /> Checking eligibility…
+          {target === 'cancel' ? (
+            <p className="flex gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
+              <AlertTriangle className="size-4 shrink-0 text-amber-600" />
+              Cancelling keeps any active courier booking: the parcel is already with the courier.
             </p>
           ) : null}
-
-          {preview ? (
-            <div className="space-y-2 rounded-lg border p-2">
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <Badge variant="success">Eligible {preview.eligible.length}</Badge>
-                <Badge variant={preview.blocked.length > 0 ? 'destructive' : 'muted'}>Blocked {preview.blocked.length}</Badge>
-              </div>
-              {preview.blocked.length > 0 ? (
-                <>
-                  <button
-                    type="button"
-                    className="flex items-center gap-1 text-xs text-muted-foreground underline"
-                    onClick={() => setShowBlocked((value) => !value)}
-                  >
-                    <ChevronDown className={`size-3 transition-transform ${showBlocked ? 'rotate-180' : ''}`} /> Why{' '}
-                    {preview.blocked.length} cannot change
-                  </button>
-                  {showBlocked ? (
-                    <ul className="space-y-1 rounded-md bg-muted/40 p-2 text-xs">
-                      {preview.blocked.map((entry) => (
-                        <li key={entry.orderId} className="flex gap-1.5">
-                          <AlertTriangle className="mt-0.5 size-3 shrink-0 text-warning" />
-                          <span>{entry.reason}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </>
-              ) : null}
-              <div className="rounded-md bg-muted/40 p-2 text-[11px] text-muted-foreground">
-                {preview.unitsToReserve > 0 ? `${preview.unitsToReserve} units will be reserved. ` : ''}
-                {preview.unitsToRelease > 0 ? `${preview.unitsToRelease} units will be released. ` : ''}
-                {preview.unitsToDeduct > 0 ? `${preview.unitsToDeduct} units will leave stock (dispatched). ` : ''}
-                {preview.courierCalls > 0 ? `${preview.courierCalls} courier call(s) may be made. ` : ''}
-                {preview.unitsToReserve + preview.unitsToRelease + preview.unitsToDeduct + preview.courierCalls === 0
-                  ? 'No stock or courier consequences.'
-                  : ''}
-              </div>
-            </div>
-          ) : null}
+          {outcomes ? <BulkOutcomeList outcomes={outcomes} /> : null}
         </div>
       </ResponsiveDialog>
 
-      {/* Result dialog: partial success is normal, so it is always explicit. */}
-      <Dialog open={Boolean(result)} onOpenChange={(open) => !open && setResult(null)}>
-        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{result ? `${result.updated.length} updated, ${result.failed.length} failed` : 'Result'}</DialogTitle>
-            <DialogDescription>
-              {result?.failed.length === 0
-                ? 'Every selected order was updated.'
-                : 'Failed orders are unchanged — fix the cause and try again.'}
-            </DialogDescription>
-          </DialogHeader>
-          {result && result.failed.length > 0 ? (
-            <div className="space-y-2">
-              <Button type="button" size="sm" variant="outline" onClick={() => setShowFailed((value) => !value)}>
-                <ChevronDown className={`size-3.5 transition-transform ${showFailed ? 'rotate-180' : ''}`} /> Show {result.failed.length}{' '}
-                failed
-              </Button>
-              {showFailed ? (
-                <ul className="max-h-56 space-y-1 overflow-y-auto rounded-md border p-2 text-xs">
-                  {result.failed.map((entry) => (
-                    <li key={entry.orderId} className="flex gap-1.5">
-                      <AlertTriangle className="mt-0.5 size-3 shrink-0 text-destructive" />
-                      <span>
-                        <span className="font-mono font-medium">{entry.code}</span> — {entry.reason}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-              <Button type="button" size="sm" variant="ghost" onClick={copyFailed}>
-                <Copy className="size-3.5" /> Copy list
-              </Button>
-            </div>
-          ) : null}
-          <DialogFooter>
-            <Button type="button" onClick={() => setResult(null)}>
-              <Check className="size-4" /> Done
+      <ResponsiveDialog
+        open={bookingOpen}
+        onOpenChange={setBookingOpen}
+        title="Book with courier"
+        description={`${bookableSelected.length} order${bookableSelected.length === 1 ? '' : 's'} will be sent to Steadfast. A successful booking moves the lines to Dispatched.`}
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setBookingOpen(false)} disabled={running}>
+              Close
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <input type="hidden" name="bulk-selected" value={selected.join(',')} readOnly />
+            <Button onClick={runBatchBooking} disabled={running || bookableSelected.length === 0}>
+              {running ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />} Book
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <p className="text-sm text-muted-foreground">
+            Bookings are sent one at a time. Orders the courier rejects keep their current status and are listed below.
+          </p>
+          {outcomes ? <BulkOutcomeList outcomes={outcomes} /> : null}
+        </div>
+      </ResponsiveDialog>
     </>
+  );
+}
+
+function BulkOutcomeList({ outcomes }: { outcomes: BulkOutcome[] }) {
+  const failed = outcomes.filter((entry) => !entry.ok);
+  const succeeded = outcomes.filter((entry) => entry.ok);
+  return (
+    <div className="space-y-2 rounded-md border p-3 text-sm">
+      <div className="flex items-center gap-2">
+        <Badge variant={failed.length === 0 ? 'success' : 'warning'}>
+          {succeeded.length} updated
+        </Badge>
+        {failed.length > 0 ? <Badge variant="destructive">{failed.length} blocked</Badge> : null}
+      </div>
+      <ul className="max-h-48 space-y-1 overflow-y-auto text-xs">
+        {outcomes.map((entry) => (
+          <li key={entry.orderId} className="flex items-start justify-between gap-2">
+            <span className={entry.ok ? 'text-muted-foreground' : 'text-destructive'}>{entry.message ?? entry.label}</span>
+            <span className="shrink-0 font-mono text-[10px] text-muted-foreground">{entry.orderId.slice(-6)}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

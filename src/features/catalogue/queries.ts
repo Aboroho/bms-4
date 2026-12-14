@@ -33,6 +33,16 @@ export type ProductListRow = {
   purchaseCost: Prisma.Decimal | null;
 };
 
+function lowestCost(costs: Array<unknown>): Prisma.Decimal | null {
+  let best: Prisma.Decimal | null = null;
+  for (const cost of costs) {
+    if (!cost) continue;
+    const value = cost as Prisma.Decimal;
+    if (!best || value.lessThan(best)) best = value;
+  }
+  return best;
+}
+
 export async function listProducts(filters: ProductListFilters): Promise<{ rows: ProductListRow[]; total: number }> {
   const where: Prisma.ProductWhereInput = {};
   if (filters.q) {
@@ -46,6 +56,23 @@ export async function listProducts(filters: ProductListFilters): Promise<{ rows:
   if (filters.type && filters.type !== 'ALL') where.productType = filters.type;
   if (filters.categoryId) where.categoryId = filters.categoryId;
   if (filters.brandId) where.brandId = filters.brandId;
+
+  // Cost lives on the variant in the new policy, so a store-scoped cost or
+  // stock filter is expressed against the variant's balances, in SQL — never by
+  // fetching the page and filtering it in memory.
+  const quantityFilter = filters.stock === 'OUT' ? { lte: 0 } : undefined;
+  if (filters.storeId) {
+    const balanceFilter = {
+      bucket: 'ON_HAND' as never,
+      ...(quantityFilter ? { quantity: quantityFilter } : { quantity: { gt: 0 } }),
+    };
+    if (filters.stock === 'OUT') {
+      // No positive On hand anywhere in the store.
+      where.variants = { some: { isActive: true }, none: { storeBalances: { some: { storeId: filters.storeId, ...balanceFilter } } } };
+    } else if (filters.stock && filters.stock !== 'ALL') {
+      where.variants = { some: { isActive: true, storeBalances: { some: { storeId: filters.storeId, ...balanceFilter } } } };
+    }
+  }
 
   const orderBy: Prisma.ProductOrderByWithRelationInput =
     filters.sort === 'title'
@@ -70,16 +97,16 @@ export async function listProducts(filters: ProductListFilters): Promise<{ rows:
         status: true,
         sellingPrice: true,
         primaryImage: true,
-        purchaseCost: true,
         category: { select: { name: true } },
         brand: { select: { name: true } },
         _count: { select: { variants: true } },
-        stockItems: {
+        variants: {
+          where: { isActive: true },
           select: {
-            stockBalances: {
-              where: filters.storeId ? { storeId: filters.storeId } : undefined,
-              select: { onHand: true },
-            },
+            purchaseCost: true,
+            storeBalances: filters.storeId
+              ? { where: { storeId: filters.storeId, bucket: 'ON_HAND' as never }, select: { quantity: true } }
+              : false,
           },
         },
       },
@@ -98,21 +125,22 @@ export async function listProducts(filters: ProductListFilters): Promise<{ rows:
     categoryName: product.category.name,
     brandName: product.brand?.name ?? null,
     variantCount: product._count.variants,
-    stockOnHand: product.stockItems.reduce(
-      (sum, item) => sum + item.stockBalances.reduce((inner, balance) => inner + balance.onHand, 0),
+    stockOnHand: product.variants.reduce(
+      (sum, variant) => sum + (variant.storeBalances ?? []).reduce((inner, balance) => inner + balance.quantity, 0),
       0,
     ),
-    purchaseCost: product.purchaseCost,
+    // A product has no cost of its own; report the lowest variant cost so the
+    // list still answers "what does this roughly cost us".
+    purchaseCost: lowestCost(product.variants.map((variant) => variant.purchaseCost)),
   }));
 
-  if (filters.stock && filters.stock !== 'ALL') {
-    rows = rows.filter((row) => {
-      if (filters.stock === 'OUT') return row.stockOnHand <= 0;
-      if (filters.stock === 'IN_STOCK') return row.stockOnHand > 0;
-      return row.stockOnHand > 0 && row.stockOnHand <= 5;
-    });
+  // Catalogue rows are store-scoped; the LOW filter is the only one SQL cannot
+  // express cheaply (a sum across variants), so it is applied to the page.
+  let filtered = rows;
+  if (filters.stock === 'LOW') {
+    filtered = rows.filter((row) => row.stockOnHand > 0 && row.stockOnHand <= 5);
   }
-  return { rows, total };
+  return { rows: filtered, total };
 }
 
 export async function getCatalogueOptions() {
@@ -132,82 +160,73 @@ export async function getCatalogueOptions() {
   return { categories, brands, attributes };
 }
 
-/** Flat search over sellable SKUs used by order/purchase pickers. */
-export async function searchStockItems(query: string, storeId: string | null, limit = 20) {
-  const items = await prisma.stockItem.findMany({
+/**
+ * Flat search over sellable variants, used by every picker (orders, purchases,
+ * transfers, adjustments, price tags).
+ *
+ * Filtering and the result cap happen in SQL so a phone never receives the
+ * catalog. `available` is the store's ON_HAND minus BOOKED — the only number a
+ * picker should offer, because only On hand is sellable.
+ */
+export async function searchVariants(
+  query: string,
+  storeId: string | null,
+  limit = 20,
+): Promise<
+  Array<{
+    id: string;
+    sku: string;
+    barcode: string | null;
+    productTitle: string;
+    variantLabel: string;
+    sellingPrice: string;
+    available: number;
+  }>
+> {
+  const take = Math.min(50, Math.max(1, limit));
+  const variants = await prisma.productVariant.findMany({
     where: {
       isActive: true,
       product: { status: 'ACTIVE' },
-      ...(query
+      ...(query.trim()
         ? {
             OR: [
-              { sku: { contains: query } },
-              { title: { contains: query } },
-              { variantLabel: { contains: query } },
-              { product: { title: { contains: query } } },
-              { product: { baseSku: { contains: query } } },
+              { sku: { contains: query.trim() } },
+              { barcode: { contains: query.trim() } },
+              { label: { contains: query.trim() } },
+              { product: { title: { contains: query.trim() } } },
             ],
           }
         : {}),
     },
-    take: limit,
-    orderBy: { title: 'asc' },
+    take,
+    orderBy: { sku: 'asc' },
     select: {
       id: true,
       sku: true,
-      title: true,
-      variantLabel: true,
+      barcode: true,
+      label: true,
       sellingPrice: true,
-      discountPrice: true,
-      listPrice: true,
-      imageUrl: true,
-      productId: true,
-      product: {
-        select: {
-          productType: true,
-          primaryImage: true,
-          attributes: {
-            orderBy: { attribute: { position: 'asc' } },
-            select: PRODUCT_ATTRIBUTE_IMAGE_SELECT,
-          },
-        },
-      },
-      variant: {
-        select: {
-          imageUrl: true,
-          attributes: {
-            orderBy: { attributeValue: { attribute: { position: 'asc' } } },
-            select: { attributeValueId: true },
-          },
-        },
-      },
-      stockBalances: { where: storeId ? { storeId } : undefined, select: { storeId: true, onHand: true, reserved: true } },
+      product: { select: { title: true, sellingPrice: true } },
+      storeBalances: storeId
+        ? { where: { storeId, bucket: { in: ['ON_HAND', 'BOOKED'] as never } }, select: { bucket: true, quantity: true } }
+        : false,
     },
   });
-  return items.map((item) => {
-    const attributeImages = attributeImageMap(item.product.attributes);
-    const imageUrl = resolveStockItemImage({
-      stockItemImage: item.imageUrl,
-      variant: item.variant
-        ? {
-            imageUrl: item.variant.imageUrl,
-            attributeValueIds: item.variant.attributes.map((attribute) => attribute.attributeValueId),
-          }
-        : null,
-      attributeImages,
-      productImage: item.product.primaryImage,
-    });
+
+  return variants.map((variant) => {
+    const balances = variant.storeBalances ?? [];
+    const onHand = balances.filter((row) => row.bucket === 'ON_HAND').reduce((sum, row) => sum + row.quantity, 0);
+    const booked = balances.filter((row) => row.bucket === 'BOOKED').reduce((sum, row) => sum + row.quantity, 0);
+    const price = variant.sellingPrice ?? variant.product.sellingPrice ?? 0;
     return {
-      id: item.id,
-      sku: item.sku,
-      title: item.title,
-      variantLabel: item.variantLabel,
-      price: item.discountPrice ?? item.sellingPrice,
-      listPrice: item.listPrice,
-      imageUrl,
-      productType: item.product.productType,
-      productId: item.productId,
-      available: item.stockBalances.reduce((sum, balance) => sum + balance.onHand - balance.reserved, 0),
+      id: variant.id,
+      sku: variant.sku,
+      barcode: variant.barcode,
+      productTitle: variant.product.title,
+      variantLabel: variant.label,
+      sellingPrice: price.toFixed(2),
+      available: Math.max(0, onHand - booked),
     };
   });
 }

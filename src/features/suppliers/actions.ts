@@ -11,7 +11,7 @@ const revalidate = () => {
 };
 
 export const createSupplierAction = guardedAction(
-  { permissions: ['suppliers.manage'], schema: supplierSchema, module: 'suppliers', action: 'CREATE', entityType: 'Supplier' },
+  { permissions: ['vendors.manage'], schema: supplierSchema, module: 'suppliers', action: 'CREATE', entityType: 'Supplier' },
   async ({ input, user }) => {
     const result = await createSupplier(user, input);
     revalidate();
@@ -20,7 +20,7 @@ export const createSupplierAction = guardedAction(
 );
 
 export const updateSupplierAction = guardedAction(
-  { permissions: ['suppliers.manage'], schema: supplierSchema.extend({}), module: 'suppliers', action: 'UPDATE', entityType: 'Supplier' },
+  { permissions: ['vendors.manage'], schema: supplierSchema.extend({}), module: 'suppliers', action: 'UPDATE', entityType: 'Supplier' },
   async ({ input, user }) => {
     if (!input.id) throw new Error('Supplier id is required.');
     await updateSupplier(user, { ...input, id: input.id });
@@ -30,7 +30,7 @@ export const updateSupplierAction = guardedAction(
 );
 
 export const toggleSupplierAction = guardedAction(
-  { permissions: ['suppliers.manage'], schema: supplierToggleSchema, module: 'suppliers', action: 'TOGGLE', entityType: 'Supplier' },
+  { permissions: ['vendors.manage'], schema: supplierToggleSchema, module: 'suppliers', action: 'TOGGLE', entityType: 'Supplier' },
   async ({ input, user }) => {
     await setSupplierActive(user, input);
     revalidate();
@@ -39,7 +39,7 @@ export const toggleSupplierAction = guardedAction(
 );
 
 export const deleteSupplierAction = guardedAction(
-  { permissions: ['suppliers.manage'], schema: supplierDeleteSchema, module: 'suppliers', action: 'DELETE', entityType: 'Supplier' },
+  { permissions: ['vendors.manage'], schema: supplierDeleteSchema, module: 'suppliers', action: 'DELETE', entityType: 'Supplier' },
   async ({ input, user }) => {
     await deleteSupplier(user, input);
     revalidate();

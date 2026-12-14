@@ -23,7 +23,6 @@ export type PickerAxis = {
 
 export type PickerVariant = {
   id: string;
-  stockItemId: string | null;
   sku: string;
   label: string;
   sellingPrice: string;
@@ -86,10 +85,6 @@ const PICKER_SELECT = {
       },
     },
   },
-  stockItems: {
-    where: { isActive: true },
-    select: { id: true, sku: true, sellingPrice: true, discountPrice: true, imageUrl: true, variantId: true, listPrice: true },
-  },
 } satisfies Prisma.ProductSelect;
 
 type PickerRow = Prisma.ProductGetPayload<{ select: typeof PICKER_SELECT }>;
@@ -103,56 +98,32 @@ function unitPriceOf(
 }
 
 function mapProduct(product: PickerRow): PickerProduct {
-  const itemByVariant = new Map(product.stockItems.filter((item) => item.variantId).map((item) => [item.variantId!, item]));
   // Inheritance is applied here, once, so the picker, the order line and the
   // printed paperwork all show the same picture: variant -> attribute -> product.
   const attributeImages = attributeImageMap(product.attributes);
   const productImage = product.primaryImage;
 
   const variantRows: PickerVariant[] = product.variants.map((variant) => {
-    const item = itemByVariant.get(variant.id);
     return {
-      // The variant id is the line identity; the stock item is what gets reserved.
+      // The variant is the stock-bearing identity, so it is also the line's.
       id: variant.id,
-      stockItemId: item?.id ?? null,
       sku: variant.sku,
       label: variant.label,
       sellingPrice: (variant.sellingPrice ?? product.sellingPrice).toString(),
       discountPrice: variant.discountPrice?.toString() ?? null,
       unitPrice: unitPriceOf(variant, product.sellingPrice),
-      imageUrl: resolveStockItemImage({
-        stockItemImage: item?.imageUrl,
-        variant: {
-          imageUrl: variant.imageUrl,
-          attributeValueIds: variant.attributes.map((attribute) => attribute.attributeValueId),
-        },
-        attributeImages,
+      imageUrl:
+        variant.imageUrl ??
+        variant.attributes.map((attribute) => attributeImages.get(attribute.attributeValueId)).find(Boolean) ??
         productImage,
-      }),
       isActive: variant.isActive,
       attributeValueIds: variant.attributes.map((attribute) => attribute.attributeValueId),
     };
   });
 
-  // REGULAR products have no ProductVariant row: their single stock item is the
-  // sellable unit, presented here as a "Default" variant so the picker has one
-  // uniform shape.
-  const looseItems = product.stockItems.filter((item) => !item.variantId);
-  const variants: PickerVariant[] = [
-    ...variantRows,
-    ...looseItems.map((item) => ({
-      id: `stock-${item.id}`,
-      stockItemId: item.id,
-      sku: item.sku,
-      label: 'Default',
-      sellingPrice: item.sellingPrice.toString(),
-      discountPrice: item.discountPrice?.toString() ?? null,
-      unitPrice: (item.discountPrice ?? item.sellingPrice).toString(),
-      imageUrl: item.imageUrl ?? productImage,
-      isActive: true,
-      attributeValueIds: [],
-    })),
-  ];
+  // Every product — regular or variant — owns at least one variant row now, so
+  // there is no second kind of sellable unit to merge in.
+  const variants: PickerVariant[] = variantRows;
 
   const prices = variants.map((variant) => Number(variant.unitPrice)).filter((value) => Number.isFinite(value));
   // Products always have at least one variant row (REGULAR products own a
@@ -195,9 +166,8 @@ export async function listOrderPickerProducts(params: {
   const pageSize = Math.min(Math.max(params.pageSize ?? ORDER_PICKER_PAGE_SIZE, 1), 50);
   const where: Prisma.ProductWhereInput = {
     status: 'ACTIVE',
-    // A product is sellable when it has an active stock item either through a
-    // variant (VARIANT products) or directly (REGULAR products).
-    stockItems: { some: { isActive: true } },
+    // A product is offerable when it has at least one active variant.
+    variants: { some: { isActive: true } },
     ...(params.q ? { OR: [{ title: { contains: params.q } }, { baseSku: { contains: params.q } }] } : {}),
     ...(params.categoryId ? { categoryId: params.categoryId } : {}),
     ...(params.brandId ? { brandId: params.brandId } : {}),
@@ -214,24 +184,31 @@ export async function listOrderPickerProducts(params: {
     prisma.product.count({ where }),
   ]);
 
-  // Availability is per store, so it cannot be a SQL predicate on the product;
-  // it is applied to the returned page instead (the page is 20 rows at most).
+  /*
+   * Availability is per store, so it cannot be a SQL predicate on the product.
+   * It is resolved for the returned page only (20 rows at most), and it means
+   * exactly what the policy means by sellable: On hand minus Booked.
+   */
   let rows = products.map(mapProduct);
   if (params.availability) {
-    const stockItemIds = rows.flatMap((product) => product.variants.map((variant) => variant.stockItemId)).filter((id): id is string => Boolean(id));
-    const balances = stockItemIds.length
-      ? await prisma.inventoryStockBalance.findMany({
-          where: { stockItemId: { in: stockItemIds }, ...(params.storeId ? { storeId: params.storeId } : {}) },
-          select: { stockItemId: true, onHand: true, reserved: true },
+    const variantIds = rows.flatMap((product) => product.variants.map((variant) => variant.id));
+    const balances = variantIds.length
+      ? await prisma.storeBalance.findMany({
+          where: {
+            variantId: { in: variantIds },
+            bucket: { in: ['ON_HAND', 'BOOKED'] as never },
+            ...(params.storeId ? { storeId: params.storeId } : {}),
+          },
+          select: { variantId: true, bucket: true, quantity: true },
         })
       : [];
-    const availableByItem = new Map<string, number>();
+    const availableByVariant = new Map<string, number>();
     for (const balance of balances) {
-      const available = Number(balance.onHand) - Number(balance.reserved);
-      availableByItem.set(balance.stockItemId, (availableByItem.get(balance.stockItemId) ?? 0) + available);
+      const delta = balance.bucket === 'ON_HAND' ? balance.quantity : -balance.quantity;
+      availableByVariant.set(balance.variantId, (availableByVariant.get(balance.variantId) ?? 0) + delta);
     }
     rows = rows.filter((product) => {
-      const hasStock = product.variants.some((variant) => (availableByItem.get(variant.stockItemId ?? '') ?? 0) > 0);
+      const hasStock = product.variants.some((variant) => (availableByVariant.get(variant.id) ?? 0) > 0);
       return params.availability === 'IN_STOCK' ? hasStock : !hasStock;
     });
   }
@@ -253,24 +230,30 @@ export async function orderPickerProduct(productId: string): Promise<PickerProdu
   return product ? mapProduct(product) : null;
 }
 
-/** Available stock per stock item at the order's store, for stepper limits. */
-export async function pickerAvailability(stockItemIds: string[], storeId: string | null): Promise<Record<string, number>> {
-  if (stockItemIds.length === 0) return {};
-  const balances = await prisma.inventoryStockBalance.findMany({
-    where: { stockItemId: { in: stockItemIds }, ...(storeId ? { storeId } : {}) },
-    select: { stockItemId: true, onHand: true, reserved: true },
+/**
+ * Availabilities used as stepper limits, keyed by variant.
+ *
+ * "Available" is On hand minus Booked — the same number the order service checks
+ * before it reserves, so the picker can never promise stock the server will
+ * refuse.
+ */
+export async function pickerAvailability(variantIds: string[], storeId: string | null): Promise<Record<string, number>> {
+  if (variantIds.length === 0) return {};
+  const balances = await prisma.storeBalance.findMany({
+    where: { variantId: { in: variantIds }, bucket: { in: ['ON_HAND', 'BOOKED'] as never }, ...(storeId ? { storeId } : {}) },
+    select: { variantId: true, bucket: true, quantity: true },
   });
   /*
    * Every requested id gets an entry, zero included. Returning only the ids that
-   * happen to own a balance row left the rest absent, and an absent id is
-   * indistinguishable from an unanswered one — the picker then rendered
-   * "Pre-order" for items it simply had not heard back about. An explicit zero
-   * means "asked and answered".
+   * happen to own a balance row would leave the rest absent, and absent is
+   * indistinguishable from "not answered" — the picker then rendered
+   * "Pre-order" for items it simply had not heard back about.
    */
   const result: Record<string, number> = {};
-  for (const id of stockItemIds) result[id] = 0;
+  for (const id of variantIds) result[id] = 0;
   for (const balance of balances) {
-    result[balance.stockItemId] = (result[balance.stockItemId] ?? 0) + Number(balance.onHand) - Number(balance.reserved);
+    const delta = balance.bucket === 'ON_HAND' ? balance.quantity : -balance.quantity;
+    result[balance.variantId] = (result[balance.variantId] ?? 0) + delta;
   }
   return result;
 }

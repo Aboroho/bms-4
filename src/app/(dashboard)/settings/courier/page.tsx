@@ -6,20 +6,23 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { CourierSettings } from '@/features/courier/components/courier-settings';
 import { DemoSimulator } from '@/features/courier/components/demo-simulator';
 import { CourierEventList } from '@/features/courier/components/courier-event-list';
-import { demoParcelsAwaitingEvent, getCourierSettings, recentCourierEvents } from '@/features/courier/service';
+import { activeBookingsAwaitingEvent, getCourierSettingsView, recentCourierEvents } from '@/features/courier/settings-queries';
 
 export const metadata: Metadata = { title: 'Courier settings' };
 
 export default async function CourierSettingsPage() {
-  const user = await requirePermission('settings.manage');
-  if (!user.isAdministrator) await requirePermission('settings.manage');
-  const [settings, parcels, events] = await Promise.all([getCourierSettings(user), demoParcelsAwaitingEvent(), recentCourierEvents()]);
+  await requirePermission('courier.settings.manage');
+  const [settings, parcels, events] = await Promise.all([
+    getCourierSettingsView(),
+    activeBookingsAwaitingEvent(),
+    recentCourierEvents(),
+  ]);
 
   return (
     <div className="space-y-5">
       <PageHeader
         title="Courier settings"
-        description="Configure server-side Steadfast credentials, review authenticated courier events, and reconcile courier statements through Payments."
+        description="Configure the Steadfast credentials server-side and review the courier events that have arrived. Courier status is tracked separately from order status and never changes it."
         breadcrumbs={[{ label: 'Administration' }, { label: 'Courier settings' }]}
       />
       <SectionTabs
@@ -36,7 +39,7 @@ export default async function CourierSettingsPage() {
       />
 
       <CourierSettings
-        providers={settings.providers.map((entry) => ({ provider: entry.provider, account: entry.account, configured: entry.configured, effective: entry.effective, isActive: entry.isActive, isDefault: entry.isDefault, webhookConfigured: entry.webhookConfigured }))}
+        providers={settings.providers}
         effective={settings.effective}
         demoAllowed={settings.demoAllowed}
         webhookPath={settings.webhookPath}
@@ -65,9 +68,20 @@ export default async function CourierSettingsPage() {
         <CardContent>
           <CourierEventList
             events={events.map((event) => ({
-              ...event,
+              id: event.id,
+              provider: event.provider,
+              // The event log predates the current column names; map to what the
+              // list renders, keeping the keys the courier actually sent.
+              providerEventId: event.eventKey,
+              eventType: event.eventType ?? 'unknown',
+              normalizedStatus: event.normalizedStatus,
+              processingResult: event.processingResult,
+              processed: event.processedAt !== null,
+              signatureValid: event.signatureValid,
               receivedAt: event.receivedAt.toISOString(),
               processedAt: event.processedAt?.toISOString() ?? null,
+              order: event.order,
+              payload: event.payload,
             }))}
           />
         </CardContent>

@@ -6,7 +6,6 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { retryCourierWebhookEventAction } from '@/features/courier/actions';
 
 export type CourierEventListItem = {
   id: string;
@@ -23,24 +22,16 @@ export type CourierEventListItem = {
   payload: unknown;
 };
 
+/**
+ * Courier event log.
+ *
+ * Read-only by design: an event is applied exactly once, when the courier
+ * delivers it, and rejected events are kept as audit evidence. Re-applying an
+ * old event by hand would make this screen a second writer of courier state,
+ * which the policy forbids — the fix for an unmatched parcel is to re-link the
+ * booking, not to replay the log.
+ */
 export function CourierEventList({ events }: { events: CourierEventListItem[] }) {
-  const router = useRouter();
-  const [pendingId, setPendingId] = React.useState<string | null>(null);
-
-  const retry = async (eventId: string) => {
-    setPendingId(eventId);
-    try {
-      const result = await retryCourierWebhookEventAction({ eventId });
-      if (result.ok) {
-        toast.success(result.data.orderId ? 'Courier event matched and applied.' : 'Courier event reviewed; no order was matched yet.');
-        router.refresh();
-      } else {
-        toast.error(result.error);
-      }
-    } finally {
-      setPendingId(null);
-    }
-  };
 
   if (events.length === 0) {
     return <p className="py-4 text-center text-sm text-muted-foreground">No courier events received yet.</p>;
@@ -71,11 +62,6 @@ export function CourierEventList({ events }: { events: CourierEventListItem[] })
             <p className="text-muted-foreground">{event.processingResult ?? 'Processing did not finish; the event is retained for review.'}</p>
             <p className="break-all font-mono text-[10px] text-muted-foreground">Provider event ID: {event.providerEventId}</p>
             <pre className="max-h-72 overflow-auto rounded bg-muted/50 p-2 text-[10px] leading-relaxed">{JSON.stringify(event.payload, null, 2)}</pre>
-            {!event.processed && event.signatureValid && (event.processingResult === null || event.processingResult.startsWith('Unmatched:')) ? (
-              <Button type="button" size="sm" variant="outline" onClick={() => void retry(event.id)} loading={pendingId === event.id} disabled={pendingId !== null}>
-                Retry matching after linking the consignment
-              </Button>
-            ) : null}
           </div>
         </details>
       ))}

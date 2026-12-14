@@ -1,103 +1,56 @@
-import { Prisma } from '@prisma/client';
-import { dec, discountAmount, lineAmount, money, sum, type DecimalValue } from '@/lib/money';
+import { dec, discountAmount, lineAmount, money, type Decimal, type DiscountInput } from '@/lib/money';
 
 /**
- * Order pricing.
+ * Order pricing, pure functions.
  *
- * Money rules:
- *  - Each line total = (unitPrice × quantity) − line discount, rounded half-up.
- *  - Order discount is computed on the sum of line totals.
- *  - The customer collectable amount = line totals − order discount + delivery.
- *  - Price overrides are flagged on the line and recorded in the activity log.
- *
- * This module is pure (no I/O) so it is shared by the server and the order form
- * preview, and it is unit-tested directly.
+ * Line amount = quantity × unitPrice − line discount. The order total adds the
+ * delivery charge and subtracts the order-level discount. Everything is
+ * computed server-side from submitted inputs; the client copy exists only so
+ * the form can show a running total.
  */
-export type PricedLine = {
-  lineTotal: Prisma.Decimal;
-  lineDiscount: Prisma.Decimal;
-};
-
-export type OrderTotals = {
-  grossAmount: Prisma.Decimal;
-  lineDiscountTotal: Prisma.Decimal;
-  orderDiscountAmount: Prisma.Decimal;
-  deliveryCharge: Prisma.Decimal;
-  customerCollectable: Prisma.Decimal;
-  lines: PricedLine[];
-};
-
-export type PricableLine = {
+export type LinePricingInput = {
   quantity: number;
-  unitPrice: DecimalValue;
+  unitPrice: string | number;
   discountType?: 'FIXED' | 'PERCENT' | null;
-  discountValue?: DecimalValue | null;
+  discountValue?: string | number | null;
 };
 
-export function priceOrderLine(line: PricableLine): PricedLine {
-  const gross = lineAmount(line.quantity, line.unitPrice);
-  const discount =
-    line.discountType && line.discountValue
-      ? discountAmount(gross, { type: line.discountType, value: line.discountValue })
-      : dec(0);
-  return { lineTotal: money(gross.minus(discount)), lineDiscount: money(discount) };
-}
-
-export function priceOrder(input: {
-  lines: PricableLine[];
-  deliveryCharge?: DecimalValue | null;
+export type OrderPricingInput = {
+  lines: LinePricingInput[];
+  deliveryCharge?: string | number | null;
   orderDiscountType?: 'FIXED' | 'PERCENT' | null;
-  orderDiscountValue?: DecimalValue | null;
-}): OrderTotals {
-  const priced = input.lines.map(priceOrderLine);
-  const grossAmount = sum(input.lines.map((line) => lineAmount(line.quantity, line.unitPrice)));
-  const lineDiscountTotal = sum(priced.map((line) => line.lineDiscount));
-  const afterLineDiscounts = grossAmount.minus(lineDiscountTotal);
-  const orderDiscountAmount =
-    input.orderDiscountType && input.orderDiscountValue
-      ? discountAmount(afterLineDiscounts, { type: input.orderDiscountType, value: input.orderDiscountValue })
+  orderDiscountValue?: string | number | null;
+};
+
+export type OrderPricing = {
+  grossAmount: Decimal;
+  lineDiscountTotal: Decimal;
+  orderDiscountAmount: Decimal;
+  deliveryCharge: Decimal;
+  customerCollectable: Decimal;
+  lines: Array<{ gross: Decimal; discount: Decimal; total: Decimal; unitPrice: Decimal }>;
+};
+
+export function priceOrder(input: OrderPricingInput): OrderPricing {
+  const lines = input.lines.map((line) => {
+    const unitPrice = money(dec(line.unitPrice));
+    const gross = lineAmount(line.quantity, unitPrice);
+    const discount: Decimal = line.discountType && line.discountValue !== null && line.discountValue !== undefined
+      ? discountAmount(gross, { type: line.discountType as DiscountInput['type'], value: line.discountValue })
       : dec(0);
-  const deliveryCharge = money(dec(input.deliveryCharge ?? 0));
-  const customerCollectable = money(afterLineDiscounts.minus(orderDiscountAmount).plus(deliveryCharge));
-  return {
-    grossAmount: money(grossAmount),
-    lineDiscountTotal: money(lineDiscountTotal),
-    orderDiscountAmount: money(orderDiscountAmount),
-    deliveryCharge,
-    customerCollectable,
-    lines: priced,
-  };
+    return { gross, discount, total: money(gross.minus(discount)), unitPrice };
+  });
+  const grossAmount = money(lines.reduce((sum, line) => sum.plus(line.gross), dec(0)));
+  const lineDiscountTotal = money(lines.reduce((sum, line) => sum.plus(line.discount), dec(0)));
+  const netLines = money(grossAmount.minus(lineDiscountTotal));
+  const orderDiscountAmount = input.orderDiscountType
+    ? discountAmount(netLines, { type: input.orderDiscountType, value: input.orderDiscountValue })
+    : dec(0);
+  const deliveryCharge = money(dec(input.deliveryCharge));
+  const customerCollectable = money(netLines.minus(orderDiscountAmount).plus(deliveryCharge));
+  return { grossAmount, lineDiscountTotal, orderDiscountAmount, deliveryCharge, customerCollectable, lines };
 }
 
-/**
- * What the customer still owes on delivery, after any advance already taken.
- *
- * The advance is money the shop holds, so it reduces what the courier collects
- * at the door. In-store sales are paid in full at the counter and never carry an
- * advance, so their payable equals the collectable.
- */
-export function payableAfterAdvance(input: { customerCollectable: DecimalValue; amountPaid?: DecimalValue | null }): Prisma.Decimal {
-  const collectable = money(dec(input.customerCollectable));
-  const advance = dec(input.amountPaid ?? 0);
-  if (advance.lessThanOrEqualTo(0)) return collectable;
-  const payable = collectable.minus(advance);
-  // An advance larger than the order is a refund problem, not a negative bill.
-  return payable.lessThan(0) ? money(dec(0)) : money(payable);
-}
-
-/**
- * Validates collected amounts. Collection can never exceed what the customer
- * must pay (refunds are separate records capped at the collected amount).
- */
-export function assertCollectedWithinCollectable(collected: DecimalValue, collectable: DecimalValue): void {
-  if (dec(collected).greaterThan(dec(collectable))) {
-    throw new Error(`Collected amount (${collected}) cannot exceed the customer collectable amount (${collectable}).`);
-  }
-}
-
-/** Share of an order-level amount attributable to a line, by line total. */
-export function lineShare(amount: DecimalValue, lineTotal: DecimalValue, totalOfLines: DecimalValue): Prisma.Decimal {
-  const total = dec(totalOfLines);
-  if (total.lessThanOrEqualTo(0)) return dec(0);
-  return money(dec(amount).times(dec(lineTotal)).dividedBy(total));
+export function payableAfterAdvance(collectable: Decimal | string | number, amountPaid: Decimal | string | number | null | undefined): Decimal {
+  return money(dec(collectable).minus(dec(amountPaid)));
 }

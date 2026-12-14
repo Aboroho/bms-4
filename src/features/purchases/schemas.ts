@@ -7,24 +7,25 @@ import { dateInput, idempotencyKey, nonNegativeInt, optionalMoney, optionalPhone
  * (spec 5, "Variants with quantity 0 are not saved").
  */
 export const purchaseLineSchema = z.object({
-  stockItemId: z.string().min(1, 'Choose an item'),
+  variantId: z.string().min(1, 'Choose an item'),
   quantity: nonNegativeInt,
-  plannedUnitCost: optionalMoney,
+  unitCost: optionalMoney,
 });
 
 export const purchaseSchema = z.object({
-  storeId: z.string().min(1, 'Choose the receiving store'),
   purchaseDate: dateInput,
-  /** Optional link to the supplier directory; the snapshot below stays authoritative. */
+  /** Optional link to the vendor directory; the free-text name stays authoritative. */
+  vendorId: z.string().trim().max(40).nullish(),
+  vendorName: z.string().trim().min(1, 'Name the supplier').max(200),
+  /* The purchase form still labels this party "supplier"; accept both keys. */
   supplierId: z.string().trim().max(40).nullish(),
   supplierName: optionalText(200),
-  supplierContactPerson: optionalText(200),
-  supplierPhone: optionalPhoneField,
-  supplierEmail: z.union([z.string().trim().email('Enter a valid email'), z.literal('')]).nullish().transform((value) => (value ? value : null)),
-  supplierAddress: optionalText(500),
-  supplierInvoiceNo: optionalText(100),
-  declaredTotal: optionalMoney,
-  extraCharge: optionalMoney,
+  /** Typed once when a supplier is not in the directory yet; stored on the vendor. */
+  vendorContactPerson: optionalText(200),
+  vendorPhone: optionalPhoneField,
+  vendorEmail: z.union([z.string().trim().email('Enter a valid email'), z.literal('')]).nullish().transform((value) => (value ? value : null)),
+  vendorAddress: optionalText(500),
+  invoiceNo: optionalText(100),
   note: optionalText(1000),
   lines: z
     .array(purchaseLineSchema)
@@ -37,15 +38,13 @@ export const purchaseHeaderSchema = z.object({
   purchaseId: z.string().min(1),
   expectedVersion: z.coerce.number().int().min(0),
   purchaseDate: dateInput,
-  supplierId: z.string().trim().max(40).nullish(),
-  supplierName: optionalText(200),
-  supplierContactPerson: optionalText(200),
-  supplierPhone: optionalPhoneField,
-  supplierEmail: z.union([z.string().trim().email(), z.literal('')]).nullish().transform((value) => (value ? value : null)),
-  supplierAddress: optionalText(500),
-  supplierInvoiceNo: optionalText(100),
-  declaredTotal: optionalMoney,
-  extraCharge: optionalMoney,
+  vendorId: z.string().trim().max(40).nullish(),
+  vendorName: optionalText(200),
+  vendorContactPerson: optionalText(200),
+  vendorPhone: optionalPhoneField,
+  vendorEmail: z.union([z.string().trim().email(), z.literal('')]).nullish().transform((value) => (value ? value : null)),
+  vendorAddress: optionalText(500),
+  invoiceNo: optionalText(100),
   note: optionalText(1000),
 });
 
@@ -59,6 +58,7 @@ export const receiveLineSchema = z.object({
 
 export const receivePurchaseSchema = z.object({
   purchaseId: z.string().min(1),
+  storeId: z.string().min(1, 'Choose the receiving store'),
   receivedAt: dateInput,
   note: optionalText(500),
   lines: z.array(receiveLineSchema).min(1, 'Enter received quantities'),
@@ -66,9 +66,9 @@ export const receivePurchaseSchema = z.object({
   idempotencyKey,
 });
 
-export const cancelPurchaseActionSchema = z.object({
+export const completePurchaseSchema = z.object({
   purchaseId: z.string().min(1),
-  reason: reasonField,
+  reason: optionalText(500),
 });
 
 export type PurchaseInput = z.infer<typeof purchaseSchema>;

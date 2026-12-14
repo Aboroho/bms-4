@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
-import { processCourierWebhook } from '@/features/courier/service';
+import { processCourierWebhook } from '@/features/courier/courier-service';
+import { getProvider } from '@/integrations/courier';
+import { getCourierAccount } from '@/features/courier/courier-service';
 
 const MAX_WEBHOOK_BYTES = 256 * 1024;
 
@@ -43,10 +45,30 @@ export async function POST(request: Request, context: { params: Promise<{ provid
   }
 
   try {
-    const result = await processCourierWebhook({ provider, rawBody, headers: request.headers, payload });
+    /*
+     * The signature is verified by the provider adapter against the *raw* body,
+     * before any processing. A bad signature is stored as a rejected event and
+     * answered with 401 so the courier knows not to retry it forever.
+     *
+     * Nothing here can change an order's status: the webhook only writes courier
+     * state, which is a separate dimension (policy §13).
+     */
+    const account = await getCourierAccount();
+    const resolved = getProvider(provider);
+    const signatureValid = resolved.verifyWebhook({
+      headers: request.headers,
+      rawBody,
+      credentials: {
+        apiKey: account?.apiKey ?? null,
+        secretKey: account?.secretKey ?? null,
+        baseUrl: account?.baseUrl ?? null,
+        webhookSecret: account?.webhookSecret ?? null,
+      },
+    });
+    const result = await processCourierWebhook(provider, payload, { signatureValid, rawBody });
     return NextResponse.json(
-      { accepted: result.accepted, duplicate: result.duplicate, reason: result.reason },
-      { status: result.statusCode },
+      { accepted: result.processed, reason: result.reason },
+      { status: signatureValid ? 200 : 401 },
     );
   } catch {
     // Internal processing errors must be retried by Steadfast. Do not echo raw

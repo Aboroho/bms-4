@@ -10,11 +10,28 @@ import { filterInputClass } from '@/components/shared/filters-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
-import { listPurchases } from '@/features/purchases/service';
+import { listPurchases } from '@/features/purchases/purchase-service';
 import { formatMoney } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
 
 export const metadata: Metadata = { title: 'Purchases' };
+
+/**
+ * A purchase has no declared total in the new schema: its value is what the
+ * lines record. Received quantities use the recorded unit cost; anything still
+ * pending uses the planned cost on the same line.
+ */
+function purchaseValue(
+  lines: Array<{ orderedQuantity: number; receivedQuantity: number; lostQuantity: number; unitCost: { toString(): string } | null }>,
+): string {
+  return lines
+    .reduce((sum, line) => {
+      const cost = Number(line.unitCost?.toString() ?? 0);
+      // Lost units still cost money: they were paid for and never arrived.
+      return sum + (line.orderedQuantity - line.receivedQuantity > 0 ? line.receivedQuantity : line.orderedQuantity) * cost;
+    }, 0)
+    .toFixed(2);
+}
 
 const PAGE_SIZE = 20;
 
@@ -24,14 +41,13 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
   const params = await searchParams;
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
   const q = first('q');
-  const status = (first('status') || 'ALL') as 'ALL' | 'PENDING' | 'PARTIALLY_RECEIVED' | 'RECEIVED' | 'CANCELLED';
+  const status = (first('status') || 'ALL') as 'ALL' | 'PENDING' | 'PARTIALLY_RECEIVED' | 'COMPLETE';
   const page = Math.max(1, Number(first('page') || 1));
   const supplierId = first('supplierId');
   const { rows, total } = await listPurchases({
     q,
-    status,
-    supplierId,
-    storeId: context.isAllStores ? null : context.activeStoreId,
+    status: status === 'ALL' ? undefined : status,
+    vendorId: supplierId || undefined,
     page,
     pageSize: PAGE_SIZE,
   });
@@ -55,17 +71,17 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
         <div>
           <p className="font-mono text-sm font-medium">{row.code}</p>
           <p className="text-xs text-muted-foreground">
-            {row.store.name} · {formatDate(row.purchaseDate)}
+            {row.store?.name ?? 'No store'} · {formatDate(row.purchaseDate)}
           </p>
         </div>
       ),
     },
-    { key: 'supplier', header: 'Supplier', cell: (row) => <span className="text-sm">{row.supplierName ?? '—'}</span>, hideOnMobile: true },
+    { key: 'supplier', header: 'Supplier', cell: (row) => <span className="text-sm">{row.vendorName}</span>, hideOnMobile: true },
     {
       key: 'progress',
       header: 'Receiving',
       cell: (row) => {
-        const ordered = row.lines.reduce((sum, line) => sum + line.quantity, 0);
+        const ordered = row.lines.reduce((sum, line) => sum + line.orderedQuantity, 0);
         const received = row.lines.reduce((sum, line) => sum + line.receivedQuantity, 0);
         const percent = ordered === 0 ? 0 : Math.round((received / ordered) * 100);
         return (
@@ -84,9 +100,9 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
       ? [
           {
             key: 'total',
-            header: 'Declared total',
+            header: 'Value',
             align: 'right' as const,
-            cell: (row: (typeof rows)[number]) => <span className="tabular-nums">{formatMoney(row.declaredTotal)}</span>,
+            cell: (row: (typeof rows)[number]) => <span className="tabular-nums">{formatMoney(purchaseValue(row.lines))}</span>,
           },
         ]
       : []),
@@ -133,8 +149,7 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
             <option value="ALL">All statuses</option>
             <option value="PENDING">Pending</option>
             <option value="PARTIALLY_RECEIVED">Partially received</option>
-            <option value="RECEIVED">Received</option>
-            <option value="CANCELLED">Cancelled</option>
+            <option value="COMPLETE">Complete</option>
           </select>
         </FilterField>
         {supplierId ? (
@@ -149,7 +164,7 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
         getRowKey={(row) => row.id}
         getRowHref={(row) => `/purchases/${row.id}`}
         mobileCard={(row) => {
-          const ordered = row.lines.reduce((sum, line) => sum + line.quantity, 0);
+          const ordered = row.lines.reduce((sum, line) => sum + line.orderedQuantity, 0);
           const received = row.lines.reduce((sum, line) => sum + line.receivedQuantity, 0);
           const percent = ordered === 0 ? 0 : Math.round((received / ordered) * 100);
           return (
@@ -157,11 +172,11 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className="font-mono text-sm font-semibold">{row.code}</p>
-                  <p className="mt-0.5 truncate text-xs text-muted-foreground">{row.store.name} · {formatDate(row.purchaseDate)}</p>
-                  {row.supplierName ? <p className="mt-0.5 truncate text-xs text-muted-foreground">{row.supplierName}</p> : null}
+                  <p className="mt-0.5 truncate text-xs text-muted-foreground">{row.store?.name ?? 'No store'} · {formatDate(row.purchaseDate)}</p>
+                  <p className="mt-0.5 truncate text-xs text-muted-foreground">{row.vendorName}</p>
                 </div>
                 <div className="shrink-0 text-right">
-                  {showCosts ? <p className="text-sm font-semibold tabular-nums">{formatMoney(row.declaredTotal)}</p> : null}
+                  {showCosts ? <p className="text-sm font-semibold tabular-nums">{formatMoney(purchaseValue(row.lines))}</p> : null}
                   <div className="mt-1"><StatusBadge status={row.status} /></div>
                 </div>
               </div>

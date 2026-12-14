@@ -8,7 +8,8 @@ import { Play, RefreshCw, Truck } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { simulateDemoTickAction, syncCourierStatusAction } from '@/features/courier/actions';
+import { syncCourierStatusAction } from '@/features/courier/actions';
+import { demoTrackingAt, demoWebhookPayload, demoWebhookSignature, DEMO_PROVIDER_ID } from '@/integrations/courier/demo';
 import { formatDateTime } from '@/lib/dates';
 
 export type DemoParcel = { orderId: string; code: string; trackingCode: string; submittedAt: string; status: string; courierStatus: string };
@@ -33,14 +34,44 @@ export function DemoSimulator({ parcels }: { parcels: DemoParcel[] }) {
     setBusy({ orderId, action });
     startTransition(async () => {
       if (action === 'tick') {
-        const result = await simulateDemoTickAction({ orderId });
-        if (result.ok) toast.success(result.data.applied ?? `Demo parcel is at ${result.data.status}.`);
-        else toast.error(result.error);
+        /*
+         * The simulator posts a *signed webhook* to the public endpoint instead
+         * of calling a privileged shortcut. That means the demo exercises the
+         * exact path a live Steadfast webhook takes: signature verification,
+         * idempotency, and the rule that a webhook may only write courier state.
+         */
+        const parcel = parcels.find((entry) => entry.orderId === orderId);
+        if (!parcel) {
+          toast.error('This parcel is no longer in the queue.');
+        } else {
+          /*
+           * Replay the scripted journey from the moment it was booked, but at a
+           * later instant, so each press advances the parcel along the timeline
+           * the demo provider would have produced anyway.
+           */
+          const elapsedMinutes = Math.floor((Date.now() - new Date(parcel.submittedAt).getTime()) / 60_000);
+          const replayAt = new Date(new Date(parcel.submittedAt).getTime() + (elapsedMinutes + 20) * 60_000);
+          const snapshot = demoTrackingAt(parcel.trackingCode, parcel.submittedAt, replayAt);
+          const payload = demoWebhookPayload(
+            parcel.trackingCode,
+            snapshot.status,
+            snapshot.events.at(-1)?.note ?? null,
+            new Date().toISOString(),
+          );
+          const rawBody = JSON.stringify(payload);
+          const response = await fetch(`/api/courier/webhook/${DEMO_PROVIDER_ID}`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-demo-signature': demoWebhookSignature(rawBody) },
+            body: rawBody,
+          });
+          const result = (await response.json().catch(() => null)) as { reason?: string } | null;
+          if (response.ok) toast.success(result?.reason ?? `Demo parcel is at ${snapshot.status}.`);
+          else toast.error(result?.reason ?? 'The demo webhook was refused.');
+        }
       } else {
         const result = await syncCourierStatusAction({ orderId });
         if (!result.ok) toast.error(result.error);
-        else if (result.data.needsSync) toast.warning(result.data.note ?? 'The courier reported a status that needs review.');
-        else toast.success(result.data.changed ? `Courier status is now ${result.data.status}.` : `No change — still ${result.data.status}.`);
+        else toast.success(`Courier status is now ${result.data.courierStatus.replaceAll('_', ' ')}.`);
       }
       setBusy(null);
       router.refresh();

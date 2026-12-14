@@ -30,7 +30,7 @@ export type SupplierRow = {
 export async function listSuppliers(params: { q?: string; status?: 'ALL' | 'ACTIVE' | 'ARCHIVED' }): Promise<SupplierRow[]> {
   const q = params.q?.trim();
   const status = params.status ?? 'ALL';
-  const rows = await prisma.supplier.findMany({
+  const rows = await prisma.vendor.findMany({
     where: {
       ...(status === 'ACTIVE' ? { isActive: true } : {}),
       ...(status === 'ARCHIVED' ? { isActive: false } : {}),
@@ -63,7 +63,7 @@ export async function listSuppliers(params: { q?: string; status?: 'ALL' | 'ACTI
 
 /** Active suppliers only — what a purchase form is allowed to pick. */
 export async function activeSupplierOptions(): Promise<Array<{ id: string; name: string; contactPerson: string | null; phone: string | null }>> {
-  return prisma.supplier.findMany({
+  return prisma.vendor.findMany({
     where: { isActive: true },
     orderBy: { name: 'asc' },
     select: { id: true, name: true, contactPerson: true, phone: true },
@@ -71,7 +71,7 @@ export async function activeSupplierOptions(): Promise<Array<{ id: string; name:
 }
 
 export async function getSupplier(id: string) {
-  const supplier = await prisma.supplier.findUnique({
+  const supplier = await prisma.vendor.findUnique({
     where: { id },
     select: {
       id: true,
@@ -98,7 +98,7 @@ export async function getSupplier(id: string) {
 }
 
 async function assertNameAvailable(name: string, exceptId?: string) {
-  const clash = await prisma.supplier.findFirst({
+  const clash = await prisma.vendor.findFirst({
     where: { name, ...(exceptId ? { id: { not: exceptId } } : {}) },
     select: { id: true },
   });
@@ -109,7 +109,7 @@ export async function createSupplier(user: SessionUser, input: SupplierInput): P
   await assertNameAvailable(input.name);
   return withTransaction(async (tx) => {
     const code = await nextDocumentNumber(tx, 'SUPPLIER');
-    const supplier = await tx.supplier.create({
+    const supplier = await tx.vendor.create({
       data: {
         code,
         name: input.name,
@@ -139,9 +139,9 @@ export async function createSupplier(user: SessionUser, input: SupplierInput): P
 export async function updateSupplier(user: SessionUser, input: SupplierInput & { id: string }): Promise<void> {
   await assertNameAvailable(input.name, input.id);
   await withTransaction(async (tx) => {
-    const existing = await tx.supplier.findUnique({ where: { id: input.id }, select: { id: true, name: true } });
+    const existing = await tx.vendor.findUnique({ where: { id: input.id }, select: { id: true, name: true } });
     if (!existing) throw new NotFoundError('Supplier');
-    await tx.supplier.update({
+    await tx.vendor.update({
       where: { id: input.id },
       data: {
         name: input.name,
@@ -167,9 +167,9 @@ export async function updateSupplier(user: SessionUser, input: SupplierInput & {
 
 export async function setSupplierActive(user: SessionUser, input: { id: string; isActive: boolean }): Promise<void> {
   await withTransaction(async (tx) => {
-    const existing = await tx.supplier.findUnique({ where: { id: input.id }, select: { id: true, name: true } });
+    const existing = await tx.vendor.findUnique({ where: { id: input.id }, select: { id: true, name: true } });
     if (!existing) throw new NotFoundError('Supplier');
-    await tx.supplier.update({ where: { id: input.id }, data: { isActive: input.isActive } });
+    await tx.vendor.update({ where: { id: input.id }, data: { isActive: input.isActive } });
     await recordActivity(tx, user, {
       module: 'suppliers',
       action: input.isActive ? 'SUPPLIER_RESTORED' : 'SUPPLIER_ARCHIVED',
@@ -186,7 +186,7 @@ export async function setSupplierActive(user: SessionUser, input: { id: string; 
  */
 export async function deleteSupplier(user: SessionUser, input: { id: string }): Promise<void> {
   await withTransaction(async (tx) => {
-    const existing = await tx.supplier.findUnique({
+    const existing = await tx.vendor.findUnique({
       where: { id: input.id },
       select: { id: true, name: true, _count: { select: { purchases: true } } },
     });
@@ -194,7 +194,7 @@ export async function deleteSupplier(user: SessionUser, input: { id: string }): 
     if (existing._count.purchases > 0) {
       throw new DomainError('This supplier has purchase history. Archive it instead.', 'CONFLICT');
     }
-    await tx.supplier.delete({ where: { id: input.id } });
+    await tx.vendor.delete({ where: { id: input.id } });
     await recordActivity(tx, user, {
       module: 'suppliers',
       action: 'SUPPLIER_DELETED',
