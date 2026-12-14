@@ -4,7 +4,8 @@ import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { applyMovements, getAvailability } from '@/features/inventory/service';
-import { bookConsignment } from '@/features/courier/service';
+import { bookConsignment, resumeBookedOrder } from '@/features/courier/service';
+import { DomainError } from '@/lib/errors';
 import { withTransaction } from '@/lib/db-utils';
 import {
   changeOrderStatus,
@@ -17,19 +18,21 @@ import {
   recordLineStatusChanges,
   updateOrder,
 } from '@/features/orders/service';
-import { deriveOrderStatus, POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/status';
+import { allowedLineTransitions, deriveOrderStatus, POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/status';
 import { getReturnContext } from '@/features/returns/service';
 import { orderProfitDetail } from '@/features/reports/order-profit';
 
 /*
- * Dispatch policy: `DISPATCHED` is an order-level status.
+ * Dispatch policy (2026-12-14).
  *
- * The parcel leaves the shop once, so the order header carries the fact and the
- * line rows keep the status their quantity is really in (Confirmed while it is
- * still reserved for this order). These tests walk every interaction that can
- * touch a dispatched order — dispatch, delivery, partial delivery, recall,
- * returns, exchanges, cancelling, editing, reporting — and check that the stock
- * ledger and the derived header still tell the same story.
+ * Dispatch is an action at order level — only from Ready to dispatch, only with
+ * a courier booking — and it stamps every line with `DISPATCHED` (§3.3.5). The
+ * handover moves each line's units `Booked → Outgoing transit` (§7); the courier
+ * then reports per line, and the header derives from your quantities (§5). These
+ * tests walk every interaction that can touch a dispatched order — dispatch,
+ * delivery, partial delivery, recall, returns, exchanges, cancelling, editing,
+ * reporting — and check that the line rows, the header and the stock ledger all
+ * tell the same story.
  */
 
 let prisma: PrismaClient;
@@ -177,34 +180,41 @@ const lineStatuses = async (orderId: string) => prisma.orderLine.findMany({
 });
 
 describe('dispatch is recorded once, on the order', () => {
-  it('leaves every line in its reserving status and takes the units out of the shelf', async () => {
+  it('stamps every line Dispatched and moves its units into outgoing transit', async () => {
     const { id } = await dispatchedOrder();
 
     expect(await orderStatus(id)).toBe('DISPATCHED');
-    // 2 units left On hand for this order and are still reserved for it.
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2, complete: 0, available: 6 });
+    // The 2 units left On hand at booking and are now with the courier.
+    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 0, complete: 0, outgoingTransit: 2, available: 8 });
 
     const lines = await lineStatuses(id);
-    expect(lines.map((line) => line.status)).toEqual(['CONFIRMED']);
-    // No line ever reports Dispatched.
-    expect(await prisma.orderStatusHistory.count({ where: { orderId: id, scope: 'LINE', toStatus: 'DISPATCHED' } })).toBe(0);
+    expect(lines.map((line) => line.status)).toEqual(['DISPATCHED']);
+    // One line-level stamp per line, and one order-level fact.
+    expect(await prisma.orderStatusHistory.count({ where: { orderId: id, scope: 'LINE', toStatus: 'DISPATCHED' } })).toBe(lines.length);
     expect(await prisma.orderStatusHistory.count({ where: { orderId: id, scope: 'ORDER', toStatus: 'DISPATCHED' } })).toBe(1);
     expect((await prisma.order.findUniqueOrThrow({ where: { id }, select: { dispatchedAt: true } })).dispatchedAt).toBeInstanceOf(Date);
+    // Booked → Outgoing transit, one movement per line.
+    const movements = await prisma.inventoryMovement.findMany({ where: { referenceId: id, sourceBucket: 'BOOKED' }, select: { sourceBucket: true, destinationBucket: true, quantity: true } });
+    expect(movements.filter((move) => move.destinationBucket === 'OUTGOING_TRANSIT')).toHaveLength(1);
+    expect(movements.every((move) => move.quantity === 2)).toBe(true);
   });
 
   it('cannot be recorded by a plain status change, a bulk action, or twice', async () => {
     const { id } = await dispatchedOrder();
 
     await expect(changeOrderStatus(admin, { orderId: id, status: 'DISPATCHED' })).rejects.toMatchObject({ code: 'VALIDATION' });
-    await expect(markOrderDispatched(admin, { orderId: id })).rejects.toMatchObject({ code: 'NOTHING_TO_DISPATCH' });
+    await expect(markOrderDispatched(admin, { orderId: id })).rejects.toMatchObject({ code: 'ORDER_NOT_READY_TO_DISPATCH' });
     expect(await orderStatus(id)).toBe('DISPATCHED');
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2 });
+    // Still exactly one handover: the units sit with the courier once.
+    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 0, outgoingTransit: 2 });
   });
 
   it('refuses dispatch for an order whose courier was never booked', async () => {
     const created = await createOrder(clerk, baseOrder());
+    // Not even Confirmed is dispatchable: the booking is what makes it ready.
+    await expect(markOrderDispatched(admin, { orderId: created.id })).rejects.toMatchObject({ code: 'ORDER_NOT_READY_TO_DISPATCH' });
     await changeOrderStatus(admin, { orderId: created.id, status: 'CONFIRMED' });
-    await expect(markOrderDispatched(admin, { orderId: created.id })).rejects.toMatchObject({ code: 'COURIER_NOT_BOOKED' });
+    await expect(markOrderDispatched(admin, { orderId: created.id })).rejects.toMatchObject({ code: 'ORDER_NOT_READY_TO_DISPATCH' });
     expect(await orderStatus(created.id)).toBe('CONFIRMED');
     expect(await balanceOf()).toMatchObject({ booked: 2, complete: 0 });
   });
@@ -222,7 +232,8 @@ describe('the dispatch action the courier card calls', () => {
     const result = await markOrderDispatched(clerk, { orderId: created.id, note: 'Handed to the courier' });
     expect(result.moved).toBe(1);
     expect(await orderStatus(created.id)).toBe('DISPATCHED');
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2 });
+    expect((await lineStatuses(created.id)).map((line) => line.status)).toEqual(['DISPATCHED']);
+    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 0, outgoingTransit: 2 });
   });
 });
 
@@ -251,10 +262,10 @@ describe('delivery outcomes from a dispatched parcel', () => {
       changes: [{ lineId: lineIds[0]!, quantity: 1, targetStatus: 'DELIVERED' }],
     });
 
-    // A mixed physical state: one delivered (Complete), the rest still in the parcel
-    // (reserved here). `onHand` is business-wide and drops as units settle.
+    // A mixed physical state: one delivered (Complete), the rest still with the
+    // courier (outgoing transit). `onHand` is business-wide and drops as units settle.
     expect(await orderStatus(id)).toBe('MIXED');
-    expect(await balanceOf()).toMatchObject({ onHand: 7, booked: 2, complete: 1 });
+    expect(await balanceOf()).toMatchObject({ onHand: 7, booked: 0, outgoingTransit: 2, complete: 1 });
     // The dispatched stamp is on the order and stays there.
     const dispatchedAt = await prisma.order.findUniqueOrThrow({ where: { id }, select: { dispatchedAt: true } });
     expect(dispatchedAt.dispatchedAt).toBeInstanceOf(Date);
@@ -270,8 +281,8 @@ describe('delivery outcomes from a dispatched parcel', () => {
     });
 
     expect(await orderStatus(id)).toBe('RETURN_PROCESSING');
-    // The units are in incoming transit, not on the shelf.
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 0, complete: 0, incomingTransit: 2, available: 8 });
+    // The units came back out of the courier's hands straight into incoming transit.
+    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 0, outgoingTransit: 0, complete: 0, incomingTransit: 2, available: 8 });
   });
 
   it('refuses an outcome for an order that never left the shop', async () => {
@@ -286,7 +297,7 @@ describe('delivery outcomes from a dispatched parcel', () => {
 
     expect(await orderStatus(created.id)).toBe('PENDING');
     expect((await prisma.orderLine.findUniqueOrThrow({ where: { id: line.id } })).status).toBe('PENDING');
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2, complete: 0 });
+    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2, outgoingTransit: 0, complete: 0 });
   });
 
   it('allows a booked-but-not-dispatched order to take no delivery outcome either', async () => {
@@ -308,8 +319,8 @@ describe('two parcels in one order', () => {
     const { id, lineIds } = await dispatchedOrder({
       items: [{ itemId: stockItemId, quantity: 2 }, { itemId: secondStockItemId, quantity: 1 }],
     });
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2 });
-    expect(await balanceOf(secondStockItemId)).toMatchObject({ onHand: 9, booked: 1 });
+    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 0, outgoingTransit: 2 });
+    expect(await balanceOf(secondStockItemId)).toMatchObject({ onHand: 9, booked: 0, outgoingTransit: 1 });
 
     await recordLineStatusChanges(clerk, {
       orderId: id,
@@ -317,8 +328,8 @@ describe('two parcels in one order', () => {
       changes: [{ lineId: lineIds[0]!, quantity: 2, targetStatus: 'DELIVERED' }],
     });
     expect(await orderStatus(id)).toBe('MIXED');
-    expect(await balanceOf()).toMatchObject({ booked: 0, complete: 2 });
-    expect(await balanceOf(secondStockItemId)).toMatchObject({ booked: 1, complete: 0 });
+    expect(await balanceOf()).toMatchObject({ booked: 0, outgoingTransit: 0, complete: 2 });
+    expect(await balanceOf(secondStockItemId)).toMatchObject({ booked: 0, outgoingTransit: 1, complete: 0 });
 
     await recordLineStatusChanges(clerk, {
       orderId: id,
@@ -326,7 +337,7 @@ describe('two parcels in one order', () => {
       changes: [{ lineId: lineIds[1]!, quantity: 1, targetStatus: 'DELIVERED' }],
     });
     expect(await orderStatus(id)).toBe('DELIVERED');
-    expect(await balanceOf(secondStockItemId)).toMatchObject({ booked: 0, complete: 1 });
+    expect(await balanceOf(secondStockItemId)).toMatchObject({ booked: 0, outgoingTransit: 0, complete: 1 });
   });
 
   it('mixes a delivery and a recall without losing a unit', async () => {
@@ -345,13 +356,13 @@ describe('two parcels in one order', () => {
 
     // One quantity delivered while another is expected back: PD processing.
     expect(await orderStatus(id)).toBe('PD_PROCESSING');
-    expect(await balanceOf()).toMatchObject({ booked: 0, complete: 2, incomingTransit: 0 });
-    expect(await balanceOf(secondStockItemId)).toMatchObject({ booked: 0, complete: 0, incomingTransit: 1 });
+    expect(await balanceOf()).toMatchObject({ booked: 0, outgoingTransit: 0, complete: 2, incomingTransit: 0 });
+    expect(await balanceOf(secondStockItemId)).toMatchObject({ booked: 0, outgoingTransit: 0, complete: 0, incomingTransit: 1 });
     // Every unit is accounted for: each item's buckets still add up to the 10 stocked.
     const remaining = await getAvailability(storeId, [stockItemId, secondStockItemId]);
     for (const item of [stockItemId, secondStockItemId]) {
       const buckets = remaining.get(item)!;
-      expect(buckets.onHand + buckets.complete + buckets.incomingTransit + buckets.booked).toBe(10);
+      expect(buckets.onHand + buckets.complete + buckets.incomingTransit + buckets.outgoingTransit + buckets.booked).toBe(10);
     }
   });
 });
@@ -383,7 +394,7 @@ describe('editing, cancelling and removing a dispatched order', () => {
       reason: 'Correcting a typo',
       idempotencyKey: unique('policy-edit'),
     })).rejects.toMatchObject({ code: 'EDIT_AFTER_DISPATCH' });
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2 });
+    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 0, outgoingTransit: 2 });
   });
 
   it('refuses cancellation after dispatch and keeps every unit where it was', async () => {
@@ -391,7 +402,7 @@ describe('editing, cancelling and removing a dispatched order', () => {
     await expect(changeOrderStatus(admin, { orderId: id, status: 'CANCELLED', reason: 'Changed mind' }))
       .rejects.toMatchObject({ code: 'ALREADY_DISPATCHED' });
     expect(await orderStatus(id)).toBe('DISPATCHED');
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2, complete: 0 });
+    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 0, outgoingTransit: 2, complete: 0 });
   });
 
   it('refuses deletion of anything that is not a cancelled order', async () => {
@@ -455,14 +466,14 @@ describe('returns, exchanges and money on a dispatched order', () => {
 });
 
 describe('lists, detail and derived status', () => {
-  it('shows the dispatched status on the order and never on a line', async () => {
+  it('shows Dispatched on the order and on every line that is still in the parcel', async () => {
     const { id } = await dispatchedOrder();
     const listed = await listOrders({ status: 'DISPATCHED', page: 1, pageSize: 20 });
     expect(listed.rows.some((row) => row.id === id)).toBe(true);
 
     const detail = await getOrderDetail(id);
     expect(detail.status).toBe('DISPATCHED');
-    expect(detail.lines.every((line) => line.status !== 'DISPATCHED')).toBe(true);
+    expect(detail.lines.map((line) => line.status)).toEqual(['DISPATCHED']);
   });
 
   it('treats every post-dispatch order status as "the parcel is out"', () => {
@@ -476,11 +487,166 @@ describe('lists, detail and derived status', () => {
     }
   });
 
-  it('derives Dispatched from a fully in-flight order but never from lines alone', async () => {
+  it('derives Dispatched from every line being Dispatched, with no special case', async () => {
     const { id } = await dispatchedOrder({ quantity: 2 });
     const lines = await prisma.orderLine.findMany({ where: { orderId: id }, select: { status: true, quantity: true } });
-    // The line statuses alone would derive "Confirmed" — the order keeps Dispatched.
-    expect(deriveOrderStatus(lines)).toBe('CONFIRMED');
+    // Policy §5: when every line holds one status, the order is that status.
+    expect(deriveOrderStatus(lines)).toBe('DISPATCHED');
     expect(await orderStatus(id)).toBe('DISPATCHED');
+  });
+});
+
+/*
+ * The policy's transition matrices, exercised end to end. The unit suite pins
+ * the tables themselves; these check that the services enforce them against a
+ * real database, including the stock effects of a refused move.
+ */
+describe('policy matrices', () => {
+  it('honours On hold even when the order is short, and reserves nothing', async () => {
+    // Nothing at all is stocked, so the whole order is short.
+    const emptyItem = await makeProduct(unique('Policy short item'));
+    const short = await createOrder(clerk, { ...baseOrder({ itemId: emptyItem, quantity: 4 }), initialStatus: 'ON_HOLD' });
+    expect(await orderStatus(short.id)).toBe('ON_HOLD');
+    expect((await lineStatuses(short.id)).map((line) => line.status)).toEqual(['ON_HOLD']);
+    // On hold never reserves, and the shortage alert is still raised.
+    expect(await balanceOf(emptyItem)).toMatchObject({ onHand: 0, booked: 0, available: 0 });
+  });
+
+  it('opens a short order as Pre-order when no pause was asked for', async () => {
+    const emptyItem = await makeProduct(unique('Policy short item'));
+    const short = await createOrder(clerk, baseOrder({ itemId: emptyItem, quantity: 4 }));
+    expect(await orderStatus(short.id)).toBe('PRE_ORDER');
+    expect((await lineStatuses(short.id)).map((line) => line.status)).toEqual(['PRE_ORDER']);
+    expect(await balanceOf(emptyItem)).toMatchObject({ booked: 0 });
+  });
+
+  it('never lets Ready to dispatch be picked by hand', async () => {
+    const created = await createOrder(clerk, baseOrder());
+    const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: created.id } });
+    await expect(recordLineStatusChanges(clerk, {
+      orderId: created.id,
+      reason: 'Trying to skip the workflow',
+      changes: [{ lineId: line.id, quantity: 2, targetStatus: 'READY_TO_DISPATCH' }],
+    })).rejects.toMatchObject({ code: 'WORKFLOW_ONLY' });
+    expect(await orderStatus(created.id)).toBe('PENDING');
+  });
+
+  it('refuses to move a single line to an order-level status', async () => {
+    const created = await createOrder(clerk, baseOrder());
+    const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: created.id } });
+    for (const target of ['CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'DISPATCHED'] as const) {
+      await expect(recordLineStatusChanges(clerk, {
+        orderId: created.id,
+        reason: 'A single line may not move the order',
+        changes: [{ lineId: line.id, quantity: 2, targetStatus: target }],
+      })).rejects.toBeInstanceOf(DomainError);
+    }
+    expect((await lineStatuses(created.id)).map((line) => line.status)).toEqual(['PENDING']);
+  });
+
+  it('reopens a cancelled order to any pre-dispatch status, re-reserving stock', async () => {
+    const created = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(admin, { orderId: created.id, status: 'CANCELLED', reason: 'Customer paused' });
+    expect(await balanceOf()).toMatchObject({ booked: 0, onHand: 10 });
+
+    await changeOrderStatus(admin, { orderId: created.id, status: 'CONFIRMED' });
+    expect(await orderStatus(created.id)).toBe('CONFIRMED');
+    expect((await lineStatuses(created.id)).map((line) => line.status)).toEqual(['CONFIRMED']);
+    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2 });
+
+    await changeOrderStatus(admin, { orderId: created.id, status: 'CANCELLED', reason: 'Paused again' });
+    await changeOrderStatus(admin, { orderId: created.id, status: 'ON_HOLD' });
+    expect(await orderStatus(created.id)).toBe('ON_HOLD');
+    expect(await balanceOf()).toMatchObject({ booked: 0, onHand: 10 });
+  });
+
+  it('refuses to reopen a cancelled order when the stock is gone', async () => {
+    const created = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(admin, { orderId: created.id, status: 'CANCELLED', reason: 'Customer paused' });
+    // Sell the stock to someone else while the order sits cancelled.
+    await withTransaction(async (tx) => applyMovements(tx, [{
+      stockItemId, quantity: 9, sourceBucket: 'ON_HAND', destinationBucket: 'COMPLETE',
+      sourceStoreId: storeId, destinationStoreId: storeId,
+      type: 'ORDER_STATUS', referenceType: 'Test', referenceId: unique('other-sale'), reason: 'Sold elsewhere',
+    }], { actorId: admin.id, actorName: admin.name }));
+
+    await expect(changeOrderStatus(admin, { orderId: created.id, status: 'CONFIRMED' }))
+      .rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });
+    expect(await orderStatus(created.id)).toBe('CANCELLED');
+  });
+
+  it('keeps a booked order out of Pending and Confirmed, and can pause it instead', async () => {
+    const created = await createOrder(clerk, baseOrder());
+    await confirmAndBook(created.id);
+
+    await expect(changeOrderStatus(admin, { orderId: created.id, status: 'PENDING' })).rejects.toMatchObject({ code: 'ORDER_BOOKED' });
+    await expect(changeOrderStatus(admin, { orderId: created.id, status: 'CONFIRMED' })).rejects.toMatchObject({ code: 'ORDER_BOOKED' });
+
+    await changeOrderStatus(admin, { orderId: created.id, status: 'ON_HOLD' });
+    expect(await orderStatus(created.id)).toBe('ON_HOLD');
+    // The pause released the reservation but kept the booking.
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 0, outgoingTransit: 0 });
+    const consignment = await prisma.courierConsignment.findUnique({ where: { orderId: created.id } });
+    expect(consignment).not.toBeNull();
+  });
+
+  it('resumes a booked On hold order to Ready to dispatch once stock is back', async () => {
+    const created = await createOrder(clerk, baseOrder());
+    await confirmAndBook(created.id);
+    await changeOrderStatus(admin, { orderId: created.id, status: 'ON_HOLD' });
+    expect(await balanceOf()).toMatchObject({ booked: 0, onHand: 10 });
+
+    const resumed = await resumeBookedOrder(admin, { orderId: created.id });
+    expect(resumed.from).toBe('ON_HOLD');
+    expect(await orderStatus(created.id)).toBe('READY_TO_DISPATCH');
+    expect((await lineStatuses(created.id)).map((line) => line.status)).toEqual(['READY_TO_DISPATCH']);
+    // Resuming re-reserves the same units the booking promised.
+    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2 });
+  });
+
+  it('refuses to resume a booked order whose stock went elsewhere', async () => {
+    const created = await createOrder(clerk, baseOrder());
+    await confirmAndBook(created.id);
+    await changeOrderStatus(admin, { orderId: created.id, status: 'ON_HOLD' });
+    await withTransaction(async (tx) => applyMovements(tx, [{
+      stockItemId, quantity: 9, sourceBucket: 'ON_HAND', destinationBucket: 'COMPLETE',
+      sourceStoreId: storeId, destinationStoreId: storeId,
+      type: 'ORDER_STATUS', referenceType: 'Test', referenceId: unique('other-sale'), reason: 'Sold elsewhere',
+    }], { actorId: admin.id, actorName: admin.name }));
+
+    await expect(resumeBookedOrder(admin, { orderId: created.id })).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });
+    expect(await orderStatus(created.id)).toBe('ON_HOLD');
+    expect(await balanceOf()).toMatchObject({ booked: 0 });
+  });
+
+  it('refuses to resume an order that has no booking or is not paused', async () => {
+    const created = await createOrder(clerk, baseOrder());
+    await expect(resumeBookedOrder(admin, { orderId: created.id })).rejects.toMatchObject({ code: 'NOT_RESUMABLE' });
+    await confirmAndBook(created.id);
+    await expect(resumeBookedOrder(admin, { orderId: created.id })).rejects.toMatchObject({ code: 'NOT_RESUMABLE' });
+  });
+
+  it('cancels a booked order before dispatch without touching the booking', async () => {
+    const created = await createOrder(clerk, baseOrder());
+    await confirmAndBook(created.id);
+    await changeOrderStatus(admin, { orderId: created.id, status: 'CANCELLED', reason: 'Customer changed their mind' });
+
+    expect(await orderStatus(created.id)).toBe('CANCELLED');
+    const consignment = await prisma.courierConsignment.findUniqueOrThrow({ where: { orderId: created.id } });
+    expect(consignment.cancelledAt).toBeNull();
+    // Cancelling before dispatch puts the reserved units back.
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 0 });
+  });
+
+  it('offers a Dispatched line only delivery outcomes', () => {
+    expect(allowedLineTransitions('DISPATCHED')).toEqual(['DELIVERED', 'RETURN_PROCESSING']);
+    // Pre-dispatch lines are moved by their order, never one by one.
+    for (const status of ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'CANCELLED'] as const) {
+      expect(allowedLineTransitions(status)).toEqual([]);
+    }
+    // The outcomes the courier can report, and corrections from a processing state.
+    expect(allowedLineTransitions('DELIVERED')).toEqual(['RETURN_PROCESSING', 'EXCHANGE_PROCESSING']);
+    expect(allowedLineTransitions('RETURN_PROCESSING')).toEqual(['RETURNED', 'DAMAGED', 'LOST']);
+    expect(allowedLineTransitions('EXCHANGE_PROCESSING')).toEqual(['EXCHANGED', 'DELIVERED']);
   });
 });

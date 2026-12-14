@@ -8,6 +8,7 @@ import {
   cancelConsignmentSchema,
   courierAccountSchema,
   manualTrackingSchema,
+  resumeBookedOrderSchema,
   syncCourierSchema,
 } from '@/features/courier/schemas';
 import {
@@ -15,6 +16,7 @@ import {
   cancelConsignment,
   clearCourierAccount,
   recordManualConsignment,
+  resumeBookedOrder,
   saveCourierAccount,
   simulateDemoCourierTick,
   syncCourierStatus,
@@ -66,6 +68,19 @@ export const recordManualConsignmentAction = guardedAction(
     await recordManualConsignment(user, input);
     refreshOrder(input.orderId);
     return { id: input.orderId };
+  },
+);
+
+/**
+ * Resumes a paused, already-booked order (§3.2). The booking is kept; only the
+ * reservation is re-established, and only when every line has stock again.
+ */
+export const resumeBookedOrderAction = guardedAction(
+  { permissions: ['orders.book_courier'], schema: resumeBookedOrderSchema, module: 'orders', action: 'RESUME_COURIER', entityType: 'Order' },
+  async ({ input, user }) => {
+    const result = await resumeBookedOrder(user, input);
+    refreshOrder(input.orderId);
+    return { id: input.orderId, from: result.from };
   },
 );
 

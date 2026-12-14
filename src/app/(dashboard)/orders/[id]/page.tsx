@@ -591,6 +591,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               canOverride={canOverride}
               canChangeStatus={canChangeStatus}
               isExchange={order.isExchange}
+              booked={order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment)}
             />
             {order.attentionNeeded ? <ResolveAttentionButton orderId={order.id} canResolve={canResolveAttention} /> : null}
           </>

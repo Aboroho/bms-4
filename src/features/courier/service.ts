@@ -4,11 +4,11 @@ import { createHash } from 'node:crypto';
 import type { CourierAccount, Prisma } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
-import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
+import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { money } from '@/lib/money';
 import { payableAfterAdvance } from '@/features/orders/pricing';
-import { applyCourierDeliveryPolicy, setCourierStatusFromProvider } from '@/features/orders/service';
+import { applyCourierDeliveryPolicy, moveLinesToReady, setCourierStatusFromProvider, stockShortagesFor } from '@/features/orders/service';
 import { canTransitionCourier } from '@/features/orders/status';
 import {
   courierConfigurationSummary,
@@ -226,7 +226,8 @@ async function loadBookingOrder(orderId: string) {
         orderBy: { position: 'asc' },
         select: { productTitle: true, variantLabel: true, quantity: true, status: true },
       },
-      consignment: { select: { id: true } },
+      consignment: { select: { id: true, cancelledAt: true } },
+      version: true,
     },
   });
 }
@@ -367,10 +368,7 @@ async function persistBooking(user: SessionUser, prepared: PreparedBooking, resu
         data: { status: 'READY_TO_DISPATCH', version: { increment: 1 } },
       });
       if (moved.count === 1) {
-        await tx.orderLine.updateMany({
-          where: { orderId: order.id, status: { in: ['PENDING', 'CONFIRMED'] } },
-          data: { status: 'READY_TO_DISPATCH' },
-        });
+        await moveLinesToReady(tx, user, order.id, order.code, order.storeId, `Booked with ${provider.info.name}`);
         await tx.orderStatusHistory.create({
           data: {
             orderId: order.id,
@@ -670,10 +668,7 @@ export async function recordManualConsignment(
     });
     if (order.status === 'CONFIRMED') {
       await tx.order.update({ where: { id: order.id }, data: { status: 'READY_TO_DISPATCH', version: { increment: 1 } } });
-      await tx.orderLine.updateMany({
-        where: { orderId: order.id, status: { in: ['PENDING', 'CONFIRMED'] } },
-        data: { status: 'READY_TO_DISPATCH' },
-      });
+      await moveLinesToReady(tx, user, order.id, order.code, order.storeId, `External courier booking recorded · ${input.reason.trim()}`);
       await tx.orderStatusHistory.create({
         data: {
           orderId: order.id,
@@ -803,6 +798,68 @@ export async function attemptCourierCancellationForOrderCancellation(
   } catch (error) {
     await recordFailure(error instanceof Error ? error.message : 'Courier cancellation failed.');
   }
+}
+
+/**
+ * Resumes a booked order that was paused (On hold) or short-shipped (Pre-order).
+ *
+ * Policy §3.2: from On hold or Pre-order a booked order goes straight back to
+ * Ready to dispatch, and only when every line has the stock to be reserved
+ * again (§3.4). The consignment already exists, so nothing is sent to the
+ * courier here — this only re-establishes the reservation.
+ */
+export async function resumeBookedOrder(
+  user: SessionUser,
+  input: { orderId: string },
+): Promise<{ moved: number; from: string }> {
+  requireCourierPermission(user);
+  return withTransaction(async (tx) => {
+    const order = await loadBookingOrder(input.orderId);
+    if (!order) throw new NotFoundError('Order');
+    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    if (!['ON_HOLD', 'PRE_ORDER'].includes(order.status)) {
+      throw new DomainError('Only an On hold or Pre-order order can be resumed to Ready to dispatch.', 'NOT_RESUMABLE');
+    }
+    if (!order.consignment || order.consignment.cancelledAt) {
+      throw new DomainError('This order has no active courier booking to resume.', 'NOT_BOOKED');
+    }
+    const shortages = await stockShortagesFor(order.id, user);
+    if (shortages.length > 0) {
+      const first = shortages[0]!;
+      throw new DomainError(
+        `Not enough stock to resume: ${first.sku} needs ${first.required}, ${first.available} available.`,
+        'INSUFFICIENT_STOCK',
+      );
+    }
+    const updated = await tx.order.updateMany({
+      where: { id: order.id, status: { in: ['ON_HOLD', 'PRE_ORDER'] }, version: order.version },
+      data: { status: 'READY_TO_DISPATCH', version: { increment: 1 } },
+    });
+    if (updated.count !== 1) throw new ConflictError('The order changed while it was being resumed. Reload and try again.');
+    const moved = await moveLinesToReady(tx, user, order.id, order.code, order.storeId, 'Resumed from the courier booking');
+    await tx.orderStatusHistory.create({
+      data: {
+        orderId: order.id,
+        fromStatus: order.status,
+        toStatus: 'READY_TO_DISPATCH',
+        scope: 'ORDER',
+        reason: 'Resumed from the courier booking',
+        actorId: user.id,
+        actorName: user.name,
+      },
+    });
+    await recordActivity(tx, user, {
+      module: 'orders',
+      action: 'COURIER_BOOKING_RESUMED',
+      entityType: 'Order',
+      entityId: order.id,
+      entityRef: order.code,
+      storeId: order.storeId,
+      beforeData: { status: order.status },
+      afterData: { status: 'READY_TO_DISPATCH', lines: moved.moved },
+    });
+    return { moved: moved.moved, from: order.status };
+  });
 }
 
 export async function cancelConsignment(user: SessionUser, input: { orderId: string; reason: string }): Promise<void> {

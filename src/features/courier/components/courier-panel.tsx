@@ -17,6 +17,7 @@ import { markOrderDispatchedAction } from '@/features/orders/actions';
 import {
   bookConsignmentAction,
   cancelConsignmentAction,
+  resumeBookedOrderAction,
   recordManualConsignmentAction,
   simulateDemoTickAction,
   syncCourierStatusAction,
@@ -169,6 +170,23 @@ export function CourierPanel({
   // Dispatch needs a booking to hand over, and cannot be repeated: the order
   // leaves this card's "booked" stage exactly once.
   const showDispatch = canDispatch && status === 'READY_TO_DISPATCH' && Boolean(consignment) && !consignment?.cancelledAt;
+  /*
+   * §3.2: a booked order that was paused (On hold) or short-shipped (Pre-order)
+   * goes back to Ready to dispatch from here, once its stock is available again.
+   */
+  const showResume = canBook && (status === 'ON_HOLD' || status === 'PRE_ORDER') && Boolean(consignment) && !consignment?.cancelledAt;
+
+  const resumeOrder = () => {
+    startTransition(async () => {
+      const result = await resumeBookedOrderAction({ orderId });
+      if (result.ok) {
+        toast.success('Order resumed to Ready to dispatch.');
+        router.refresh();
+      } else {
+        toast.error(result.error);
+      }
+    });
+  };
 
   const dispatchOrder = () => {
     startTransition(async () => {
@@ -244,6 +262,13 @@ export function CourierPanel({
           {showDispatch ? (
             <Button size="sm" variant="secondary" onClick={dispatchOrder} disabled={pending}>
               <PackageCheck className="size-3.5" /> Mark dispatched
+            </Button>
+          ) : null}
+
+          {/* A paused, already-booked order goes straight back to Ready to dispatch. */}
+          {showResume ? (
+            <Button size="sm" variant="secondary" onClick={resumeOrder} disabled={pending}>
+              <PackageCheck className="size-3.5" /> Resume to ready
             </Button>
           ) : null}
 

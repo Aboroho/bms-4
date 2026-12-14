@@ -103,14 +103,26 @@ preserve the current courier status. `courierSyncStatus` and the separate delive
 attention flag surface reconciliation work; attention cannot be cleared while
 physical delivery quantities or linked return/exchange receipts remain outstanding.
 
-**Order, courier, returns, and exchange workflow.** Order outcome status is
-re-derived from line quantities after dispatch; the old derived line-resolution
-flag is not stored. `MIXED` and the partial outcomes describe the actual line
-outcomes, while courier sync/conflict and delivery-attention warnings remain
-separate, live conditions. Booking a courier is the normal path from `CONFIRMED`
-to `READY_TO_DISPATCH`; a manual Ready override is an audited, authorized action
-for a homogeneous Confirmed order and does not book a parcel. Bulk status actions
-cannot skip that workflow or dispatch orders with ambiguous line states.
+**Order, courier, returns, and exchange workflow.** The order status is derived
+from line quantities (§5): when every line holds one status the order is that
+status, and specific combinations (Delivered + Return processing → PD processing,
+Delivered + Exchanged → Partially exchanged, and so on) are checked before the
+generic `MIXED`.
+
+Before dispatch, the pre-dispatch statuses — Pending, Confirmed, Pre-order, On
+hold and Cancelled — move with the **whole order** (§3), never one line at a time;
+`READY_TO_DISPATCH` is produced only by a successful courier booking, and a booked
+order can never go back to Pending or Confirmed. Dispatch itself is an
+order-level action available only from Ready to dispatch: it stamps **every line**
+`DISPATCHED` and moves each line's units `Booked → Outgoing transit` (§3.3,
+§7). From then on the line matrix takes over and each line reports only the
+courier's outcome — Delivered, Return processing, and through them the return,
+exchange, damage and loss dispositions. Terminal statuses have no ordinary edge;
+a correction is an authorized reversal that restores the previous status and
+reverses its movement. Cancelled may be reopened to any pre-dispatch status
+before dispatch, and a paused booked order resumes to Ready to dispatch when its
+stock is available again. Bulk status actions cannot skip that workflow or
+dispatch orders with ambiguous line states.
 
 The order detail page places exactly six tabs below the header and order timeline:
 **Line Items**, **Customer & Courier**, **Return & Delivery**, **Exchange**,

@@ -12,31 +12,37 @@ import {
 import { RETURN_DELIVERY_TRANSITIONS, canTransitionReturnDelivery } from '@/features/orders/status-rules';
 
 /*
- * Supply-chain policy §7–§8: the order status is *derived* from line statuses,
- * a line row holds exactly one status, and the line matrix is the only
- * transition matrix. There is no independent order-status edit path.
+ * Order & Line-Item Status Policy (2026-12-14).
+ *
+ * Every pre-dispatch status is reached by moving the *order* (§3); the line
+ * matrix only holds the post-dispatch outcomes the courier reports (§4); and the
+ * header is derived from the quantities on the lines (§5).
  */
 describe('line status matrix', () => {
-  it('follows the happy path forward', () => {
-    expect(canTransitionLine('PENDING', 'CONFIRMED')).toBe(true);
-    expect(canTransitionLine('CONFIRMED', 'READY_TO_DISPATCH')).toBe(true);
-    // Dispatch is recorded on the order, so a line never *becomes* Dispatched.
-    // Its delivery outcome is reachable straight from the reserving status.
-    expect(canTransitionLine('READY_TO_DISPATCH', 'DELIVERED')).toBe(true);
-    expect(canTransitionLine('CONFIRMED', 'DELIVERED')).toBe(true);
+  it('moves a line through dispatch to its outcome', () => {
+    // §3.3.5: dispatch reaches every line, then the courier reports per line.
+    expect(canTransitionLine('DISPATCHED', 'DELIVERED')).toBe(true);
+    expect(canTransitionLine('DISPATCHED', 'RETURN_PROCESSING')).toBe(true);
     expect(canTransitionLine('DELIVERED', 'RETURN_PROCESSING')).toBe(true);
     expect(canTransitionLine('RETURN_PROCESSING', 'RETURNED')).toBe(true);
+    expect(canTransitionLine('RETURN_PROCESSING', 'DAMAGED')).toBe(true);
+    expect(canTransitionLine('RETURN_PROCESSING', 'LOST')).toBe(true);
   });
 
-  it('never lets a line report Dispatched, and keeps outcomes behind dispatch', () => {
-    // No line status can reach DISPATCHED: it is an order-level status.
+  it('has no line-level edge for the order-level statuses', () => {
+    // §4.1: these move only with the whole order, so a single line can never
+    // be edited into one. The services enforce the same rule.
+    for (const status of ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'CANCELLED'] as const) {
+      expect(allowedLineTransitions(status)).toEqual([]);
+    }
+    // A line never walks backwards into dispatch, and outcomes never sit behind
+    // a pre-dispatch status.
+    expect(canTransitionLine('READY_TO_DISPATCH', 'DELIVERED')).toBe(false);
+    expect(canTransitionLine('CONFIRMED', 'DELIVERED')).toBe(false);
+    expect(canTransitionLine('PENDING', 'DELIVERED')).toBe(false);
+    // Only the order-level dispatch action stamps Dispatched (§3.3.5).
     expect(canTransitionLine('READY_TO_DISPATCH', 'DISPATCHED')).toBe(false);
-    expect(canTransitionLine('CONFIRMED', 'DISPATCHED')).toBe(false);
-    expect(canTransitionLine('PENDING', 'DISPATCHED')).toBe(false);
-    // A delivery outcome is reachable from a reserving line because dispatch is
-    // order-level; a never-dispatched order is refused by the guard in
-    // recordLineStatusChanges (ORDER_NOT_DISPATCHED), which owns that rule.
-    expect(canTransitionLine('PENDING', 'DELIVERED')).toBe(true);
+    expect(canTransitionLine('DELIVERED', 'DISPATCHED')).toBe(false);
   });
 
   it('never starts an exchange by hand', () => {
@@ -46,18 +52,21 @@ describe('line status matrix', () => {
     }
     expect(canTransitionLine('DELIVERED', 'EXCHANGE_PROCESSING')).toBe(true);
     expect(canTransitionLine('EXCHANGE_PROCESSING', 'EXCHANGED')).toBe(true);
+    // A dispatched line is not delivered yet, so it cannot start an exchange.
+    expect(canTransitionLine('DISPATCHED', 'EXCHANGE_PROCESSING')).toBe(false);
   });
 
-  it('lets a cancelled line be reinstated as pending', () => {
-    expect(canTransitionLine('CANCELLED', 'PENDING')).toBe(true);
-    expect(allowedLineTransitions('CANCELLED')).toEqual(['PENDING']);
-    expect(canTransitionLine('CANCELLED', 'CONFIRMED')).toBe(false);
-    expect(canTransitionLine('CANCELLED', 'DISPATCHED')).toBe(false);
+  it('moves a cancelled line only with the order being reopened', () => {
+    // §3.1: Cancelled has no line-level edge; the order is reopened instead.
+    expect(allowedLineTransitions('CANCELLED')).toEqual([]);
+    expect(canTransitionLine('CANCELLED', 'PENDING')).toBe(false);
   });
 
-  it('keeps terminal outcomes correctable only back to delivered', () => {
+  it('keeps terminal outcomes correctable only through an authorized reversal', () => {
+    // §4: no ordinary edge leaves a terminal status; a correction is a
+    // reversal that restores the previous status and reverses its movement.
     for (const status of ['RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST'] as const) {
-      expect(allowedLineTransitions(status)).toEqual(['DELIVERED']);
+      expect(allowedLineTransitions(status)).toEqual([]);
     }
     expect(allowedLineTransitions('DELIVERED')).toEqual(['RETURN_PROCESSING', 'EXCHANGE_PROCESSING']);
   });
@@ -88,6 +97,24 @@ describe('quantity-derived order status', () => {
     expect(deriveOrderStatusFromLines([])).toBeNull();
   });
 
+  it('names every §5 combination, specific before general', () => {
+    // The partials the policy names, each derived from the quantities present.
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'RETURN_PROCESSING', 'RETURNED'])).toBe('PD_PROCESSING');
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'RETURN_PROCESSING', 'DAMAGED'])).toBe('PD_PROCESSING');
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'EXCHANGE_PROCESSING', 'EXCHANGED'])).toBe('PX_PROCESSING');
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'EXCHANGED'])).toBe('PARTIALLY_EXCHANGED');
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'RETURNED'])).toBe('PARTIALLY_DELIVERED');
+    // Delivered alongside exchange processing is PX processing, even with a return.
+    expect(deriveOrderStatusFromLines(['EXCHANGE_PROCESSING', 'DELIVERED', 'RETURNED'])).toBe('PX_PROCESSING');
+    // Without a delivered quantity the general exchange-processing row applies.
+    expect(deriveOrderStatusFromLines(['EXCHANGE_PROCESSING', 'RETURNED'])).toBe('EXCHANGE_PROCESSING');
+    // Damage and loss never invent a named partial.
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'DAMAGED'])).toBe('MIXED');
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'LOST'])).toBe('MIXED');
+    // Every line in one status is that status, dispatch included.
+    expect(deriveOrderStatusFromLines(['DISPATCHED', 'DISPATCHED'])).toBe('DISPATCHED');
+  });
+
   it('weighs quantities, not rows', () => {
     // The line table can hold several rows; the status follows unit counts.
     expect(deriveOrderStatusFromLines(['DELIVERED'])).toBe('DELIVERED');
@@ -97,32 +124,33 @@ describe('quantity-derived order status', () => {
 });
 
 describe('Return & Delivery quantity status matrix', () => {
-  it('mirrors the line matrix and never reopens dispatch or starts an exchange', () => {
+  it('offers only the courier outcomes after dispatch (§4)', () => {
     expect(RETURN_DELIVERY_TRANSITIONS).toEqual({
-      PENDING: ['CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'CANCELLED', 'DELIVERED', 'RETURN_PROCESSING'],
-      CONFIRMED: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'CANCELLED', 'DELIVERED', 'RETURN_PROCESSING'],
-      PRE_ORDER: ['PENDING', 'CONFIRMED', 'ON_HOLD', 'CANCELLED', 'READY_TO_DISPATCH'],
-      ON_HOLD: ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'CANCELLED', 'READY_TO_DISPATCH'],
-      READY_TO_DISPATCH: ['CONFIRMED', 'ON_HOLD', 'PRE_ORDER', 'CANCELLED', 'DELIVERED', 'RETURN_PROCESSING'],
+      PENDING: [],
+      CONFIRMED: [],
+      PRE_ORDER: [],
+      ON_HOLD: [],
+      READY_TO_DISPATCH: [],
       DISPATCHED: ['DELIVERED', 'RETURN_PROCESSING'],
       DELIVERED: ['RETURN_PROCESSING', 'EXCHANGE_PROCESSING'],
-      RETURN_PROCESSING: ['RETURNED', 'DAMAGED', 'LOST', 'DELIVERED'],
+      RETURN_PROCESSING: ['RETURNED', 'DAMAGED', 'LOST'],
       EXCHANGE_PROCESSING: ['EXCHANGED', 'DELIVERED'],
-      RETURNED: ['DELIVERED'],
-      EXCHANGED: ['DELIVERED'],
-      DAMAGED: ['DELIVERED'],
-      LOST: ['DELIVERED'],
-      CANCELLED: ['PENDING'],
+      RETURNED: [],
+      EXCHANGED: [],
+      DAMAGED: [],
+      LOST: [],
+      CANCELLED: [],
     });
     for (const [from, targets] of Object.entries(RETURN_DELIVERY_TRANSITIONS)) {
-      // Dispatch is only reachable from Ready to dispatch, and the workflow
-      // layer additionally requires a successful courier booking (§7.2).
-      if (from !== 'READY_TO_DISPATCH') expect(targets, from).not.toContain('DISPATCHED');
+      // Dispatch is an order-level action, never a line pick (§3.4).
+      expect(targets, from).not.toContain('DISPATCHED');
+      // Exchange processing is auto-started by the linked exchange order.
       if (from !== 'DELIVERED') expect(targets, from).not.toContain('EXCHANGE_PROCESSING');
     }
     expect(canTransitionReturnDelivery('EXCHANGE_PROCESSING', 'EXCHANGED')).toBe(true);
     expect(canTransitionReturnDelivery('DISPATCHED', 'EXCHANGE_PROCESSING')).toBe(false);
-    expect(canTransitionReturnDelivery('DAMAGED', 'DELIVERED')).toBe(true);
+    // No ordinary correction out of a terminal status (§4).
+    expect(canTransitionReturnDelivery('DAMAGED', 'DELIVERED')).toBe(false);
   });
 });
 

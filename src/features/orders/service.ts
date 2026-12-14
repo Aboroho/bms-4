@@ -16,7 +16,7 @@ import { canonicalDistrict } from '@/lib/geo/bd-locations';
 import { getAvailability } from '@/features/inventory/service';
 import { priceOrder } from '@/features/orders/pricing';
 import {
-  canTransitionLine,
+  canTransitionOrder,
   deriveOrderStatus,
   IN_FLIGHT_LINE_STATUSES,
   MANUAL_ORDER_STATUSES,
@@ -249,14 +249,25 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput,
       });
     }
 
-    // A single line beyond On hand makes the whole order a Pre-order; nothing is
-    // reserved and no partial promise is made (policy §8.1).
+    /*
+     * §2: a single line beyond On hand makes the whole order a Pre-order —
+     * nothing is reserved and no partial promise is made. The one exception is a
+     * deliberate On hold: the user asked to park the order, so it opens On hold
+     * even when it is short (and still reserves nothing).
+     */
     const availability = await getAvailability(input.storeId, input.lines.map((line) => line.stockItemId));
     const shortLines = inStore
       ? []
       : input.lines.filter((line) => line.quantity > (availability.get(line.stockItemId)?.available ?? 0));
-    const requestedStatus: OrderLineStatus = inStore ? 'DELIVERED' : input.initialStatus === 'ON_HOLD' ? 'ON_HOLD' : input.initialStatus === 'PRE_ORDER' ? 'PRE_ORDER' : 'PENDING';
-    const lineStatus: OrderLineStatus = shortLines.length > 0 ? 'PRE_ORDER' : requestedStatus;
+    const requestedStatus: OrderLineStatus = inStore
+      ? 'DELIVERED'
+      : input.initialStatus === 'ON_HOLD'
+        ? 'ON_HOLD'
+        : input.initialStatus === 'PRE_ORDER'
+          ? 'PRE_ORDER'
+          : 'PENDING';
+    const keepPaused = input.initialStatus === 'ON_HOLD' || input.initialStatus === 'PRE_ORDER';
+    const lineStatus: OrderLineStatus = shortLines.length > 0 && !keepPaused ? 'PRE_ORDER' : requestedStatus;
     const status = deriveOrderStatus(input.lines.map((line) => ({ status: lineStatus, quantity: line.quantity }))) ?? 'PENDING';
 
     const order = await tx.order.create({
@@ -360,12 +371,14 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput,
       await applyMovements(tx, openingMovements, { actorId: user.id, actorName: user.name, referenceLabel: order.code });
     }
 
-    if (shortLines.length > 0 && input.initialStatus !== 'PRE_ORDER') {
+    if (shortLines.length > 0) {
+      // The alert is raised either way: staff need to know the promise is short
+      // whether the order opened as a Pre-order or was parked On hold.
       await tx.orderDeliveryLog.create({
         data: {
           orderId: order.id,
           event: 'PRE_ORDER_SHORTAGE',
-          detail: `Opened as a pre-order: ${shortLines.map((line) => stockItems.find((item) => item.id === line.stockItemId)?.sku ?? 'item').join(', ')} exceed available stock. Nothing was reserved.`,
+          detail: `Opened${lineStatus === 'PRE_ORDER' ? ' as a pre-order' : ' on hold'}: ${shortLines.map((line) => stockItems.find((item) => item.id === line.stockItemId)?.sku ?? 'item').join(', ')} exceed available stock. Nothing was reserved.`,
           actorId: user.id,
           actorName: user.name,
         },
@@ -738,6 +751,19 @@ export async function changeOrderStatus(
       throw new DomainError('A dispatched order can only change through its line quantities.', 'DERIVED_STATUS');
     }
 
+    /*
+     * §3.2: once a courier holds the parcel an order can never go back to
+     * Pending or Confirmed — the booking exists and the goods are promised to a
+     * courier. On hold and Pre-order are the only pauses available.
+     */
+    const booked = order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment);
+    if (booked && (input.status === 'PENDING' || input.status === 'CONFIRMED') && order.status !== 'CANCELLED') {
+      throw new DomainError(
+        'A booked order cannot return to Pending or Confirmed. Use On hold or Pre-order to pause it.',
+        'ORDER_BOOKED',
+      );
+    }
+
     const target = lineStatusForOrderTarget(input.status);
     if (!target) throw new DomainError('That status is not a line status.', 'INVALID_TARGET');
     /*
@@ -767,6 +793,7 @@ export async function changeOrderStatus(
         orderStoreId: order.storeId,
         transitions,
         reason: input.reason ?? 'Order cancelled',
+        orderLevelMove: true,
       });
       if (irreversible.length > 0) {
         await tx.orderDeliveryLog.create({
@@ -781,12 +808,22 @@ export async function changeOrderStatus(
       }
       await tx.order.update({ where: { id: order.id }, data: { cancelledAt: new Date(), cancelReason: input.reason ?? null } });
     } else {
-      const active = order.lines.filter((line) => !['CANCELLED', 'DELIVERED', 'RETURNED', 'DAMAGED', 'LOST', 'EXCHANGED', 'DISPATCHED', 'RETURN_PROCESSING', 'EXCHANGE_PROCESSING'].includes(line.status));
+      /*
+       * Reopening a cancelled order (§3.1) moves its cancelled lines back, so
+       * Cancelled counts as movable here even though it is not a pre-dispatch
+       * status. A settled line (delivered, returned, …) is never pulled back.
+       */
+      const active = order.lines.filter((line) => PRE_DISPATCH_LINE.includes(line.status) || line.status === 'CANCELLED');
       if (active.length === 0) throw new DomainError('There is nothing left to move on this order.', 'NOTHING_TO_MOVE');
-      const invalid = active.filter((line) => !canTransitionLine(line.status, target) && line.status !== target);
-      if (invalid.length > 0) {
+      /*
+       * This is an order-level move, so the *order* matrix decides whether it is
+       * allowed (policy §3.1–§3.2). The line matrix only governs the
+       * post-dispatch statuses a single line can take in the Return & Delivery
+       * tab (§4), which is why order-level targets have no line-level edge.
+       */
+      if (order.status !== input.status && !canTransitionOrder(order.status, input.status) && !override) {
         throw new DomainError(
-          `Cannot move a ${ORDER_STATUS_LABELS[order.status].toLowerCase()} order to ${ORDER_STATUS_LABELS[input.status].toLowerCase()}: ${invalid.length} line(s) cannot take that status.`,
+          `Cannot move a ${ORDER_STATUS_LABELS[order.status].toLowerCase()} order to ${ORDER_STATUS_LABELS[input.status].toLowerCase()}.`,
           'INVALID_TRANSITION',
         );
       }
@@ -801,6 +838,7 @@ export async function changeOrderStatus(
           orderStoreId: order.storeId,
           transitions,
           reason: `Order moved to ${ORDER_STATUS_LABELS[input.status]}`,
+          orderLevelMove: true,
         });
       }
       if (input.status === 'CONFIRMED') await tx.order.update({ where: { id: order.id }, data: { confirmedAt: new Date() } });
@@ -865,14 +903,20 @@ export async function recordLineStatusChanges(
       if (!line) throw new ValidationError('One of the selected lines no longer belongs to this order.');
       const permission = permissionForLineTransition(change.targetStatus);
       requirePermission(user, permission);
-      if (!canTransitionLine(line.status, change.targetStatus)) {
-        throw new DomainError(
-          `A ${line.status.replaceAll('_', ' ').toLowerCase()} line cannot become ${change.targetStatus.replaceAll('_', ' ').toLowerCase()}.`,
-          'INVALID_LINE_TRANSITION',
-        );
-      }
-      if (change.targetStatus === 'READY_TO_DISPATCH' || change.targetStatus === 'DISPATCHED') {
-        throw new DomainError('Courier booking and dispatch have their own workflow action.', 'WORKFLOW_ONLY');
+      /*
+       * Order-level statuses move only with their workflow (booking, dispatch)
+       * or with the order itself; a single line is never edited into one (§4.1).
+       * Return processing → Delivered is the one documented correction for a
+       * return commitment that was never received (policy §4, §7); it is paired
+       * with its Return entry below, never taken as a plain outcome.
+       */
+      if (change.targetStatus === 'DELIVERED' && line.status === 'RETURN_PROCESSING') {
+        /* allowed: reversed with its Return entry below */
+      } else if (['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'DISPATCHED', 'CANCELLED'].includes(change.targetStatus)) {
+        if (change.targetStatus === 'READY_TO_DISPATCH' || change.targetStatus === 'DISPATCHED') {
+          throw new DomainError('Courier booking and dispatch have their own workflow action.', 'WORKFLOW_ONLY');
+        }
+        throw new DomainError('That status moves with the whole order, not one line.', 'ORDER_LEVEL_STATUS');
       }
       if (change.targetStatus === 'EXCHANGE_PROCESSING' || change.targetStatus === 'EXCHANGED') {
         throw new DomainError('Exchange processing is started by the linked exchange order.', 'EXCHANGE_MANAGED');
@@ -905,11 +949,21 @@ export async function recordLineStatusChanges(
       };
     });
 
+    /*
+     * Return processing → Delivered is the one authorized correction here: an
+     * unreceived return commitment is reversed back to Delivered (policy §4,
+     * §7). It restores the previous status and reverses the movement, and it is
+     * the only exception to the matrix this engine is allowed to apply.
+     */
     const applied = await applyLineTransitions(tx, { userId: user.id, userName: user.name }, {
       orderId: order.id,
       orderCode: order.code,
       orderStoreId: order.storeId,
-      transitions,
+      transitions: transitions.map((entry) => (
+        entry.line.status === 'RETURN_PROCESSING' && entry.request.targetStatus === 'DELIVERED'
+          ? { ...entry, correction: true as const }
+          : entry
+      )),
       reason: input.reason,
     });
     const derived = await rederiveOrderStatusTx(tx, order.id, { user, reason: `Line outcome recorded: ${input.reason}` });
@@ -933,6 +987,38 @@ export async function recordLineStatusChanges(
 /* -------------------------------------------------------------------------- */
 /* Courier-driven transitions                                                  */
 /* -------------------------------------------------------------------------- */
+
+/**
+ * Moves an order's lines to Ready to dispatch after a courier booking.
+ *
+ * Booking a Confirmed order and resuming a booked On hold / Pre-order order both
+ * land here (policy §3.2, §3.3). Lines that are already Ready to dispatch are
+ * left alone, and a line that has physically shipped is never pulled back.
+ */
+export async function moveLinesToReady(
+  tx: Tx,
+  user: { id: string | null; name: string },
+  orderId: string,
+  orderCode: string,
+  orderStoreId: string,
+  reason: string,
+): Promise<{ moved: number }> {
+  const order = await loadOrderForTransition(tx, orderId);
+  const candidates = order.lines.filter((line) => PRE_DISPATCH_LINE.includes(line.status) && line.status !== 'READY_TO_DISPATCH');
+  if (candidates.length === 0) return { moved: 0 };
+  const results = await applyLineTransitions(tx, { userId: user.id, userName: user.name, isSystem: user.id === null }, {
+    orderId,
+    orderCode,
+    orderStoreId,
+    transitions: candidates.map((line) => ({
+      line,
+      request: { lineId: line.id, quantity: line.quantity, targetStatus: 'READY_TO_DISPATCH' as OrderLineStatus },
+    })),
+    reason,
+    orderLevelMove: true,
+  });
+  return { moved: results.length };
+}
 
 /**
  * After a successful courier booking: every pre-dispatch line that still owes a
@@ -965,17 +1051,14 @@ export async function markLinesReadyToDispatch(
 /**
  * Staff confirm that the parcel physically left the store.
  *
- * Dispatch is an *order-level* step: the order leaves the store once, as one
- * parcel, so the order header carries `DISPATCHED` while the lines keep the
- * status their quantity is actually in. Ordinary lines that were waiting in
- * `READY_TO_DISPATCH` move back to the reserving status `CONFIRMED` — their
- * units stay `Booked` (they are physically in the parcel, not on the shelf) and
- * the line matrix has no `READY_TO_DISPATCH → DISPATCHED` edge any more, which
- * is what keeps `DISPATCHED` out of line rows.
+ * Dispatch is an order-level action: it is only allowed from Ready to dispatch
+ * and it moves *every* line with the order, so each line becomes `DISPATCHED`
+ * (policy §3.3.5). The physical handover is one movement per line,
+ * `Booked → Outgoing transit`, which is the bucket the reports count as "with
+ * the courier".
  *
- * Only the part of a line that has actually settled (`DELIVERED`,
- * `RETURN_PROCESSING`, damages, …) keeps its own status; dispatch never invents
- * a per-line outcome.
+ * Lines that already settled (a partial delivery, a return in progress) keep
+ * their own status; dispatch never invents a per-line outcome.
  */
 export async function markOrderDispatched(
   user: SessionUser,
@@ -985,27 +1068,26 @@ export async function markOrderDispatched(
   return withTransaction(async (tx) => {
     const order = await loadOrderForTransition(tx, input.orderId);
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
-    if (order.courierStatus === 'NOT_BOOKED') {
+    /*
+     * §3.4: Dispatched is only reachable from Ready to dispatch, and only a
+     * booked order can be ready. Both are checked here rather than trusted from
+     * the caller, so a stale screen cannot dispatch an unbooked parcel.
+     */
+    if (order.status !== 'READY_TO_DISPATCH') {
+      throw new DomainError(
+        `Only a Ready to dispatch order can be dispatched (currently ${ORDER_STATUS_LABELS[order.status].toLowerCase()}).`,
+        'ORDER_NOT_READY_TO_DISPATCH',
+      );
+    }
+    if (order.courierStatus === 'NOT_BOOKED' || !order.consignment) {
       throw new DomainError('Book the courier before marking this order dispatched.', 'COURIER_NOT_BOOKED');
     }
     const candidates = order.lines.filter((line) => line.status === 'READY_TO_DISPATCH');
     if (candidates.length === 0) throw new DomainError('No line is ready to dispatch.', 'NOTHING_TO_DISPATCH');
 
-    /*
-     * Dispatch is an order-level step: the parcel leaves the store once, as one
-     * shipment. The order header carries `DISPATCHED`; the line rows keep the
-     * status their quantity is actually in and simply lose the pending
-     * `Ready to dispatch` marker (back to `Confirmed`, which still reserves).
-     * No line row ever reports Dispatched — that fact belongs to the order.
-     *
-     * The units stay `Booked` until the courier reports what happened: a
-     * delivered line takes them `Booked → Complete` and a recalled one
-     * `Booked → Incoming transit`. The reservation keeps the stock committed to
-     * this order while the parcel is in flight, so nothing is lost or counted twice.
-     */
     const transitions = candidates.map((line) => ({
       line,
-      request: { lineId: line.id, quantity: line.quantity, targetStatus: 'CONFIRMED' as OrderLineStatus },
+      request: { lineId: line.id, quantity: line.quantity, targetStatus: 'DISPATCHED' as OrderLineStatus },
     }));
     await applyLineTransitions(tx, { userId: user.id, userName: user.name }, {
       orderId: order.id,
@@ -1013,10 +1095,12 @@ export async function markOrderDispatched(
       orderStoreId: order.storeId,
       transitions,
       reason: input.note ?? 'Parcel dispatched',
+      orderLevelMove: true,
     });
+    const dispatchedAt = new Date();
     await tx.order.update({
       where: { id: order.id },
-      data: { dispatchedAt: new Date(), status: 'DISPATCHED' },
+      data: { dispatchedAt, status: 'DISPATCHED' },
     });
     await tx.orderStatusHistory.create({
       data: {
@@ -1031,6 +1115,18 @@ export async function markOrderDispatched(
     });
     await tx.orderDeliveryLog.create({
       data: { orderId: order.id, event: 'DISPATCHED', detail: input.note ?? null, actorId: user.id, actorName: user.name },
+    });
+    await recalculateOrderProfitLoss(tx, order.id);
+    await recordActivity(tx, user, {
+      module: 'orders',
+      action: 'ORDER_DISPATCHED',
+      entityType: 'Order',
+      entityId: order.id,
+      entityRef: order.code,
+      storeId: order.storeId,
+      reason: input.note ?? null,
+      beforeData: { status: order.status },
+      afterData: { status: 'DISPATCHED', lines: candidates.length },
     });
     return { moved: candidates.length };
   });
@@ -1595,9 +1691,9 @@ export async function resolveDeliveryAttention(user: SessionUser, orderId: strin
     if (!order.attentionNeeded) return;
 
     /*
-     * A dispatched order keeps its un-invoiced lines in a reserving status
-     * (Confirmed/Pending/Ready to dispatch) until an outcome is recorded, so
-     * those are the quantities the courier's report has not accounted for yet.
+     * A dispatched order keeps its un-invoiced lines at `Dispatched` until an
+     * outcome is recorded, so those are the quantities the courier's report has
+     * not accounted for yet (§3.3.5, §4).
      */
     const unresolved = await tx.orderLine.count({
       where: { orderId: order.id, status: { in: IN_FLIGHT_LINE_STATUSES } },

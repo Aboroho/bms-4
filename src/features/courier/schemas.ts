@@ -44,6 +44,11 @@ export const manualTrackingSchema = z.object({
   reason: z.string().trim().min(5, 'Give a reason (5+ characters)').max(500),
 });
 
+/** Resuming a booked On hold / Pre-order order back to Ready to dispatch. */
+export const resumeBookedOrderSchema = z.object({
+  orderId: z.string().min(1),
+});
+
 export const cancelConsignmentSchema = z.object({
   orderId: z.string().min(1),
   reason: z.string().trim().min(5, 'Give a reason (5+ characters)').max(500),

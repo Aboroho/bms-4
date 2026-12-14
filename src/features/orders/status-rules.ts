@@ -84,28 +84,33 @@ export const LINE_STATUS_LABELS: Record<OrderLineStatus, string> = {
  * creating a linked exchange order; the workflow layer enforces both.
  */
 export const LINE_TRANSITIONS: Record<OrderLineStatus, OrderLineStatus[]> = {
-  // The delivery outcomes are also reachable from a reserving line because the
-  // parcel leaves at the order level: once it is dispatched, each line takes the
-  // outcome the courier reports for its quantity.
-  PENDING: ['CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'CANCELLED', 'DELIVERED', 'RETURN_PROCESSING'],
-  CONFIRMED: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'CANCELLED', 'DELIVERED', 'RETURN_PROCESSING'],
-  PRE_ORDER: ['PENDING', 'CONFIRMED', 'ON_HOLD', 'CANCELLED', 'READY_TO_DISPATCH'],
-  ON_HOLD: ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'CANCELLED', 'READY_TO_DISPATCH'],
-  // Dispatch is an order-level step (the parcel leaves once); a line keeps the
-  // status its quantity is in, so no line ever becomes `DISPATCHED`.
-  // Confirmed is the dispatch hand-over: the parcel is out, the quantity is still
-  // reserved, and the line waits for the courier's outcome.
-  READY_TO_DISPATCH: ['CONFIRMED', 'ON_HOLD', 'PRE_ORDER', 'CANCELLED', 'DELIVERED', 'RETURN_PROCESSING'],
+  /*
+   * Order-level statuses. These are only ever reached by moving the whole order,
+   * never one line at a time, so they have no line-level edge of their own. The
+   * line picks them up because the order moves *every* line together (policy §1,
+   * §4.1); `applyLineTransitions` is called with the whole order in hand.
+   */
+  PENDING: [],
+  CONFIRMED: [],
+  PRE_ORDER: [],
+  ON_HOLD: [],
+  READY_TO_DISPATCH: [],
+  // Dispatch is recorded at order level (only from Ready to dispatch) and stamps
+  // every line with it, so the handover is the one way a line becomes Dispatched.
+  // The services enforce that; there is no line-level action for it (§3.3).
   DISPATCHED: ['DELIVERED', 'RETURN_PROCESSING'],
+  // Line-level statuses: the courier's report about quantity already shipped.
   DELIVERED: ['RETURN_PROCESSING', 'EXCHANGE_PROCESSING'],
-  RETURN_PROCESSING: ['RETURNED', 'DAMAGED', 'LOST', 'DELIVERED'],
+  RETURN_PROCESSING: ['RETURNED', 'DAMAGED', 'LOST'],
   EXCHANGE_PROCESSING: ['EXCHANGED', 'DELIVERED'],
-  // Terminal statuses: only an authorized correction may leave them (§7.2).
-  RETURNED: ['DELIVERED'],
-  EXCHANGED: ['DELIVERED'],
-  DAMAGED: ['DELIVERED'],
-  LOST: ['DELIVERED'],
-  CANCELLED: ['PENDING'],
+  // Terminal statuses. A correction is an authorized reversal that restores the
+  // previous status *and* reverses its movement (§7); ordinary edits never leave
+  // these, so no plain transition exists.
+  RETURNED: [],
+  EXCHANGED: [],
+  DAMAGED: [],
+  LOST: [],
+  CANCELLED: [],
 };
 
 export function allowedLineTransitions(from: OrderLineStatus): OrderLineStatus[] {
@@ -150,8 +155,12 @@ export const ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   // The only edge into `DISPATCHED` is the dispatch action itself, taken while
   // the parcel is Ready to dispatch (see `markOrderDispatched`).
   READY_TO_DISPATCH: ['DISPATCHED', 'ON_HOLD', 'PRE_ORDER', 'CANCELLED'],
-  // Reopening is allowed only from Cancelled, and only before dispatch.
-  CANCELLED: ['PENDING'],
+  /*
+   * A cancelled order may be reopened before dispatch, to any pre-dispatch
+   * status (§3.1). Pending and Confirmed re-reserve the stock (and are refused
+   * when any line is short); Pre-order and On hold hold nothing.
+   */
+  CANCELLED: ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD'],
   // Everything below is derived from line quantities and has no direct target.
   DISPATCHED: [],
   DELIVERED: [],
@@ -215,8 +224,14 @@ export const POST_DISPATCH_ORDER_STATUSES: OrderStatus[] = [
   'PD_PROCESSING', 'PX_PROCESSING', 'PARTIALLY_EXCHANGED',
 ];
 
-/** Line statuses that still describe an open parcel on its way to the customer. */
-export const IN_FLIGHT_LINE_STATUSES: OrderLineStatus[] = ['CONFIRMED', 'PENDING', 'READY_TO_DISPATCH'];
+/**
+ * Lines whose goods have left (or are about to leave) but whose physical
+ * outcome the courier has not reported yet. `DISPATCHED` is the status every
+ * line carries between the handover and the courier's report (§3.3.5), so it
+ * belongs here alongside the pre-dispatch reservations a not-yet-stamped order
+ * can still hold.
+ */
+export const IN_FLIGHT_LINE_STATUSES: OrderLineStatus[] = ['DISPATCHED', 'CONFIRMED', 'PENDING', 'READY_TO_DISPATCH'];
 
 /** Statuses only an authorized override/reversal operation may assign. */
 export const CORRECTION_ONLY_STATUSES: OrderStatus[] = ['RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST'];
@@ -249,11 +264,16 @@ export function deriveOrderStatus(entries: Array<{ status: OrderLineStatus; quan
   // 1. Homogeneous quantities take that status directly.
   if (totals.size === 1) return [...totals.keys()][0]! as OrderStatus;
 
-  // 2. Specific combinations, most specific first.
-  if (only('DELIVERED', 'RETURN_PROCESSING')) return 'PD_PROCESSING';
-  if (only('DELIVERED', 'EXCHANGE_PROCESSING', 'EXCHANGED') && has('EXCHANGE_PROCESSING')) return 'PX_PROCESSING';
-  if (only('DELIVERED', 'EXCHANGED')) return 'PARTIALLY_EXCHANGED';
-  if (only('DELIVERED', 'RETURNED')) return 'PARTIALLY_DELIVERED';
+  /*
+   * §5, specific before general. Each row lists the combination it names; a
+   * super-set (say Delivered + Returned + Return processing) still belongs to
+   * the row whose defining quantities are present, so the tests are `has`
+   * based rather than strict equality. Damage and loss only ever reach `MIXED`.
+   */
+  if (has('DELIVERED') && has('RETURN_PROCESSING')) return 'PD_PROCESSING';
+  if (has('DELIVERED') && has('EXCHANGE_PROCESSING')) return 'PX_PROCESSING';
+  if (has('DELIVERED') && has('EXCHANGED') && only('DELIVERED', 'EXCHANGED')) return 'PARTIALLY_EXCHANGED';
+  if (has('DELIVERED') && has('RETURNED')) return 'PARTIALLY_DELIVERED';
   if (has('EXCHANGE_PROCESSING') && only('EXCHANGE_PROCESSING', 'EXCHANGED', 'DELIVERED', 'RETURNED')) return 'EXCHANGE_PROCESSING';
   if (has('DAMAGED') || has('LOST')) return 'MIXED';
 

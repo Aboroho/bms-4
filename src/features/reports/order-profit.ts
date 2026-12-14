@@ -81,7 +81,12 @@ export async function orderProfitDetail(orderId: string) {
   const inStore = order.channel === 'IN_STORE';
   const lines = order.lines.map((line) => {
     const delivered = line.status === 'DELIVERED' || line.status === 'EXCHANGED';
-    const costBearing = ['DISPATCHED', 'DELIVERED', 'EXCHANGE_PROCESSING', 'EXCHANGED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'LOST'].includes(line.status);
+    /*
+     * A line that is only Dispatched is still with the courier: the sale is not
+     * realised yet, so it is neither revenue nor cost. The cost is recognised
+     * with the first outcome the courier reports (delivered, returning, lost).
+     */
+    const costBearing = ['DELIVERED', 'EXCHANGE_PROCESSING', 'EXCHANGED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'LOST'].includes(line.status);
     // The snapshot is per unit and survives a split unchanged. A restocked
     // return has released its cost through the ledger, so RETURNED carries none.
     const perUnit = dec(line.productCostSnapshot);

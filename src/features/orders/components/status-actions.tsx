@@ -23,6 +23,7 @@ export function OrderStatusActions({
   canOverride,
   canChangeStatus,
   isExchange = false,
+  booked = false,
 }: {
   orderId: string;
   currentStatus: OrderStatus;
@@ -30,6 +31,8 @@ export function OrderStatusActions({
   canOverride: boolean;
   canChangeStatus: boolean;
   isExchange?: boolean;
+  /** A courier booking exists, so Pending and Confirmed are no longer reachable (§3.2). */
+  booked?: boolean;
 }) {
   const router = useRouter();
   const [target, setTarget] = React.useState<OrderStatus | null>(null);
@@ -61,10 +64,16 @@ export function OrderStatusActions({
     'EXCHANGED',
     'MIXED',
   ]);
+  /*
+   * §3.2: once the courier holds the parcel the order cannot go back to Pending
+   * or Confirmed — On hold and Pre-order are the only pauses. Hiding the two
+   * targets here keeps the menu honest instead of offering a refused action.
+   */
   const allowed = rawAllowed.filter((status) =>
     status !== 'READY_TO_DISPATCH' &&
     !derivedOnly.has(status) &&
-    !(isExchange && status === 'CANCELLED'),
+    !(isExchange && status === 'CANCELLED') &&
+    !(booked && (status === 'PENDING' || status === 'CONFIRMED')),
   );
   const unavailable = allStatuses.filter(
     (status) =>
