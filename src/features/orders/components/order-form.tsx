@@ -18,7 +18,7 @@ import { FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
 import { FormStages, type FormStage } from '@/components/shared/form-stages';
 import { focusField } from '@/lib/forms/focus';
-import { INTERNAL_STATUS_LABELS } from '@/features/orders/status-rules';
+import { ORDER_STATUS_LABELS, type DerivedOrderStatus } from '@/features/orders/order-derivation';
 import { CustomerPanel } from '@/features/orders/components/customer-panel';
 import { OrderLineTable, type OrderDraftLine } from '@/features/orders/components/order-line-table';
 import { OrderProductPicker, type PickedOrderLine } from '@/features/orders/components/order-product-picker';
@@ -140,7 +140,6 @@ export function OrderForm({
   const [picked, setPicked] = React.useState<PickedOrderLine[]>(
     (initial?.lines ?? []).map((line) => ({
       variantId: line.key,
-      stockItemId: line.stockItemId,
       sku: line.sku,
       productTitle: line.title,
       variantLabel: line.variantLabel,
@@ -173,7 +172,7 @@ export function OrderForm({
     setLines((current) => {
       let changed = false;
       const next = current.map((line) => {
-        const figure = available[line.stockItemId];
+        const figure = available[line.key];
         if (figure === undefined || figure === line.available) return line;
         changed = true;
         return { ...line, available: figure };
@@ -288,13 +287,13 @@ export function OrderForm({
         const existing = current.find((line) => line.key === pick.variantId);
         return {
           key: pick.variantId,
-          stockItemId: pick.stockItemId,
+          variantId: pick.variantId,
           sku: pick.sku,
           title: pick.productTitle,
           variantLabel: pick.variantLabel,
           imageUrl: pick.imageUrl,
           chips: pick.chips,
-          available: existing?.available ?? available[pick.stockItemId] ?? 0,
+          available: existing?.available ?? available[pick.variantId] ?? 0,
           listPrice: pick.listPrice,
           quantity: String(pick.quantity),
           unitPrice: existing?.unitPrice ?? pick.unitPrice,
@@ -316,7 +315,6 @@ export function OrderForm({
         const existing = current.find((pick) => pick.variantId === line.key);
         return {
           variantId: line.key,
-          stockItemId: line.stockItemId,
           sku: line.sku,
           productTitle: line.title,
           variantLabel: line.variantLabel,
@@ -332,7 +330,7 @@ export function OrderForm({
 
   const handleScanAdd = (item: ScannedVariantResult) => {
     // Always record the live availability from the scan lookup.
-    setAvailable((current) => ({ ...current, [item.stockItemId]: item.available }));
+    setAvailable((current) => ({ ...current, [item.variantId]: item.available }));
     const onHand = item.available;
     const existingLine = lines.find((line) => line.key === item.variantId);
 
@@ -353,7 +351,6 @@ export function OrderForm({
         // Line existed (e.g. from manual add) but picked wasn't in sync - keep in sync.
         return [...current, {
           variantId: item.variantId,
-          stockItemId: item.stockItemId,
           sku: item.sku,
           productTitle: item.productTitle,
           variantLabel: item.variantLabel,
@@ -374,7 +371,6 @@ export function OrderForm({
 
     const newLine: OrderDraftLine = {
       key: item.variantId,
-      stockItemId: item.stockItemId,
       sku: item.sku,
       title: item.productTitle,
       variantLabel: item.variantLabel,
@@ -390,7 +386,6 @@ export function OrderForm({
     setLines((current) => [...current, newLine]);
     setPicked((current) => [...current, {
       variantId: item.variantId,
-      stockItemId: item.stockItemId,
       sku: item.sku,
       productTitle: item.productTitle,
       variantLabel: item.variantLabel,
@@ -426,12 +421,12 @@ export function OrderForm({
   // Recheck against the server whenever the basket, a quantity, or the store
   // changes. Picker availability is only a snapshot; another order may reserve
   // stock while this form is open.
-  const stockCheckKey = lines.map((line) => `${line.stockItemId}:${line.quantity}`).sort().join('|');
+  const stockCheckKey = lines.map((line) => `${line.key}:${line.quantity}`).sort().join('|');
   React.useEffect(() => {
     if (!storeId || !stockCheckKey) return;
     let current = true;
-    const stockItemIds = [...new Set(stockCheckKey.split('|').map((entry) => entry.split(':')[0]!).filter(Boolean))];
-    void orderPickerAvailabilityAction({ stockItemIds, storeId }).then((result) => {
+    const variantIds = [...new Set(stockCheckKey.split('|').map((entry) => entry.split(':')[0]!).filter(Boolean))];
+    void orderPickerAvailabilityAction({ variantIds, storeId }).then((result) => {
       if (current && result.ok) applyAvailability(result.data);
     });
     return () => {
@@ -540,7 +535,7 @@ export function OrderForm({
       internalNote: values.internalNote.trim() || null,
       courierNote: values.courierNote.trim() || null,
       lines: lines.map((line) => ({
-        stockItemId: line.stockItemId,
+        variantId: line.key,
         quantity: Number(line.quantity),
         unitPrice: line.unitPrice,
         discountType: line.discountValue ? line.discountType : null,
@@ -1125,10 +1120,7 @@ export function OrderForm({
                       <span>Collect on delivery</span>
                       <span className="tabular-nums">
                         {formatMoney(
-                          payableAfterAdvance({
-                            customerCollectable: totals.customerCollectable,
-                            amountPaid: advance,
-                          }),
+                          payableAfterAdvance(totals.customerCollectable, advance),
                         )}
                       </span>
                     </div>
@@ -1274,7 +1266,7 @@ export function OrderForm({
                 <div className="min-w-0">
                   <p className="font-mono text-sm font-medium">{order.code}</p>
                   <p className="text-xs text-muted-foreground">
-                    {INTERNAL_STATUS_LABELS[order.internalStatus as keyof typeof INTERNAL_STATUS_LABELS] ?? order.internalStatus} ·{' '}
+                    {ORDER_STATUS_LABELS[order.derivedStatus as DerivedOrderStatus] ?? order.derivedStatus} ·{' '}
                     {formatMoney(order.total)} · {order.storeName} · {order.customerName}
                   </p>
                 </div>

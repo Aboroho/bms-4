@@ -17,7 +17,7 @@ import { generateIdempotencyKey } from '@/lib/utils';
 
 export type EditableLine = {
   id: string;
-  stockItemId: string;
+  variantId: string;
   sku: string;
   productTitle: string;
   variantLabel: string | null;
@@ -113,7 +113,7 @@ export function OrderLineEditor({
     orderDiscountType: discountValue ? discountType : null,
     orderDiscountValue: discountValue || null,
   });
-  const due = payableAfterAdvance({ customerCollectable: totals.customerCollectable, amountPaid });
+  const due = payableAfterAdvance(totals.customerCollectable, amountPaid);
 
   const save = async () => {
     if (lines.length === 0) {
@@ -139,7 +139,7 @@ export function OrderLineEditor({
       internalNote: notes.internal,
       courierNote: notes.courier ?? undefined,
       lines: lines.map((line) => ({
-        stockItemId: line.stockItemId,
+        variantId: line.variantId,
         quantity: line.quantity,
         unitPrice: line.unitPrice,
         discountType: line.discountType,
@@ -286,7 +286,14 @@ export function OrderLineEditor({
                     />
                   </label>
                   <span className="ml-auto font-medium tabular-nums">
-                    {formatMoney(priceOrder({ lines: [{ ...line, quantity: line.quantity }] }).lines[0]?.lineTotal ?? '0')}
+                    {formatMoney(
+                      priceOrder({
+                        lines: [{ quantity: line.quantity, unitPrice: line.unitPrice, discountType: line.discountType, discountValue: line.discountValue }],
+                        deliveryCharge: '0',
+                        orderDiscountType: null,
+                        orderDiscountValue: null,
+                      }).lines[0]?.total.toString() ?? '0',
+                    )}
                   </span>
                 </div>
               </li>
@@ -382,7 +389,7 @@ export function OrderLineEditor({
 function toPicked(line: EditableLine): PickedOrderLine {
   return {
     variantId: line.id,
-    stockItemId: line.stockItemId,
+    variantId: line.variantId,
     sku: line.sku,
     productTitle: line.productTitle,
     variantLabel: line.variantLabel,

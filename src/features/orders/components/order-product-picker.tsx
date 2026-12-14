@@ -32,7 +32,6 @@ import { cn } from '@/lib/utils';
 export type PickedOrderLine = {
   /** Variant id is the identity: adding the same variant merges quantities. */
   variantId: string;
-  stockItemId: string;
   sku: string;
   productTitle: string;
   variantLabel: string | null;
@@ -144,7 +143,7 @@ export function OrderProductPicker({
   // Selected lines decide which stock items need availability figures.
   // Key by stable id set so quantity edits don't refetch the same availability.
   const lineIdsKey = React.useMemo(() => {
-    const ids = [...new Set(lines.map((line) => line.stockItemId))].sort();
+    const ids = [...new Set(lines.map((line) => line.variantId))].sort();
     return ids.join(',');
   }, [lines]);
 
@@ -153,7 +152,7 @@ export function OrderProductPicker({
     const ids = lineIdsKey ? lineIdsKey.split(',') : [];
     if (ids.length === 0) return;
     let cancelled = false;
-    void orderPickerAvailabilityAction({ stockItemIds: ids, storeId }).then((result) => {
+    void orderPickerAvailabilityAction({ variantIds: ids, storeId }).then((result) => {
       if (cancelled || !result.ok) return;
       setAvailable((current) => ({ ...current, ...result.data }));
       onAvailabilityChangeRef.current?.(result.data);
@@ -183,9 +182,9 @@ export function OrderProductPicker({
       ...current,
       [product.id]: current[product.id] ?? product,
     }));
-    const ids = product.variants.map((variant) => variant.stockItemId).filter((id): id is string => Boolean(id));
+    const ids = product.variants.map((variant) => variant.id);
     if (ids.length > 0) {
-      void orderPickerAvailabilityAction({ stockItemIds: ids, storeId }).then((result) => {
+      void orderPickerAvailabilityAction({ variantIds: ids, storeId }).then((result) => {
         if (result.ok) {
           setAvailable((current) => ({ ...current, ...result.data }));
           onAvailabilityChangeRef.current?.(result.data);
@@ -222,11 +221,11 @@ export function OrderProductPicker({
    * goods are handed over at the counter, so the line stays but is flagged.)
    */
   const addVariant = (product: PickerProduct, variant: PickerVariant) => {
-    if (!variant.stockItemId) {
+    if (!variant.id) {
       toast.error(`${variant.sku} has no stock item and cannot be ordered.`);
       return;
     }
-    const onHand = available[variant.stockItemId] ?? 0;
+    const onHand = available[variant.id] ?? 0;
     /*
      * Counter stock cannot go negative, so an in-store sale of something that is
      * not on the shelf is refused rather than quietly oversold.
@@ -243,7 +242,7 @@ export function OrderProductPicker({
     }
     // `available[id] === undefined` means the figure has not arrived; reserving
     // happens on the server, which is authoritative, so no claim is made here.
-    if (available[variant.stockItemId] !== undefined && nextQuantity > onHand) {
+    if (available[variant.id] !== undefined && nextQuantity > onHand) {
       // Online: allowed, but the whole order sits on hold until the units land.
       // Say so once per line rather than once per click.
       if (!existing) {
@@ -261,7 +260,6 @@ export function OrderProductPicker({
       ...lines,
       {
         variantId: variant.id,
-        stockItemId: variant.stockItemId,
         sku: variant.sku,
         productTitle: product.title,
         variantLabel: variant.label === 'Default' ? null : variant.label,
@@ -291,7 +289,7 @@ export function OrderProductPicker({
    * unknown as zero is what made the whole order look like a pre-order.
    */
   const shortLineCount = lines.filter(
-    (line) => available[line.stockItemId] !== undefined && line.quantity > available[line.stockItemId],
+    (line) => available[line.variantId] !== undefined && line.quantity > available[line.variantId],
   ).length;
 
   /*
@@ -360,9 +358,9 @@ export function OrderProductPicker({
                           An unanswered availability call used to paint every
                           selected line as a pre-order.
                         */}
-                        {available[line.stockItemId] !== undefined && available[line.stockItemId] < line.quantity ? (
+                        {available[line.variantId] !== undefined && available[line.variantId] < line.quantity ? (
                           <Badge variant="info" className="text-[10px]">
-                            Pre-order, short by {line.quantity - Math.max(available[line.stockItemId] ?? 0, 0)}
+                            Pre-order, short by {line.quantity - Math.max(available[line.variantId] ?? 0, 0)}
                           </Badge>
                         ) : null}
                       </p>
@@ -480,7 +478,7 @@ export function OrderProductPicker({
                 const picked = choices[product.id] ?? {};
                 const resolved = resolveVariant(product$, picked);
                 // undefined, not 0: "not loaded yet" must not read as "none left".
-                const resolvedAvailable = resolved?.stockItemId ? available[resolved.stockItemId] : undefined;
+                const resolvedAvailable = resolved?.id ? available[resolved.id] : undefined;
                 const singleVariant = product$.axes.length === 0 ? product$.variants[0] : null;
                 return (
                   <li key={product.id} className="rounded-lg border">
@@ -526,7 +524,7 @@ export function OrderProductPicker({
                               */}
                               <StockHint
                                 inStore={inStore}
-                                available={available[singleVariant.stockItemId ?? '']}
+                                available={available[singleVariant.id]}
                                 requested={(lines.find((line) => line.variantId === singleVariant.id)?.quantity ?? 0) + 1}
                               />
                             </div>

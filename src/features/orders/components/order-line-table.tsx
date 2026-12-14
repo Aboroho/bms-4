@@ -11,8 +11,8 @@ import { formatMoney, lineAmount, dec, discountAmount, money } from '@/lib/money
 import type { PickedOrderLine } from '@/features/orders/components/order-product-picker';
 
 export type OrderDraftLine = {
+  /** The variant id. It is both the row key and what the server reserves. */
   key: string;
-  stockItemId: string;
   sku: string;
   title: string;
   variantLabel: string | null;
@@ -36,13 +36,13 @@ export function lineTotalOf(line: OrderDraftLine) {
 export function pickedToDraftLines(picked: PickedOrderLine[], available: Record<string, number>): OrderDraftLine[] {
   return picked.map((line) => ({
     key: line.variantId,
-    stockItemId: line.stockItemId,
+    variantId: line.variantId,
     sku: line.sku,
     title: line.productTitle,
     variantLabel: line.variantLabel,
     imageUrl: line.imageUrl,
     chips: line.chips,
-    available: available[line.stockItemId] ?? 0,
+    available: available[line.variantId] ?? 0,
     listPrice: line.listPrice,
     quantity: String(line.quantity),
     unitPrice: line.unitPrice,

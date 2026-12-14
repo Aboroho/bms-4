@@ -37,7 +37,14 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
     where: { customerId: id },
     orderBy: { createdAt: 'desc' },
     take: 25,
-    select: { id: true, code: true, internalStatus: true, customerCollectable: true, createdAt: true, store: { select: { name: true } } },
+    select: {
+      id: true,
+      code: true,
+      derivedStatus: true,
+      customerCollectable: true,
+      createdAt: true,
+      store: { select: { name: true } },
+    },
   });
   const canEdit = user.isAdministrator || user.permissions.has('customers.edit');
   const canArchive = user.isAdministrator || user.permissions.has('customers.archive');
@@ -143,7 +150,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
-                      <StatusBadge status={order.internalStatus} />
+                      <StatusBadge status={order.derivedStatus} />
                       <span className="tabular-nums">{formatMoney(order.customerCollectable)}</span>
                     </div>
                   </Link>
