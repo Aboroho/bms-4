@@ -253,8 +253,8 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
 
       <p className={cn('text-xs text-muted-foreground')}>
         <Package className="mr-1 inline size-3" />
-        Low stock means available above zero at or below the variant&apos;s threshold. Negative stock can only exist after an administrator
-        override.
+        Low stock means available (On hand − Booked) above zero at or below the variant&apos;s threshold. Negative stock is only possible in
+        the balancing bucket, which records stock that left the ledger before it was ever declared in; On hand itself can never go negative.
       </p>
     </div>
   );

@@ -345,10 +345,12 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
                           <TableHead>Store</TableHead>
                           <TableHead>SKU</TableHead>
                           <TableHead className="text-right">On hand</TableHead>
-                          <TableHead className="text-right">Reserved</TableHead>
+                          <TableHead className="text-right">Booked</TableHead>
                           <TableHead className="text-right">Available</TableHead>
-                          <TableHead className="text-right">Inspection</TableHead>
+                          <TableHead className="text-right">Incoming</TableHead>
+                          <TableHead className="text-right">Outgoing</TableHead>
                           <TableHead className="text-right">Damaged</TableHead>
+                          <TableHead className="text-right">Lost</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>

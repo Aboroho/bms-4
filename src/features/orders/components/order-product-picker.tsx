@@ -301,7 +301,7 @@ export function OrderProductPicker({
    */
   const title = 'Add products';
   const description = inStore
-    ? 'In-store orders deduct stock at the counter. Anything short of the shelf quantity is flagged for you.'
+    ? 'A counter sale hands the goods over immediately: the units leave On hand at save time. Anything beyond the shelf quantity is flagged before you can save.'
     : 'Choose a product, pick one value per attribute, then add the exact variant. Out-of-stock lines are taken as pre-orders.';
 
   const body =
@@ -654,7 +654,7 @@ export function OrderProductPicker({
               <span className="font-medium">
                 {shortLineCount} {shortLineCount === 1 ? 'line is' : 'lines are'} beyond available stock.
               </span>{' '}
-              The order will be saved on hold as a pre-order and cannot be confirmed until the units arrive.
+              The order is saved as a Pre-order: no units are booked, and it cannot advance until the stock arrives.
             </p>
           </div>
         ) : null}

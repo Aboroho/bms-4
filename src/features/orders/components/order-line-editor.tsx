@@ -359,7 +359,7 @@ export function OrderLineEditor({
           {!inStore ? (
             <p className="flex items-start gap-1.5 text-[11px] text-muted-foreground">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
-              Lines added beyond available stock become pre-orders; the order stays on hold until the units arrive.
+              Lines added beyond available stock make the order a pre-order: nothing is booked until the units arrive, and it cannot advance to dispatch while a line is short.
             </p>
           ) : null}
         </div>

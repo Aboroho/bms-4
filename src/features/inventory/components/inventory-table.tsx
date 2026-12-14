@@ -117,7 +117,8 @@ export function InventoryTable({
 }: {
   rows: ProductStockRow[];
   showCosts: boolean;
-  /** In Transit only exists in the consolidated All-stores view. */
+  /** Transit is only meaningful in the consolidated All-stores view: a single
+   *  store cannot see the other side of its transfers. */
   showInTransit: boolean;
   canAdjust: boolean;
   canTransfer: boolean;
@@ -164,12 +165,11 @@ export function InventoryTable({
           <TableRow className="hover:bg-muted/60">
             <TableHead className="pl-3">Product</TableHead>
             <TableHead className="text-right">On-hand</TableHead>
-            <TableHead className="text-right">Reserved</TableHead>
+            <TableHead className="text-right">Booked</TableHead>
             <TableHead className="text-right">Available</TableHead>
-            <TableHead className="text-right">Pending Inspection</TableHead>
             <TableHead className="text-right">Damaged</TableHead>
             {showInTransit ? (
-              <TableHead className="text-right">In Transit</TableHead>
+              <TableHead className="text-right">In transit</TableHead>
             ) : null}
             <TableHead>Stock status</TableHead>
             {showCosts ? <TableHead className="text-right">Stock value</TableHead> : null}

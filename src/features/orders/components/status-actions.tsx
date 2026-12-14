@@ -22,7 +22,6 @@ export function OrderStatusActions({
   version,
   canOverride,
   canChangeStatus,
-  canOverrideStock,
   isExchange = false,
 }: {
   orderId: string;
@@ -30,7 +29,6 @@ export function OrderStatusActions({
   version: number;
   canOverride: boolean;
   canChangeStatus: boolean;
-  canOverrideStock?: boolean;
   isExchange?: boolean;
 }) {
   const router = useRouter();
@@ -102,19 +100,34 @@ export function OrderStatusActions({
 
   if (!canChangeStatus) return null;
 
+  /*
+   * What the move does to stock, in the ledger's own terms (policy §9).
+   *
+   * Booking units into an order takes them out of On hand and parks them in
+   * Booked; the reservation is that bucket pair, so On hand has already gone down
+   * by the time anything is dispatched. Cancelling and holding give the units
+   * back. None of these header moves touches a quantity that is already out with
+   * a courier — that is the line-level delivery workflow.
+   */
   const stockEffect = (status: OrderStatus) => {
-    if (status === 'DISPATCHED') return 'This consumes the reservation, reduces on-hand stock, and records a SALE movement.';
-    if (status === 'CANCELLED') return 'Any held reservation is released. On-hand stock is unchanged.';
-    if (['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'].includes(status)) return 'Stock stays reserved for this order.';
-    return 'Stock is not affected. Status and history are updated.';
+    if (status === 'CANCELLED') return 'Booked units return to On hand, so they can be sold again. Nothing physically moves.';
+    if (status === 'PRE_ORDER' || status === 'ON_HOLD') return 'Units leave Booked and return to On hand, but stay promised to this order.';
+    if (status === 'PENDING' || status === 'CONFIRMED') return 'Units move from On hand to Booked for this store. They stay on the shelf until the parcel leaves.';
+    return 'No stock change. Only the order status and its history are updated.';
   };
 
+  /*
+   * Confirming a short order would only relabel an over-promised booking: Pending →
+   * Confirmed posts no movement (the units were booked at creation), and no
+   * override can create stock that is not on the shelf. The order is therefore
+   * held instead, and the summary says so before the button is pressed.
+   */
   const effectiveTarget = target && shortages && shortages.length > 0 && target === 'CONFIRMED' && !overrideMode ? 'ON_HOLD' : target;
   const actionSummary = target
     ? overrideMode
       ? `Force the order from ${ORDER_STATUS_LABELS[currentStatus]} to ${ORDER_STATUS_LABELS[target]}.`
       : effectiveTarget && effectiveTarget !== target
-        ? `Move the order from ${ORDER_STATUS_LABELS[currentStatus]} to ${ORDER_STATUS_LABELS[effectiveTarget]} (stock shortage prevents confirmation).`
+        ? `Move the order from ${ORDER_STATUS_LABELS[currentStatus]} to ${ORDER_STATUS_LABELS[effectiveTarget]} instead of ${ORDER_STATUS_LABELS[target]} — the units are not available.`
         : `Move the order from ${ORDER_STATUS_LABELS[currentStatus]} to ${ORDER_STATUS_LABELS[target]}.`
     : '';
 
@@ -203,7 +216,7 @@ export function OrderStatusActions({
               {currentStatus === 'PRE_ORDER' && target !== 'CANCELLED' && shortages?.length
                 ? 'Restock before advancing'
                 : shortages && shortages.length > 0 && target === 'CONFIRMED' && !overrideMode
-                  ? 'Confirm with override'
+                  ? 'Move to On hold instead'
                   : 'Confirm change'}
             </Button>
           </>
@@ -216,7 +229,7 @@ export function OrderStatusActions({
               {overrideMode
                 ? target === 'READY_TO_DISPATCH'
                   ? 'Administrative status override only. It does not create or verify a courier booking.'
-                  : 'This changes only the internal status. Stock, courier, settlement, line quantities, receipts, and timestamps stay unchanged.'
+                  : 'Stock movements follow the normal workflow, but the move is not restricted by the transition matrix. Courier, settlement, line quantities, receipts and timestamps are untouched.'
                 : (effectiveTarget ?? target)
                   ? stockEffect((effectiveTarget ?? target) as OrderStatus)
                   : ''}
@@ -294,9 +307,7 @@ export function OrderStatusActions({
               <p className="text-[11px] text-muted-foreground">
                 {currentStatus === 'PRE_ORDER'
                   ? 'Every listed line must be fully covered before this pre-order can advance. Stock arrival does not change status automatically.'
-                  : canOverrideStock
-                    ? 'You may confirm anyway by overriding stock, or move this order to Pre-order.'
-                    : 'Move this order to Pre-order, or restock before confirming.'}
+                  : 'Confirmation needs the units booked on the shelf. Receive or transfer stock to this store, or hold the order as a Pre-order until it arrives. Overriding the status cannot create the units.'}
               </p>
             </div>
           ) : null}

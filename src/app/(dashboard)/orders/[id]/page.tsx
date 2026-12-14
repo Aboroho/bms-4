@@ -578,7 +578,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               version={order.version}
               canOverride={canOverride}
               canChangeStatus={canChangeStatus}
-              canOverrideStock={can('orders.stock_override')}
               isExchange={order.isExchange}
             />
             {order.attentionNeeded ? <ResolveAttentionButton orderId={order.id} canResolve={canResolveAttention} /> : null}

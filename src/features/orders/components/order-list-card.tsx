@@ -16,8 +16,8 @@ const ACTION_EFFECTS: Partial<Record<OrderStatus, string>> = {
   ON_HOLD: 'The order is paused and its stock reservation is released, so the units can be sold to someone else.',
   PRE_ORDER: 'The order is flagged as waiting for stock. It cannot be sent to the courier until the units are available.',
   PENDING: 'The order returns to the start of the queue. Stock is reserved again if any is available.',
-  DISPATCHED: 'On-hand stock leaves the store now. This cannot be undone without a return, and editing needs extra permission.',
-  DELIVERED: 'The parcel is marked as delivered. The customer is treated as having received everything.',
+  DISPATCHED: 'The booked units leave the store: Booked becomes Outgoing transit. On-hand already dropped when the units were booked.',
+  DELIVERED: 'The parcel is recorded as delivered. The units move from Outgoing transit to Complete; the customer is treated as having received everything.',
   RETURN_PROCESSING: 'Expected return quantities are recorded. Physical receipt and stock disposition are recorded separately; refunds remain a separate decision.',
   EXCHANGE_PROCESSING: 'Selected original quantities are linked after the replacement order saves. Physical receipt of the original goods remains separate from replacement delivery.',
 };
@@ -42,9 +42,9 @@ export function rowTargets(row: OrderListRow): RowActionTarget[] {
         ACTION_EFFECTS[status] ?? 'The order moves to this status. Stock rules and the transition matrix still apply.',
       warnings:
         status === 'DISPATCHED' && shortLines.length > 0
-          ? [`${shortLines.length} line(s) are still waiting for stock — dispatching now will take on-hand stock negative.`]
+          ? [`${shortLines.length} line(s) are not Ready to dispatch yet — there are no booked units to move out for them.`]
           : status === 'CONFIRMED' && shortLines.length > 0
-            ? [`${shortLines.length} line(s) exceed available stock; confirming may fail unless stock arrives.`]
+            ? [`${shortLines.length} line(s) exceed available stock; the server refuses the booking (Not enough stock in On hand) unless stock arrives first.`]
             : undefined,
     }));
 }

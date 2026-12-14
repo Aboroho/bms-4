@@ -94,7 +94,7 @@ export const REPORTS: ReportDefinition[] = [
     slug: 'current-stock',
     title: 'Current stock',
     category: 'Inventory',
-    description: 'On hand, reserved, available, pending inspection and damaged for every variant, right now.',
+    description: 'On hand, booked, available, incoming and outgoing transit, damaged and lost for every variant, right now.',
     drilldown: 'inventory',
     filters: ['category', 'stockStatus'],
   },
@@ -182,7 +182,7 @@ export const REPORTS: ReportDefinition[] = [
     slug: 'returned-quantities',
     title: 'Returned quantities',
     category: 'Returns and exchanges',
-    description: 'What came back, what was restocked, what was written off, and what is still waiting for inspection.',
+    description: 'What came back, what was restocked, what was written off, and what is still in Incoming transit waiting to be received.',
     filters: ['reason'],
   },
   {

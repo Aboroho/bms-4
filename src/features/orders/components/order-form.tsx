@@ -757,8 +757,8 @@ export function OrderForm({
      * happen before any branch, not inside one.
      */
     event.preventDefault();
-    // In-store orders deduct stock immediately, so they get a confirmation step
-    // listing exactly what is leaving the shelf (spec 7.4 F).
+    // An in-store order posts its On hand → Complete movement at save time, so it
+    // gets a confirmation step listing exactly what is leaving the shelf (spec 7.4 F).
     if (inStore && !isEdit && !inStoreConfirmed) {
       if (validate()) setShowInStoreDialog(true);
       return;
@@ -1018,7 +1018,7 @@ export function OrderForm({
             )}
             {inStore ? (
               <p className="text-xs text-muted-foreground">
-                In-store sales are limited to available stock and are marked Delivered and fully paid on save.
+                An in-store sale is limited to what is available (On hand − Booked) at this store. On save the units move straight from On hand to Complete and the order is marked Delivered and fully paid.
               </p>
             ) : null}
             {errors.lines ? (

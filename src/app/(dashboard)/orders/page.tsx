@@ -41,7 +41,8 @@ const FLAGS: Array<{ key: string; label: string }> = [
   { key: 'courier_sync', label: 'Courier Sync Required' },
   { key: 'courier_conflict', label: 'Courier conflict' },
   { key: 'exchange_not_received', label: 'Exchanged goods not received' },
-  { key: 'pending_inspection', label: 'Pending inspection' },
+  // Units sitting in Return processing or Exchange processing at a store.
+  { key: 'return_pending', label: 'Return or exchange in progress' },
   { key: 'delivery_attention', label: 'Courier delivery needs review' },
 ];
 

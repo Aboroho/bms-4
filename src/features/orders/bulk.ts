@@ -143,7 +143,7 @@ export async function overridePreview(orderId: string, target: OrderStatus): Pro
   code: string;
   from: OrderStatus;
   to: OrderStatus;
-  stock: Array<{ sku: string; productTitle: string; quantity: number; effect: 'reserve' | 'release' | 'deduct' | 'none'; note: string }>;
+  stock: Array<{ sku: string; productTitle: string; quantity: number; effect: 'book' | 'release' | 'move-out' | 'none'; note: string }>;
   courier: string;
   settlement: string;
 }> {

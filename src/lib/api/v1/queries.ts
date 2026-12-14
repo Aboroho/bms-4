@@ -91,9 +91,9 @@ const ORDER_LINE_FILTERS = ['DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'RET
 const COURIER_STATUSES = ['NOT_BOOKED', 'BOOKED', 'IN_TRANSIT', 'DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED', 'CANCELLED', 'UNKNOWN'] as const;
 const SETTLEMENT_STATUSES = ['NOT_APPLICABLE', 'UNSETTLED', 'IN_PAYMENT', 'SETTLED'] as const;
 const ORDER_CHANNELS = ['FACEBOOK', 'IN_STORE', 'OTHER'] as const;
-const ORDER_FLAGS = ['courier_sync', 'courier_conflict', 'exchange_not_received', 'pending_inspection', 'delivery_attention'] as const;
-const PURCHASE_STATUSES = ['PENDING', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CANCELLED'] as const;
-const TRANSFER_STATUSES = ['DRAFT', 'IN_TRANSIT', 'RECEIVED', 'CANCELLED'] as const;
+const ORDER_FLAGS = ['courier_sync', 'courier_conflict', 'exchange_not_received', 'return_pending', 'delivery_attention'] as const;
+const PURCHASE_STATUSES = ['PENDING', 'PARTIALLY_RECEIVED', 'COMPLETE'] as const;
+const TRANSFER_STATUSES = ['POSTED', 'REVERSED'] as const;
 const CUSTOMER_STATUSES = ['ACTIVE', 'INACTIVE', 'ARCHIVED'] as const;
 const PAYMENT_STATUSES = ['UNPAID', 'UNVERIFIED', 'PAID', 'PARTIAL', 'CANCELLED_PAYMENT'] as const;
 

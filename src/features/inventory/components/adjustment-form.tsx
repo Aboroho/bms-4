@@ -222,6 +222,11 @@ export function AdjustmentForm({
                     <>
                       <div className="space-y-2">
                         <Label>From</Label>
+                        {/* Only a source that holds real units can run short;
+                            the balancing bucket never can (policy §5.2). */}
+                        <p className="text-[11px] text-muted-foreground">
+                          The source must already hold the units — except Null (balancing), which can go negative by design.
+                        </p>
                         <Select value={line.sourceBucket} onValueChange={(value) => updateLine(line.key, { sourceBucket: value as InventoryBucket })}>
                           <SelectTrigger>
                             <SelectValue />

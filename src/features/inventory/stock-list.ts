@@ -343,14 +343,14 @@ export async function getInventoryOverview(params: {
       row.onHand += onHand;
       row.booked += booked;
       row.damaged += damaged;
-      row.inTransit += incomingTransit;
+      row.inTransit += incomingTransit + outgoingTransit;
       row.stockValue += stockValue;
       row.statusCounts[status] += 1;
       summary.onHand += onHand;
       summary.booked += booked;
       summary.available += available;
       summary.damaged += damaged;
-      summary.inTransit += incomingTransit;
+      summary.inTransit += incomingTransit + outgoingTransit;
       summary.inAir += inAir;
       summary.lostInAir += lostInAir;
       summary.inventoryValue += stockValue;
