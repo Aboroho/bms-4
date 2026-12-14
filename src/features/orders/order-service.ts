@@ -48,6 +48,7 @@ const ORDER_LIST_SELECT = {
   courierStatus: true,
   customerName: true,
   customerPhone: true,
+  deliveryAddress: true,
   deliveryDistrict: true,
   deliveryUpazila: true,
   customerCollectable: true,

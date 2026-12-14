@@ -22,6 +22,15 @@ const badgeVariants = cva(
   },
 );
 
+/**
+ * The class string for a tone, for surfaces that are not a Badge (filter pills,
+ * table cells). Keeping it here means the badge and every mirror of it can never
+ * drift apart.
+ */
+export function badgeToneClass(tone: VariantProps<typeof badgeVariants>['variant']): string {
+  return badgeVariants({ variant: tone });
+}
+
 function Badge({ className, variant, asChild = false, ...props }: React.ComponentProps<'span'> & VariantProps<typeof badgeVariants> & { asChild?: boolean }) {
   const Comp = asChild ? Slot : 'span';
   return <Comp data-slot="badge" className={cn(badgeVariants({ variant }), className)} {...props} />;

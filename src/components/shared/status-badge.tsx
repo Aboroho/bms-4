@@ -1,4 +1,4 @@
-import { Badge } from '@/components/ui/badge';
+import { Badge, badgeToneClass } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 
 /**
@@ -78,6 +78,8 @@ export function statusTone(status: string | null | undefined): StatusTone {
   if (!status) return 'muted';
   return TONE_BY_STATUS[status] ?? 'secondary';
 }
+
+export { badgeToneClass };
 
 export function statusLabel(status: string | null | undefined): string {
   if (!status) return '—';
