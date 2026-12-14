@@ -30,6 +30,56 @@ export type MovementFilters = {
 
 export type Movement = Awaited<ReturnType<typeof listMovements>>['rows'][number];
 
+/**
+ * The document line a movement came from, ready to link (policy §2.2: "from any
+ * movement open the document line"). Exactly one of the four ids is set.
+ */
+export type MovementLineLink = {
+  kind: 'ORDER' | 'PURCHASE' | 'ADJUSTMENT' | 'TRANSFER';
+  lineId: string;
+  label: string;
+  href: string;
+};
+
+const MOVEMENT_LINE_SELECT = {
+  orderLineId: true,
+  orderLine: { select: { orderId: true, order: { select: { code: true } } } },
+  purchaseLineId: true,
+  purchaseLine: { select: { purchaseId: true, snapshotSku: true, purchase: { select: { code: true } } } },
+  adjustmentLineId: true,
+  adjustmentLine: { select: { adjustmentId: true, adjustment: { select: { code: true } } } },
+  transferLineId: true,
+  transferLine: { select: { transferId: true, snapshotSku: true, transfer: { select: { code: true } } } },
+} as const;
+
+type MovementLineSource = {
+  orderLineId: string | null;
+  orderLine: { orderId: string; order: { code: string } } | null;
+  purchaseLineId: string | null;
+  purchaseLine: { purchaseId: string; snapshotSku: string; purchase: { code: string } } | null;
+  adjustmentLineId: string | null;
+  adjustmentLine: { adjustmentId: string; adjustment: { code: string } } | null;
+  transferLineId: string | null;
+  transferLine: { transferId: string; snapshotSku: string; transfer: { code: string } } | null;
+};
+
+export function movementLineLink(row: MovementLineSource | null | undefined): MovementLineLink | null {
+  if (!row) return null;
+  if (row.orderLineId && row.orderLine) {
+    return { kind: 'ORDER', lineId: row.orderLineId, label: row.orderLine.order.code, href: `/orders/${row.orderLine.orderId}` };
+  }
+  if (row.purchaseLineId && row.purchaseLine) {
+    return { kind: 'PURCHASE', lineId: row.purchaseLineId, label: row.purchaseLine.purchase.code, href: `/purchases/${row.purchaseLine.purchaseId}` };
+  }
+  if (row.adjustmentLineId && row.adjustmentLine) {
+    return { kind: 'ADJUSTMENT', lineId: row.adjustmentLineId, label: row.adjustmentLine.adjustment.code, href: `/inventory/adjustments?adjustment=${row.adjustmentLine.adjustmentId}` };
+  }
+  if (row.transferLineId && row.transferLine) {
+    return { kind: 'TRANSFER', lineId: row.transferLineId, label: row.transferLine.transfer.code, href: `/transfers/${row.transferLine.transferId}` };
+  }
+  return null;
+}
+
 /** Signature the movement screens call: `(filters)` (bucket list + actor optional). */
 export type MovementListFilters = MovementFilters & {
   bucket?: string | InventoryBucket | null;
@@ -79,7 +129,9 @@ export async function listMovements(filters: MovementFilters & { actorId?: strin
         actorName: true,
         isSystem: true,
         reversesMovementId: true,
+        operationId: true,
         createdAt: true,
+        ...MOVEMENT_LINE_SELECT,
         sourceStore: { select: { id: true, name: true } },
         destinationStore: { select: { id: true, name: true } },
         stockItem: { select: { id: true, sku: true, title: true, variantLabel: true } },
@@ -183,9 +235,17 @@ export type ReconciliationRow = {
 };
 
 export async function reconcileInventory(options: { storeId?: string | null; limit?: number } = {}) {
+  /*
+   * Policy §6: reconciliation compares stored balances with the movement sums.
+   * Null never enters the comparison, because it is a black hole with no balance
+   * to check: every Null-side leg is simply the counterpart of a real one.
+   */
   const [balances, inbound, outbound] = await Promise.all([
     prisma.inventoryBalance.findMany({
-      where: options.storeId ? { OR: [{ storeId: options.storeId }, { storeId: null }] } : {},
+      where: {
+        bucket: { not: 'NULL' },
+        ...(options.storeId ? { OR: [{ storeId: options.storeId }, { storeId: null }] } : {}),
+      },
       select: {
         stockItemId: true,
         bucket: true,
@@ -198,10 +258,12 @@ export async function reconcileInventory(options: { storeId?: string | null; lim
     }),
     prisma.inventoryMovement.groupBy({
       by: ['stockItemId', 'destinationBucket', 'destinationStoreId'],
+      where: { destinationBucket: { not: 'NULL' } },
       _sum: { quantity: true },
     }),
     prisma.inventoryMovement.groupBy({
       by: ['stockItemId', 'sourceBucket', 'sourceStoreId'],
+      where: { sourceBucket: { not: 'NULL' } },
       _sum: { quantity: true },
     }),
   ]);

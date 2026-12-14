@@ -79,7 +79,7 @@ function move(input: {
     destinationStoreId: storeScoped && (input.destination ?? 'ON_HAND') !== 'NULL' ? storeId : null,
     quantity: input.quantity,
     type: input.type ?? 'PURCHASE_RECEIPT',
-    referenceType: 'Test',
+    referenceType: 'PURCHASE',
     referenceId: unique('movement'),
     reason: 'Ledger test movement',
   } as Parameters<typeof applyMovements>[1][number];
@@ -147,9 +147,10 @@ describe('inventory ledger', () => {
   it('requires a document reference on every movement', async () => {
     await expect(
       withTransaction(async (tx) => {
-        await applyMovements(tx, [{ ...move({ quantity: 1 }), referenceType: '' }], context);
+        // Policy §2.2: the reference type must be one of the four documents.
+        await applyMovements(tx, [{ ...move({ quantity: 1 }), referenceType: 'Nonsense' as never }], context);
       }),
-    ).rejects.toMatchObject({ code: 'MOVEMENT_REFERENCE_REQUIRED' });
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
     await expect(
       withTransaction(async (tx) => {
         await applyMovements(tx, [move({ quantity: 1, storeScoped: false })], context);
@@ -233,33 +234,65 @@ describe('availability and bucket scope', () => {
     });
   });
 
-  it('keeps business-wide buckets free of any store', async () => {
+  it('scopes In air and Lost in air to the store that ordered the stock', async () => {
+    /*
+     * Policy §1: every bucket except Null belongs to one store. In air is not
+     * business-wide any more, so a variant ordered by one store cannot be
+     * received into another, and two stores' orders no longer pool together.
+     */
+    const otherStore = await createStore(prisma, 'Other store');
     await withTransaction(async (tx) => {
-      await applyMovements(tx, [move({ source: 'IN_AIR', destination: 'ON_HAND', quantity: 4, type: 'PURCHASE_RECEIPT', storeScoped: false })], context);
+      await applyMovements(
+        tx,
+        [
+          { ...move({ source: 'NULL', destination: 'IN_AIR', quantity: 4, type: 'PURCHASE_ORDER' }), destinationStoreId: storeId },
+          { ...move({ source: 'NULL', destination: 'IN_AIR', quantity: 2, type: 'PURCHASE_ORDER' }), destinationStoreId: otherStore.id },
+        ],
+        context,
+      );
     });
-    const inAir = await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, bucket: 'IN_AIR' } });
-    expect(inAir.storeId).toBeNull();
-    expect(inAir.quantity).toBe(-4);
-    const onHand = await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, bucket: 'ON_HAND' } });
-    expect(onHand).toMatchObject({ storeId, quantity: 4 });
+    // Store A receives its own order; the In-air balance is separate per store.
+    await withTransaction(async (tx) => {
+      await applyMovements(
+        tx,
+        [{ ...move({ source: 'IN_AIR', destination: 'ON_HAND', quantity: 4, type: 'PURCHASE_RECEIPT' }), sourceStoreId: storeId, destinationStoreId: storeId }],
+        context,
+      );
+    });
+    const inAirA = await prisma.inventoryBalance.findFirst({ where: { stockItemId, bucket: 'IN_AIR', storeId } });
+    const inAirB = await prisma.inventoryBalance.findFirst({ where: { stockItemId, bucket: 'IN_AIR', storeId: otherStore.id } });
+    expect(inAirA?.quantity ?? 0).toBe(0);
+    expect(inAirB?.quantity).toBe(2);
+    // No business-wide In-air row exists.
+    expect(await prisma.inventoryBalance.count({ where: { bucket: 'IN_AIR', storeId: null } })).toBe(0);
+    const onHand = await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, bucket: 'ON_HAND', storeId } });
+    expect(onHand.quantity).toBe(4);
   });
 
-  it('lets the balancing bucket run negative while every real bucket stays non-negative', async () => {
-    // Null is the counterparty of stock entering the business, so it is the one
-    // bucket allowed to go below zero; that is what makes an opening receipt
-    // (Null → On hand) expressible at all.
+  it('treats Null as a black hole with no balance, while every real bucket stays non-negative', async () => {
+    /*
+     * Policy §1: Null is not a bucket that holds stock. It is where stock comes
+     * from when it is declared in and where it goes when it is written off, so
+     * it has no balance row and is excluded from totals — and can therefore
+     * never run short.
+     */
     await withTransaction(async (tx) => {
       await applyMovements(tx, [move({ quantity: 5 })], context);
     });
-    const nullBalance = await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, bucket: 'NULL' } });
-    expect(nullBalance).toMatchObject({ storeId: null, quantity: -5 });
+    expect(await prisma.inventoryBalance.count({ where: { stockItemId, bucket: 'NULL' } })).toBe(0);
+    const onHand = await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, storeId, bucket: 'ON_HAND' } });
+    expect(onHand.quantity).toBe(5);
 
-    // A second increase keeps going, and a decrease returns toward zero.
+    // Entering from Null is always allowed; leaving to Null also works.
     await withTransaction(async (tx) => {
       await applyMovements(tx, [move({ quantity: 3 })], context);
       await applyMovements(tx, [move({ source: 'ON_HAND', destination: 'NULL', quantity: 4, type: 'INVENTORY_ADJUSTMENT' })], context);
     });
-    expect((await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, bucket: 'NULL' } })).quantity).toBe(-4);
+    expect((await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, storeId, bucket: 'ON_HAND' } })).quantity).toBe(4);
+    expect(await prisma.inventoryBalance.count({ where: { stockItemId, bucket: 'NULL' } })).toBe(0);
+    // The movement still records its Null side, with no store and no after-quantity.
+    const last = await prisma.inventoryMovement.findFirstOrThrow({ where: { stockItemId, destinationBucket: 'NULL' }, orderBy: { createdAt: 'desc' } });
+    expect(last).toMatchObject({ sourceBucket: 'ON_HAND', destinationBucket: 'NULL', destinationStoreId: null, destinationAfter: null });
 
     // Real buckets are still guarded.
     await expect(
@@ -287,18 +320,22 @@ describe('availability and bucket scope', () => {
     expect({ onHand: onHand.quantity, booked: booked.quantity }).toEqual({ onHand: 5, booked: 2 });
   });
 
-  it('rejects a store-scoped bucket without a store and a business bucket with one', async () => {
+  it('requires a store on every counted bucket, including In air and Lost in air', async () => {
     await expect(
       withTransaction(async (tx) => {
         await applyMovements(tx, [{ ...move({ quantity: 1 }), destinationStoreId: null }], context);
       }),
     ).rejects.toMatchObject({ code: 'BUCKET_STORE_REQUIRED' });
 
+    /*
+     * Policy §1: In air and Lost in air belong to the store that ordered the
+     * stock, so a store-less In air leg is no longer expressible.
+     */
     await expect(
       withTransaction(async (tx) => {
-        await applyMovements(tx, [{ ...move({ source: 'IN_AIR', destination: 'ON_HAND', quantity: 1 }), sourceStoreId: storeId }], context);
+        await applyMovements(tx, [{ ...move({ source: 'IN_AIR', destination: 'ON_HAND', quantity: 1 }), sourceStoreId: null }], context);
       }),
-    ).rejects.toMatchObject({ code: 'BUCKET_STORE_FORBIDDEN' });
+    ).rejects.toMatchObject({ code: 'BUCKET_STORE_REQUIRED' });
   });
 });
 
@@ -408,7 +445,7 @@ describe('adjustments', () => {
 
     const availability = (await getAvailability(storeId, [stockItemId])).get(stockItemId)!;
     expect(availability).toMatchObject({ onHand: 8, damaged: 2 });
-    const adjustmentMovements = await prisma.inventoryMovement.findMany({ where: { referenceType: 'InventoryAdjustment', referenceId: created.id } });
+    const adjustmentMovements = await prisma.inventoryMovement.findMany({ where: { referenceType: 'ADJUSTMENT', referenceId: created.id } });
     expect(adjustmentMovements).toHaveLength(1);
     expect(adjustmentMovements[0]).toMatchObject({ movementType: 'INVENTORY_ADJUSTMENT', sourceBucket: 'ON_HAND', destinationBucket: 'DAMAGED' });
   });
@@ -430,7 +467,7 @@ describe('adjustments', () => {
     await expect(postAdjustment(actor, draft.id)).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });
 
     expect((await getAdjustment(draft.id)).status).toBe('DRAFT');
-    expect(await prisma.inventoryMovement.count({ where: { referenceType: 'InventoryAdjustment' } })).toBe(0);
+    expect(await prisma.inventoryMovement.count({ where: { referenceType: 'ADJUSTMENT' } })).toBe(0);
     expect((await getAvailability(storeId, [stockItemId])).get(stockItemId)).toMatchObject({ onHand: 1, damaged: 0 });
   });
 

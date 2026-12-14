@@ -48,7 +48,6 @@ export type VariantStock = {
   complete: number;
   lost: number;
   /** Business-wide balancing buckets for this variant. */
-  nullBalance: number;
   inAir: number;
   lostInAir: number;
   threshold: number | null;
@@ -291,9 +290,10 @@ export async function getInventoryOverview(params: {
       const outgoingTransit = sum('outgoingTransit');
       const complete = sum('complete');
       const lost = sum('lost');
-      const nullBalance = bucketAt(null, 'NULL');
-      const inAir = bucketAt(null, 'IN_AIR');
-      const lostInAir = bucketAt(null, 'LOST_IN_AIR');
+      // In air / Lost in air are per store; this summary adds them up. Null has
+      // no balance at all (policy §1).
+      const inAir = byStore.reduce((total, store) => total + bucketAt(store.storeId, 'IN_AIR'), 0);
+      const lostInAir = byStore.reduce((total, store) => total + bucketAt(store.storeId, 'LOST_IN_AIR'), 0);
       const available = onHand - booked;
       const threshold = item.lowStockThreshold ?? product.lowStockThreshold ?? null;
       const status = statusOf(available, threshold);
@@ -327,7 +327,6 @@ export async function getInventoryOverview(params: {
         outgoingTransit,
         complete,
         lost,
-        nullBalance,
         inAir,
         lostInAir,
         threshold,

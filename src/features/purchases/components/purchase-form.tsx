@@ -26,7 +26,7 @@ import {
   productValue,
   type DraftProduct,
 } from '@/features/purchases/components/purchase-product-list';
-import { createPurchaseAction, updatePurchaseAction } from '@/features/purchases/actions';
+import { createPurchaseAction, savePurchaseEditAction } from '@/features/purchases/actions';
 import { formatMoney, sum } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
 import { useLocalDraft } from '@/lib/use-local-draft';
@@ -48,13 +48,16 @@ const formSchema = z.object({
 });
 type FormValues = z.infer<typeof formSchema>;
 
-type PurchaseLineInput = { stockItemId: string; quantity: number; unitCost: string | null };
+type PurchaseLineInput = { id: string | null; stockItemId: string; quantity: number; unitCost: string | null };
 
 export type PurchaseFormInitial = {
   purchaseId: string;
   code: string;
   expectedVersion: number;
-  /** True once any stock has arrived: lines are locked, header stays editable. */
+  /**
+   * True once any stock has arrived. Lines stay editable for the ordered
+   * quantity, but never below what was already received or written off (§3.7).
+   */
   hasReceipts: boolean;
   storeId: string;
   purchaseDate: string;
@@ -174,6 +177,7 @@ export function PurchaseForm({
         product.variants
           .filter((variant) => Number(variant.quantity) > 0)
           .map((variant) => ({
+            id: variant.lineId ?? null,
             stockItemId: variant.stockItemId,
             quantity: Number(variant.quantity),
             unitCost: variant.unitCost || null,
@@ -219,31 +223,47 @@ export function PurchaseForm({
     }
     setPending(true);
     if (initial) {
-      // Once stock has arrived the lines are fixed history: only the header
-      // (vendor, date, invoice, note) may change, exactly as policy §10 requires.
-      const header = await updatePurchaseAction({
+      /*
+       * Policy §3.7: while the purchase is open, the ordered quantity of every
+       * line can change — but never below what was already received or written
+       * off. The store and the variant of a line stay fixed.
+       */
+      const belowHistory = products
+        .flatMap((product) => product.variants)
+        .find((variant) => Number(variant.quantity) > 0 && Number(variant.quantity) < (variant.minQuantity ?? 0));
+      if (belowHistory) {
+        setLineError(
+          `${belowHistory.sku}: ordered quantity cannot be lower than the ${belowHistory.minQuantity} unit(s) already received or lost.`,
+        );
+        setPending(false);
+        return;
+      }
+      const saved = await savePurchaseEditAction({
         purchaseId: initial.purchaseId,
         expectedVersion: initial.expectedVersion,
-        purchaseDate: values.purchaseDate,
-        vendorId: values.vendorId || null,
-        vendorName: values.vendorName || null,
-        vendorContactPerson: values.vendorContactPerson || null,
-        vendorPhone: values.vendorPhone || null,
-        vendorEmail: values.vendorEmail || null,
-        vendorAddress: values.vendorAddress || null,
-        invoiceNo: values.invoiceNo || null,
-        declaredTotal: values.declaredTotal || null,
-        extraCharge: values.extraCharge || null,
-        note: values.note || null,
+        header: {
+          purchaseDate: values.purchaseDate,
+          vendorId: values.vendorId || null,
+          vendorName: values.vendorName || null,
+          vendorContactPerson: values.vendorContactPerson || null,
+          vendorPhone: values.vendorPhone || null,
+          vendorEmail: values.vendorEmail || null,
+          vendorAddress: values.vendorAddress || null,
+          invoiceNo: values.invoiceNo || null,
+          declaredTotal: values.declaredTotal || null,
+          extraCharge: values.extraCharge || null,
+          note: values.note || null,
+        },
+        lines: flatLines,
       });
       setPending(false);
-      if (header.ok) {
+      if (saved.ok) {
         toast.success(`Purchase ${initial.code} updated.`);
         router.push(`/purchases/${initial.purchaseId}`);
         router.refresh();
         return;
       }
-      setServerError(header.error);
+      setServerError(saved.error);
       return;
     }
     const result = await createPurchaseAction({
@@ -335,8 +355,8 @@ export function PurchaseForm({
         {initial?.hasReceipts ? (
           <FormBanner
             tone="info"
-            title="Received quantities and costs are locked"
-            description="Stock has already arrived for this purchase, so the vendor and date can still change but the items and quantities cannot. Historical receiving batches are never rewritten."
+            title="Received, lost and extra quantities are locked"
+            description="Stock has already arrived for this purchase. You can correct an ordered quantity (never below received + lost) and change the header, but the receipt history itself is never rewritten — correct it from the purchase page."
           />
         ) : null}
         {hasDraft ? (
@@ -429,11 +449,9 @@ export function PurchaseForm({
         <Card id="stage-products" className="scroll-mt-32">
           <CardHeader className="flex-row items-center justify-between gap-2">
             <CardTitle className="text-base">2. Products</CardTitle>
-            {!initial?.hasReceipts ? (
-              <Button type="button" size="sm" variant="outline" onClick={() => setPickerOpen(true)}>
-                <PackagePlus className="size-4" /> Add products
-              </Button>
-            ) : null}
+            <Button type="button" size="sm" variant="outline" onClick={() => setPickerOpen(true)}>
+              <PackagePlus className="size-4" /> Add products
+            </Button>
           </CardHeader>
           <CardContent className="space-y-3">
             {lineError ? (
@@ -441,13 +459,13 @@ export function PurchaseForm({
                 {lineError}
               </p>
             ) : null}
-            {initial?.hasReceipts ? (
-              <>
-                <p className="text-xs text-muted-foreground">
-                  Items are locked because stock has already been received against this purchase.
-                </p>
-                <PurchaseProductList products={products} onChange={setProducts} readOnly showCosts={showCosts} />
-              </>
+            {initial ? (
+              <PurchaseProductList
+                products={products}
+                onChange={setProducts}
+                showCosts={showCosts}
+                lockCommittedLines={initial.hasReceipts}
+              />
             ) : (
               <PurchaseProductList products={products} onChange={setProducts} showCosts={showCosts} />
             )}
@@ -466,16 +484,14 @@ export function PurchaseForm({
         </Card>
       </div>
 
-      {!initial ? (
-        <PurchaseProductPicker
-          open={pickerOpen}
-          onOpenChange={setPickerOpen}
-          existingProductIds={products.map((product) => product.productId)}
-          categories={categories}
-          brands={brands}
-          onConfirm={addProducts}
-        />
-      ) : null}
+      <PurchaseProductPicker
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        existingProductIds={products.map((product) => product.productId)}
+        categories={categories}
+        brands={brands}
+        onConfirm={addProducts}
+      />
 
       <div className="space-y-5">
         <Card id="stage-totals" className="scroll-mt-32">
@@ -507,7 +523,7 @@ export function PurchaseForm({
               <p className="text-xs text-muted-foreground">Cost totals are hidden for your role.</p>
             )}
             <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground">
-              Ordered units sit in In air; only a receipt moves them On hand. Receiving more than was ordered needs the over-receipt permission and a reason.
+              Ordered units sit in In air at the purchase&apos;s store; only a receipt moves them On hand. Quantity beyond the order is recorded as extra received once every ordered unit has arrived.
             </p>
           </CardContent>
         </Card>

@@ -10,8 +10,8 @@ import { Pagination } from '@/components/shared/pagination';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { BUCKET_LABELS, MOVEMENT_LABELS, getMovementContext, listMovements, movementActors, movementStoreOptions } from '@/features/inventory/movements';
-import { getAvailability, getBusinessAvailability } from '@/features/inventory/service';
+import { BUCKET_LABELS, MOVEMENT_LABELS, getMovementContext, listMovements, movementActors, movementLineLink, movementStoreOptions } from '@/features/inventory/movements';
+import { getAvailability, getInAirTotals } from '@/features/inventory/service';
 import { formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 import { cn } from '@/lib/utils';
@@ -49,14 +49,15 @@ export default async function VariantMovementsPage({
   const includeReservations = first('reservations') === '1';
   const page = Math.max(1, Number(first('page') || 1));
 
-  const [{ rows, total }, actors, stores, business] = await Promise.all([
+  const [{ rows, total }, actors, stores, inAirTotals] = await Promise.all([
     listMovements({ stockItemId: variantId, storeId: storeId || null, bucket: bucket || null, movementType: movementType || null, actorId: actorId || null, page, pageSize: PAGE_SIZE }),
     movementActors(variantId),
     movementStoreOptions(),
-    getBusinessAvailability([variantId]),
+    // In air and Lost in air are per store now; this screen shows them summed.
+    getInAirTotals([variantId]),
   ]);
   const perStore = await Promise.all(stores.map(async (store) => ({ store, availability: (await getAvailability(store.id, [variantId])).get(variantId)! })));
-  const balances = business.get(variantId) ?? { nullBalance: 0, inAir: 0, lostInAir: 0 };
+  const balances = inAirTotals.get(variantId) ?? { inAir: 0, lostInAir: 0 };
   const visiblePerStore = storeId ? perStore.filter((entry) => entry.store.id === storeId) : perStore;
   const availabilityTotals = visiblePerStore.reduce(
     (totals, entry) => ({
@@ -96,7 +97,6 @@ export default async function VariantMovementsPage({
     { label: 'Lost', value: availabilityTotals.lost },
     { label: 'In air', value: balances.inAir },
     { label: 'Lost in air', value: balances.lostInAir },
-    { label: 'Null (business)', value: balances.nullBalance },
   ];
 
   return (
@@ -227,7 +227,22 @@ export default async function VariantMovementsPage({
                     {row.reversesMovementId ? <span className="ml-1 text-[10px] text-muted-foreground">reversal</span> : null}
                   </TableCell>
                   <TableCell className="text-sm">
-                    {row.referenceNumber ? <span className="font-mono text-xs">{row.referenceNumber}</span> : <span className="text-muted-foreground">—</span>}
+                    {(() => {
+                      /*
+                       * Policy §2.2: from any movement open the document line that
+                       * caused it. The typed line foreign key is the link; the
+                       * reference number stays as the fallback for older rows.
+                       */
+                      const link = movementLineLink(row);
+                      if (link) {
+                        return (
+                          <Link href={link.href} className="font-mono text-xs underline-offset-2 hover:underline">
+                            {link.label}
+                          </Link>
+                        );
+                      }
+                      return row.referenceNumber ? <span className="font-mono text-xs">{row.referenceNumber}</span> : <span className="text-muted-foreground">—</span>;
+                    })()}
                   </TableCell>
                   <TableCell className="text-sm">{row.isSystem ? 'System' : row.actorName ?? 'Staff'}</TableCell>
                   <TableCell className="max-w-[260px] break-words text-xs text-muted-foreground" title={row.reason ?? ''}>

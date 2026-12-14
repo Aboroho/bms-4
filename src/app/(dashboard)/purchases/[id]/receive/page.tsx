@@ -20,10 +20,10 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 }
 
 /**
- * Dedicated receiving page (policy §10). A purchase can arrive in several
+ * Dedicated receiving page (policy §3.2). A purchase can arrive in several
  * shipments, so this is a workspace to revisit: every line shows ordered,
  * already received, lost and remaining, and the receipt moves units from In air
- * to the receiving store's On hand in one transaction.
+ * to the purchase's own store in one transaction. There is no store picker.
  */
 export default async function ReceivePurchasePage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('purchases.receive');
@@ -32,10 +32,9 @@ export default async function ReceivePurchasePage({ params }: { params: Promise<
 
   // Nothing left to receive, or a closed purchase: send people back to the
   // record instead of showing a form that cannot be submitted.
-  if (purchase.status === 'COMPLETE') notFound();
+  if (purchase.status === 'COMPLETE' || purchase.status === 'CANCELLED') notFound();
 
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
-  const canOverReceive = user.isAdministrator || user.permissions.has('purchases.receive_over');
   const vendorName = purchase.vendor?.name ?? purchase.vendorName ?? 'the vendor';
   const anyPending = purchase.lines.some((line) => line.orderedQuantity - line.receivedQuantity - line.lostQuantity > 0);
 
@@ -43,7 +42,7 @@ export default async function ReceivePurchasePage({ params }: { params: Promise<
     <div className="space-y-5">
       <PageHeader
         title={`Receive ${purchase.code}`}
-        description={`Record what actually arrived from ${vendorName}. A receipt moves units out of In air and into this store's On hand.`}
+        description={`Record what actually arrived from ${vendorName}. Units move out of In air and into ${purchase.store.name}.`}
         breadcrumbs={[
           { label: 'Purchases', href: '/purchases' },
           { label: purchase.code, href: `/purchases/${purchase.id}` },
@@ -70,8 +69,7 @@ export default async function ReceivePurchasePage({ params }: { params: Promise<
           purchaseId={purchase.id}
           purchaseCode={purchase.code}
           vendorName={vendorName}
-          storeId={purchase.storeId}
-          canOverReceive={canOverReceive}
+          storeName={purchase.store.name}
           showCosts={showCosts}
           receivedAtDefault={toDateInputValue(new Date())}
           lines={purchase.lines.map((line) => ({

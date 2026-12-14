@@ -52,7 +52,7 @@ async function stockIn(quantity: number) {
       destinationStoreId: storeId,
       quantity,
       type: 'PURCHASE_RECEIPT',
-      referenceType: 'Test',
+      referenceType: 'PURCHASE',
       referenceId: unique('opening'),
       reason: 'Opening stock for a test',
     }], { actorId: admin.id, actorName: admin.name });

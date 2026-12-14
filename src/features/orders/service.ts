@@ -346,7 +346,7 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput,
           destinationStoreId: input.storeId,
           quantity: line.quantity,
           type: 'ORDER_STATUS' as const,
-          referenceType: 'Order',
+          referenceType: 'ORDER' as const,
           referenceId: order.id,
           referenceNumber: order.code,
           reason: 'In-store sale handed to the customer',
@@ -360,7 +360,7 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput,
             destinationStoreId: input.storeId,
             quantity: line.quantity,
             type: 'ORDER_STATUS' as const,
-            referenceType: 'Order',
+            referenceType: 'ORDER' as const,
             referenceId: order.id,
             referenceNumber: order.code,
             reason: 'Order reserved stock',
@@ -529,6 +529,15 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
     for (const [stockItemId, reserved] of reservingByStock) {
       const next = requestedByStock.get(stockItemId)?.quantity ?? 0;
       const delta = next - reserved;
+      /*
+       * Policy §2.2: a movement names the line that moved. A quantity delta is
+       * per item and can span several lines, so it names a line only when exactly
+       * one of them holds the reservation.
+       */
+      const reservingLines = order.lines.filter(
+        (candidate) => candidate.stockItemId === stockItemId && (candidate.status === 'PENDING' || candidate.status === 'CONFIRMED'),
+      );
+      const lineId = reservingLines.length === 1 ? reservingLines[0].id : null;
       if (delta === 0) continue;
       await applyMovements(
         tx,
@@ -540,9 +549,10 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
           destinationStoreId: order.storeId,
           quantity: Math.abs(delta),
           type: 'ORDER_STATUS',
-          referenceType: 'Order',
+          referenceType: 'ORDER',
           referenceId: order.id,
           referenceNumber: order.code,
+          orderLineId: lineId,
           reason: `Order edited: reservation ${delta > 0 ? 'increased' : 'released'}`,
         }],
         { actorId: user.id, actorName: user.name, referenceLabel: order.code },

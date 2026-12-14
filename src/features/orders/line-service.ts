@@ -58,16 +58,18 @@ export function movementForLineTransition(input: {
   quantity: number;
   transitStoreId: string;
   orderStoreId: string;
-  reference: { type: string; id: string; number?: string | null; lineId?: string | null; reason?: string | null };
+  reference: { id: string; number?: string | null; lineId?: string | null; reason?: string | null; operationId?: string | null };
 }): MovementInput | null {
   const { from, to, quantity, stockItemId } = input;
   const base = {
     stockItemId,
     quantity,
-    referenceType: input.reference.type,
+    // An order status movement always points at its order line (policy §2.2).
+    referenceType: 'ORDER' as const,
     referenceId: input.reference.id,
     referenceNumber: input.reference.number ?? null,
-    referenceLineId: input.reference.lineId ?? null,
+    orderLineId: input.reference.lineId ?? null,
+    operationId: input.reference.operationId ?? null,
     reason: input.reference.reason ?? null,
   };
   const orderStore = input.orderStoreId;
@@ -298,7 +300,8 @@ export async function applyLineTransitions(
       correction?: boolean;
     }>;
     reason: string;
-    referenceType?: string;
+    /** Groups every movement of this one status change (policy §2.1). */
+    operationId?: string | null;
     /**
      * Set when the whole order is moving, so every line takes the same
      * order-level status. Order-level statuses have no line-level edge (policy
@@ -334,11 +337,11 @@ export async function applyLineTransitions(
       transitStoreId,
       orderStoreId: input.orderStoreId,
       reference: {
-        type: entry.exchangeStoreId ? 'ExchangeLink' : (input.referenceType ?? 'Order'),
         id: input.orderId,
         number: input.orderCode,
         lineId: line.id,
         reason: request.reason ?? input.reason,
+        operationId: input.operationId ?? null,
       },
     });
 
@@ -371,7 +374,12 @@ export async function applyLineTransitions(
     }
 
     if (plan) {
-      await applyMovements(tx, [{ ...plan, referenceLineId: targetLineId }], {
+      /*
+       * A split moves the quantity on the line that now holds it, so the ledger
+       * follows the new row; the parent link on the split keeps the trace (policy
+       * §2.2 "order line splits").
+       */
+      await applyMovements(tx, [{ ...plan, orderLineId: targetLineId }], {
         actorId: context.userId,
         actorName: context.userName,
         isSystem: context.isSystem ?? false,

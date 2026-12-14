@@ -10,23 +10,23 @@ import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
 import { lineAmount, dec } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
-import { applyMovements } from '@/features/inventory/service';
+import { applyMovements, reverseMovements } from '@/features/inventory/service';
 import type { MovementInput } from '@/features/inventory/types';
 import { PRODUCT_ATTRIBUTE_IMAGE_SELECT } from '@/features/catalogue/image-inheritance';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
-import type { PurchaseHeaderInput, PurchaseInput, ReceivePurchaseInput } from '@/features/purchases/schemas';
+import type { PurchaseEditInput, PurchaseHeaderInput, PurchaseInput, ReceivePurchaseInput } from '@/features/purchases/schemas';
 
 /**
- * Purchase management (policy §10).
+ * Purchase management (policy §3).
  *
- *  - A purchase has a header and lines; each line satisfies
- *    Ordered = Received + Pending + Lost at all times.
- *  - Creating the purchase moves the ordered quantity Null → In air.
- *  - Every receipt moves In air → the receiving store's On hand and records the
- *    purchase-time unit cost on the receipt line. That cost is historical and
- *    never rewrites the variant's cost.
- *  - Completing a purchase moves every remaining pending unit In air → Lost in
- *    air, atomically and exactly once.
+ *  - A purchase belongs to one store, chosen at creation. Receipts always land
+ *    in that store and it never changes (§3.2).
+ *  - Every line satisfies Ordered = Received + Pending + Lost. Extra received
+ *    sits outside that invariant and is corrected on its own (§3.3).
+ *  - Ordered quantity moves Null ↔ In air at the purchase store; a receipt moves
+ *    In air → On hand; completion writes the remainder off to Lost in air.
+ *  - Pending and Partially received are derived. Complete is an explicit action
+ *    and Cancel reverses every movement the purchase ever wrote (§3.4–§3.7).
  */
 
 export type PurchaseLineSnapshot = {
@@ -43,6 +43,44 @@ function canViewCosts(user: SessionUser): boolean {
 export function pendingOf(line: { orderedQuantity: number; receivedQuantity: number; lostQuantity: number }): number {
   return line.orderedQuantity - line.receivedQuantity - line.lostQuantity;
 }
+
+/** Purchase status is derived from quantities; only Complete and Cancel are manual (§3.4). */
+export function derivePurchaseStatus(
+  lines: Array<{ orderedQuantity: number; receivedQuantity: number; lostQuantity: number }>,
+): Exclude<PurchaseStatus, 'COMPLETE' | 'CANCELLED'> {
+  if (lines.length === 0) return 'PENDING';
+  if (lines.every((line) => pendingOf(line) === 0)) return 'PARTIALLY_RECEIVED';
+  if (lines.every((line) => line.receivedQuantity + line.lostQuantity === 0)) return 'PENDING';
+  return 'PARTIALLY_RECEIVED';
+}
+
+const PURCHASE_MOVEMENT_SELECT = {
+  id: true,
+  stockItemId: true,
+  sourceBucket: true,
+  destinationBucket: true,
+  sourceStoreId: true,
+  destinationStoreId: true,
+  quantity: true,
+  purchaseLineId: true,
+  referenceType: true,
+  referenceId: true,
+  referenceNumber: true,
+} as const;
+
+type PurchaseMovement = {
+  id: string;
+  stockItemId: string;
+  sourceBucket: 'IN_AIR' | 'LOST_IN_AIR' | 'ON_HAND' | 'NULL' | 'DAMAGED';
+  destinationBucket: 'IN_AIR' | 'LOST_IN_AIR' | 'ON_HAND' | 'NULL' | 'DAMAGED';
+  sourceStoreId: string | null;
+  destinationStoreId: string | null;
+  quantity: number;
+  purchaseLineId: string | null;
+  referenceType: 'PURCHASE';
+  referenceId: string;
+  referenceNumber: string | null;
+};
 
 export async function createPurchase(user: SessionUser, input: PurchaseInput): Promise<{ id: string; code: string }> {
   if (!user.isAdministrator && !user.permissions.has('purchases.create')) {
@@ -119,13 +157,14 @@ export async function createPurchase(user: SessionUser, input: PurchaseInput): P
         sourceBucket: 'NULL' as const,
         destinationBucket: 'IN_AIR' as const,
         sourceStoreId: null,
-        destinationStoreId: null,
+        // The store that ordered the goods owns its In air (policy §3.2).
+        destinationStoreId: input.storeId,
         quantity: line.orderedQuantity,
         type: 'PURCHASE_ORDER' as const,
-        referenceType: 'Purchase',
+        referenceType: 'PURCHASE' as const,
         referenceId: purchase.id,
         referenceNumber: purchase.code,
-        referenceLineId: line.id,
+        purchaseLineId: line.id,
         reason: 'Purchase ordered from vendor',
       })),
       { actorId: user.id, actorName: user.name, referenceLabel: purchase.code },
@@ -145,91 +184,302 @@ export async function createPurchase(user: SessionUser, input: PurchaseInput): P
   });
 }
 
+/**
+ * Header edit: vendor, dates, invoice, notes and cost totals only. The store can
+ * never change, and line quantities move through `editPurchase` (§3.2, §3.7).
+ */
 export async function updatePurchase(user: SessionUser, input: PurchaseHeaderInput): Promise<void> {
   const showCosts = canViewCosts(user);
   await withTransaction(async (tx) => {
-    const purchase = await tx.purchase.findUnique({
-      where: { id: input.purchaseId },
-      select: { id: true, version: true, status: true, code: true },
-    });
-    if (!purchase) throw new NotFoundError('Purchase');
-    if (purchase.version !== input.expectedVersion) throw new VersionConflictError('purchase');
-    if (purchase.status === 'COMPLETE') throw new DomainError('A completed purchase cannot be edited.', 'INVALID_STATUS');
-    await tx.purchase.update({
-      where: { id: purchase.id },
-      data: {
-        purchaseDate: input.purchaseDate ? parseBusinessDate(input.purchaseDate) : undefined,
-        vendorId: input.vendorId ?? null,
-        vendorName: input.vendorName,
-        vendorContactPerson: input.vendorContactPerson,
-        vendorPhone: input.vendorPhone,
-        vendorEmail: input.vendorEmail,
-        vendorAddress: input.vendorAddress,
-        invoiceNo: input.invoiceNo,
-        declaredTotal: showCosts ? (input.declaredTotal ? dec(input.declaredTotal) : null) : undefined,
-        extraCharge: showCosts ? (input.extraCharge ? dec(input.extraCharge) : null) : undefined,
-        note: input.note,
-        version: { increment: 1 },
-      },
-    });
-    await recordActivity(tx, user, { module: 'purchases', action: 'PURCHASE_UPDATED', entityType: 'Purchase', entityId: purchase.id, entityRef: purchase.code });
+    await updatePurchaseHeaderTx(tx, user, input, showCosts);
+  });
+}
+
+/** Header fields in the caller's transaction; shared by update and the combined edit. */
+async function updatePurchaseHeaderTx(tx: Tx, user: SessionUser, input: PurchaseHeaderInput, showCosts: boolean): Promise<void> {
+  const purchase = await tx.purchase.findUnique({
+    where: { id: input.purchaseId },
+    select: { id: true, version: true, status: true, code: true },
+  });
+  if (!purchase) throw new NotFoundError('Purchase');
+  if (purchase.version !== input.expectedVersion) throw new VersionConflictError('purchase');
+  if (purchase.status === 'COMPLETE' || purchase.status === 'CANCELLED') {
+    throw new DomainError('A closed purchase cannot be edited.', 'INVALID_STATUS');
+  }
+  await tx.purchase.update({
+    where: { id: purchase.id },
+    data: {
+      purchaseDate: input.purchaseDate ? parseBusinessDate(input.purchaseDate) : undefined,
+      vendorId: input.vendorId ?? null,
+      vendorName: input.vendorName,
+      vendorContactPerson: input.vendorContactPerson,
+      vendorPhone: input.vendorPhone,
+      vendorEmail: input.vendorEmail,
+      vendorAddress: input.vendorAddress,
+      invoiceNo: input.invoiceNo,
+      declaredTotal: showCosts ? (input.declaredTotal ? dec(input.declaredTotal) : null) : undefined,
+      extraCharge: showCosts ? (input.extraCharge ? dec(input.extraCharge) : null) : undefined,
+      note: input.note,
+      version: { increment: 1 },
+    },
+  });
+  await recordActivity(tx, user, { module: 'purchases', action: 'PURCHASE_UPDATED', entityType: 'Purchase', entityId: purchase.id, entityRef: purchase.code });
+}
+
+/**
+ * Line and quantity edit (§3.7).
+ *
+ * Ordered quantities may change while the purchase is open, but never below what
+ * was already received or written off. The difference posts between Null and In
+ * air, so In air keeps matching Pending exactly. A line's variant cannot change —
+ * remove it and add another instead. Adding a line orders it (Null → In air).
+ */
+export async function editPurchase(user: SessionUser, input: PurchaseEditInput): Promise<void> {
+  if (!user.isAdministrator && !user.permissions.has('purchases.edit')) {
+    throw new ForbiddenError('You need the "purchases.edit" permission.');
+  }
+  await withTransaction(async (tx) => {
+    await editPurchaseLinesTx(tx, user, input);
   });
 }
 
 /**
- * Makes sure the ordered, not-yet-received units of a purchase are In air.
+ * The UI edit form saves the header and the lines together (policy §6: the
+ * document and everything it moves are one atomic transaction). Header fields
+ * keep their own conflict check; lines post their ordered-quantity deltas only
+ * when they actually changed.
+ */
+export async function updatePurchaseEdit(
+  user: SessionUser,
+  header: PurchaseHeaderInput,
+  lines: PurchaseEditInput,
+): Promise<void> {
+  if (!user.isAdministrator && !user.permissions.has('purchases.edit')) {
+    throw new ForbiddenError('You need the "purchases.edit" permission.');
+  }
+  if (header.purchaseId !== lines.purchaseId) throw new ValidationError('The header and lines belong to different purchases.');
+  const showCosts = canViewCosts(user);
+  await withTransaction(async (tx) => {
+    await updatePurchaseHeaderTx(tx, user, header, showCosts);
+    /*
+     * The header update already bumped the version, so the line edit must not
+     * re-check the now-stale expected version: read the fresh one inside the tx.
+     */
+    const fresh = await tx.purchase.findUniqueOrThrow({ where: { id: lines.purchaseId }, select: { version: true } });
+    await editPurchaseLinesTx(tx, user, { ...lines, expectedVersion: fresh.version });
+  });
+}
+
+/** Ordered-quantity and line changes in the caller's transaction. */
+async function editPurchaseLinesTx(tx: Tx, user: SessionUser, input: PurchaseEditInput): Promise<void> {
+  {
+    const purchase = await tx.purchase.findUnique({
+      where: { id: input.purchaseId },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        storeId: true,
+        version: true,
+        lines: {
+          select: { id: true, stockItemId: true, orderedQuantity: true, receivedQuantity: true, lostQuantity: true, extraReceivedQuantity: true, snapshotTitle: true, snapshotSku: true, snapshotVariantLabel: true, unitCost: true },
+        },
+      },
+    });
+    if (!purchase) throw new NotFoundError('Purchase');
+    if (purchase.version !== input.expectedVersion) throw new VersionConflictError('purchase');
+    if (purchase.status === 'CANCELLED') throw new DomainError('A cancelled purchase cannot be edited.', 'INVALID_STATUS');
+    /*
+     * §3.6: once Complete, no receipt, ordered-quantity edit or silent edit is
+     * allowed. Extra received is the one field that may still be corrected, and
+     * it has its own action.
+     */
+    if (purchase.status === 'COMPLETE') {
+      throw new DomainError('A completed purchase cannot be edited. Correct extra received instead.', 'INVALID_STATUS');
+    }
+
+    const keepIds = new Set(input.lines.map((line) => line.id).filter((id): id is string => Boolean(id)));
+    const removed = purchase.lines.filter((line) => !keepIds.has(line.id));
+    for (const line of removed) {
+      if (line.receivedQuantity > 0 || line.lostQuantity > 0 || line.extraReceivedQuantity > 0) {
+        throw new DomainError(
+          `${line.snapshotSku} already has received, lost or extra quantity and cannot be removed. Set its ordered quantity to at least received + lost instead.`,
+          'LINE_HAS_HISTORY',
+        );
+      }
+    }
+
+    const newItems = input.lines.filter((line) => !line.id);
+    if (newItems.length > 0) {
+      const skus = await tx.stockItem.findMany({ where: { id: { in: newItems.map((line) => line.stockItemId) } }, select: { id: true } });
+      if (skus.length !== new Set(newItems.map((line) => line.stockItemId)).size) {
+        throw new ValidationError('One or more items no longer exist.');
+      }
+    }
+
+    const movements: MovementInput[] = [];
+    let position = 0;
+
+    for (const line of input.lines) {
+      if (line.id) {
+        const existing = purchase.lines.find((candidate) => candidate.id === line.id);
+        if (!existing) throw new ValidationError('One of the lines no longer belongs to this purchase.');
+        if (existing.stockItemId !== line.stockItemId) {
+          throw new DomainError('A line\'s variant cannot be changed. Remove it and add a new line.', 'LINE_VARIANT_LOCKED');
+        }
+        if (line.quantity < existing.receivedQuantity + existing.lostQuantity) {
+          throw new DomainError(
+            `${existing.snapshotSku}: ordered quantity cannot fall below received + lost (${existing.receivedQuantity + existing.lostQuantity}).`,
+            'ORDERED_BELOW_HISTORY',
+          );
+        }
+        const delta = line.quantity - existing.orderedQuantity;
+        if (delta !== 0) {
+          movements.push(
+            delta > 0
+              ? {
+                stockItemId: existing.stockItemId,
+                sourceBucket: 'NULL',
+                destinationBucket: 'IN_AIR',
+                sourceStoreId: null,
+                destinationStoreId: purchase.storeId,
+                quantity: delta,
+                type: 'PURCHASE_ORDER',
+                referenceType: 'PURCHASE',
+                referenceId: purchase.id,
+                referenceNumber: purchase.code,
+                purchaseLineId: existing.id,
+                reason: 'Ordered quantity increased',
+              }
+              : {
+                stockItemId: existing.stockItemId,
+                sourceBucket: 'IN_AIR',
+                destinationBucket: 'NULL',
+                sourceStoreId: purchase.storeId,
+                destinationStoreId: null,
+                quantity: -delta,
+                type: 'PURCHASE_ORDER',
+                referenceType: 'PURCHASE',
+                referenceId: purchase.id,
+                referenceNumber: purchase.code,
+                purchaseLineId: existing.id,
+                reason: 'Ordered quantity decreased',
+              },
+          );
+        }
+        await tx.purchaseLine.update({
+          where: { id: existing.id },
+          data: {
+            orderedQuantity: line.quantity,
+            unitCost: line.unitCost === undefined ? undefined : (line.unitCost ? dec(line.unitCost) : null),
+            position,
+          },
+        });
+      } else {
+        const item = await tx.stockItem.findUniqueOrThrow({
+          where: { id: line.stockItemId },
+          select: { id: true, sku: true, variantLabel: true, product: { select: { title: true } }, variant: { select: { cost: true } } },
+        });
+        const created = await tx.purchaseLine.create({
+          data: {
+            purchaseId: purchase.id,
+            stockItemId: item.id,
+            orderedQuantity: line.quantity,
+            unitCost: line.unitCost ? dec(line.unitCost) : (item.variant?.cost ?? null),
+            snapshotTitle: item.product.title,
+            snapshotSku: item.sku,
+            snapshotVariantLabel: item.variantLabel,
+            position,
+          },
+          select: { id: true },
+        });
+        if (line.quantity > 0) {
+          movements.push({
+            stockItemId: item.id,
+            sourceBucket: 'NULL',
+            destinationBucket: 'IN_AIR',
+            sourceStoreId: null,
+            destinationStoreId: purchase.storeId,
+            quantity: line.quantity,
+            type: 'PURCHASE_ORDER',
+            referenceType: 'PURCHASE',
+            referenceId: purchase.id,
+            referenceNumber: purchase.code,
+            purchaseLineId: created.id,
+            reason: 'Line added to the purchase',
+          });
+        }
+      }
+      position += 1;
+    }
+
+    for (const line of removed) {
+      await tx.purchaseLine.delete({ where: { id: line.id } });
+    }
+    if (movements.length > 0) {
+      await applyMovements(tx, movements, { actorId: user.id, actorName: user.name, referenceLabel: purchase.code });
+    }
+    await tx.purchase.update({ where: { id: purchase.id }, data: { version: { increment: 1 } } });
+    await refreshPurchaseStatus(tx, purchase.id);
+    await recordActivity(tx, user, {
+      module: 'purchases',
+      action: 'PURCHASE_LINES_EDITED',
+      entityType: 'Purchase',
+      entityId: purchase.id,
+      entityRef: purchase.code,
+      storeId: purchase.storeId,
+      afterData: { movements: movements.length, removed: removed.length, added: newItems.length },
+    });
+  }
+}
+
+/**
+ * Brings the ledger in line with the purchase's own line quantities.
  *
- * Every line of a purchase posts `Null → In air` when it is ordered, so a
- * receipt can move the units `In air → On hand`. Purchases that predate the
- * inventory-ledger policy (imported rows, or documents created by an older
- * build) have no such movement, which used to make them impossible to receive:
- * the receipt was refused with "Not enough stock in In air (business-wide)".
- *
- * The quantity actually in air is what the purchase's own movements say: units
- * that entered In air minus units that left it. Any gap against
- * `ordered − received − lost` is posted now, from Null, which is the bucket
- * that absorbs what the business declares into stock. This is a repair, so it
- * is written once and is idempotent: after it runs the ledger says In air for
- * exactly the pending quantity.
+ * A purchase created before In air was scoped to its store (or imported) may
+ * have no In-air leg. The quantity actually in air is what the purchase's own
+ * movements say; any gap against `pending` is posted now from Null. It is a
+ * repair, so it is written once and is idempotent.
  */
 async function ensurePurchaseInAir(tx: Tx, purchase: {
   id: string;
   code: string;
+  storeId: string;
   lines: Array<{ id: string; stockItemId: string; orderedQuantity: number; receivedQuantity: number; lostQuantity: number }>;
 }): Promise<number> {
   const movements = await tx.inventoryMovement.findMany({
-    where: { referenceType: 'Purchase', referenceId: purchase.id, referenceLineId: { in: purchase.lines.map((line) => line.id) } },
-    select: { stockItemId: true, referenceLineId: true, sourceBucket: true, destinationBucket: true, quantity: true },
+    where: { referenceType: 'PURCHASE', referenceId: purchase.id, purchaseLineId: { in: purchase.lines.map((line) => line.id) } },
+    select: { stockItemId: true, purchaseLineId: true, sourceBucket: true, destinationBucket: true, sourceStoreId: true, destinationStoreId: true, quantity: true },
   });
-  const inAirByKey = new Map<string, number>();
-  const key = (stockItemId: string, lineId: string | null) => `${stockItemId}:${lineId ?? ''}`;
+  const inAirByLine = new Map<string, number>();
   for (const movement of movements) {
-    const k = key(movement.stockItemId, movement.referenceLineId);
-    let delta = 0;
-    if (movement.destinationBucket === 'IN_AIR') delta += movement.quantity;
-    if (movement.sourceBucket === 'IN_AIR') delta -= movement.quantity;
-    inAirByKey.set(k, (inAirByKey.get(k) ?? 0) + delta);
+    if (movement.destinationBucket === 'IN_AIR' && movement.destinationStoreId === purchase.storeId) {
+      inAirByLine.set(movement.purchaseLineId ?? '', (inAirByLine.get(movement.purchaseLineId ?? '') ?? 0) + movement.quantity);
+    }
+    if (movement.sourceBucket === 'IN_AIR' && movement.sourceStoreId === purchase.storeId) {
+      inAirByLine.set(movement.purchaseLineId ?? '', (inAirByLine.get(movement.purchaseLineId ?? '') ?? 0) - movement.quantity);
+    }
   }
 
   const repairs: MovementInput[] = [];
   for (const line of purchase.lines) {
     const pending = pendingOf(line);
     if (pending <= 0) continue;
-    const alreadyInAir = inAirByKey.get(key(line.stockItemId, line.id)) ?? 0;
+    const alreadyInAir = inAirByLine.get(line.id) ?? 0;
     if (alreadyInAir >= pending) continue;
     repairs.push({
       stockItemId: line.stockItemId,
       sourceBucket: 'NULL',
       destinationBucket: 'IN_AIR',
       sourceStoreId: null,
-      destinationStoreId: null,
+      destinationStoreId: purchase.storeId,
       quantity: pending - alreadyInAir,
       type: 'PURCHASE_ORDER',
-      referenceType: 'Purchase',
+      referenceType: 'PURCHASE',
       referenceId: purchase.id,
       referenceNumber: purchase.code,
-      referenceLineId: line.id,
-      reason: 'Purchase opened before the ledger policy: ordered units restored to In air',
+      purchaseLineId: line.id,
+      reason: 'Ordered units restored to In air',
     });
   }
   if (repairs.length === 0) return 0;
@@ -237,43 +487,43 @@ async function ensurePurchaseInAir(tx: Tx, purchase: {
   return repairs.reduce((sum, movement) => sum + movement.quantity, 0);
 }
 
-export type ReceiptResult = { receiptId: string; code: string; overReceived: boolean };
+export type ReceiptResult = { receiptId: string; code: string };
 
 /**
- * Receives quantity at any store. Over-receipt needs `purchases.receive_over`
- * and a reason; a receipt never changes the ordered quantity.
+ * Receives quantity into the purchase's own store (§3.2, §3.3.1).
+ *
+ * A receipt can never exceed Pending: quantity beyond the order is *extra
+ * received*, which is its own action with its own rules (§3.3.2).
  */
-export async function receivePurchase(canReceiveOver: boolean, user: SessionUser, input: ReceivePurchaseInput): Promise<ReceiptResult> {
+export async function receivePurchase(user: SessionUser, input: ReceivePurchaseInput): Promise<ReceiptResult> {
   if (!user.isAdministrator && !user.permissions.has('purchases.receive')) {
     throw new ForbiddenError('You need the "purchases.receive" permission.');
   }
-  if (!canAccessStore(user, input.storeId)) throw new ForbiddenError('You do not have access to the receiving store.');
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.receive');
-    const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, name: true } });
-    if (!store || !store.isActive) throw new ValidationError('Choose an active receiving store.');
-
     const purchase = await tx.purchase.findUnique({
       where: { id: input.purchaseId },
       select: {
         id: true,
         code: true,
         status: true,
+        storeId: true,
+        store: { select: { name: true } },
         lines: { select: { id: true, stockItemId: true, orderedQuantity: true, receivedQuantity: true, lostQuantity: true, unitCost: true, snapshotSku: true, snapshotTitle: true } },
       },
     });
     if (!purchase) throw new NotFoundError('Purchase');
+    // The store comes from the purchase; access is checked against that store.
+    if (!canAccessStore(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
     if (purchase.status === 'COMPLETE') throw new DomainError('This purchase is already complete.', 'INVALID_STATUS');
+    if (purchase.status === 'CANCELLED') throw new DomainError('This purchase was cancelled.', 'INVALID_STATUS');
 
-    // Purchases created before the ledger policy never posted their In-air leg;
-    // bring them in line before the receipt debits that bucket.
     await ensurePurchaseInAir(tx, purchase);
 
     const requested = input.lines.filter((line) => line.quantity > 0);
     if (requested.length === 0) throw new ValidationError('Enter at least one received quantity.');
 
-    let overReceived = false;
-    const movements: Parameters<typeof applyMovements>[1] = [];
+    const movements: MovementInput[] = [];
     const receiptLines: Array<{ purchaseLineId: string; stockItemId: string; quantity: number; unitCost: Prisma.Decimal; lineTotal: Prisma.Decimal; snapshotTitle: string; snapshotSku: string }> = [];
 
     for (const line of requested) {
@@ -281,13 +531,10 @@ export async function receivePurchase(canReceiveOver: boolean, user: SessionUser
       if (!purchaseLine) throw new ValidationError('One of the receipt lines no longer belongs to this purchase.');
       const pending = pendingOf(purchaseLine);
       if (line.quantity > pending) {
-        if (!canReceiveOver) {
-          throw new DomainError(`Receiving ${line.quantity} would exceed the ordered ${purchaseLine.orderedQuantity} (received ${purchaseLine.receivedQuantity}, lost ${purchaseLine.lostQuantity}). You need the "purchases.receive_over" permission.`, 'OVER_RECEIPT');
-        }
-        if (!input.overReceiptReason || input.overReceiptReason.trim().length < 5) {
-          throw new ValidationError('A reason is required when receiving above the ordered quantity.', { overReceiptReason: ['Provide a reason of at least 5 characters'] });
-        }
-        overReceived = true;
+        throw new DomainError(
+          `You can receive at most the ${pending} unit(s) still pending on ${purchaseLine.snapshotSku}. Quantity beyond the order is recorded as extra received.`,
+          'OVER_RECEIPT',
+        );
       }
       const unitCost = dec(line.unitCost ?? purchaseLine.unitCost ?? 0);
       if (unitCost.lessThan(0)) throw new ValidationError('Unit cost cannot be negative.');
@@ -295,15 +542,15 @@ export async function receivePurchase(canReceiveOver: boolean, user: SessionUser
         stockItemId: purchaseLine.stockItemId,
         sourceBucket: 'IN_AIR',
         destinationBucket: 'ON_HAND',
-        sourceStoreId: null,
-        destinationStoreId: store.id,
+        sourceStoreId: purchase.storeId,
+        destinationStoreId: purchase.storeId,
         quantity: line.quantity,
         type: 'PURCHASE_RECEIPT',
-        referenceType: 'Purchase',
+        referenceType: 'PURCHASE',
         referenceId: purchase.id,
         referenceNumber: purchase.code,
-        referenceLineId: purchaseLine.id,
-        reason: `Received at ${store.name}`,
+        purchaseLineId: purchaseLine.id,
+        reason: `Received at ${purchase.store.name}`,
       });
       receiptLines.push({
         purchaseLineId: purchaseLine.id,
@@ -321,7 +568,7 @@ export async function receivePurchase(canReceiveOver: boolean, user: SessionUser
       data: {
         code,
         purchaseId: purchase.id,
-        storeId: store.id,
+        storeId: purchase.storeId,
         receivedAt: input.receivedAt ? parseBusinessDate(input.receivedAt) : new Date(),
         note: input.note,
         receivedById: user.id,
@@ -342,27 +589,7 @@ export async function receivePurchase(canReceiveOver: boolean, user: SessionUser
       select: { id: true, code: true },
     });
 
-    // The movement only needs to exist for the pending units; an over-receipt
-    // creates stock that was never In air, so it is booked against Null instead.
-    const adjusted = movements.map((movement) => {
-      const purchaseLine = purchase.lines.find((candidate) => candidate.id === movement.referenceLineId)!;
-      const receivedFromAir = Math.min(movement.quantity, pendingOf(purchaseLine));
-      const overQuantity = movement.quantity - receivedFromAir;
-      return { movement, receivedFromAir, overQuantity };
-    });
-    const finalMovements: Parameters<typeof applyMovements>[1] = [];
-    for (const { movement, receivedFromAir, overQuantity } of adjusted) {
-      if (receivedFromAir > 0) finalMovements.push({ ...movement, quantity: receivedFromAir });
-      if (overQuantity > 0) {
-        finalMovements.push({
-          ...movement,
-          sourceBucket: 'NULL',
-          quantity: overQuantity,
-          reason: `Over-receipt beyond the ordered quantity: ${input.overReceiptReason ?? ''}`.slice(0, 500),
-        });
-      }
-    }
-    await applyMovements(tx, finalMovements, { actorId: user.id, actorName: user.name, referenceLabel: purchase.code });
+    await applyMovements(tx, movements, { actorId: user.id, actorName: user.name, referenceLabel: purchase.code });
 
     for (const line of receiptLines) {
       await tx.purchaseLine.update({ where: { id: line.purchaseLineId }, data: { receivedQuantity: { increment: line.quantity } } });
@@ -372,31 +599,230 @@ export async function receivePurchase(canReceiveOver: boolean, user: SessionUser
     if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: receipt.id } });
     await recordActivity(tx, user, {
       module: 'purchases',
-      action: overReceived ? 'PURCHASE_RECEIVED_OVER' : 'PURCHASE_RECEIVED',
+      action: 'PURCHASE_RECEIVED',
       entityType: 'Purchase',
       entityId: purchase.id,
       entityRef: purchase.code,
-      storeId: store.id,
-      reason: overReceived ? input.overReceiptReason : null,
+      storeId: purchase.storeId,
       afterData: { receipt: receipt.code, lines: receiptLines.map((line) => ({ sku: line.snapshotSku, quantity: line.quantity, cost: line.unitCost.toString() })) },
     });
-    return { receiptId: receipt.id, code: receipt.code, overReceived };
+    return { receiptId: receipt.id, code: receipt.code };
   });
 }
 
-/** Recomputes Partially received / Complete from the line invariants. */
+/**
+ * Extra received (§3.3.2).
+ *
+ * Allowed only once the whole order has arrived: Pending = 0 and Lost = 0.
+ * The quantity can then be raised or lowered freely; raising it comes from Null
+ * and lowering it goes back to Null, so it never touches the ordered invariant.
+ */
+export async function recordExtraReceived(
+  user: SessionUser,
+  input: { purchaseId: string; lines: Array<{ purchaseLineId: string; quantity: number }>; reason: string; idempotencyKey?: string | null },
+): Promise<{ total: number }> {
+  if (!user.isAdministrator && !user.permissions.has('purchases.extra_received')) {
+    throw new ForbiddenError('You need the "purchases.extra_received" permission.');
+  }
+  if (input.reason.trim().length < 5) throw new ValidationError('Describe the reason (at least 5 characters).', { reason: ['Too short'] });
+  return withTransaction(async (tx) => {
+    await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.extra_received');
+    const purchase = await tx.purchase.findUnique({
+      where: { id: input.purchaseId },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        storeId: true,
+        lines: { select: { id: true, stockItemId: true, orderedQuantity: true, receivedQuantity: true, lostQuantity: true, extraReceivedQuantity: true, snapshotSku: true } },
+      },
+    });
+    if (!purchase) throw new NotFoundError('Purchase');
+    if (!canAccessStore(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
+    if (purchase.status === 'CANCELLED') throw new DomainError('This purchase was cancelled.', 'INVALID_STATUS');
+
+    const movements: MovementInput[] = [];
+    let total = 0;
+    for (const line of input.lines) {
+      if (line.quantity === 0) continue;
+      const purchaseLine = purchase.lines.find((candidate) => candidate.id === line.purchaseLineId);
+      if (!purchaseLine) throw new ValidationError('One of the lines no longer belongs to this purchase.');
+      /*
+       * §3.3.2: extra received only opens after every ordered unit is accounted
+       * for. A Negative extra quantity on a still-open purchase would otherwise
+       * hide a shortfall as if it were stock the vendor never sent.
+       */
+      const pending = pendingOf(purchaseLine);
+      if (pending > 0 || purchaseLine.lostQuantity > 0) {
+        throw new DomainError(
+          `${purchaseLine.snapshotSku} still has quantity pending or lost. Extra received is only available once the whole order has arrived.`,
+          'PURCHASE_STILL_PENDING',
+        );
+      }
+      if (purchaseLine.extraReceivedQuantity + line.quantity < 0) {
+        throw new DomainError(`Extra received cannot go below zero on ${purchaseLine.snapshotSku}.`, 'INVALID_QUANTITY');
+      }
+      if (line.quantity > 0) {
+        movements.push({
+          stockItemId: purchaseLine.stockItemId,
+          sourceBucket: 'NULL',
+          destinationBucket: 'ON_HAND',
+          sourceStoreId: null,
+          destinationStoreId: purchase.storeId,
+          quantity: line.quantity,
+          type: 'PURCHASE_RECEIPT',
+          referenceType: 'PURCHASE',
+          referenceId: purchase.id,
+          referenceNumber: purchase.code,
+          purchaseLineId: purchaseLine.id,
+          reason: `Extra received: ${input.reason}`.slice(0, 500),
+        });
+      } else {
+        movements.push({
+          stockItemId: purchaseLine.stockItemId,
+          sourceBucket: 'ON_HAND',
+          destinationBucket: 'NULL',
+          sourceStoreId: purchase.storeId,
+          destinationStoreId: null,
+          quantity: -line.quantity,
+          type: 'PURCHASE_RECEIPT',
+          referenceType: 'PURCHASE',
+          referenceId: purchase.id,
+          referenceNumber: purchase.code,
+          purchaseLineId: purchaseLine.id,
+          reason: `Extra received corrected: ${input.reason}`.slice(0, 500),
+        });
+      }
+      total += line.quantity;
+    }
+    if (movements.length === 0) throw new ValidationError('Enter at least one extra received quantity.');
+
+    await applyMovements(tx, movements, { actorId: user.id, actorName: user.name, referenceLabel: purchase.code });
+    for (const line of input.lines) {
+      if (line.quantity === 0) continue;
+      await tx.purchaseLine.update({ where: { id: line.purchaseLineId }, data: { extraReceivedQuantity: { increment: line.quantity } } });
+    }
+    await tx.purchase.update({ where: { id: purchase.id }, data: { version: { increment: 1 } } });
+    if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: purchase.id } });
+    await recordActivity(tx, user, {
+      module: 'purchases',
+      action: 'PURCHASE_EXTRA_RECEIVED',
+      entityType: 'Purchase',
+      entityId: purchase.id,
+      entityRef: purchase.code,
+      storeId: purchase.storeId,
+      reason: input.reason,
+      afterData: { total },
+    });
+    return { total };
+  });
+}
+
+/**
+ * Receipt correction (§3.5).
+ *
+ * A receipt was recorded for units that never actually arrived, or arrived
+ * damaged and were sent back. The correction moves them back On hand → In air
+ * (so they are Pending again) and lowers the received quantity. It needs real
+ * units on the shelf: the shared ledger refuses to take more than On hand holds.
+ * Not available once the purchase is Complete or Cancelled (§3.6).
+ */
+export async function correctPurchaseReceipt(
+  user: SessionUser,
+  input: { purchaseId: string; lines: Array<{ purchaseLineId: string; quantity: number }>; reason: string; idempotencyKey?: string | null },
+): Promise<{ total: number }> {
+  if (!user.isAdministrator && !user.permissions.has('purchases.receive')) {
+    throw new ForbiddenError('You need the "purchases.receive" permission.');
+  }
+  if (input.reason.trim().length < 5) throw new ValidationError('Describe the reason (at least 5 characters).', { reason: ['Too short'] });
+  return withTransaction(async (tx) => {
+    await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.receipt_correct');
+    const purchase = await tx.purchase.findUnique({
+      where: { id: input.purchaseId },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        storeId: true,
+        lines: { select: { id: true, stockItemId: true, orderedQuantity: true, receivedQuantity: true, lostQuantity: true, snapshotSku: true } },
+      },
+    });
+    if (!purchase) throw new NotFoundError('Purchase');
+    if (!canAccessStore(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
+    if (purchase.status === 'COMPLETE') throw new DomainError('A completed purchase cannot be corrected. Only extra received can still change.', 'INVALID_STATUS');
+    if (purchase.status === 'CANCELLED') throw new DomainError('This purchase was cancelled.', 'INVALID_STATUS');
+
+    const requested = input.lines.filter((line) => line.quantity > 0);
+    if (requested.length === 0) throw new ValidationError('Enter at least one quantity.');
+
+    const movements: MovementInput[] = [];
+    for (const line of requested) {
+      if (!Number.isInteger(line.quantity) || line.quantity <= 0) {
+        throw new ValidationError('Correction quantities must be whole numbers greater than zero.');
+      }
+      const purchaseLine = purchase.lines.find((candidate) => candidate.id === line.purchaseLineId);
+      if (!purchaseLine) throw new ValidationError('One of the lines no longer belongs to this purchase.');
+      if (line.quantity > purchaseLine.receivedQuantity) {
+        throw new DomainError(
+          `${purchaseLine.snapshotSku}: only ${purchaseLine.receivedQuantity} unit(s) were received, so no more can be corrected.`,
+          'INVALID_QUANTITY',
+        );
+      }
+      movements.push({
+        stockItemId: purchaseLine.stockItemId,
+        sourceBucket: 'ON_HAND',
+        destinationBucket: 'IN_AIR',
+        sourceStoreId: purchase.storeId,
+        destinationStoreId: purchase.storeId,
+        quantity: line.quantity,
+        type: 'PURCHASE_RECEIPT',
+        referenceType: 'PURCHASE',
+        referenceId: purchase.id,
+        referenceNumber: purchase.code,
+        purchaseLineId: purchaseLine.id,
+        reason: `Receipt corrected: ${input.reason}`.slice(0, 500),
+      });
+    }
+
+    await applyMovements(tx, movements, { actorId: user.id, actorName: user.name, referenceLabel: purchase.code });
+    for (const line of requested) {
+      await tx.purchaseLine.update({ where: { id: line.purchaseLineId }, data: { receivedQuantity: { decrement: line.quantity } } });
+    }
+    await refreshPurchaseStatus(tx, purchase.id);
+    if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: purchase.id } });
+    await recordActivity(tx, user, {
+      module: 'purchases',
+      action: 'PURCHASE_RECEIPT_CORRECTED',
+      entityType: 'Purchase',
+      entityId: purchase.id,
+      entityRef: purchase.code,
+      storeId: purchase.storeId,
+      reason: input.reason,
+      afterData: { total: requested.reduce((sum, line) => sum + line.quantity, 0) },
+    });
+    return { total: requested.reduce((sum, line) => sum + line.quantity, 0) };
+  });
+}
+
+/** Recomputes Partially received / Pending from the line invariants (§3.4). */
 async function refreshPurchaseStatus(tx: Tx, purchaseId: string): Promise<PurchaseStatus> {
+  const purchase = await tx.purchase.findUnique({ where: { id: purchaseId }, select: { status: true } });
+  if (!purchase) throw new NotFoundError('Purchase');
+  // Complete and Cancelled are explicit; quantities never overwrite them.
+  if (purchase.status === 'COMPLETE' || purchase.status === 'CANCELLED') return purchase.status;
   const lines = await tx.purchaseLine.findMany({ where: { purchaseId }, select: { orderedQuantity: true, receivedQuantity: true, lostQuantity: true } });
-  const anyReceived = lines.some((line) => line.receivedQuantity > 0);
-  const allAccounted = lines.every((line) => pendingOf(line) === 0);
-  const next: PurchaseStatus = allAccounted && anyReceived ? 'COMPLETE' : anyReceived ? 'PARTIALLY_RECEIVED' : 'PENDING';
+  const next = derivePurchaseStatus(lines);
   await tx.purchase.update({ where: { id: purchaseId }, data: { status: next, version: { increment: 1 } } });
   return next;
 }
 
 /**
- * Completes a purchase: every remaining pending unit becomes Lost in air in one
- * atomic step, exactly once. Repeat calls are idempotent at the header level.
+ * Completes a purchase (§3.5, §3.6).
+ *
+ * Allowed from Pending or Partially received. Every remaining pending unit on
+ * every line becomes Lost in air in one atomic step. Completing a purchase whose
+ * Pending is already zero only closes it and creates no movement. Repeating it
+ * is idempotent: it never writes a second movement.
  */
 export async function completePurchase(user: SessionUser, input: { purchaseId: string; reason?: string | null; idempotencyKey?: string | null }): Promise<{ lost: number; alreadyComplete: boolean }> {
   if (!user.isAdministrator && !user.permissions.has('purchases.complete')) {
@@ -415,12 +841,12 @@ export async function completePurchase(user: SessionUser, input: { purchaseId: s
       },
     });
     if (!purchase) throw new NotFoundError('Purchase');
+    if (purchase.status === 'CANCELLED') throw new DomainError('A cancelled purchase cannot be completed.', 'INVALID_STATUS');
     if (purchase.status === 'COMPLETE') {
       if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: purchase.id } });
       return { lost: 0, alreadyComplete: true };
     }
 
-    // A pre-policy purchase has no In air to write off; restore the leg first.
     await ensurePurchaseInAir(tx, purchase);
 
     const pendingLines = purchase.lines
@@ -434,14 +860,14 @@ export async function completePurchase(user: SessionUser, input: { purchaseId: s
           stockItemId: line.stockItemId,
           sourceBucket: 'IN_AIR' as const,
           destinationBucket: 'LOST_IN_AIR' as const,
-          sourceStoreId: null,
-          destinationStoreId: null,
+          sourceStoreId: purchase.storeId,
+          destinationStoreId: purchase.storeId,
           quantity: line.pending,
           type: 'PURCHASE_COMPLETION' as const,
-          referenceType: 'Purchase',
+          referenceType: 'PURCHASE' as const,
           referenceId: purchase.id,
           referenceNumber: purchase.code,
-          referenceLineId: line.id,
+          purchaseLineId: line.id,
           reason: input.reason ?? 'Purchase completed; remaining quantity recorded as lost in air',
         })),
         { actorId: user.id, actorName: user.name, referenceLabel: purchase.code },
@@ -452,7 +878,7 @@ export async function completePurchase(user: SessionUser, input: { purchaseId: s
     }
 
     const claimed = await tx.purchase.updateMany({
-      where: { id: purchase.id, status: { not: 'COMPLETE' } },
+      where: { id: purchase.id, status: { notIn: ['COMPLETE', 'CANCELLED'] } },
       data: { status: 'COMPLETE', completedAt: new Date(), completedById: user.id, completedByName: user.name, version: { increment: 1 } },
     });
     if (claimed.count !== 1) throw new VersionConflictError('purchase');
@@ -468,6 +894,185 @@ export async function completePurchase(user: SessionUser, input: { purchaseId: s
       afterData: { lostQuantity: pendingLines.reduce((total, line) => total + line.pending, 0) },
     });
     return { lost: pendingLines.reduce((total, line) => total + line.pending, 0), alreadyComplete: false };
+  });
+}
+
+/**
+ * Cancels an open purchase (§3.7).
+ *
+ * Every stock movement the purchase ever wrote is reversed, in the policy's
+ * order: extra received, then received, then lost, then the remaining In air.
+ * The document, its receipts and its history stay; nothing is deleted. The
+ * cancellation is refused when On hand no longer holds the units the reversal
+ * would take back (they were sold), because a source bucket may never go
+ * negative (§6).
+ */
+export async function cancelPurchase(user: SessionUser, input: { purchaseId: string; reason: string; idempotencyKey?: string | null }): Promise<{ reversed: number }> {
+  if (!user.isAdministrator && !user.permissions.has('purchases.cancel')) {
+    throw new ForbiddenError('You need the "purchases.cancel" permission.');
+  }
+  if (input.reason.trim().length < 5) throw new ValidationError('Describe the reason (at least 5 characters).', { reason: ['Too short'] });
+  return withTransaction(async (tx) => {
+    await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.cancel');
+    const purchase = await tx.purchase.findUnique({
+      where: { id: input.purchaseId },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        storeId: true,
+        version: true,
+        lines: { select: { id: true, stockItemId: true, orderedQuantity: true, receivedQuantity: true, lostQuantity: true, extraReceivedQuantity: true } },
+      },
+    });
+    if (!purchase) throw new NotFoundError('Purchase');
+    if (!canAccessStore(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
+    if (purchase.status === 'CANCELLED') {
+      if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: purchase.id } });
+      return { reversed: 0 };
+    }
+
+    const movements = await tx.inventoryMovement.findMany({
+      where: {
+        referenceType: 'PURCHASE',
+        referenceId: purchase.id,
+        reversesMovementId: null,
+      },
+      select: PURCHASE_MOVEMENT_SELECT,
+    });
+    const purchaseMovements = movements as PurchaseMovement[];
+
+    /*
+     * §3.7 cancellation order. Each group is reversed as a whole so an earlier
+     * refusal (On hand too low) leaves the purchase untouched.
+     */
+    const extra = purchaseMovements.filter((movement) => movement.sourceBucket === 'NULL' && movement.destinationBucket === 'ON_HAND');
+    const extraCorrection = purchaseMovements.filter((movement) => movement.sourceBucket === 'ON_HAND' && movement.destinationBucket === 'NULL');
+    const received = purchaseMovements.filter((movement) => movement.sourceBucket === 'IN_AIR' && movement.destinationBucket === 'ON_HAND');
+    const lost = purchaseMovements.filter((movement) => movement.sourceBucket === 'IN_AIR' && movement.destinationBucket === 'LOST_IN_AIR');
+    const ordered = purchaseMovements.filter((movement) => movement.sourceBucket === 'NULL' && movement.destinationBucket === 'IN_AIR');
+    const orderedReduced = purchaseMovements.filter((movement) => movement.sourceBucket === 'IN_AIR' && movement.destinationBucket === 'NULL');
+
+    /*
+     * The In-air net the purchase still holds is `ordered − reduced − received −
+     * lost`, which is exactly what is Pending across its lines. That is what the
+     * final step takes back to Null.
+     */
+    const pendingByLine = new Map(purchase.lines.map((line) => [line.id, pendingOf(line)]));
+    const inAirToReverse = purchase.lines
+      .filter((line) => (pendingByLine.get(line.id) ?? 0) > 0)
+      .map((line) => ({
+        stockItemId: line.stockItemId,
+        sourceBucket: 'IN_AIR' as const,
+        destinationBucket: 'NULL' as const,
+        sourceStoreId: purchase.storeId,
+        destinationStoreId: null,
+        quantity: pendingByLine.get(line.id)!,
+        purchaseLineId: line.id,
+      }));
+
+    let reversed = 0;
+
+    /*
+     * Step 1 — received and lost units go back In air, and extras go back to
+     * Null. After this the purchase's In air holds exactly what the order put
+     * there plus everything that came back, which is `ordered` across lines.
+     */
+    const returns: Array<{ reason: string; rows: PurchaseMovement[] }> = [
+      { reason: 'Cancel purchase: extra received returned to Null', rows: [...extra, ...extraCorrection] },
+      { reason: 'Cancel purchase: received stock returned to In air', rows: received },
+      { reason: 'Cancel purchase: lost in air returned to In air', rows: lost },
+    ];
+    for (const group of returns) {
+      if (group.rows.length === 0) continue;
+      await reverseMovements(
+        tx,
+        group.rows.map((movement) => ({
+          id: movement.id,
+          stockItemId: movement.stockItemId,
+          sourceBucket: movement.sourceBucket,
+          destinationBucket: movement.destinationBucket,
+          sourceStoreId: movement.sourceStoreId,
+          destinationStoreId: movement.destinationStoreId,
+          quantity: movement.quantity,
+          referenceType: movement.referenceType,
+          referenceId: movement.referenceId,
+          referenceNumber: movement.referenceNumber,
+          purchaseLineId: movement.purchaseLineId,
+        })),
+        { reason: group.reason, type: 'REVERSAL' },
+        { actorId: user.id, actorName: user.name, referenceLabel: purchase.code },
+      );
+      reversed += group.rows.length;
+    }
+
+    /*
+     * Step 2 — the original order movements are reversed In air → Null, which
+     * clears the whole In-air balance the purchase created: received and lost
+     * units returned in step 1 and the still-pending part never received.
+     * `inAirToReverse` (the pending remainder) is therefore already covered by
+     * the ordered rows and only matters for a legacy purchase whose ordered
+     * rows are missing; it is posted only when no ordered row exists for a line.
+     */
+    if (ordered.length > 0 || orderedReduced.length > 0) {
+      await reverseMovements(
+        tx,
+        [...ordered, ...orderedReduced].map((movement) => ({
+          id: movement.id,
+          stockItemId: movement.stockItemId,
+          sourceBucket: movement.sourceBucket,
+          destinationBucket: movement.destinationBucket,
+          sourceStoreId: movement.sourceStoreId,
+          destinationStoreId: movement.destinationStoreId,
+          quantity: movement.quantity,
+          referenceType: movement.referenceType,
+          referenceId: movement.referenceId,
+          referenceNumber: movement.referenceNumber,
+          purchaseLineId: movement.purchaseLineId,
+        })),
+        { reason: 'Cancel purchase: ordered stock cleared from In air', type: 'REVERSAL' },
+        { actorId: user.id, actorName: user.name, referenceLabel: purchase.code },
+      );
+      reversed += ordered.length + orderedReduced.length;
+    } else if (inAirToReverse.length > 0) {
+      await applyMovements(
+        tx,
+        inAirToReverse.map((line) => ({
+          ...line,
+          type: 'REVERSAL' as const,
+          referenceType: 'PURCHASE' as const,
+          referenceId: purchase.id,
+          referenceNumber: purchase.code,
+          reason: 'Cancel purchase: ordered stock cleared from In air',
+        })),
+        { actorId: user.id, actorName: user.name, referenceLabel: purchase.code },
+      );
+      reversed += inAirToReverse.length;
+    }
+
+    await tx.purchase.update({
+      where: { id: purchase.id },
+      data: {
+        status: 'CANCELLED',
+        cancelledAt: new Date(),
+        cancelledById: user.id,
+        cancelledByName: user.name,
+        cancelReason: input.reason,
+        version: { increment: 1 },
+      },
+    });
+    if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: purchase.id } });
+    await recordActivity(tx, user, {
+      module: 'purchases',
+      action: 'PURCHASE_CANCELLED',
+      entityType: 'Purchase',
+      entityId: purchase.id,
+      entityRef: purchase.code,
+      storeId: purchase.storeId,
+      reason: input.reason,
+      afterData: { reversedMovements: reversed },
+    });
+    return { reversed };
   });
 }
 
@@ -505,6 +1110,7 @@ export async function getPurchaseDetail(id: string) {
           orderedQuantity: true,
           receivedQuantity: true,
           lostQuantity: true,
+          extraReceivedQuantity: true,
           unitCost: true,
           snapshotTitle: true,
           snapshotSku: true,
@@ -590,7 +1196,7 @@ export async function listPurchases(params: {
         extraCharge: true,
         store: { select: { name: true } },
         _count: { select: { lines: true } },
-        lines: { select: { orderedQuantity: true, receivedQuantity: true, lostQuantity: true } },
+        lines: { select: { orderedQuantity: true, receivedQuantity: true, lostQuantity: true, extraReceivedQuantity: true } },
       },
     }),
     prisma.purchase.count({ where }),

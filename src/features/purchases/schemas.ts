@@ -59,13 +59,88 @@ export const receiveLineSchema = z.object({
   unitCost: optionalMoney,
 });
 
+/**
+ * A receipt always lands in the purchase's own store (§3.2), so it carries no
+ * store and no over-receipt fields: quantity beyond Pending is extra received,
+ * which is its own action.
+ */
 export const receivePurchaseSchema = z.object({
   purchaseId: z.string().min(1),
-  storeId: z.string().min(1, 'Choose the receiving store'),
   receivedAt: dateInput,
   note: optionalText(500),
   lines: z.array(receiveLineSchema).min(1, 'Enter received quantities'),
-  overReceiptReason: z.string().trim().max(500).nullish().transform((value) => (value ? value : null)),
+  idempotencyKey,
+});
+
+/** Extra received: quantity beyond the order, only once nothing is pending (§3.3.2). */
+export const extraReceivedSchema = z.object({
+  purchaseId: z.string().min(1),
+  reason: z.string().trim().min(5, 'Describe the reason (5+ characters)').max(500),
+  lines: z
+    .array(z.object({ purchaseLineId: z.string().min(1), quantity: z.number().int().min(-100000).max(100000) }))
+    .min(1, 'Enter at least one quantity')
+    .refine((lines) => lines.some((line) => line.quantity !== 0), { message: 'Enter at least one quantity' }),
+  idempotencyKey,
+});
+
+/**
+ * Line edit (§3.7): ordered quantity, unit cost and notes. `id` is absent for a
+ * line being added; the variant of an existing line can never change.
+ */
+export const purchaseEditSchema = z.object({
+  purchaseId: z.string().min(1),
+  expectedVersion: z.coerce.number().int().min(0),
+  lines: z.array(z.object({
+    id: z.string().min(1).nullish().transform((value) => value || null),
+    stockItemId: z.string().min(1),
+    quantity: nonNegativeInt,
+    unitCost: optionalMoney,
+  })).max(200, 'Too many lines').refine((lines) => lines.some((line) => line.quantity > 0), { message: 'Add at least one quantity' }),
+});
+
+/**
+ * The edit form's single save: header fields plus ordered-quantity lines, so
+ * the document and its In-air movements commit together (policy §6).
+ */
+export const purchaseFormEditSchema = z.object({
+  purchaseId: z.string().min(1),
+  expectedVersion: z.coerce.number().int().min(0),
+  header: z.object({
+    purchaseDate: dateInput,
+    vendorId: z.string().trim().max(40).nullish(),
+    vendorName: optionalText(200),
+    vendorContactPerson: optionalText(200),
+    vendorPhone: optionalPhoneField,
+    vendorEmail: z.union([z.string().trim().email(), z.literal('')]).nullish().transform((value) => (value ? value : null)),
+    vendorAddress: optionalText(500),
+    invoiceNo: optionalText(100),
+    declaredTotal: optionalMoney,
+    extraCharge: optionalMoney,
+    note: optionalText(1000),
+  }),
+  lines: z.array(z.object({
+    id: z.string().min(1).nullish().transform((value) => value || null),
+    stockItemId: z.string().min(1),
+    quantity: nonNegativeInt,
+    unitCost: optionalMoney,
+  })).max(200, 'Too many lines').refine((lines) => lines.some((line) => line.quantity > 0), { message: 'Add at least one quantity' }),
+});
+
+export type PurchaseFormEditInput = z.infer<typeof purchaseFormEditSchema>;
+
+/** Receipt correction (§3.5): quantity moving back On hand → In air. */
+export const correctReceiptSchema = z.object({
+  purchaseId: z.string().min(1),
+  reason: z.string().trim().min(5, 'Describe the reason (5+ characters)').max(500),
+  lines: z
+    .array(z.object({ purchaseLineId: z.string().min(1), quantity: z.number().int().min(1).max(100000) }))
+    .min(1, 'Enter at least one quantity'),
+  idempotencyKey,
+});
+
+export const cancelPurchaseSchema = z.object({
+  purchaseId: z.string().min(1),
+  reason: z.string().trim().min(5, 'Describe the reason (5+ characters)').max(500),
   idempotencyKey,
 });
 
@@ -75,5 +150,6 @@ export const completePurchaseSchema = z.object({
   idempotencyKey,
 });
 
+export type PurchaseEditInput = z.infer<typeof purchaseEditSchema>;
 export type PurchaseInput = z.infer<typeof purchaseSchema>;
 export type ReceivePurchaseInput = z.infer<typeof receivePurchaseSchema>;

@@ -34,6 +34,8 @@ function groupLinesByProduct(lines: PurchaseLine[], showCosts: boolean): Purchas
       });
     }
     byProduct.get(productId)!.variants.push({
+      lineId: line.id,
+      minQuantity: line.receivedQuantity + line.lostQuantity,
       stockItemId: line.stockItemId,
       sku: line.snapshotSku,
       label: line.snapshotVariantLabel ?? 'Default',
@@ -62,8 +64,8 @@ export default async function EditPurchasePage({ params }: { params: Promise<{ i
   const user = await requirePermission('purchases.edit');
   const purchase = await getPurchaseDetail(id);
 
-  // A completed purchase is closed history; the service enforces the same rule on save.
-  if (purchase.status === 'COMPLETE') notFound();
+  // A closed purchase is history; the service enforces the same rule on save.
+  if (purchase.status === 'COMPLETE' || purchase.status === 'CANCELLED') notFound();
 
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
   const canSeeSuppliers = user.isAdministrator || user.permissions.has('suppliers.view');
@@ -100,7 +102,7 @@ export default async function EditPurchasePage({ params }: { params: Promise<{ i
     <div className="space-y-5">
       <PageHeader
         title={`Edit ${purchase.code}`}
-        description="Vendor, date and note stay editable until the purchase is completed. Received quantities and costs are locked history."
+        description="Vendor, date, note and ordered quantities stay editable until the purchase is completed. Received, lost and extra quantities are locked history."
         breadcrumbs={[
           { label: 'Purchases', href: '/purchases' },
           { label: purchase.code, href: `/purchases/${purchase.id}` },

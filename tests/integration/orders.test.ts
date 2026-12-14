@@ -87,7 +87,7 @@ async function stockIn(quantity: number, itemId = stockItemId): Promise<void> {
       destinationStoreId: storeId,
       quantity,
       type: 'PURCHASE_RECEIPT',
-      referenceType: 'Test',
+      referenceType: 'PURCHASE',
       referenceId: unique('opening'),
       reason: 'Opening stock for a test',
     }], { actorId: admin.id, actorName: admin.name });
@@ -794,7 +794,7 @@ describe('stock shortage on confirm (spec 7.6)', () => {
         destinationStoreId: storeId,
         quantity: 7,
         type: 'ORDER_STATUS',
-        referenceType: 'Test',
+        referenceType: 'PURCHASE',
         referenceId: unique('fire-sale'),
         reason: 'Exceptional counter sale',
       }], { actorId: admin.id, actorName: admin.name });

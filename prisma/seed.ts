@@ -309,11 +309,6 @@ async function main() {
       const missing = wants - ledgerNet;
       if (missing <= 0) continue;
 
-      const nullBalance = await prisma.inventoryBalance.findFirst({
-        where: { stockItemId: item.id, bucket: 'NULL', storeId: null },
-        select: { quantity: true },
-      });
-
       await prisma.$transaction(async (tx) => {
         await tx.inventoryMovement.create({
           data: {
@@ -324,13 +319,15 @@ async function main() {
             destinationStoreId: store.id,
             quantity: missing,
             movementType: 'PURCHASE_RECEIPT',
-            referenceType: 'OpeningStock',
+            referenceType: 'PURCHASE',
             referenceId: 'SEED-OPENING',
             referenceNumber: 'SEED-OPENING',
+            operationId: randomUUID(),
             reason: balance ? 'Opening stock backfilled to the ledger (seed)' : 'Opening stock (seed)',
             isSystem: true,
             destinationAfter: ledgerNet + missing,
-            sourceAfter: (nullBalance?.quantity ?? 0) - missing,
+            // Null holds no quantity, so neither side writes a Null balance (policy §1).
+            sourceAfter: null,
           },
         });
         if (!balance) {
@@ -338,17 +335,6 @@ async function main() {
             data: { stockItemId: item.id, bucket: 'ON_HAND', storeId: store.id, quantity: missing },
           });
         }
-        /*
-         * Null carries the negative of everything declared into stock; it is
-         * business-wide, so its row has no store. Prisma types the compound
-         * unique as non-nullable `storeId`, so a store-less row is written in
-         * SQL — the same natural key the ledger service locks.
-         */
-        await tx.$executeRaw`
-          INSERT INTO InventoryBalance (id, stockItemId, storeId, bucket, quantity, version, updatedAt)
-          VALUES (${randomUUID().replace(/-/g, '')}, ${item.id}, NULL, 'NULL', ${-missing}, 0, NOW(3))
-          ON DUPLICATE KEY UPDATE quantity = quantity - ${missing}, version = version + 1
-        `;
       });
     }
   }

@@ -57,7 +57,8 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
   }
 
   const canAdjust = user.isAdministrator || user.permissions.has('inventory.adjust');
-  const canReverse = user.isAdministrator || user.permissions.has('inventory.override');
+  const canReverse = user.isAdministrator || user.permissions.has('inventory.adjust.reverse');
+  const canApprove = user.isAdministrator || user.permissions.has('inventory.adjust.approve');
   const { rows, total } = await listAdjustments({ storeId: context.activeStoreId, q, status, page, pageSize: PAGE_SIZE });
   const activeFilterCount = [status].filter(Boolean).length;
   const storeName = context.stores.find((store) => store.id === context.activeStoreId)?.name ?? 'Store';
@@ -138,7 +139,8 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
       hideOnMobile: true,
       cell: (row) => (
         <div className="text-sm text-muted-foreground">
-          <p>{row.postedByName ?? 'Draft'}</p>
+          <p>{row.postedByName ?? (row.createdByName ? `Draft by ${row.createdByName}` : 'Draft')}</p>
+          {row.approvedByName ? <p className="text-xs">Approved by {row.approvedByName}</p> : null}
           {row.reversedAt ? <p className="text-xs">{formatDateTime(row.reversedAt)}</p> : null}
         </div>
       ),
@@ -152,6 +154,9 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
           code={row.code}
           status={row.status}
           canReverse={canReverse}
+          canPost={canAdjust && (user.isAdministrator || row.createdById !== user.id)}
+          canApprove={canApprove && row.createdById !== user.id}
+          isOwnDraft={row.createdById === user.id}
         />
       ),
     },
@@ -176,7 +181,7 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
             <CardTitle className="text-base">Record an adjustment</CardTitle>
           </CardHeader>
           <CardContent>
-            <AdjustmentForm storeId={context.activeStoreId} />
+            <AdjustmentForm storeId={context.activeStoreId} canPostDirectly={user.isAdministrator} />
           </CardContent>
         </Card>
       ) : (
@@ -245,8 +250,19 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
                   <span className="text-xs text-muted-foreground">· {units} unit(s)</span>
                 </div>
                 {row.reason ? <p className="line-clamp-2 text-xs text-muted-foreground">{row.reason}</p> : null}
-                <p className="text-[11px] text-muted-foreground">By {row.postedByName ?? row.store.name}</p>
-                <AdjustmentActions adjustmentId={row.id} code={row.code} status={row.status} canReverse={canReverse} />
+                <p className="text-[11px] text-muted-foreground">
+                  By {row.postedByName ?? row.createdByName ?? row.store.name}
+                  {row.approvedByName ? ` · approved by ${row.approvedByName}` : ''}
+                </p>
+                <AdjustmentActions
+                  adjustmentId={row.id}
+                  code={row.code}
+                  status={row.status}
+                  canReverse={canReverse}
+                  canPost={canAdjust && (user.isAdministrator || row.createdById !== user.id)}
+                  canApprove={canApprove && row.createdById !== user.id}
+                  isOwnDraft={row.createdById === user.id}
+                />
               </div>
             );
           }}

@@ -15,6 +15,10 @@ import {
 } from "@/components/ui/table";
 
 export type DraftVariant = {
+  /** Set when the line already exists and is being edited (policy §3.7). */
+  lineId?: string | null;
+  /** received + lost on the existing line: ordered can never fall below it. */
+  minQuantity?: number;
   stockItemId: string;
   sku: string;
   label: string;
@@ -93,11 +97,18 @@ export function PurchaseProductList({
   onChange,
   readOnly = false,
   showCosts = true,
+  lockCommittedLines = false,
 }: {
   products: DraftProduct[];
   onChange: (next: DraftProduct[]) => void;
   readOnly?: boolean;
   showCosts?: boolean;
+  /**
+   * Policy §3.7 on an open purchase with receipts: a line that already has
+   * received, lost or extra quantity cannot be removed and its variant is fixed,
+   * but its ordered quantity can still be corrected down to received + lost.
+   */
+  lockCommittedLines?: boolean;
 }) {
   const [expanded, setExpanded] = React.useState<string[]>(() =>
     products.map((product) => product.productId),
@@ -307,7 +318,7 @@ export function PurchaseProductList({
                   </span>
                 </span>
               ) : null}
-              {!readOnly ? (
+              {!readOnly && !(lockCommittedLines && product.variants.some((variant) => (variant.minQuantity ?? 0) > 0)) ? (
                 <Button
                   type="button"
                   variant="ghost"
@@ -415,10 +426,16 @@ export function PurchaseProductList({
                                 }
                                 inputMode="numeric"
                                 placeholder="0"
+                                min={(variant.minQuantity ?? 0) > 0 ? variant.minQuantity : undefined}
                                 className="h-8 w-20 text-right tabular-nums"
                                 aria-label={`Quantity for ${variant.sku}`}
                                 disabled={readOnly}
                               />
+                              {(variant.minQuantity ?? 0) > 0 ? (
+                                <p className="mt-1 text-[10px] text-muted-foreground">
+                                  min {variant.minQuantity} received/lost
+                                </p>
+                              ) : null}
                             </TableCell>
                             {showCosts ? (
                               <TableCell>

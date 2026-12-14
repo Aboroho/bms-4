@@ -14,6 +14,8 @@ export type PermissionKey =
   | 'catalog_settings.manage'
   | 'inventory.view'
   | 'inventory.adjust'
+  | 'inventory.adjust.approve'
+  | 'inventory.adjust.reverse'
   | 'inventory.override'
   | 'inventory.movements.view'
   | 'inventory.cost.view'
@@ -27,7 +29,7 @@ export type PermissionKey =
   | 'purchases.cancel'
   | 'purchases.receive'
   | 'purchases.complete'
-  | 'purchases.receive_over'
+  | 'purchases.extra_received'
   | 'suppliers.view'
   | 'suppliers.manage'
   | 'customers.view'
@@ -101,7 +103,9 @@ export const PERMISSIONS: PermissionDefinition[] = [
 
   // Inventory
   { key: 'inventory.view', label: 'View inventory balances', group: 'Inventory', adminOnly: false },
-  { key: 'inventory.adjust', label: 'Create inventory adjustments', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.adjust', label: 'Create & post inventory adjustments', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.adjust.approve', label: 'Approve inventory adjustments', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.adjust.reverse', label: 'Reverse posted inventory adjustments', group: 'Inventory', adminOnly: false },
   { key: 'inventory.override', label: 'Override negative stock', group: 'Inventory', adminOnly: true },
   { key: 'inventory.movements.view', label: 'View inventory movements', group: 'Inventory', adminOnly: false },
   { key: 'inventory.cost.view', label: 'View inventory cost information', group: 'Inventory', adminOnly: false },
@@ -117,7 +121,7 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'purchases.cancel', label: 'Cancel purchases', group: 'Purchasing', adminOnly: false },
   { key: 'purchases.receive', label: 'Receive purchase stock', group: 'Purchasing', adminOnly: false },
   { key: 'purchases.complete', label: 'Complete purchases & record lost stock', group: 'Purchasing', adminOnly: false },
-  { key: 'purchases.receive_over', label: 'Receive above ordered quantity', group: 'Purchasing', adminOnly: true },
+  { key: 'purchases.extra_received', label: 'Record extra received quantity', group: 'Purchasing', adminOnly: false },
   { key: 'suppliers.view', label: 'View suppliers', group: 'Purchasing', adminOnly: false },
   { key: 'suppliers.manage', label: 'Create, edit and archive suppliers', group: 'Purchasing', adminOnly: false },
 

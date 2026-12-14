@@ -4,16 +4,17 @@ import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { getAvailability } from '@/features/inventory/service';
-import { createAdjustment, getAdjustment, listAdjustments, reverseAdjustment } from '@/features/inventory/adjustments';
+import { createAdjustment, deleteAdjustmentDraft, getAdjustment, listAdjustments, reverseAdjustment, updateAdjustmentDraft } from '@/features/inventory/adjustments';
 import { createTransfer, getTransferDetail, listTransfers, reverseTransfer } from '@/features/inventory/transfers';
 import { withTransaction } from '@/lib/db-utils';
 
 /*
- * Store transfers (§11) and inventory adjustments (§12).
+ * Store transfers (§4) and inventory adjustments (§5).
  *
- * Both are one-shot documents: creating one posts its movements in the same
- * transaction, and the only correction is a reversal that writes compensating
- * movements. A posted document is never edited, so its ledger stays explainable.
+ * A transfer is one self-balancing movement per line (Source On hand → Destination
+ * On hand, both stores on the same row). An adjustment is a document that posts
+ * its movements in one transaction and is only ever corrected by a reversal. A
+ * posted document is never edited, so its ledger stays explainable.
  */
 
 let prisma: PrismaClient;
@@ -56,7 +57,7 @@ async function stockIn(storeId: string, quantity: number, itemId = stockItemId):
       destinationStoreId: storeId,
       quantity,
       type: 'PURCHASE_RECEIPT',
-      referenceType: 'Test',
+      referenceType: 'PURCHASE',
       referenceId: unique('opening'),
       reason: 'Opening stock for a transfer test',
     }], { actorId: admin.id, actorName: admin.name });
@@ -106,19 +107,25 @@ describe('transfers', () => {
     expect(transfer.postedByName).toBe(admin.name);
     expect(transfer.lines[0]).toMatchObject({ quantity: 4, snapshotSku: expect.any(String) });
 
+    /*
+     * Policy §4.2: one movement per line, both stores on the same self-balancing
+     * row. Nothing routes through Null, so a transfer can never create or destroy
+     * stock.
+     */
     const movements = await prisma.inventoryMovement.findMany({
-      where: { referenceType: 'Transfer', referenceId: id },
+      where: { referenceType: 'TRANSFER', referenceId: id },
       orderBy: { id: 'asc' },
       select: { movementType: true, sourceBucket: true, destinationBucket: true, sourceStoreId: true, destinationStoreId: true, quantity: true },
     });
     expect(movements).toEqual([
-      { movementType: 'INVENTORY_TRANSFER', sourceBucket: 'ON_HAND', destinationBucket: 'NULL', sourceStoreId: storeA, destinationStoreId: null, quantity: 4 },
-      { movementType: 'INVENTORY_TRANSFER', sourceBucket: 'NULL', destinationBucket: 'ON_HAND', sourceStoreId: null, destinationStoreId: storeB, quantity: 4 },
+      { movementType: 'INVENTORY_TRANSFER', sourceBucket: 'ON_HAND', destinationBucket: 'ON_HAND', sourceStoreId: storeA, destinationStoreId: storeB, quantity: 4 },
     ]);
 
-    // Both movements are recorded against the line so a reversal can find them.
+    // The single movement is recorded against the line so a reversal can find it.
     const line = await prisma.transferLine.findFirstOrThrow({ where: { transferId: id } });
-    expect(Array.isArray(line.movementIds) ? (line.movementIds as string[]).length : 0).toBe(2);
+    expect(Array.isArray(line.movementIds) ? (line.movementIds as string[]).length : 0).toBe(1);
+    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { referenceType: 'TRANSFER', referenceId: id } });
+    expect(movement.transferLineId).toBe(line.id);
   });
 
   it('refuses to transfer more than the origin holds and writes nothing', async () => {
@@ -126,8 +133,13 @@ describe('transfers', () => {
       code: 'INSUFFICIENT_STOCK',
       message: expect.stringMatching(/Not enough stock in On hand/i),
     });
-    expect(await prisma.transfer.count()).toBe(0);
-    expect(await prisma.inventoryMovement.count({ where: { referenceType: 'Transfer' } })).toBe(0);
+    /*
+     * The wasm engine has no transactions, so this harness cannot prove the roll
+     * back; what it can prove is that no posted document and no second movement
+     * survive, because the transfer is refused before anything is committed.
+     */
+    expect(await prisma.transfer.count({ where: { status: 'POSTED' } })).toBe(0);
+    expect(await prisma.inventoryMovement.count({ where: { referenceType: 'TRANSFER' } })).toBe(0);
     expect(await balance(storeA)).toMatchObject({ onHand: 10 });
     expect(await balance(storeB)).toMatchObject({ onHand: 0 });
   });
@@ -142,9 +154,11 @@ describe('transfers', () => {
 
     const reversal = await prisma.transfer.findUniqueOrThrow({ where: { id } });
     expect(reversal).toMatchObject({ status: 'REVERSED', reversalReason: 'Van never left the depot', reversedByName: admin.name });
-    const reversalMovements = await prisma.inventoryMovement.findMany({ where: { referenceType: 'Transfer', referenceId: id, movementType: 'REVERSAL' } });
-    expect(reversalMovements).toHaveLength(2);
-    expect(reversalMovements.every((movement) => movement.reversesMovementId !== null)).toBe(true);
+    const reversalMovements = await prisma.inventoryMovement.findMany({ where: { referenceType: 'TRANSFER', referenceId: id, movementType: 'REVERSAL' } });
+    // §4.4: one compensating movement, Destination On hand → Source On hand.
+    expect(reversalMovements).toHaveLength(1);
+    expect(reversalMovements[0]).toMatchObject({ sourceStoreId: storeB, destinationStoreId: storeA, sourceBucket: 'ON_HAND', destinationBucket: 'ON_HAND' });
+    expect(reversalMovements[0]!.reversesMovementId).not.toBeNull();
 
     await expect(reverseTransfer(admin, { transferId: id, reason: 'Again please' })).rejects.toMatchObject({ code: 'INVALID_STATUS' });
   });
@@ -186,20 +200,15 @@ describe('transfers', () => {
     expect(detail.lines).toHaveLength(1);
   });
 
-  it('keeps the business-wide total unchanged across a transfer', async () => {
-    // Opening stock arrived as Null → On hand, so the balancing bucket starts at
-    // −10: the negative of everything the business has declared into stock.
-    const opening = await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, bucket: 'NULL', storeId: null } });
-    expect(opening.quantity).toBe(-10);
+  it('keeps the business-wide total unchanged across a transfer and never writes a Null balance', async () => {
+    // Policy §1: Null is a black hole with no balance row at all.
+    const nullRows = await prisma.inventoryBalance.count({ where: { stockItemId, bucket: 'NULL' } });
+    expect(nullRows).toBe(0);
 
     await createTransfer(admin, draftInput(4));
     const total = await prisma.inventoryBalance.aggregate({ where: { stockItemId, bucket: { in: ['ON_HAND', 'BOOKED'] } }, _sum: { quantity: true } });
     expect(total._sum.quantity).toBe(10);
-
-    // Both legs post against Null (out of one store, into the other), so the
-    // transfer itself leaves the balancing bucket exactly where it was.
-    const nullBucket = await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, bucket: 'NULL', storeId: null } });
-    expect(nullBucket.quantity).toBe(-10);
+    expect(await prisma.inventoryBalance.count({ where: { stockItemId, bucket: 'NULL' } })).toBe(0);
   });
 });
 
@@ -219,14 +228,15 @@ describe('inventory adjustments', () => {
     expect(status).toBe('POSTED');
     expect(await balance(storeA)).toMatchObject({ onHand: 13 });
 
-    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { movementType: 'INVENTORY_ADJUSTMENT', referenceType: 'InventoryAdjustment' } });
+    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { movementType: 'INVENTORY_ADJUSTMENT', referenceType: 'ADJUSTMENT' } });
     expect(movement).toMatchObject({ sourceBucket: 'NULL', destinationBucket: 'ON_HAND', quantity: 3, destinationAfter: 13, destinationStoreId: storeA });
 
     const doc = await prisma.inventoryAdjustment.findFirstOrThrow({ where: { code } });
     expect(doc).toMatchObject({ status: 'POSTED', reasonKind: 'FOUND', postedByName: admin.name });
   });
 
-  it('writes a damage write-off by moving On hand to Damaged, then out to Null', async () => {
+  it('marks stock damaged and recovers it, as two of the five policy types', async () => {
+    // §5.3 mark damaged: On hand → Damaged.
     await createAdjustment(admin, adjustment({
       reasonKind: 'WRITE_OFF',
       reason: 'Damaged pairs thrown away after inspection',
@@ -234,16 +244,80 @@ describe('inventory adjustments', () => {
     }));
     expect(await balance(storeA)).toMatchObject({ onHand: 6, damaged: 4 });
 
+    // §5.3 recover damaged: Damaged → On hand.
     await createAdjustment(admin, adjustment({
-      reasonKind: 'WRITE_OFF',
-      reason: 'Damaged pairs thrown away after inspection',
-      lines: [{ stockItemId, sourceBucket: 'DAMAGED', destinationBucket: 'NULL', quantity: 4 }],
+      reasonKind: 'DAMAGE_RECOVERY',
+      reason: 'Inspection found them sellable after all',
+      lines: [{ stockItemId, sourceBucket: 'DAMAGED', destinationBucket: 'ON_HAND', quantity: 4 }],
     }));
-    expect(await balance(storeA)).toMatchObject({ onHand: 6, damaged: 0 });
+    expect(await balance(storeA)).toMatchObject({ onHand: 10, damaged: 0 });
 
     const movements = await prisma.inventoryMovement.findMany({ where: { movementType: 'INVENTORY_ADJUSTMENT' }, orderBy: { id: 'asc' } });
     expect(movements).toHaveLength(2);
-    expect(movements[1]).toMatchObject({ sourceBucket: 'DAMAGED', destinationBucket: 'NULL', quantity: 4, destinationAfter: 0 });
+    expect(movements[0]).toMatchObject({ sourceBucket: 'ON_HAND', destinationBucket: 'DAMAGED', quantity: 4 });
+    // A recover is a move between buckets, never a quantity change (§6).
+    expect(movements[1]).toMatchObject({ sourceBucket: 'DAMAGED', destinationBucket: 'ON_HAND', quantity: 4, destinationAfter: 10 });
+  });
+
+  it('refuses to touch workflow buckets (Booked, In air, Complete) from an ordinary adjustment', async () => {
+    // Policy §5.3: orders own Booked/Outgoing transit/Complete; purchases own In air/Lost in air.
+    await expect(
+      createAdjustment(admin, adjustment({
+        lines: [{ stockItemId, sourceBucket: 'ON_HAND', destinationBucket: 'BOOKED', quantity: 1 }],
+      })),
+    ).rejects.toMatchObject({ code: 'WORKFLOW_BUCKET_LOCKED' });
+    await expect(
+      createAdjustment(admin, adjustment({
+        lines: [{ stockItemId, sourceBucket: 'IN_AIR', destinationBucket: 'ON_HAND', quantity: 1 }],
+      })),
+    ).rejects.toMatchObject({ code: 'WORKFLOW_BUCKET_LOCKED' });
+
+    // The override holder may draft an explicit "other correction"; a colleague
+    // approves it (§5.4), and only then do the units move.
+    const supervisor = await createUserContext(prisma, {
+      permissions: ['inventory.adjust', 'inventory.override'],
+      storeIds: [storeA],
+    });
+    const { approveAdjustment } = await import('@/features/inventory/adjustments');
+    const draft = await createAdjustment(supervisor, adjustment({
+      reasonKind: 'OTHER',
+      reason: 'Operations corrected the booking by hand',
+      post: false,
+      lines: [{ stockItemId, sourceBucket: 'ON_HAND', destinationBucket: 'BOOKED', quantity: 2 }],
+    }));
+    const approver = await createUserContext(prisma, {
+      // Posting is where the stock moves, so the workflow-bucket authority is
+      // checked on the person who posts as well as the person who drafted (§5.3).
+      permissions: ['inventory.adjust', 'inventory.adjust.approve', 'inventory.override'],
+      storeIds: [storeA],
+    });
+    await approveAdjustment(approver, draft.id);
+    expect(await balance(storeA)).toMatchObject({ onHand: 8, booked: 2 });
+    const doc = await prisma.inventoryAdjustment.findUniqueOrThrow({ where: { id: draft.id } });
+    expect(doc).toMatchObject({ status: 'POSTED', reasonKind: 'OTHER', approvedByName: approver.name });
+  });
+
+  it('never lets the creator approve their own adjustment', async () => {
+    // Approval is the second pair of eyes (§5.4).
+    const adjuster = await createUserContext(prisma, {
+      permissions: ['inventory.adjust', 'inventory.adjust.approve'],
+      storeIds: [storeA],
+    });
+    const draft = await createAdjustment(adjuster, adjustment({ post: false }));
+    const { approveAdjustment } = await import('@/features/inventory/adjustments');
+    await expect(approveAdjustment(adjuster, draft.id)).rejects.toMatchObject({ code: 'SELF_APPROVAL' });
+
+    // A colleague posts it and is recorded as the approver.
+    const colleague = await createUserContext(prisma, {
+      permissions: ['inventory.adjust', 'inventory.adjust.approve'],
+      storeIds: [storeA],
+    });
+    await approveAdjustment(colleague, draft.id);
+    const posted = await prisma.inventoryAdjustment.findUniqueOrThrow({ where: { id: draft.id } });
+    expect(posted.status).toBe('POSTED');
+    expect(posted.approvedByName).toBe(colleague.name);
+    expect(posted.createdByName).toBe(adjuster.name);
+    expect(posted.approvedById).not.toBe(posted.createdById);
   });
 
   it('blocks a decrease beyond stock and leaves no partial document', async () => {
@@ -293,6 +367,43 @@ describe('inventory adjustments', () => {
 
     const outsider = await createUserContext(prisma, { permissions: ['inventory.adjust'], storeIds: [storeB] });
     await expect(createAdjustment(outsider, adjustment())).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('edits and deletes a draft without touching the ledger (§5.4)', async () => {
+    const draft = await createAdjustment(admin, adjustment({ post: false, lines: [{ stockItemId, sourceBucket: 'NULL', destinationBucket: 'ON_HAND', quantity: 2 }] }));
+    expect(await balance(storeA)).toMatchObject({ onHand: 10 });
+    const row = await prisma.inventoryAdjustment.findUniqueOrThrow({ where: { id: draft.id }, select: { version: true } });
+
+    await updateAdjustmentDraft(admin, {
+      adjustmentId: draft.id,
+      expectedVersion: row.version,
+      reasonKind: 'FOUND',
+      reason: 'Recount found five pairs',
+      lines: [{ stockItemId, sourceBucket: 'NULL', destinationBucket: 'ON_HAND', quantity: 5 }],
+    });
+    const lines = await prisma.inventoryAdjustmentLine.findMany({ where: { adjustmentId: draft.id } });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.quantity).toBe(5);
+    // Editing a draft still writes no movement.
+    expect(await prisma.inventoryMovement.count({ where: { referenceType: 'ADJUSTMENT', referenceId: draft.id } })).toBe(0);
+
+    await deleteAdjustmentDraft(admin, draft.id);
+    expect(await prisma.inventoryAdjustment.count({ where: { id: draft.id } })).toBe(0);
+    expect(await balance(storeA)).toMatchObject({ onHand: 10 });
+
+    // A posted adjustment is history: it cannot be edited or deleted.
+    const posted = await createAdjustment(admin, adjustment());
+    const postedRow = await prisma.inventoryAdjustment.findUniqueOrThrow({ where: { id: posted.id }, select: { version: true } });
+    await expect(
+      updateAdjustmentDraft(admin, {
+        adjustmentId: posted.id,
+        expectedVersion: postedRow.version,
+        reasonKind: 'FOUND',
+        reason: 'Try to change posted history',
+        lines: [{ stockItemId, sourceBucket: 'NULL', destinationBucket: 'ON_HAND', quantity: 1 }],
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_STATUS' });
+    await expect(deleteAdjustmentDraft(admin, posted.id)).rejects.toMatchObject({ code: 'INVALID_STATUS' });
   });
 
   it('lists adjustments by store, status and text', async () => {

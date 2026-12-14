@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { reverseAdjustmentAction } from '@/features/inventory/adjustment-actions';
+import { approveAdjustmentAction, deleteAdjustmentDraftAction, postAdjustmentAction, reverseAdjustmentAction } from '@/features/inventory/adjustment-actions';
 import type { InventoryAdjustmentStatus } from '@prisma/client';
 
 /**
@@ -24,16 +24,38 @@ export function AdjustmentActions({
   code,
   status,
   canReverse,
+  canPost,
+  canApprove,
+  isOwnDraft,
 }: {
   adjustmentId: string;
   code: string;
   status: InventoryAdjustmentStatus;
   canReverse: boolean;
+  /** The viewer may post a draft (their own, when they are not subject to review). */
+  canPost?: boolean;
+  /** The viewer may approve someone else's draft (policy §5.4). */
+  canApprove?: boolean;
+  /** The draft was written by the viewer — approval needs a second person. */
+  isOwnDraft?: boolean;
 }) {
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
   const [reason, setReason] = React.useState('');
   const [pending, startTransition] = React.useTransition();
+
+  const post = (asApproval: boolean) =>
+    startTransition(async () => {
+      const result = asApproval
+        ? await approveAdjustmentAction({ adjustmentId })
+        : await postAdjustmentAction({ adjustmentId });
+      if (result.ok) {
+        toast.success(asApproval ? `Adjustment ${code} approved and posted.` : `Adjustment ${code} posted.`);
+        router.refresh();
+      } else {
+        toast.error(result.fieldErrors ? Object.values(result.fieldErrors).flat()[0] ?? result.error : result.error);
+      }
+    });
 
   const submit = () => {
     if (reason.trim().length < 5) {
@@ -53,6 +75,35 @@ export function AdjustmentActions({
     });
   };
 
+  if (status === 'DRAFT') {
+    // Policy §5.4: the creator cannot approve their own draft; a colleague does.
+    if (!canPost && !canApprove && !isOwnDraft) return null;
+    const asApproval = Boolean(canApprove) && !Boolean(canPost);
+    const removeDraft = () =>
+      startTransition(async () => {
+        const result = await deleteAdjustmentDraftAction({ adjustmentId });
+        if (result.ok) {
+          toast.success(`Draft ${code} deleted — nothing moved.`);
+          router.refresh();
+        } else {
+          toast.error(result.fieldErrors ? Object.values(result.fieldErrors).flat()[0] ?? result.error : result.error);
+        }
+      });
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        {canPost || canApprove ? (
+          <Button size="sm" variant="outline" loading={pending} onClick={() => post(asApproval)}>
+            {asApproval ? 'Approve & post' : 'Post'}
+          </Button>
+        ) : null}
+        {isOwnDraft || canApprove ? (
+          <Button size="sm" variant="ghost" loading={pending} onClick={removeDraft}>
+            Delete draft
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
   if (status !== 'POSTED' || !canReverse) return null;
 
   return (

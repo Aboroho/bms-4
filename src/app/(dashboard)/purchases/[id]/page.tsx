@@ -11,6 +11,8 @@ import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PurchaseActions } from '@/features/purchases/components/purchase-actions';
+import { ExtraReceivedForm } from '@/features/purchases/components/extra-received-form';
+import { ReceiptCorrectionForm } from '@/features/purchases/components/receipt-correction-form';
 import { getPurchaseDetail, pendingOf, receivedValueOf } from '@/features/purchases/service';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
 import { formatMoney } from '@/lib/money';
@@ -28,10 +30,30 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
   const { id } = await params;
   const purchase = await loadOr404(() => getPurchaseDetail(id));
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
-  const isOpen = purchase.status !== 'COMPLETE';
-  const canReceive = (user.isAdministrator || user.permissions.has('purchases.receive')) && isOpen;
-  const canEdit = (user.isAdministrator || user.permissions.has('purchases.edit')) && isOpen;
-  const canComplete = (user.isAdministrator || user.permissions.has('purchases.complete')) && isOpen;
+  const isClosed = purchase.status === 'COMPLETE' || purchase.status === 'CANCELLED';
+  const canReceive = (user.isAdministrator || user.permissions.has('purchases.receive')) && !isClosed;
+  const canEdit = (user.isAdministrator || user.permissions.has('purchases.edit')) && !isClosed;
+  const canComplete = (user.isAdministrator || user.permissions.has('purchases.complete')) && !isClosed;
+  const canCancel = (user.isAdministrator || user.permissions.has('purchases.cancel')) && !isClosed;
+  /*
+   * Extra received is the one correction that survives Complete (policy §3.6),
+   * and only opens once every ordered unit has arrived (§3.3.2).
+   */
+  const canAdjustExtra =
+    (user.isAdministrator || user.permissions.has('purchases.extra_received')) &&
+    purchase.status !== 'CANCELLED' &&
+    purchase.lines.every((line) => pendingOf(line) === 0 && line.lostQuantity === 0);
+  const extraUnits = purchase.lines.reduce((total, line) => total + line.extraReceivedQuantity, 0);
+  const hasExtra = extraUnits !== 0;
+  const canCorrectReceipt = (user.isAdministrator || user.permissions.has('purchases.receive')) && !isClosed;
+  // On-hand at the purchase's store, to show how much a correction may take back.
+  const onHandRows = canCorrectReceipt
+    ? await prisma.inventoryBalance.findMany({
+        where: { storeId: purchase.storeId, bucket: 'ON_HAND', stockItemId: { in: purchase.lines.map((line) => line.stockItemId) } },
+        select: { stockItemId: true, quantity: true },
+      })
+    : [];
+  const onHandByItem = new Map(onHandRows.map((row) => [row.stockItemId, row.quantity]));
   const receivedValue = receivedValueOf(purchase.receipts);
   const orderedUnits = purchase.lines.reduce((total, line) => total + line.orderedQuantity, 0);
   const receivedUnits = purchase.lines.reduce((total, line) => total + line.receivedQuantity, 0);
@@ -49,6 +71,7 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
             <span className="text-muted-foreground">Purchase date {formatDate(purchase.purchaseDate)}</span>
             <span className="text-muted-foreground">
               · {receivedUnits}/{orderedUnits} received{lostUnits > 0 ? ` · ${lostUnits} lost` : ''}
+              {hasExtra ? ` · ${extraUnits} extra received` : ''}
             </span>
           </span>
         }
@@ -75,6 +98,8 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
               status={purchase.status}
               pendingUnits={pendingUnits}
               canComplete={canComplete}
+              canCancel={canCancel}
+              receivedUnits={receivedUnits}
             />
           </>
         }
@@ -83,7 +108,34 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
         <div className="space-y-4">
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Lines</CardTitle>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle className="text-base">Lines</CardTitle>
+                <div className="flex flex-wrap items-center gap-2">
+                  {canCorrectReceipt ? (
+                    <ReceiptCorrectionForm
+                      purchaseId={purchase.id}
+                      lines={purchase.lines.map((line) => ({
+                        id: line.id,
+                        sku: line.snapshotSku,
+                        title: line.snapshotTitle,
+                        receivedQuantity: line.receivedQuantity,
+                        onHand: onHandByItem.get(line.stockItemId) ?? 0,
+                      }))}
+                    />
+                  ) : null}
+                  {canAdjustExtra ? (
+                    <ExtraReceivedForm
+                      purchaseId={purchase.id}
+                      lines={purchase.lines.map((line) => ({
+                        id: line.id,
+                        sku: line.snapshotSku,
+                        title: line.snapshotTitle,
+                        extraReceivedQuantity: line.extraReceivedQuantity,
+                      }))}
+                    />
+                  ) : null}
+                </div>
+              </div>
             </CardHeader>
             <CardContent className="p-0">
               <Table>
@@ -94,6 +146,7 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                     <TableHead className="text-right">Received</TableHead>
                     <TableHead className="text-right">Lost</TableHead>
                     <TableHead className="text-right">Pending</TableHead>
+                    <TableHead className="text-right">Extra</TableHead>
                     {showCosts ? <TableHead className="text-right">Unit cost</TableHead> : null}
                   </TableRow>
                 </TableHeader>
@@ -141,6 +194,9 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                           {line.lostQuantity > 0 ? <span className="text-destructive">{line.lostQuantity}</span> : '—'}
                         </TableCell>
                         <TableCell className="text-right tabular-nums">{pending}</TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {line.extraReceivedQuantity !== 0 ? <span className="text-amber-600">{line.extraReceivedQuantity}</span> : '—'}
+                        </TableCell>
                         {showCosts ? <TableCell className="text-right tabular-nums">{line.unitCost ? formatMoney(line.unitCost) : '—'}</TableCell> : null}
                       </TableRow>
                     );

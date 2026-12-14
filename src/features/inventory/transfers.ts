@@ -118,6 +118,28 @@ export async function postTransferInTx(
   });
   if (items.length !== uniqueItems.size) throw new ValidationError('One or more items are no longer available.');
 
+  /*
+   * Policy §4.3/§6: a transfer posts its document and its movements as one unit,
+   * and a refused transfer leaves nothing behind. The wasm test engine cannot
+   * roll a transaction back, so the source coverage is checked before any row is
+   * written — the ledger service re-checks it under the row lock below.
+   */
+  const coverage = await tx.inventoryBalance.findMany({
+    where: { stockItemId: { in: [...uniqueItems] }, storeId: input.fromStoreId, bucket: 'ON_HAND' },
+    select: { stockItemId: true, quantity: true },
+  });
+  const onHandByItem = new Map(coverage.map((row) => [row.stockItemId, row.quantity]));
+  for (const line of input.lines) {
+    const available = onHandByItem.get(line.stockItemId) ?? 0;
+    if (line.quantity > available) {
+      const item = items.find((candidate) => candidate.id === line.stockItemId)!;
+      throw new DomainError(
+        `Not enough stock in On hand for ${item.sku}. Available: ${Math.max(0, available)}, required: ${line.quantity}.`,
+        'INSUFFICIENT_STOCK',
+      );
+    }
+  }
+
   const code = await nextDocumentNumber(tx, 'TRANSFER');
   const transfer = await tx.transfer.create({
     data: {
@@ -149,41 +171,31 @@ export async function postTransferInTx(
     select: { id: true, code: true },
   });
 
-  // One movement per line per leg, applied atomically by the shared service.
-  const movements = input.lines.flatMap((line) => [
-    {
-      stockItemId: line.stockItemId,
-      sourceBucket: 'ON_HAND' as const,
-      destinationBucket: 'NULL' as const,
-      sourceStoreId: input.fromStoreId,
-      destinationStoreId: null,
-      quantity: line.quantity,
-      type: 'INVENTORY_TRANSFER' as const,
-      referenceType: 'Transfer',
-      referenceId: transfer.id,
-      referenceNumber: transfer.code,
-      reason: 'Transfer out',
-    },
-    {
-      stockItemId: line.stockItemId,
-      sourceBucket: 'NULL' as const,
-      destinationBucket: 'ON_HAND' as const,
-      sourceStoreId: null,
-      destinationStoreId: input.toStoreId,
-      quantity: line.quantity,
-      type: 'INVENTORY_TRANSFER' as const,
-      referenceType: 'Transfer',
-      referenceId: transfer.id,
-      referenceNumber: transfer.code,
-      reason: 'Transfer in',
-    },
-  ]);
+  /*
+   * Policy §4.2: a transfer is immediate and is one movement per line — Source
+   * On hand → Destination On hand, with both stores on the same self-balancing
+   * row. Nothing routes through Null, so a transfer neither creates nor destroys
+   * stock and needs no second leg to stay consistent.
+   */
+  const lines = await tx.transferLine.findMany({ where: { transferId: transfer.id }, orderBy: { id: 'asc' }, select: { id: true, stockItemId: true, quantity: true } });
+  const movements = lines.map((line) => ({
+    stockItemId: line.stockItemId,
+    sourceBucket: 'ON_HAND' as const,
+    destinationBucket: 'ON_HAND' as const,
+    sourceStoreId: input.fromStoreId,
+    destinationStoreId: input.toStoreId,
+    quantity: line.quantity,
+    type: 'INVENTORY_TRANSFER' as const,
+    referenceType: 'TRANSFER' as const,
+    referenceId: transfer.id,
+    referenceNumber: transfer.code,
+    transferLineId: line.id,
+    reason: 'Transfer between stores',
+  }));
   const applied = await applyMovements(tx, movements, { actorId: user.id, actorName: user.name, referenceLabel: transfer.code });
 
-  const lines = await tx.transferLine.findMany({ where: { transferId: transfer.id }, orderBy: { id: 'asc' }, select: { id: true } });
   for (const [index, line] of lines.entries()) {
-    const ids = applied.slice(index * 2, index * 2 + 2).map((movement) => movement.movementId);
-    await tx.transferLine.update({ where: { id: line.id }, data: { movementIds: ids } });
+    await tx.transferLine.update({ where: { id: line.id }, data: { movementIds: [applied[index].movementId] } });
   }
   return transfer;
 }
@@ -240,20 +252,32 @@ export async function reverseTransfer(
     if (transfer.status !== 'POSTED') throw new DomainError('Only a posted transfer can be reversed.', 'INVALID_STATUS');
 
     const movementRows = await tx.inventoryMovement.findMany({
-      where: { referenceType: 'Transfer', referenceId: transfer.id, reversesMovementId: null },
-      select: { id: true, stockItemId: true, sourceBucket: true, destinationBucket: true, sourceStoreId: true, destinationStoreId: true, quantity: true },
+      where: { referenceType: 'TRANSFER', referenceId: transfer.id, reversesMovementId: null },
+      select: {
+        id: true,
+        stockItemId: true,
+        sourceBucket: true,
+        destinationBucket: true,
+        sourceStoreId: true,
+        destinationStoreId: true,
+        quantity: true,
+        transferLineId: true,
+        referenceType: true,
+        referenceId: true,
+        referenceNumber: true,
+      },
     });
     if (movementRows.length === 0) throw new ConflictError('No posted movements were found for this transfer.');
 
+    /*
+     * §4.4: reversal is the same single movement the other way — Destination On
+     * hand back to Source On hand. It needs coverage at the destination, which
+     * the shared ledger service enforces.
+     */
     await reverseMovements(
       tx,
       movementRows,
-      {
-        reason: `Transfer ${transfer.code} reversed: ${input.reason}`,
-        referenceType: 'Transfer',
-        referenceId: transfer.id,
-        referenceNumber: transfer.code,
-      },
+      { reason: `Transfer ${transfer.code} reversed: ${input.reason}` },
       { actorId: user.id, actorName: user.name, referenceLabel: transfer.code },
     );
     const claimed = await tx.transfer.updateMany({

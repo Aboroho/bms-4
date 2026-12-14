@@ -10,7 +10,6 @@ import {
 
 const REQUIRED_ADMIN_ONLY = [
   'inventory.override',
-  'purchases.receive_over',
   'orders.edit_after_dispatch',
   'orders.stock_override',
   'exchanges.goods_receipt_override',

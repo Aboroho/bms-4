@@ -487,7 +487,7 @@ describe('variant products', () => {
         destinationStoreId: store.id,
         quantity: 5,
         type: 'PURCHASE_RECEIPT',
-        referenceType: 'Test',
+        referenceType: 'PURCHASE',
         referenceId: unique('history'),
         reason: 'Trade history for the variant',
       }], { actorName: 'Test User', isSystem: true });

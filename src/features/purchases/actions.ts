@@ -4,12 +4,17 @@ import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
 import { requireStoreAccess } from '@/lib/auth/session';
 import {
+  cancelPurchaseSchema,
   completePurchaseSchema,
+  correctReceiptSchema,
+  extraReceivedSchema,
+  purchaseEditSchema,
+  purchaseFormEditSchema,
   purchaseHeaderSchema,
   purchaseSchema,
   receivePurchaseSchema,
 } from '@/features/purchases/schemas';
-import { completePurchase, createPurchase, receivePurchase, updatePurchase } from '@/features/purchases/service';
+import { cancelPurchase, completePurchase, correctPurchaseReceipt, createPurchase, editPurchase, receivePurchase, recordExtraReceived, updatePurchase, updatePurchaseEdit } from '@/features/purchases/service';
 
 export const createPurchaseAction = guardedAction(
   { permissions: ['purchases.create'], schema: purchaseSchema, module: 'purchases', action: 'CREATE', entityType: 'Purchase' },
@@ -35,8 +40,7 @@ export const updatePurchaseAction = guardedAction(
 export const receivePurchaseAction = guardedAction(
   { permissions: ['purchases.receive'], schema: receivePurchaseSchema, module: 'purchases', action: 'RECEIVE', entityType: 'Purchase' },
   async ({ input, user }) => {
-    const canOverReceive = user.isAdministrator || user.permissions.has('purchases.receive_over');
-    const result = await receivePurchase(canOverReceive, user, input);
+    const result = await receivePurchase(user, input);
     revalidatePath('/purchases');
     revalidatePath(`/purchases/${input.purchaseId}`);
     revalidatePath('/inventory');
@@ -47,8 +51,7 @@ export const receivePurchaseAction = guardedAction(
 
 /**
  * Completing a purchase records every remaining pending unit as Lost in air.
- * Cancellation is gone on purpose: an ordered purchase is closed, never erased,
- * so the In-air movement always has a counterpart (policy §10).
+ * It is the only way a purchase becomes Complete (policy §3.5).
  */
 export const completePurchaseAction = guardedAction(
   { permissions: ['purchases.complete'], schema: completePurchaseSchema, module: 'purchases', action: 'COMPLETE', entityType: 'Purchase' },
@@ -57,6 +60,84 @@ export const completePurchaseAction = guardedAction(
     revalidatePath('/purchases');
     revalidatePath(`/purchases/${input.purchaseId}`);
     revalidatePath('/inventory');
+    return result;
+  },
+);
+
+/**
+ * Extra received (policy §3.3.2): quantity beyond the order, corrected freely
+ * once the whole order has arrived.
+ */
+export const recordExtraReceivedAction = guardedAction(
+  { permissions: ['purchases.extra_received'], schema: extraReceivedSchema, module: 'purchases', action: 'EXTRA_RECEIVED', entityType: 'Purchase' },
+  async ({ input, user }) => {
+    const result = await recordExtraReceived(user, input);
+    revalidatePath('/purchases');
+    revalidatePath(`/purchases/${input.purchaseId}`);
+    revalidatePath('/inventory');
+    revalidatePath('/products');
+    return result;
+  },
+);
+
+/**
+ * Cancelling (policy §3.7) reverses every movement the purchase wrote and keeps
+ * the document. It is refused when the stock has already left On hand.
+ */
+export const cancelPurchaseAction = guardedAction(
+  { permissions: ['purchases.cancel'], schema: cancelPurchaseSchema, module: 'purchases', action: 'CANCEL', entityType: 'Purchase' },
+  async ({ input, user }) => {
+    const result = await cancelPurchase(user, input);
+    revalidatePath('/purchases');
+    revalidatePath(`/purchases/${input.purchaseId}`);
+    revalidatePath('/inventory');
+    revalidatePath('/products');
+    return result;
+  },
+);
+
+/** Ordered-quantity edit (policy §3.7); the store and variants stay fixed. */
+export const editPurchaseAction = guardedAction(
+  { permissions: ['purchases.edit'], schema: purchaseEditSchema, module: 'purchases', action: 'EDIT_LINES', entityType: 'Purchase' },
+  async ({ input, user }) => {
+    await editPurchase(user, input);
+    revalidatePath('/purchases');
+    revalidatePath(`/purchases/${input.purchaseId}`);
+    revalidatePath('/inventory');
+    revalidatePath('/products');
+    return { id: input.purchaseId };
+  },
+);
+
+/** The edit form's one save: header fields and ordered quantities in one transaction. */
+export const savePurchaseEditAction = guardedAction(
+  { permissions: ['purchases.edit'], schema: purchaseFormEditSchema, module: 'purchases', action: 'EDIT', entityType: 'Purchase' },
+  async ({ input, user }) => {
+    await updatePurchaseEdit(
+      user,
+      { purchaseId: input.purchaseId, expectedVersion: input.expectedVersion, ...input.header },
+      { purchaseId: input.purchaseId, expectedVersion: input.expectedVersion, lines: input.lines },
+    );
+    revalidatePath('/purchases');
+    revalidatePath(`/purchases/${input.purchaseId}`);
+    revalidatePath('/inventory');
+    revalidatePath('/products');
+    return { id: input.purchaseId };
+  },
+);
+
+/**
+ * Receipt correction (policy §3.5): quantity recorded as received went back to
+ * the vendor, so it returns On hand → In air and is pending again.
+ */
+export const correctReceiptAction = guardedAction(
+  { permissions: ['purchases.receive'], schema: correctReceiptSchema, module: 'purchases', action: 'RECEIPT_CORRECT', entityType: 'Purchase' },
+  async ({ input, user }) => {
+    const result = await correctPurchaseReceipt(user, input);
+    revalidatePath('/purchases');
+    revalidatePath(`/purchases/${input.purchaseId}`);
+    revalidatePath('/inventory');
+    revalidatePath('/products');
     return result;
   },
 );

@@ -18,7 +18,7 @@ import { FieldError } from '@/components/shared/form-field';
 import { useFieldErrors } from '@/lib/forms/field-errors';
 import type { AdjustmentReasonKind, InventoryBucket } from '@prisma/client';
 
-type BucketOption = { value: InventoryBucket; label: string; scope: 'business' | 'store' };
+type BucketOption = { value: InventoryBucket; label: string; scope: 'none' | 'store' };
 type ReasonOption = { value: AdjustmentReasonKind; label: string };
 
 type DraftLine = {
@@ -35,20 +35,27 @@ function newLine(): DraftLine {
 }
 
 /**
- * Adjustment document builder (policy §12).
+ * Adjustment document builder (policy §5).
  *
- * The header names the store, the date and the reason; every line declares an
- * explicit source and destination bucket. Posting writes one movement per line
- * and is irreversible — a posted adjustment is corrected by reversing it.
+ * The header names the store, the date, the reason and the approval; every line
+ * is one of the five types — stock increase, stock decrease, mark damaged,
+ * recover damaged, or an explicit other correction. Posting writes one movement
+ * per line and is irreversible — a posted adjustment is corrected by reversing it.
  */
 export function AdjustmentForm({
   storeId,
   buckets,
   reasons,
+  canPostDirectly = false,
 }: {
   storeId: string;
   buckets?: BucketOption[];
   reasons?: ReasonOption[];
+  /**
+   * Policy §5.4: the creator cannot approve their own adjustment. Only an
+   * administrator posts on save; everyone else saves drafts for a colleague.
+   */
+  canPostDirectly?: boolean;
 }) {
   const router = useRouter();
   const bucketOptions: BucketOption[] = buckets ?? CORRECTION_BUCKETS;
@@ -60,7 +67,12 @@ export function AdjustmentForm({
   const [reasonKind, setReasonKind] = React.useState<AdjustmentReasonKind>('STOCK_COUNT');
   const [reason, setReason] = React.useState('');
   const [note, setNote] = React.useState('');
-  const [post, setPost] = React.useState(true);
+  /*
+   * Policy §5.4: the person who writes an adjustment does not approve it. The
+   * form therefore saves a draft by default; a colleague approves and posts it
+   * from the list, and an administrator may post their own directly.
+   */
+  const [post, setPost] = React.useState(false);
   const [lines, setLines] = React.useState<DraftLine[]>(() => [newLine()]);
   const [pending, startTransition] = React.useTransition();
   const fieldErrors = useFieldErrors<'lines' | 'reason'>({ lines: 'lines', reason: 'reasonText' });
@@ -68,6 +80,12 @@ export function AdjustmentForm({
 
   const activeTemplate = ADJUSTMENT_TEMPLATES.find((entry) => entry.value === template)!;
   const isCorrection = template === 'CORRECTION';
+
+  const chooseTemplate = (value: AdjustmentKind) => {
+    setTemplate(value);
+    // Policy §5.3: workflow buckets move only through an explicit other correction.
+    if (value === 'CORRECTION') setReasonKind('OTHER');
+  };
 
   const updateLine = (key: string, patch: Partial<DraftLine>) => {
     setLines((current) => current.map((line) => (line.key === key ? { ...line, ...patch } : line)));
@@ -121,7 +139,7 @@ export function AdjustmentForm({
           <CardContent className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-2">
               <Label>Adjustment type</Label>
-              <Select value={template} onValueChange={(value) => setTemplate(value as AdjustmentKind)}>
+              <Select value={template} onValueChange={(value) => chooseTemplate(value as AdjustmentKind)}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -222,10 +240,11 @@ export function AdjustmentForm({
                     <>
                       <div className="space-y-2">
                         <Label>From</Label>
-                        {/* Only a source that holds real units can run short;
-                            the balancing bucket never can (policy §5.2). */}
+                        {/* Policy §1: Null is a black hole with no balance, so it
+                            can never run short. Every other bucket holds real
+                            units and must cover what leaves it. */}
                         <p className="text-[11px] text-muted-foreground">
-                          The source must already hold the units — except Null (balancing), which can go negative by design.
+                          The source must already hold the units — except Null (no balance), which has nothing to run short of.
                         </p>
                         <Select value={line.sourceBucket} onValueChange={(value) => updateLine(line.key, { sourceBucket: value as InventoryBucket })}>
                           <SelectTrigger>
@@ -297,13 +316,21 @@ export function AdjustmentForm({
               replacement instead.
             </span>
           </div>
-          <label className="flex items-start gap-2 text-xs">
-            <input type="checkbox" checked={post} onChange={(event) => setPost(event.target.checked)} className="mt-0.5 size-4" />
-            <span>
-              <span className="font-medium">Post immediately</span>
-              <span className="block text-muted-foreground">Uncheck to keep the document as a draft; nothing moves until it is posted.</span>
-            </span>
-          </label>
+          {canPostDirectly ? (
+            <label className="flex items-start gap-2 text-xs">
+              <input type="checkbox" checked={post} onChange={(event) => setPost(event.target.checked)} className="mt-0.5 size-4" />
+              <span>
+                <span className="font-medium">Post immediately</span>
+                <span className="block text-muted-foreground">
+                  Leave this off to save a draft for a colleague to approve and post — you cannot approve your own adjustment.
+                </span>
+              </span>
+            </label>
+          ) : (
+            <p className="rounded-md bg-muted/40 p-2.5 text-xs text-muted-foreground">
+              Saving creates a draft. A colleague approves and posts it, so nothing moves until a second person has checked the document.
+            </p>
+          )}
           <dl className="space-y-1.5 text-xs">
             <div className="flex justify-between gap-2">
               <dt className="text-muted-foreground">Type</dt>

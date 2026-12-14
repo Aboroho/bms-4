@@ -118,7 +118,7 @@ export async function stockIn(
         destinationStoreId: options.storeId,
         quantity: options.quantity,
         type: 'PURCHASE_RECEIPT',
-        referenceType: 'Test',
+        referenceType: 'PURCHASE',
         referenceId: unique('test-receipt'),
         reason: 'Opening stock for a test',
       }],

@@ -24,6 +24,14 @@ export const createAdjustmentSchema = z.object({
 });
 
 export const postAdjustmentSchema = z.object({ adjustmentId: z.string().min(1) });
+export const approveAdjustmentSchema = z.object({ adjustmentId: z.string().min(1) });
+
+/** Editing a draft (policy §5.4): same fields as creation, plus its version. */
+export const updateAdjustmentDraftSchema = createAdjustmentSchema
+  .omit({ storeId: true, post: true, idempotencyKey: true })
+  .extend({ adjustmentId: z.string().min(1), expectedVersion: z.coerce.number().int().min(0) });
+
+export const deleteAdjustmentDraftSchema = z.object({ adjustmentId: z.string().min(1) });
 
 export const reverseAdjustmentSchema = z.object({
   adjustmentId: z.string().min(1),

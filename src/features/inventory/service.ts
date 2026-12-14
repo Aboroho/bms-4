@@ -9,6 +9,7 @@ import {
   BUCKET_LABELS,
   BUCKET_SCOPE,
   MOVEMENT_PRESETS,
+  REFERENCE_TYPES,
   isBalancingBucket,
   type AppliedMovement,
   type BucketName,
@@ -44,16 +45,34 @@ function balanceKey(ref: BucketRef): string {
 function normalizeRef(ref: BucketRef, side: 'source' | 'destination'): BucketRef {
   const scope = BUCKET_SCOPE[ref.bucket];
   if (!scope) throw new ValidationError(`Unknown inventory bucket ${String(ref.bucket)}.`);
-  if (scope === 'store') {
-    if (!ref.storeId) {
-      throw new DomainError(`The ${side} bucket ${BUCKET_LABELS[ref.bucket]} must belong to a store.`, 'BUCKET_STORE_REQUIRED');
-    }
-    return { stockItemId: ref.stockItemId, bucket: ref.bucket, storeId: ref.storeId };
+  // Null has no balance and therefore no store; every counted bucket is per store.
+  if (scope === 'none') {
+    return { stockItemId: ref.stockItemId, bucket: ref.bucket, storeId: null };
   }
-  if (ref.storeId) {
-    throw new DomainError(`The ${side} bucket ${BUCKET_LABELS[ref.bucket]} is business-wide and cannot belong to a store.`, 'BUCKET_STORE_FORBIDDEN');
+  if (!ref.storeId) {
+    throw new DomainError(`The ${side} bucket ${BUCKET_LABELS[ref.bucket]} must belong to a store.`, 'BUCKET_STORE_REQUIRED');
   }
-  return { stockItemId: ref.stockItemId, bucket: ref.bucket, storeId: null };
+  return { stockItemId: ref.stockItemId, bucket: ref.bucket, storeId: ref.storeId };
+}
+
+/** The line reference columns, one per document type (policy §2.2). */
+function lineRefs(input: MovementInput): {
+  orderLineId: string | null;
+  purchaseLineId: string | null;
+  adjustmentLineId: string | null;
+  transferLineId: string | null;
+} {
+  const refs = {
+    orderLineId: input.orderLineId ?? null,
+    purchaseLineId: input.purchaseLineId ?? null,
+    adjustmentLineId: input.adjustmentLineId ?? null,
+    transferLineId: input.transferLineId ?? null,
+  };
+  const filled = Object.values(refs).filter(Boolean).length;
+  if (filled > 1) {
+    throw new ValidationError('A movement can point at exactly one document line.');
+  }
+  return refs;
 }
 
 /**
@@ -117,6 +136,19 @@ async function writeBalance(tx: Tx, id: string, quantity: number): Promise<void>
  * Applies a set of movements atomically inside the caller's transaction.
  * Rejects any movement whose source bucket does not hold the quantity.
  */
+/** The typed line reference for a movement, by document kind (policy §2.2). */
+export function lineReferenceFor(
+  kind: 'ORDER' | 'PURCHASE' | 'ADJUSTMENT' | 'TRANSFER',
+  lineId: string,
+): Pick<MovementInput, 'orderLineId' | 'purchaseLineId' | 'adjustmentLineId' | 'transferLineId'> {
+  switch (kind) {
+    case 'ORDER': return { orderLineId: lineId };
+    case 'PURCHASE': return { purchaseLineId: lineId };
+    case 'ADJUSTMENT': return { adjustmentLineId: lineId };
+    case 'TRANSFER': return { transferLineId: lineId };
+  }
+}
+
 export async function applyMovements(
   tx: Tx,
   movements: MovementInput[],
@@ -128,11 +160,28 @@ export async function applyMovements(
     if (!Number.isInteger(movement.quantity) || movement.quantity <= 0) {
       throw new ValidationError('Inventory movement quantities must be whole positive numbers.');
     }
-    if (movement.sourceBucket === movement.destinationBucket) {
-      throw new ValidationError('A movement needs two different buckets.');
+    /*
+     * Policy §4.2: a transfer is one self-balancing movement whose two sides are
+     * the same bucket at two different stores. Any other movement must change
+     * bucket, because moving within one bucket at one store would be a no-op that
+     * still writes a ledger row.
+     */
+    const sameBucket = movement.sourceBucket === movement.destinationBucket;
+    const betweenStores =
+      movement.sourceBucket === 'ON_HAND' &&
+      movement.destinationBucket === 'ON_HAND' &&
+      (movement.sourceStoreId ?? null) !== (movement.destinationStoreId ?? null);
+    if (sameBucket && !betweenStores) {
+      throw new ValidationError('A movement needs two different buckets, or the same bucket at two different stores.');
     }
     if (!movement.referenceType || !movement.referenceId) {
       throw new DomainError('Every inventory movement must reference the document that produced it.', 'MOVEMENT_REFERENCE_REQUIRED');
+    }
+    if (!REFERENCE_TYPES.includes(movement.referenceType)) {
+      throw new ValidationError(`Unknown movement reference type ${movement.referenceType}.`);
+    }
+    if (movement.sourceBucket === 'NULL' && movement.destinationBucket === 'NULL') {
+      throw new ValidationError('A movement needs at least one real bucket.');
     }
     const source = normalizeRef(
       { stockItemId: movement.stockItemId, bucket: movement.sourceBucket, storeId: movement.sourceStoreId ?? null },
@@ -147,16 +196,20 @@ export async function applyMovements(
 
   // Debit every source before crediting any destination so a reversal of the
   // same bucket pair in one batch nets out correctly.
-  const balances = await lockBalances(
-    tx,
-    normalized.flatMap((entry) => [
-      { stockItemId: entry.source.stockItemId, bucket: entry.source.bucket, storeId: entry.source.storeId ?? null },
-      { stockItemId: entry.destination.stockItemId, bucket: entry.destination.bucket, storeId: entry.destination.storeId ?? null },
-    ]),
-  );
+  /*
+   * Null is a black hole: it holds no quantity and has no balance row, so a
+   * movement touching it only locks the real side (policy §1). Every other
+   * bucket is a per-store balance that must be locked before it is read.
+   */
+  const counted: Array<{ stockItemId: string; bucket: BucketName; storeId: string | null }> = normalized.flatMap((entry) => [
+    entry.source.bucket === 'NULL' ? null : { stockItemId: entry.source.stockItemId, bucket: entry.source.bucket, storeId: entry.source.storeId ?? null },
+    entry.destination.bucket === 'NULL' ? null : { stockItemId: entry.destination.stockItemId, bucket: entry.destination.bucket, storeId: entry.destination.storeId ?? null },
+  ]).filter((ref): ref is NonNullable<typeof ref> => ref !== null);
+  const balances = await lockBalances(tx, counted);
 
   const running = new Map<string, number>();
   const current = (ref: BucketRef) => {
+    if (ref.bucket === 'NULL') return 0;
     const key = balanceKey(ref);
     const cached = running.get(key);
     if (cached !== undefined) return cached;
@@ -188,11 +241,20 @@ export async function applyMovements(
     if (!row || row.quantity === quantity) continue;
     await writeBalance(tx, row.id, quantity);
   }
+  /* A Null balance row is never created: the bucket has no quantity (§1). */
 
+  /*
+   * Every movement of one call belongs to one operation, and the whole call
+   * carries one idempotency key so a retry cannot duplicate the ledger (policy
+   * §2.1, §6). The caller may supply either; they default to a fresh id and to
+   * no key (ordinary, one-shot user actions do not need one).
+   */
+  const operationId = normalized[0]?.movement.operationId ?? randomUUID();
   const applied: AppliedMovement[] = [];
   for (const { movement, source, destination } of normalized) {
     const sourceAfter = current(source);
     const destinationAfter = current(destination);
+    const refs = lineRefs(movement);
     const created = await tx.inventoryMovement.create({
       data: {
         stockItemId: movement.stockItemId,
@@ -202,23 +264,26 @@ export async function applyMovements(
         destinationStoreId: destination.storeId ?? null,
         quantity: movement.quantity,
         movementType: movement.type,
-        referenceType: movement.referenceType.slice(0, 40),
+        referenceType: movement.referenceType,
         referenceId: movement.referenceId.slice(0, 60),
         referenceNumber: movement.referenceNumber ?? null,
-        referenceLineId: movement.referenceLineId ?? null,
+        ...refs,
+        operationId,
+        idempotencyKey: movement.idempotencyKey ?? null,
         reason: movement.reason ?? null,
         reversesMovementId: movement.reversesMovementId ?? null,
         actorId: context.actorId ?? null,
         actorName: context.actorName ?? null,
         isSystem: context.isSystem ?? !context.actorId,
-        sourceAfter,
-        destinationAfter,
+        sourceAfter: source.bucket === 'NULL' ? null : sourceAfter,
+        destinationAfter: destination.bucket === 'NULL' ? null : destinationAfter,
         metadata: (movement.metadata ?? undefined) as never,
       },
       select: { id: true },
     });
     applied.push({
       movementId: created.id,
+      operationId,
       stockItemId: movement.stockItemId,
       sourceBucket: movement.sourceBucket,
       destinationBucket: movement.destinationBucket,
@@ -246,16 +311,30 @@ export async function reverseMovements(
     sourceStoreId: string | null;
     destinationStoreId: string | null;
     quantity: number;
-  }>,
-  input: {
-    reason: string;
+    /** The original initiator, carried over so the reversal stays traceable (§2.2). */
     referenceType: string;
     referenceId: string;
     referenceNumber?: string | null;
+    orderLineId?: string | null;
+    purchaseLineId?: string | null;
+    adjustmentLineId?: string | null;
+    transferLineId?: string | null;
+  }>,
+  input: {
+    reason: string;
     type?: MovementInput['type'];
+    /** Overrides the original line reference (adjustment reversals create their own lines). */
+    adjustmentLineId?: string | null;
+    operationId?: string | null;
   },
   context: MovementContext = {},
 ): Promise<AppliedMovement[]> {
+  /*
+   * Policy §2.2: a reversal keeps the same initiator reference as the original
+   * and points at it through `reversesMovementId`. The reversal reference stays
+   * on the document that caused the movement, so opening the purchase or the
+   * adjustment from a reversal row still lands on the real document.
+   */
   return applyMovements(
     tx,
     movements.map((movement) => ({
@@ -266,11 +345,16 @@ export async function reverseMovements(
       destinationStoreId: movement.sourceStoreId,
       quantity: movement.quantity,
       type: input.type ?? 'REVERSAL',
-      referenceType: input.referenceType,
-      referenceId: input.referenceId,
-      referenceNumber: input.referenceNumber ?? null,
+      referenceType: movement.referenceType as MovementInput['referenceType'],
+      referenceId: movement.referenceId,
+      referenceNumber: movement.referenceNumber ?? null,
+      orderLineId: movement.orderLineId ?? null,
+      purchaseLineId: movement.purchaseLineId ?? null,
+      adjustmentLineId: input.adjustmentLineId !== undefined ? input.adjustmentLineId : (movement.adjustmentLineId ?? null),
+      transferLineId: movement.transferLineId ?? null,
       reason: input.reason,
       reversesMovementId: movement.id,
+      operationId: input.operationId ?? null,
     })),
     context,
   );
@@ -297,7 +381,6 @@ export type StockSnapshot = {
   lost: number;
   inAir: number;
   lostInAir: number;
-  nullBalance: number;
 };
 
 export type { Availability };
@@ -329,20 +412,48 @@ export async function getAvailability(storeId: string, stockItemIds: string[]): 
   return result;
 }
 
-/** Business-wide buckets for a set of variants (Null, In air, Lost in air). */
-export async function getBusinessAvailability(stockItemIds: string[]): Promise<Map<string, { nullBalance: number; inAir: number; lostInAir: number }>> {
-  const result = new Map<string, { nullBalance: number; inAir: number; lostInAir: number }>();
+/**
+ * Purchasing buckets for a set of variants in one store.
+ *
+ * In air and Lost in air belong to the store that ordered the goods (policy §1,
+ * §3.2), so a variant can be shipped by one store and still in air at another.
+ * Null has no balance and is therefore never returned.
+ */
+export async function getPurchasingAvailability(
+  storeId: string,
+  stockItemIds: string[],
+): Promise<Map<string, { inAir: number; lostInAir: number }>> {
+  const result = new Map<string, { inAir: number; lostInAir: number }>();
   if (stockItemIds.length === 0) return result;
-  for (const id of stockItemIds) result.set(id, { nullBalance: 0, inAir: 0, lostInAir: 0 });
+  for (const id of stockItemIds) result.set(id, { inAir: 0, lostInAir: 0 });
   const rows = await prisma.inventoryBalance.findMany({
-    where: { stockItemId: { in: stockItemIds }, storeId: null, bucket: { in: ['NULL', 'IN_AIR', 'LOST_IN_AIR'] } },
+    where: { stockItemId: { in: stockItemIds }, storeId, bucket: { in: ['IN_AIR', 'LOST_IN_AIR'] } },
     select: { stockItemId: true, bucket: true, quantity: true },
   });
   for (const row of rows) {
     const entry = result.get(row.stockItemId)!;
-    if (row.bucket === 'NULL') entry.nullBalance = row.quantity;
     if (row.bucket === 'IN_AIR') entry.inAir = row.quantity;
     if (row.bucket === 'LOST_IN_AIR') entry.lostInAir = row.quantity;
+  }
+  return result;
+}
+
+/**
+ * In air / Lost in air summed across every store, for screens that show the
+ * business as a whole. Null is excluded because it holds no quantity.
+ */
+export async function getInAirTotals(stockItemIds: string[]): Promise<Map<string, { inAir: number; lostInAir: number }>> {
+  const result = new Map<string, { inAir: number; lostInAir: number }>();
+  if (stockItemIds.length === 0) return result;
+  for (const id of stockItemIds) result.set(id, { inAir: 0, lostInAir: 0 });
+  const rows = await prisma.inventoryBalance.findMany({
+    where: { stockItemId: { in: stockItemIds }, bucket: { in: ['IN_AIR', 'LOST_IN_AIR'] } },
+    select: { stockItemId: true, bucket: true, quantity: true },
+  });
+  for (const row of rows) {
+    const entry = result.get(row.stockItemId)!;
+    if (row.bucket === 'IN_AIR') entry.inAir += row.quantity;
+    if (row.bucket === 'LOST_IN_AIR') entry.lostInAir += row.quantity;
   }
   return result;
 }

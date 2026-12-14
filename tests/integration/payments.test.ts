@@ -122,7 +122,7 @@ beforeEach(async () => {
       destinationStoreId: storeId,
       quantity: 20,
       type: 'PURCHASE_RECEIPT',
-      referenceType: 'Test',
+      referenceType: 'PURCHASE',
       referenceId: unique('opening'),
       reason: 'Opening stock for a test',
     }], {});

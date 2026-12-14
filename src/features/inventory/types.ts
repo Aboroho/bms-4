@@ -3,32 +3,29 @@ import type { InventoryBucket, InventoryMovementType } from '@prisma/client';
 export type BucketName = InventoryBucket;
 export type MovementTypeName = InventoryMovementType;
 
-/** Buckets that belong to the business as a whole and never carry a store. */
-export const BUSINESS_WIDE_BUCKETS: BucketName[] = ['NULL', 'IN_AIR', 'LOST_IN_AIR'];
-/** Buckets that always belong to exactly one store. */
-export const STORE_BUCKETS: BucketName[] = ['ON_HAND', 'BOOKED', 'INCOMING_TRANSIT', 'OUTGOING_TRANSIT', 'DAMAGED', 'COMPLETE', 'LOST'];
+/**
+ * `Null` is a black hole, not a bucket: it has no balance row and is excluded
+ * from totals and reconciliation (policy §1). Every other bucket is per store
+ * and per variant, including In air and Lost in air.
+ */
+export const NO_BALANCE_BUCKETS: BucketName[] = ['NULL'];
+/** Every bucket that carries a real per-store balance. */
+export const STORE_BUCKETS: BucketName[] = ['IN_AIR', 'LOST_IN_AIR', 'ON_HAND', 'BOOKED', 'INCOMING_TRANSIT', 'OUTGOING_TRANSIT', 'DAMAGED', 'COMPLETE', 'LOST'];
+/** Kept for callers that still ask "is this one of the purchasing buckets?". */
+export const BUSINESS_WIDE_BUCKETS: BucketName[] = ['IN_AIR', 'LOST_IN_AIR'];
 
 export function isBusinessWideBucket(bucket: BucketName): boolean {
   return BUSINESS_WIDE_BUCKETS.includes(bucket);
 }
 
-/**
- * `Null` is the balancing bucket, not a place stock sits.
- *
- * It is the counterparty of every movement that creates or ends stock — the
- * opening receipt, a purchase order going In air, an over-receipt, a write-off,
- * a transfer leaving a store — so its balance is the negative of the quantity
- * the business has ever declared into or removed from the ledger. Physically it
- * can never run short: there is no shelf behind it to count. Every other bucket
- * holds real units and must not be overdrawn.
- */
+/** Null holds no quantity, so it never gets a balance row. */
 export function isBalancingBucket(bucket: BucketName): boolean {
   return bucket === 'NULL';
 }
 
 /** Human labels used across the inventory UI. */
 export const BUCKET_LABELS: Record<BucketName, string> = {
-  NULL: 'Null (balancing)',
+  NULL: 'Null (no balance)',
   IN_AIR: 'In air',
   LOST_IN_AIR: 'Lost in air',
   ON_HAND: 'On hand',
@@ -53,10 +50,15 @@ export const MOVEMENT_TYPE_LABELS: Record<MovementTypeName, string> = {
   REFERENCE_STOCK: 'Reference stock correction',
 };
 
-export const BUCKET_SCOPE: Record<BucketName, 'business' | 'store'> = {
-  NULL: 'business',
-  IN_AIR: 'business',
-  LOST_IN_AIR: 'business',
+/**
+ * Null is the only bucket without a store. In air and Lost in air belong to the
+ * store that ordered the stock (policy §1, §3.2), so a receipt never crosses
+ * stores and two stores' orders stay separate.
+ */
+export const BUCKET_SCOPE: Record<BucketName, 'none' | 'store'> = {
+  NULL: 'none',
+  IN_AIR: 'store',
+  LOST_IN_AIR: 'store',
   ON_HAND: 'store',
   BOOKED: 'store',
   INCOMING_TRANSIT: 'store',
@@ -89,16 +91,32 @@ export type MovementInput = {
   destinationStoreId?: string | null;
   quantity: number;
   type: MovementTypeName;
-  referenceType: string;
+  /** ORDER | PURCHASE | ADJUSTMENT | TRANSFER (policy §2.2). */
+  referenceType: ReferenceTypeName;
   referenceId: string;
   referenceNumber?: string | null;
-  referenceLineId?: string | null;
+  /**
+   * The line that caused this movement. Exactly one is set, and it is a real
+   * foreign key rather than a loose id (policy §2.2).
+   */
+  orderLineId?: string | null;
+  purchaseLineId?: string | null;
+  adjustmentLineId?: string | null;
+  transferLineId?: string | null;
   reason?: string | null;
   /** Set when this movement reverses a previously posted movement. */
   reversesMovementId?: string | null;
   note?: string | null;
   metadata?: Record<string, unknown> | null;
+  /** Groups one user or system action. Generated when the caller omits it. */
+  operationId?: string | null;
+  /** Retrying the same action must not duplicate its movements (policy §6). */
+  idempotencyKey?: string | null;
 };
+
+/** The four document types that can initiate a movement (policy §2.2). */
+export const REFERENCE_TYPES = ['ORDER', 'PURCHASE', 'ADJUSTMENT', 'TRANSFER'] as const;
+export type ReferenceTypeName = (typeof REFERENCE_TYPES)[number];
 
 export type MovementContext = {
   actorId?: string | null;
@@ -110,6 +128,7 @@ export type MovementContext = {
 
 export type AppliedMovement = {
   movementId: string;
+  operationId: string;
   stockItemId: string;
   sourceBucket: BucketName;
   destinationBucket: BucketName;
@@ -139,6 +158,7 @@ export const MOVEMENT_PRESETS = {
   stockDecrease: { source: 'ON_HAND', destination: 'NULL' },
   markDamaged: { source: 'ON_HAND', destination: 'DAMAGED' },
   recoverDamaged: { source: 'DAMAGED', destination: 'ON_HAND' },
-  transferOut: { source: 'ON_HAND', destination: 'NULL' },
-  transferIn: { source: 'NULL', destination: 'ON_HAND' },
+  transfer: { source: 'ON_HAND', destination: 'ON_HAND' },
+  extraReceived: { source: 'NULL', destination: 'ON_HAND' },
+  extraReceivedCorrection: { source: 'ON_HAND', destination: 'NULL' },
 } as const satisfies Record<string, { source: BucketName; destination: BucketName }>;

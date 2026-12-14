@@ -200,8 +200,8 @@ beforeEach(async () => {
   replacementItemId = await makeItem('Replacement shoe');
   await withTransaction(async (tx) => {
     await applyMovements(tx, [
-      { stockItemId, sourceBucket: 'NULL', destinationBucket: 'ON_HAND', destinationStoreId: storeId, quantity: 10, type: 'PURCHASE_RECEIPT', referenceType: 'Test', referenceId: unique('open-a'), reason: 'Opening stock' },
-      { stockItemId: replacementItemId, sourceBucket: 'NULL', destinationBucket: 'ON_HAND', destinationStoreId: storeId, quantity: 10, type: 'PURCHASE_RECEIPT', referenceType: 'Test', referenceId: unique('open-b'), reason: 'Opening stock' },
+      { stockItemId, sourceBucket: 'NULL', destinationBucket: 'ON_HAND', destinationStoreId: storeId, quantity: 10, type: 'PURCHASE_RECEIPT', referenceType: 'PURCHASE', referenceId: unique('open-a'), reason: 'Opening stock' },
+      { stockItemId: replacementItemId, sourceBucket: 'NULL', destinationBucket: 'ON_HAND', destinationStoreId: storeId, quantity: 10, type: 'PURCHASE_RECEIPT', referenceType: 'PURCHASE', referenceId: unique('open-b'), reason: 'Opening stock' },
     ], { actorId: admin.id, actorName: admin.name });
   });
 });

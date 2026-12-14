@@ -102,7 +102,7 @@ async function stockIn(quantity: number, itemId = stockItemId): Promise<void> {
       destinationStoreId: storeId,
       quantity,
       type: 'PURCHASE_RECEIPT',
-      referenceType: 'Test',
+      referenceType: 'PURCHASE',
       referenceId: unique('opening'),
       reason: 'Opening stock for a test',
     }], { actorId: admin.id, actorName: admin.name });
@@ -567,7 +567,7 @@ describe('policy matrices', () => {
     await withTransaction(async (tx) => applyMovements(tx, [{
       stockItemId, quantity: 9, sourceBucket: 'ON_HAND', destinationBucket: 'COMPLETE',
       sourceStoreId: storeId, destinationStoreId: storeId,
-      type: 'ORDER_STATUS', referenceType: 'Test', referenceId: unique('other-sale'), reason: 'Sold elsewhere',
+      type: 'ORDER_STATUS', referenceType: 'PURCHASE', referenceId: unique('other-sale'), reason: 'Sold elsewhere',
     }], { actorId: admin.id, actorName: admin.name }));
 
     await expect(changeOrderStatus(admin, { orderId: created.id, status: 'CONFIRMED' }))
@@ -611,7 +611,7 @@ describe('policy matrices', () => {
     await withTransaction(async (tx) => applyMovements(tx, [{
       stockItemId, quantity: 9, sourceBucket: 'ON_HAND', destinationBucket: 'COMPLETE',
       sourceStoreId: storeId, destinationStoreId: storeId,
-      type: 'ORDER_STATUS', referenceType: 'Test', referenceId: unique('other-sale'), reason: 'Sold elsewhere',
+      type: 'ORDER_STATUS', referenceType: 'PURCHASE', referenceId: unique('other-sale'), reason: 'Sold elsewhere',
     }], { actorId: admin.id, actorName: admin.name }));
 
     await expect(resumeBookedOrder(admin, { orderId: created.id })).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });

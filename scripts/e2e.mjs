@@ -183,7 +183,11 @@ async function main() {
    * can prove is that the choice exists and is labelled.
    */
   check('order form offers a starting status for shipping orders', orderForm.includes('Start as'));
-  check('the starting status explains itself', orderForm.includes('Pre-order and On hold let you save now and promise later.'));
+  check(
+    'the starting status explains itself',
+    orderForm.includes('Choose Pending, On hold or Pre-order.') &&
+      orderForm.includes('Pre-orders do not reserve stock or confirm automatically.'),
+  );
   check('district is a picker, not a free-text input', orderForm.includes('Choose district') && !/id="deliveryDistrict"[^>]*type="text"/.test(orderForm));
   check('upazila waits for a district', orderForm.includes('Choose a district first'));
   check('upazila is marked optional', orderForm.includes('Upazila / Thana'));
@@ -254,7 +258,7 @@ async function main() {
 
   console.log('\nNew-spec surfaces');
   const ordersList = await html('/orders', { jar: 'admin' });
-  check('order list keeps one search field covering phone, name, code and consignment', ordersList.includes('Order no, phone, name or courier consignment'));
+  check('order list keeps one search field covering phone, name, code and consignment', ordersList.includes('Order no, phone, name, or consignment'));
   check('order list has exactly one order search box', (ordersList.match(/aria-label="Search orders"/g) ?? []).length === 1);
   // Search stands alone: its own labelled form and its own submit button, rather
   // than being the first field of the advanced filter form.

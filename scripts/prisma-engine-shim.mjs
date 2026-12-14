@@ -277,12 +277,13 @@ function buildDdl(dmmf) {
           })
         : target.fields.filter((f) => f.isId).map((f) => quoteId(f.dbName ?? f.name));
       const onDelete = field.relationOnDelete ?? 'Restrict';
+      const onUpdate = field.relationOnUpdate ?? 'Cascade';
       const map = { Cascade: 'CASCADE', Restrict: 'RESTRICT', NoAction: 'NO ACTION', SetNull: 'SET NULL', SetDefault: 'SET DEFAULT' };
       const fkName = `fk_${tableName}_${field.name}`.slice(0, 60);
       alters.push(
         `ALTER TABLE ${quoteId(tableName)} ADD CONSTRAINT ${quoteId(fkName)} FOREIGN KEY (${rel
           .map((f) => quoteId(f))
-          .join(', ')}) REFERENCES ${quoteId(targetTable)}(${targetCols.join(', ')}) ON DELETE ${map[onDelete] ?? 'RESTRICT'} ON UPDATE CASCADE;`,
+          .join(', ')}) REFERENCES ${quoteId(targetTable)}(${targetCols.join(', ')}) ON DELETE ${map[onDelete] ?? 'RESTRICT'} ON UPDATE ${map[onUpdate] ?? 'CASCADE'};`,
       );
     }
   }

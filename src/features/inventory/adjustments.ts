@@ -13,12 +13,19 @@ import { BUCKET_LABELS, BUCKET_SCOPE } from '@/features/inventory/types';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 
 /**
- * Inventory adjustments (policy §12).
+ * Inventory adjustments (policy §5).
  *
  * An adjustment is a document with a header and any number of lines. A Draft
  * holds no stock; posting writes every line's movement and the header status in
  * one transaction. Posted adjustments are never edited or deleted — they are
  * reversed (compensating movements) and, if needed, replaced.
+ *
+ * Each line is one of five movements (§5.3): stock increase (Null → On hand),
+ * stock decrease (On hand → Null), mark damaged (On hand → Damaged), recover
+ * damaged (Damaged → On hand), or an explicit other correction between any two
+ * buckets. The buckets that other workflows own — Booked, Outgoing transit and
+ * Complete belong to orders; In air and Lost in air belong to purchases — are
+ * reachable only through an authorised other correction (§5.3).
  */
 
 export type AdjustmentLineInput = {
@@ -41,16 +48,69 @@ export type AdjustmentInput = {
   post?: boolean;
 };
 
-function assertLineScope(line: AdjustmentLineInput): void {
+/**
+ * Buckets whose contents are owned by another document's workflow. Reaching them
+ * from an adjustment would let one screen contradict the order or purchase that
+ * accounts for the same units, so only an explicit other correction may touch
+ * them, and only with the override permission (§5.3).
+ */
+const WORKFLOW_BUCKETS: InventoryBucket[] = ['BOOKED', 'OUTGOING_TRANSIT', 'COMPLETE', 'IN_AIR', 'LOST_IN_AIR'];
+
+/**
+ * The five adjustment types of §5.3. The bucket pair identifies the type, so the
+ * same choice cannot be recorded as two different things on two screens.
+ */
+export type AdjustmentType = 'STOCK_INCREASE' | 'STOCK_DECREASE' | 'MARK_DAMAGED' | 'RECOVER_DAMAGED' | 'OTHER_CORRECTION';
+
+export function adjustmentTypeOf(line: { sourceBucket: InventoryBucket; destinationBucket: InventoryBucket }): AdjustmentType {
+  if (line.sourceBucket === 'NULL' && line.destinationBucket === 'ON_HAND') return 'STOCK_INCREASE';
+  if (line.sourceBucket === 'ON_HAND' && line.destinationBucket === 'NULL') return 'STOCK_DECREASE';
+  if (line.sourceBucket === 'ON_HAND' && line.destinationBucket === 'DAMAGED') return 'MARK_DAMAGED';
+  if (line.sourceBucket === 'DAMAGED' && line.destinationBucket === 'ON_HAND') return 'RECOVER_DAMAGED';
+  return 'OTHER_CORRECTION';
+}
+
+/**
+ * `declared` is the document's own acknowledgement that it is an other
+ * correction. Policy §5.3 only lets workflow buckets move through that explicit
+ * type *and* an authorised user — never through a stock increase dressed up in
+ * the wrong buckets.
+ */
+function assertLineScope(
+  line: AdjustmentLineInput,
+  access: { canOverride: boolean; declaredOtherCorrection: boolean },
+): void {
   if (line.sourceBucket === line.destinationBucket) {
     throw new ValidationError('An adjustment line needs a source and a destination bucket that differ.');
   }
   if (!Number.isInteger(line.quantity) || line.quantity <= 0) {
     throw new ValidationError('Adjustment quantities must be whole numbers greater than zero.');
   }
+  if (line.sourceBucket === 'NULL' && line.destinationBucket === 'NULL') {
+    throw new ValidationError('An adjustment needs at least one real bucket.');
+  }
   const sourceScope = BUCKET_SCOPE[line.sourceBucket];
   const destinationScope = BUCKET_SCOPE[line.destinationBucket];
   if (!sourceScope || !destinationScope) throw new ValidationError('Choose valid inventory buckets.');
+  const touchesWorkflow = WORKFLOW_BUCKETS.includes(line.sourceBucket) || WORKFLOW_BUCKETS.includes(line.destinationBucket);
+  if (touchesWorkflow && !access.declaredOtherCorrection) {
+    throw new DomainError(
+      'Booked, Outgoing transit, Complete, In air and Lost in air are controlled by orders and purchases. Change the adjustment type to "Other correction" to move stock out of or into them.',
+      'WORKFLOW_BUCKET_LOCKED',
+    );
+  }
+  if (touchesWorkflow && !access.canOverride) {
+    throw new ForbiddenError('Only a user with the "inventory.override" permission can correct a workflow bucket.');
+  }
+}
+
+/**
+ * Whether this user may post an other correction that reaches a workflow bucket.
+ * It is the same override right that governs negative stock, because it lets a
+ * human overrule the documents that normally account for those units.
+ */
+export function canOverrideWorkflowBuckets(user: SessionUser): boolean {
+  return user.isAdministrator || user.permissions.has('inventory.override');
 }
 
 function requireAdjust(user: SessionUser): void {
@@ -67,7 +127,12 @@ export async function createAdjustment(
   if (!canAccessStore(user, input.storeId)) throw new ForbiddenError('You do not have access to that store.');
   if (input.reason.trim().length < 5) throw new ValidationError('Describe the reason (at least 5 characters).', { reason: ['Too short'] });
   if (input.lines.length === 0) throw new ValidationError('Add at least one adjustment line.');
-  for (const line of input.lines) assertLineScope(line);
+  for (const line of input.lines) {
+    assertLineScope(line, {
+      canOverride: canOverrideWorkflowBuckets(user),
+      declaredOtherCorrection: input.reasonKind === 'OTHER',
+    });
+  }
 
   return withTransaction(async (tx) => {
     const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, name: true, isActive: true } });
@@ -140,12 +205,34 @@ export async function postAdjustmentTx(tx: Tx, user: SessionUser, adjustmentId: 
       storeId: true,
       status: true,
       version: true,
+      createdById: true,
+      reasonKind: true,
       lines: { orderBy: { position: 'asc' }, select: { id: true, stockItemId: true, sourceBucket: true, destinationBucket: true, quantity: true, reason: true } },
     },
   });
   if (!adjustment) throw new NotFoundError('Adjustment');
   if (adjustment.status !== 'DRAFT') throw new DomainError('Only a draft adjustment can be posted.', 'INVALID_STATUS');
+  /*
+   * §5.4: a draft is reviewed before it lands, and the person who wrote it is
+   * never the person who approves it. Approval is recorded on the document; a
+   * one-person store still needs a second pair of eyes, so the check is on the
+   * ids, not on the permission alone.
+   */
+  if (adjustment.createdById === user.id && !user.isAdministrator) {
+    throw new ForbiddenError('The person who created an adjustment cannot approve it. Ask a colleague to post it.');
+  }
   if (adjustment.lines.length === 0) throw new ValidationError('Add at least one adjustment line before posting.');
+  /*
+   * The workflow-bucket rule is re-checked here, not only at creation: a draft
+   * can outlive the person who wrote it, and posting is when the stock actually
+   * moves (policy §5.3).
+   */
+  for (const line of adjustment.lines) {
+    assertLineScope(
+      { stockItemId: line.stockItemId, sourceBucket: line.sourceBucket, destinationBucket: line.destinationBucket, quantity: line.quantity, reason: line.reason },
+      { canOverride: canOverrideWorkflowBuckets(user), declaredOtherCorrection: adjustment.reasonKind === 'OTHER' },
+    );
+  }
 
   const movements = adjustment.lines.map((line) => ({
     stockItemId: line.stockItemId,
@@ -155,10 +242,10 @@ export async function postAdjustmentTx(tx: Tx, user: SessionUser, adjustmentId: 
     destinationStoreId: BUCKET_SCOPE[line.destinationBucket] === 'store' ? adjustment.storeId : null,
     quantity: line.quantity,
     type: 'INVENTORY_ADJUSTMENT' as const,
-    referenceType: 'InventoryAdjustment',
+    referenceType: 'ADJUSTMENT' as const,
     referenceId: adjustment.id,
     referenceNumber: adjustment.code,
-    referenceLineId: line.id,
+    adjustmentLineId: line.id,
     reason: line.reason ?? adjustment.code,
   }));
   const applied = await applyMovements(tx, movements, { actorId: user.id, actorName: user.name, referenceLabel: adjustment.code });
@@ -172,9 +259,158 @@ export async function postAdjustmentTx(tx: Tx, user: SessionUser, adjustmentId: 
   }
   const claimed = await tx.inventoryAdjustment.updateMany({
     where: { id: adjustment.id, status: 'DRAFT', version: adjustment.version },
-    data: { status: 'POSTED', postedAt: new Date(), postedById: user.id, postedByName: user.name, version: { increment: 1 } },
+    data: {
+      status: 'POSTED',
+      postedAt: new Date(),
+      postedById: user.id,
+      postedByName: user.name,
+      approvedAt: new Date(),
+      approvedById: user.id,
+      approvedByName: user.name,
+      version: { increment: 1 },
+    },
   });
   if (claimed.count !== 1) throw new VersionConflictError('adjustment');
+}
+
+/**
+ * Edits a draft (policy §5.4). A draft holds no stock, so its header and lines
+ * can still change — but only while it is still a draft. The same bucket and
+ * workflow rules apply as at creation. Posted adjustments are never edited.
+ */
+export async function updateAdjustmentDraft(
+  user: SessionUser,
+  input: {
+    adjustmentId: string;
+    expectedVersion: number;
+    reasonKind: AdjustmentReasonKind;
+    reason: string;
+    note?: string | null;
+    adjustmentDate?: string | null;
+    lines: AdjustmentLineInput[];
+  },
+): Promise<void> {
+  requireAdjust(user);
+  if (input.reason.trim().length < 5) throw new ValidationError('Describe the reason (at least 5 characters).', { reason: ['Too short'] });
+  if (input.lines.length === 0) throw new ValidationError('Add at least one adjustment line.');
+  for (const line of input.lines) {
+    assertLineScope(line, { canOverride: canOverrideWorkflowBuckets(user), declaredOtherCorrection: input.reasonKind === 'OTHER' });
+  }
+  await withTransaction(async (tx) => {
+    const adjustment = await tx.inventoryAdjustment.findUnique({
+      where: { id: input.adjustmentId },
+      select: { id: true, code: true, storeId: true, status: true, version: true, createdById: true },
+    });
+    if (!adjustment) throw new NotFoundError('Adjustment');
+    if (!canAccessStore(user, adjustment.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (adjustment.status !== 'DRAFT') throw new DomainError('Only a draft adjustment can be edited.', 'INVALID_STATUS');
+    if (adjustment.version !== input.expectedVersion) throw new VersionConflictError('adjustment');
+    if (adjustment.createdById !== user.id && !user.isAdministrator) {
+      throw new ForbiddenError('Only the person who wrote a draft (or an administrator) can edit it.');
+    }
+
+    const items = await tx.stockItem.findMany({
+      where: { id: { in: input.lines.map((line) => line.stockItemId) }, isActive: true },
+      select: { id: true },
+    });
+    if (items.length !== new Set(input.lines.map((line) => line.stockItemId)).size) {
+      throw new ValidationError('One or more items are no longer available.');
+    }
+
+    await tx.inventoryAdjustmentLine.deleteMany({ where: { adjustmentId: adjustment.id } });
+    await tx.inventoryAdjustment.update({
+      where: { id: adjustment.id },
+      data: {
+        adjustmentDate: input.adjustmentDate ? parseBusinessDate(input.adjustmentDate) : undefined,
+        reasonKind: input.reasonKind,
+        reason: input.reason,
+        note: input.note ?? null,
+        version: { increment: 1 },
+        lines: {
+          create: input.lines.map((line, index) => ({
+            stockItemId: line.stockItemId,
+            sourceBucket: line.sourceBucket,
+            destinationBucket: line.destinationBucket,
+            storeId: BUCKET_SCOPE[line.destinationBucket] === 'store' || BUCKET_SCOPE[line.sourceBucket] === 'store' ? adjustment.storeId : null,
+            quantity: line.quantity,
+            reason: line.reason ?? null,
+            position: index,
+          })),
+        },
+      },
+    });
+    await recordActivity(tx, user, {
+      module: 'inventory',
+      action: 'ADJUSTMENT_DRAFT_EDITED',
+      entityType: 'InventoryAdjustment',
+      entityId: adjustment.id,
+      entityRef: adjustment.code,
+      storeId: adjustment.storeId,
+      afterData: { lines: input.lines.length },
+    });
+  });
+}
+
+/**
+ * Deletes a draft (policy §5.4). It never posted a movement, so nothing in the
+ * ledger changes. A posted adjustment can only be reversed.
+ */
+export async function deleteAdjustmentDraft(user: SessionUser, adjustmentId: string): Promise<void> {
+  requireAdjust(user);
+  await withTransaction(async (tx) => {
+    const adjustment = await tx.inventoryAdjustment.findUnique({
+      where: { id: adjustmentId },
+      select: { id: true, code: true, storeId: true, status: true, createdById: true },
+    });
+    if (!adjustment) throw new NotFoundError('Adjustment');
+    if (!canAccessStore(user, adjustment.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (adjustment.status !== 'DRAFT') throw new DomainError('Only a draft adjustment can be deleted. Reverse a posted adjustment instead.', 'INVALID_STATUS');
+    if (adjustment.createdById !== user.id && !user.isAdministrator) {
+      throw new ForbiddenError('Only the person who wrote a draft (or an administrator) can delete it.');
+    }
+    const movement = await tx.inventoryMovement.findFirst({
+      where: { referenceType: 'ADJUSTMENT', referenceId: adjustment.id },
+      select: { id: true },
+    });
+    if (movement) throw new ConflictError('This draft already has ledger movements and cannot be deleted.');
+    await tx.inventoryAdjustment.delete({ where: { id: adjustment.id } });
+    await recordActivity(tx, user, {
+      module: 'inventory',
+      action: 'ADJUSTMENT_DRAFT_DELETED',
+      entityType: 'InventoryAdjustment',
+      entityId: adjustment.id,
+      entityRef: adjustment.code,
+      storeId: adjustment.storeId,
+    });
+  });
+}
+
+/**
+ * Posts a draft that someone else prepared (§5.4). This is the reviewing half of
+ * the workflow: the creator posts their own draft only when they are not subject
+ * to review (an administrator), otherwise a second person posts and approves it.
+ */
+export async function approveAdjustment(user: SessionUser, adjustmentId: string): Promise<void> {
+  if (!user.isAdministrator && !user.permissions.has('inventory.adjust.approve')) {
+    throw new ForbiddenError('You need the "inventory.adjust.approve" permission to approve an adjustment.');
+  }
+  await withTransaction(async (tx) => {
+    const adjustment = await tx.inventoryAdjustment.findUnique({ where: { id: adjustmentId }, select: { storeId: true, code: true, createdById: true } });
+    if (!adjustment) throw new NotFoundError('Adjustment');
+    if (!canAccessStore(user, adjustment.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (adjustment.createdById === user.id) {
+      throw new DomainError('You cannot approve your own adjustment.', 'SELF_APPROVAL');
+    }
+    await postAdjustmentTx(tx, user, adjustmentId);
+    await recordActivity(tx, user, {
+      module: 'inventory',
+      action: 'ADJUSTMENT_APPROVED',
+      entityType: 'InventoryAdjustment',
+      entityId: adjustmentId,
+      entityRef: adjustment.code,
+      storeId: adjustment.storeId,
+    });
+  });
 }
 
 export async function postAdjustment(user: SessionUser, adjustmentId: string): Promise<void> {
@@ -203,8 +439,8 @@ export async function reverseAdjustment(
   user: SessionUser,
   input: { adjustmentId: string; reason: string },
 ): Promise<{ reversalId: string; code: string }> {
-  if (!user.isAdministrator && !user.permissions.has('inventory.override')) {
-    throw new ForbiddenError('You need the "inventory.override" permission to reverse an adjustment.');
+  if (!user.isAdministrator && !user.permissions.has('inventory.adjust.reverse')) {
+    throw new ForbiddenError('You need the "inventory.adjust.reverse" permission to reverse an adjustment.');
   }
   if (input.reason.trim().length < 5) throw new ValidationError('A reason of at least 5 characters is required.', { reason: ['Required'] });
 
@@ -229,10 +465,23 @@ export async function reverseAdjustment(
       where: {
         OR: [
           ...(movementIds.length > 0 ? [{ id: { in: movementIds } }] : []),
-          { referenceType: 'InventoryAdjustment', referenceId: adjustment.id, reversesMovementId: null },
+          { referenceType: 'ADJUSTMENT', referenceId: adjustment.id, reversesMovementId: null },
         ],
       },
-      select: { id: true, stockItemId: true, sourceBucket: true, destinationBucket: true, sourceStoreId: true, destinationStoreId: true, quantity: true, reversesMovementId: true },
+      select: {
+        id: true,
+        stockItemId: true,
+        sourceBucket: true,
+        destinationBucket: true,
+        sourceStoreId: true,
+        destinationStoreId: true,
+        quantity: true,
+        reversesMovementId: true,
+        adjustmentLineId: true,
+        referenceType: true,
+        referenceId: true,
+        referenceNumber: true,
+      },
     });
     if (movementRows.length === 0) throw new ConflictError('No posted movements were found for this adjustment.');
     if (movementRows.some((movement) => movement.reversesMovementId)) {
@@ -269,19 +518,23 @@ export async function reverseAdjustment(
       select: { id: true, code: true },
     });
 
+    /*
+     * §5.5: the compensating movements point at the reversal document's lines so
+     * the reversal reads as its own document, while `reversesMovementId` keeps
+     * the link back to the movement that was undone (§2.2). The originals are
+     * untouched.
+     */
+    const reversalLines = await tx.inventoryAdjustmentLine.findMany({ where: { adjustmentId: reversal.id }, orderBy: { position: 'asc' }, select: { id: true } });
     const applied = await reverseMovements(
       tx,
       movementRows,
       {
         reason: `Adjustment ${adjustment.code} reversed: ${input.reason}`,
-        referenceType: 'InventoryAdjustment',
-        referenceId: reversal.id,
-        referenceNumber: reversal.code,
+        adjustmentLineId: null,
       },
       { actorId: user.id, actorName: user.name, referenceLabel: reversal.code },
     );
 
-    const reversalLines = await tx.inventoryAdjustmentLine.findMany({ where: { adjustmentId: reversal.id }, orderBy: { position: 'asc' }, select: { id: true } });
     for (const [index, line] of reversalLines.entries()) {
       const movement = applied[index];
       if (!movement) continue;
@@ -334,6 +587,9 @@ export async function listAdjustments(params: { storeId: string | null; q?: stri
         reasonKind: true,
         reason: true,
         postedByName: true,
+        approvedByName: true,
+        createdById: true,
+        createdByName: true,
         reversedAt: true,
         createdAt: true,
         store: { select: { name: true } },

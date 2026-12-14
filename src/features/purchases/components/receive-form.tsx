@@ -13,7 +13,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { FormStages, type FormStage } from "@/components/shared/form-stages";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -47,8 +46,9 @@ type ReceivableProduct = {
  * A purchase can arrive in several shipments, so this page is built to be
  * revisited: each line shows ordered / already received / remaining, defaults
  * the quantity to the remainder, and lets staff record what actually arrived
- * plus what it actually cost. Over-receipt is blocked locally unless the user
- * holds `purchases.receive_over`, and then it demands a reason. Nothing is
+ * plus what it actually cost. The receiving store is the purchase's own store
+ * and is not a choice (policy §3.2); quantity beyond Pending is extra received
+ * and is recorded from the purchase page instead (policy §3.3.2). Nothing is
  * written until the whole form is submitted, so a half-filled page is safe to
  * abandon.
  */
@@ -56,18 +56,16 @@ export function ReceiveForm({
   purchaseId,
   purchaseCode,
   vendorName,
-  storeId,
+  storeName,
   lines,
-  canOverReceive,
   showCosts,
   receivedAtDefault,
 }: {
   purchaseId: string;
   purchaseCode: string;
   vendorName: string;
-  storeId: string;
+  storeName: string;
   lines: ReceivableLine[];
-  canOverReceive: boolean;
   showCosts: boolean;
   receivedAtDefault: string;
 }) {
@@ -75,7 +73,6 @@ export function ReceiveForm({
   const [pending, startTransition] = React.useTransition();
   const [note, setNote] = React.useState("");
   const [receivedAt, setReceivedAt] = React.useState(receivedAtDefault);
-  const [overReason, setOverReason] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
   // Receiving mirrors the purchase: base products first, variants on expand.
   const grouped = React.useMemo<ReceivableProduct[]>(() => {
@@ -175,15 +172,10 @@ export function ReceiveForm({
       setError("Enter at least one received quantity.");
       return;
     }
-    if (hasOver && !canOverReceive) {
+    if (hasOver) {
+      // Policy §3.2: a receipt can never exceed Pending. Surplus is extra received.
       setError(
-        "You cannot receive above the ordered quantity. Ask a manager for the over-receipt permission.",
-      );
-      return;
-    }
-    if (hasOver && overReason.trim().length < 5) {
-      setError(
-        "Receiving above the ordered quantity needs a reason of at least 5 characters.",
+        "A receipt cannot exceed the pending quantity. Record the surplus as extra received on the purchase page.",
       );
       return;
     }
@@ -197,10 +189,8 @@ export function ReceiveForm({
     startTransition(async () => {
       const result = await receivePurchaseAction({
         purchaseId,
-        storeId,
         receivedAt: receivedAt || null,
         note: note.trim() || null,
-        overReceiptReason: hasOver ? overReason.trim() : null,
         idempotencyKey: `receive-${purchaseId}-${Date.now()}`,
         lines: rows
           .filter((row) => row.requested > 0)
@@ -212,7 +202,7 @@ export function ReceiveForm({
       });
       if (result.ok) {
         toast.success(
-          `Goods received against ${purchaseCode}. Stock and average cost updated.`,
+          `Goods received against ${purchaseCode} at ${storeName}. Stock and cost recorded.`,
         );
         router.push(`/purchases/${purchaseId}`);
         router.refresh();
@@ -268,6 +258,10 @@ export function ReceiveForm({
             />
           </div>
           <div className="space-y-1">
+            <span className="text-xs font-medium text-muted-foreground">Receiving store</span>
+            <p className="flex h-9 items-center rounded-md border bg-muted/40 px-3 text-sm">{storeName}</p>
+          </div>
+          <div className="space-y-1 sm:col-span-2">
             <label
               htmlFor="note"
               className="text-xs font-medium text-muted-foreground"
@@ -441,7 +435,7 @@ export function ReceiveForm({
                                     ),
                                   })
                                 }
-                                disabled={alreadyComplete && !canOverReceive}
+                                disabled={alreadyComplete}
                               />
                             </label>
                             {showCosts ? (
@@ -503,19 +497,12 @@ export function ReceiveForm({
         {hasOver ? (
           <Alert variant="warning">
             <AlertTriangle className="size-4" />
-            <AlertTitle>Receiving more than was ordered</AlertTitle>
-            <AlertDescription className="space-y-2">
+            <AlertTitle>More than the pending quantity</AlertTitle>
+            <AlertDescription>
               <p>
-                This needs the over-receipt permission and a written reason.
-                Extra units are tracked separately so the supplier can be billed
-                for them.
+                A receipt can only bring in what is still pending. If the vendor shipped a surplus, receive the
+                pending quantity here and record the rest as extra received on the purchase page.
               </p>
-              <Textarea
-                value={overReason}
-                onChange={(event) => setOverReason(event.target.value)}
-                placeholder="Why is more arriving than was ordered?"
-                rows={2}
-              />
             </AlertDescription>
           </Alert>
         ) : null}

@@ -102,6 +102,7 @@ enum PurchaseStatus {
   PENDING
   PARTIALLY_RECEIVED
   COMPLETE
+  CANCELLED
 }
 
 /// Transfers post immediately (policy §11); the only other state is its reversal.
@@ -628,11 +629,33 @@ model InventoryMovement {
   /// Positive quantity. Direction is expressed by the bucket pair.
   quantity           Int
   movementType       InventoryMovementType
-  referenceType      String                @db.VarChar(40)
+  /// ORDER | PURCHASE | ADJUSTMENT | TRANSFER (policy §2.2).
+  referenceType      String                @db.VarChar(20)
   referenceId        String                @db.VarChar(60)
   referenceNumber    String?               @db.VarChar(40)
-  /// The document line this movement belongs to: order line, purchase line, etc.
-  referenceLineId    String?               @db.VarChar(60)
+  /**
+   * The document line this movement belongs to. One typed column per line
+   * type, so a line is a real foreign key instead of a loose id; exactly one is
+   * filled (enforced by a database check constraint, policy §2.2).
+   */
+  /**
+   * The four line foreign keys deliberately have no referential actions: a
+   * MariaDB column with ON UPDATE CASCADE / ON DELETE SET NULL cannot also take
+   * part in a CHECK constraint. Restricting the delete is the correct rule here
+   * anyway — a document line holding movements is history and is never removed.
+   */
+  orderLineId        String?
+  orderLine          OrderLine?            @relation(fields: [orderLineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  purchaseLineId     String?
+  purchaseLine       PurchaseLine?         @relation(fields: [purchaseLineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  adjustmentLineId   String?
+  adjustmentLine     InventoryAdjustmentLine? @relation(fields: [adjustmentLineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  transferLineId     String?
+  transferLine       TransferLine?         @relation(fields: [transferLineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  /** Groups every movement created by one user or system action (policy §2.1). */
+  operationId        String                @db.VarChar(60)
+  /** Retrying the same action must not duplicate its movements (policy §6). */
+  idempotencyKey     String?               @unique @db.VarChar(120)
   reason             String?               @db.VarChar(500)
   /// Set when this row reverses another movement.
   reversesMovementId String?               @unique @db.VarChar(60)
@@ -650,6 +673,11 @@ model InventoryMovement {
   @@index([stockItemId, createdAt])
   @@index([movementType, createdAt])
   @@index([referenceType, referenceId])
+  @@index([operationId])
+  @@index([orderLineId])
+  @@index([purchaseLineId])
+  @@index([adjustmentLineId])
+  @@index([transferLineId])
   @@index([sourceStoreId, createdAt])
   @@index([destinationStoreId, createdAt])
   @@index([createdAt])
@@ -672,6 +700,10 @@ model InventoryAdjustment {
   postedAt             DateTime?
   postedById           String?
   postedByName         String?                   @db.VarChar(150)
+  /// Created by one person, posted (approved) by another where approval applies (§5.4).
+  approvedAt           DateTime?
+  approvedById         String?
+  approvedByName       String?                   @db.VarChar(150)
   reversedAt           DateTime?
   reversedById         String?
   reversedByName       String?                   @db.VarChar(150)
@@ -705,6 +737,7 @@ model InventoryAdjustmentLine {
   position          Int                 @default(0)
   movementIds       Json?
   metadata          Json?
+  inventoryMovements InventoryMovement[]
 
   @@index([adjustmentId])
   @@index([stockItemId])
@@ -755,6 +788,7 @@ model TransferLine {
   snapshotSku          String    @db.VarChar(80)
   snapshotVariantLabel String?   @db.VarChar(200)
   movementIds          Json?
+  inventoryMovements   InventoryMovement[]
 
   @@index([transferId])
   @@index([stockItemId])
@@ -789,7 +823,8 @@ model Purchase {
   id                  String            @id @default(cuid())
   code                String            @unique @db.VarChar(30)
   status              PurchaseStatus    @default(PENDING)
-  /// Location recorded at creation; receipts may be received at any store.
+  /// The one store this purchase belongs to. Receipts always land here and it
+  /// can never change (policy §3.2).
   storeId             String
   store               Store             @relation(fields: [storeId], references: [id])
   purchaseDate        DateTime
@@ -811,6 +846,10 @@ model Purchase {
   completedAt         DateTime?
   completedById       String?
   completedByName     String?           @db.VarChar(150)
+  cancelledAt         DateTime?
+  cancelledById       String?
+  cancelledByName     String?           @db.VarChar(150)
+  cancelReason        String?           @db.VarChar(500)
   idempotencyKey      String?           @unique @db.VarChar(80)
   version             Int               @default(0)
   metadata            Json?
@@ -833,6 +872,8 @@ model PurchaseLine {
   orderedQuantity      Int
   receivedQuantity     Int       @default(0)
   lostQuantity         Int       @default(0)
+  /// Quantity received beyond the order. Outside Ordered = Received + Pending + Lost (policy §3.3).
+  extraReceivedQuantity Int      @default(0)
   /// Purchase-time unit cost. Recorded for the document; never rewrites variant cost.
   unitCost             Decimal?  @db.Decimal(14, 2)
   snapshotTitle        String    @db.VarChar(200)
@@ -840,6 +881,7 @@ model PurchaseLine {
   snapshotVariantLabel String?   @db.VarChar(200)
   position             Int       @default(0)
   metadata             Json?
+  inventoryMovements   InventoryMovement[]
 
   @@index([purchaseId])
   @@index([stockItemId])
@@ -850,6 +892,7 @@ model PurchaseReceipt {
   code           String                @unique @db.VarChar(30)
   purchaseId     String
   purchase       Purchase              @relation(fields: [purchaseId], references: [id])
+  /// Always the purchase's store (policy §3.2); there is no per-receipt choice.
   storeId        String
   store          Store                 @relation(fields: [storeId], references: [id])
   receivedAt     DateTime
@@ -1071,6 +1114,7 @@ model OrderLine {
   sourceOrderLine   OrderLine?     @relation("LineSplit", fields: [sourceOrderLineId], references: [id], onDelete: SetNull)
   splitLines        OrderLine[]    @relation("LineSplit")
   exchangeLinks     ExchangeLink[]
+  inventoryMovements InventoryMovement[]
   returnEntries     ReturnEntry[]
   refunds           Refund[]
   metadata          Json?
