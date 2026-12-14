@@ -187,12 +187,19 @@ describe('transfers', () => {
   });
 
   it('keeps the business-wide total unchanged across a transfer', async () => {
+    // Opening stock arrived as Null → On hand, so the balancing bucket starts at
+    // −10: the negative of everything the business has declared into stock.
+    const opening = await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, bucket: 'NULL', storeId: null } });
+    expect(opening.quantity).toBe(-10);
+
     await createTransfer(admin, draftInput(4));
     const total = await prisma.inventoryBalance.aggregate({ where: { stockItemId, bucket: { in: ['ON_HAND', 'BOOKED'] } }, _sum: { quantity: true } });
     expect(total._sum.quantity).toBe(10);
-    // The balancing bucket nets to zero once both legs are posted.
+
+    // Both legs post against Null (out of one store, into the other), so the
+    // transfer itself leaves the balancing bucket exactly where it was.
     const nullBucket = await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, bucket: 'NULL', storeId: null } });
-    expect(nullBucket.quantity).toBe(0);
+    expect(nullBucket.quantity).toBe(-10);
   });
 });
 

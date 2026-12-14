@@ -12,6 +12,20 @@ export function isBusinessWideBucket(bucket: BucketName): boolean {
   return BUSINESS_WIDE_BUCKETS.includes(bucket);
 }
 
+/**
+ * `Null` is the balancing bucket, not a place stock sits.
+ *
+ * It is the counterparty of every movement that creates or ends stock — the
+ * opening receipt, a purchase order going In air, an over-receipt, a write-off,
+ * a transfer leaving a store — so its balance is the negative of the quantity
+ * the business has ever declared into or removed from the ledger. Physically it
+ * can never run short: there is no shelf behind it to count. Every other bucket
+ * holds real units and must not be overdrawn.
+ */
+export function isBalancingBucket(bucket: BucketName): boolean {
+  return bucket === 'NULL';
+}
+
 /** Human labels used across the inventory UI. */
 export const BUCKET_LABELS: Record<BucketName, string> = {
   NULL: 'Null (balancing)',

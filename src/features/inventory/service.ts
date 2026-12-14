@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { randomUUID } from 'node:crypto';
+
 import { prisma, type Tx } from '@/lib/db';
 import { DomainError, ValidationError } from '@/lib/errors';
 import { EMPTY_AVAILABILITY, type Availability } from '@/features/inventory/availability';
@@ -7,6 +9,7 @@ import {
   BUCKET_LABELS,
   BUCKET_SCOPE,
   MOVEMENT_PRESETS,
+  isBalancingBucket,
   type AppliedMovement,
   type BucketName,
   type BucketRef,
@@ -53,7 +56,20 @@ function normalizeRef(ref: BucketRef, side: 'source' | 'destination'): BucketRef
   return { stockItemId: ref.stockItemId, bucket: ref.bucket, storeId: null };
 }
 
-/** Locks (creating when missing) the balance rows for the given keys. */
+/**
+ * Locks (creating when missing) the balance rows for the given keys.
+ *
+ * Rows are identified by the natural key — (stock item, bucket, store) — and
+ * never by `id`. `id` is a Prisma cuid, so a row written by any other path (the
+ * seed, a migration backfill, a fixture) exists with an id this module did not
+ * choose; looking it up by a synthesised id would silently miss the row and
+ * report a lock failure while the balance sat there unsued. Lookup by the
+ * unique index finds the row whoever created it.
+ *
+ * `INSERT IGNORE` keeps this race-free without a read-then-write gap: a
+ * concurrent transaction inserting the same key is ignored, and the following
+ * `SELECT … FOR UPDATE` blocks on it until that transaction commits.
+ */
 async function lockBalances(
   tx: Tx,
   keys: Array<{ stockItemId: string; bucket: BucketName; storeId: string | null }>,
@@ -62,20 +78,28 @@ async function lockBalances(
   for (const key of keys) unique.set(balanceKey(key), key);
   const ordered = [...unique.entries()].sort(([a], [b]) => a.localeCompare(b));
 
-  for (const [key, ref] of ordered) {
+  for (const [, ref] of ordered) {
     await tx.$executeRaw`
       INSERT IGNORE INTO InventoryBalance (id, stockItemId, storeId, bucket, quantity, version, updatedAt)
-      VALUES (${`bal_${key}`}, ${ref.stockItemId}, ${ref.storeId}, ${String(ref.bucket)}, 0, 0, NOW(3))
+      VALUES (${randomUUID().replace(/-/g, '')}, ${ref.stockItemId}, ${ref.storeId}, ${String(ref.bucket)}, 0, 0, NOW(3))
     `;
   }
 
   const result = new Map<string, { id: string; quantity: number }>();
-  for (const key of ordered.map(([key]) => key)) {
-    const rows = await tx.$queryRaw<Array<{ id: string; quantity: number }>>`
-      SELECT id, quantity FROM InventoryBalance
-      WHERE id = ${`bal_${key}`}
-      FOR UPDATE
-    `;
+  for (const [key, ref] of ordered) {
+    // `storeId` must be matched with `= NULL`-safe SQL: the business-wide buckets
+    // carry no store, and `WHERE storeId = NULL` matches nothing in MySQL.
+    const rows = ref.storeId
+      ? await tx.$queryRaw<Array<{ id: string; quantity: number }>>`
+          SELECT id, quantity FROM InventoryBalance
+          WHERE stockItemId = ${ref.stockItemId} AND bucket = ${String(ref.bucket)} AND storeId = ${ref.storeId}
+          FOR UPDATE
+        `
+      : await tx.$queryRaw<Array<{ id: string; quantity: number }>>`
+          SELECT id, quantity FROM InventoryBalance
+          WHERE stockItemId = ${ref.stockItemId} AND bucket = ${String(ref.bucket)} AND storeId IS NULL
+          FOR UPDATE
+        `;
     if (!rows[0]) throw new DomainError('An inventory balance row could not be locked. Please retry.', 'BALANCE_LOCK');
     result.set(key, rows[0]);
   }
@@ -144,7 +168,10 @@ export async function applyMovements(
 
   for (const { movement, source } of normalized) {
     const next = current(source) - movement.quantity;
-    if (next < 0) {
+    // Null is the balancing bucket: it absorbs whatever the business declares
+    // into or removes from stock, so it is allowed to go negative. Every other
+    // bucket holds real units and must not be overdrawn.
+    if (next < 0 && !isBalancingBucket(source.bucket)) {
       throw new DomainError(
         `Not enough stock in ${BUCKET_LABELS[source.bucket]}${source.storeId ? '' : ' (business-wide)'} for this item${context.referenceLabel ? ` on ${context.referenceLabel}` : ''}. Available: ${Math.max(0, current(source))}, required: ${movement.quantity}.`,
         'INSUFFICIENT_STOCK',

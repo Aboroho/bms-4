@@ -244,6 +244,49 @@ describe('availability and bucket scope', () => {
     expect(onHand).toMatchObject({ storeId, quantity: 4 });
   });
 
+  it('lets the balancing bucket run negative while every real bucket stays non-negative', async () => {
+    // Null is the counterparty of stock entering the business, so it is the one
+    // bucket allowed to go below zero; that is what makes an opening receipt
+    // (Null → On hand) expressible at all.
+    await withTransaction(async (tx) => {
+      await applyMovements(tx, [move({ quantity: 5 })], context);
+    });
+    const nullBalance = await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, bucket: 'NULL' } });
+    expect(nullBalance).toMatchObject({ storeId: null, quantity: -5 });
+
+    // A second increase keeps going, and a decrease returns toward zero.
+    await withTransaction(async (tx) => {
+      await applyMovements(tx, [move({ quantity: 3 })], context);
+      await applyMovements(tx, [move({ source: 'ON_HAND', destination: 'NULL', quantity: 4, type: 'INVENTORY_ADJUSTMENT' })], context);
+    });
+    expect((await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, bucket: 'NULL' } })).quantity).toBe(-4);
+
+    // Real buckets are still guarded.
+    await expect(
+      withTransaction(async (tx) => {
+        await applyMovements(tx, [move({ source: 'ON_HAND', destination: 'DAMAGED', quantity: 99, type: 'ORDER_STATUS' })], context);
+      }),
+    ).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });
+  });
+
+  it('locks balance rows created outside the ledger service', async () => {
+    /*
+     * The seed (and any fixture) writes balances with its own generated ids.
+     * Locking by synthesised id used to miss those rows and fail with
+     * BALANCE_LOCK while the balance sat there, so locking now goes through the
+     * natural key.
+     */
+    await prisma.inventoryBalance.create({
+      data: { stockItemId, bucket: 'ON_HAND', storeId, quantity: 7 },
+    });
+    await withTransaction(async (tx) => {
+      await applyMovements(tx, [move({ source: 'ON_HAND', destination: 'BOOKED', quantity: 2, type: 'ORDER_STATUS' })], context);
+    });
+    const onHand = await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, bucket: 'ON_HAND' } });
+    const booked = await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, bucket: 'BOOKED' } });
+    expect({ onHand: onHand.quantity, booked: booked.quantity }).toEqual({ onHand: 5, booked: 2 });
+  });
+
   it('rejects a store-scoped bucket without a store and a business bucket with one', async () => {
     await expect(
       withTransaction(async (tx) => {

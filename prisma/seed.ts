@@ -3,6 +3,8 @@
  * catalogue (Regular and Variant products) and stock. Safe to re-run — all
  * writes are upserts keyed by natural identifiers.
  */
+import { randomUUID } from 'node:crypto';
+
 import { PrismaMariaDb } from '@prisma/adapter-mariadb';
 import { PrismaClient } from '@prisma/client';
 import { hashPassword } from 'better-auth/crypto';
@@ -266,19 +268,87 @@ async function main() {
   });
 
   /*
-   * Opening stock is an On-hand bucket row per store (policy §9). There is no
-   * fixed stock column any more: every quantity lives in the nine-bucket ledger,
-   * so the seed writes the same ledger row the purchase receipt would.
+   * Opening stock (policy §9).
+   *
+   * Quantities live only in the nine-bucket ledger, and every balance is the net
+   * of the movements that produced it, so the seed writes the same movement a
+   * purchase receipt would: `Null` → `On hand`. Writing a balance row on its own
+   * (what this seed used to do) leaves a quantity with no ledger behind it, and
+   * the first real movement on that item then disagrees with the balance.
+   *
+   * Creating stock is expressed as the balancing bucket going negative: Null is
+   * the counterparty of stock entering or leaving the business, not a shelf with
+   * a finite quantity.
+   *
+   * For each store and item the seed posts exactly the *unexplained* quantity:
+   * the On-hand balance minus what the ledger already accounts for in that
+   * bucket. On a fresh database that is the whole opening quantity; on a database
+   * seeded before the ledger existed it repairs the missing receipt without
+   * disturbing the balance staff already have; on a database that is already
+   * consistent it posts nothing, so re-running never doubles stock.
    */
   console.log('• stock');
   const allItems = await prisma.stockItem.findMany({ select: { id: true, sku: true } });
   for (const store of stores) {
+    const qty = store.id === mainStore.id ? 25 : store.id === outletStore.id ? 10 : 40;
     for (const item of allItems) {
-      const qty = store.id === mainStore.id ? 25 : store.id === outletStore.id ? 10 : 40;
-      await prisma.inventoryBalance.upsert({
+      const balance = await prisma.inventoryBalance.findUnique({
         where: { stockItemId_bucket_storeId: { stockItemId: item.id, bucket: 'ON_HAND', storeId: store.id } },
-        create: { stockItemId: item.id, bucket: 'ON_HAND', storeId: store.id, quantity: qty },
-        update: {},
+        select: { quantity: true },
+      });
+      const inbound = await prisma.inventoryMovement.aggregate({
+        where: { stockItemId: item.id, destinationBucket: 'ON_HAND', destinationStoreId: store.id },
+        _sum: { quantity: true },
+      });
+      const outbound = await prisma.inventoryMovement.aggregate({
+        where: { stockItemId: item.id, sourceBucket: 'ON_HAND', sourceStoreId: store.id },
+        _sum: { quantity: true },
+      });
+      const ledgerNet = (inbound._sum.quantity ?? 0) - (outbound._sum.quantity ?? 0);
+      const wants = balance ? balance.quantity : qty;
+      const missing = wants - ledgerNet;
+      if (missing <= 0) continue;
+
+      const nullBalance = await prisma.inventoryBalance.findFirst({
+        where: { stockItemId: item.id, bucket: 'NULL', storeId: null },
+        select: { quantity: true },
+      });
+
+      await prisma.$transaction(async (tx) => {
+        await tx.inventoryMovement.create({
+          data: {
+            stockItemId: item.id,
+            sourceBucket: 'NULL',
+            destinationBucket: 'ON_HAND',
+            sourceStoreId: null,
+            destinationStoreId: store.id,
+            quantity: missing,
+            movementType: 'PURCHASE_RECEIPT',
+            referenceType: 'OpeningStock',
+            referenceId: 'SEED-OPENING',
+            referenceNumber: 'SEED-OPENING',
+            reason: balance ? 'Opening stock backfilled to the ledger (seed)' : 'Opening stock (seed)',
+            isSystem: true,
+            destinationAfter: ledgerNet + missing,
+            sourceAfter: (nullBalance?.quantity ?? 0) - missing,
+          },
+        });
+        if (!balance) {
+          await tx.inventoryBalance.create({
+            data: { stockItemId: item.id, bucket: 'ON_HAND', storeId: store.id, quantity: missing },
+          });
+        }
+        /*
+         * Null carries the negative of everything declared into stock; it is
+         * business-wide, so its row has no store. Prisma types the compound
+         * unique as non-nullable `storeId`, so a store-less row is written in
+         * SQL — the same natural key the ledger service locks.
+         */
+        await tx.$executeRaw`
+          INSERT INTO InventoryBalance (id, stockItemId, storeId, bucket, quantity, version, updatedAt)
+          VALUES (${randomUUID().replace(/-/g, '')}, ${item.id}, NULL, 'NULL', ${-missing}, 0, NOW(3))
+          ON DUPLICATE KEY UPDATE quantity = quantity - ${missing}, version = version + 1
+        `;
       });
     }
   }
