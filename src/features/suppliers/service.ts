@@ -87,14 +87,30 @@ export async function getSupplier(id: string) {
       purchases: {
         orderBy: { createdAt: 'desc' },
         take: 5,
-        select: { id: true, code: true, status: true, purchaseDate: true, declaredTotal: true },
+        select: {
+          id: true,
+          code: true,
+          status: true,
+          purchaseDate: true,
+          lines: { select: { orderedQuantity: true, receivedQuantity: true, lostQuantity: true, unitCost: true } },
+        },
       },
       _count: { select: { purchases: true } },
     },
   });
   if (!supplier) throw new NotFoundError('Supplier');
   const { _count, ...rest } = supplier;
-  return { ...rest, purchaseCount: _count.purchases };
+  return {
+    ...rest,
+    // A purchase carries no declared total; its value is what the lines record.
+    purchases: rest.purchases.map((purchase) => ({
+      ...purchase,
+      value: purchase.lines
+        .reduce((sum, line) => sum + Number(line.unitCost?.toString() ?? 0) * line.orderedQuantity, 0)
+        .toFixed(2),
+    })),
+    purchaseCount: _count.purchases,
+  };
 }
 
 async function assertNameAvailable(name: string, exceptId?: string) {

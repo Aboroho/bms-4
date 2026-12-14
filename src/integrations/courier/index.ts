@@ -97,9 +97,14 @@ export async function resolveCourierForOrder(orderId?: string): Promise<Resolved
   if (orderId) {
     const order = await prisma.order.findUnique({
       where: { id: orderId },
-      select: { consignment: { select: { provider: true } }, metadata: true },
+      select: {
+        metadata: true,
+        courierBookings: { where: { cancelledAt: null }, orderBy: { submittedAt: 'desc' }, take: 1, select: { provider: true } },
+      },
     });
-    const pinned = order?.consignment?.provider ?? providerFromMetadata(order?.metadata);
+    // An order's provider is whatever its active booking used; otherwise the
+    // provider recorded on the order metadata at creation time.
+    const pinned = order?.courierBookings[0]?.provider ?? providerFromMetadata(order?.metadata);
     if (pinned) {
       const account = await prisma.courierAccount.findUnique({ where: { provider: pinned } });
       const provider = getProvider(pinned);

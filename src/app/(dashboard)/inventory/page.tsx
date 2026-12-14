@@ -55,8 +55,8 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   // zeros consistently without revealing stores outside the user's access.
   const inventoryStores = context.stores;
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
-  const canAdjust = user.isAdministrator || user.permissions.has('inventory.adjust');
-  const canTransfer = user.isAdministrator || user.permissions.has('transfers.create');
+  const canAdjust = user.isAdministrator || user.permissions.has('inventory.adjust.create');
+  const canTransfer = user.isAdministrator || user.permissions.has('inventory.transfer.create');
 
   // "Pending inspection" is a bucket filter, not a status filter.
   const stockStatus = tab === 'PENDING' ? 'ALL' : tab === 'ALL' ? filterStatus || 'ALL' : tab;
@@ -65,7 +65,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   const [categories, brands, { rows, total, summary }] = await Promise.all([
     prisma.category.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true } }),
     prisma.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true } }),
-    getInventoryOverview({
+    getInventoryOverview(user, {
       storeId: scopedStoreId,
       stores: inventoryStores.map(({ id, name }) => ({ id, name })),
       storeTotalLabel: user.isAdministrator ? 'Business-wide total' : 'Visible-store total',

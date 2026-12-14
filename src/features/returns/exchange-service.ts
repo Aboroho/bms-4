@@ -122,7 +122,8 @@ export async function createExchange(user: SessionUser, input: CreateExchangeInp
         unitPrice,
         lineDiscount: dec(0),
         lineTotal: unitPrice.times(candidate.quantity),
-        status: 'PENDING' as const,
+        // Widened: the replacement may become a pre-order if stock is short.
+        status: 'PENDING' as 'PENDING' | 'PRE_ORDER',
         exchangeOfLineId: line.id,
       };
     });

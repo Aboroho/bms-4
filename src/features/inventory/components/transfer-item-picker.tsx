@@ -6,10 +6,11 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { searchStockItemsAction } from "@/features/catalogue/picker-actions";
+import { searchVariantsAction, type PickerVariant } from "@/features/catalogue/picker-actions";
 import { formatMoney } from "@/lib/money";
 import { cn } from "@/lib/utils";
 
+/** A picked variant: `id` is the variant id, which is what transfers store. */
 export type PickedTransferItem = {
   id: string;
   productId: string;
@@ -20,6 +21,19 @@ export type PickedTransferItem = {
   available: number;
   price: string;
 };
+
+function toPickedTransferItem(variant: PickerVariant): PickedTransferItem {
+  return {
+    id: variant.id,
+    productId: variant.productId,
+    sku: variant.sku,
+    title: variant.productTitle,
+    variantLabel: variant.variantLabel,
+    imageUrl: variant.imageUrl,
+    available: variant.available,
+    price: variant.price,
+  };
+}
 
 type Group = {
   productId: string;
@@ -65,12 +79,12 @@ export function TransferItemPicker({
     let cancelled = false;
     setLoading(true);
     setError(null);
-    void searchStockItemsAction({ query: debounced, storeId }).then(
+    void searchVariantsAction({ query: debounced, storeId }).then(
       (result) => {
         if (cancelled) return;
         setLoading(false);
         if (result.ok) {
-          setResults(result.data);
+          setResults(result.data.map(toPickedTransferItem));
           return;
         }
         setError(result.error);
@@ -143,7 +157,7 @@ export function TransferItemPicker({
         <p className="py-3 text-sm text-destructive">{error}</p>
       ) : groups.length === 0 ? (
         <p className="py-3 text-sm text-muted-foreground">
-          No products match. Only active products with a stock item appear here.
+          No products match. Only active variants appear here.
         </p>
       ) : (
         <ul className="divide-y rounded-lg border">

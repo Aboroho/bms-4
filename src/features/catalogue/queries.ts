@@ -175,10 +175,12 @@ export async function searchVariants(
 ): Promise<
   Array<{
     id: string;
+    productId: string;
     sku: string;
     barcode: string | null;
     productTitle: string;
     variantLabel: string;
+    imageUrl: string | null;
     sellingPrice: string;
     available: number;
   }>
@@ -203,11 +205,13 @@ export async function searchVariants(
     orderBy: { sku: 'asc' },
     select: {
       id: true,
+      productId: true,
       sku: true,
       barcode: true,
       label: true,
+      imageUrl: true,
       sellingPrice: true,
-      product: { select: { title: true, sellingPrice: true } },
+      product: { select: { title: true, sellingPrice: true, primaryImage: true } },
       storeBalances: storeId
         ? { where: { storeId, bucket: { in: ['ON_HAND', 'BOOKED'] as never } }, select: { bucket: true, quantity: true } }
         : false,
@@ -221,10 +225,12 @@ export async function searchVariants(
     const price = variant.sellingPrice ?? variant.product.sellingPrice ?? 0;
     return {
       id: variant.id,
+      productId: variant.productId,
       sku: variant.sku,
       barcode: variant.barcode,
       productTitle: variant.product.title,
       variantLabel: variant.label,
+      imageUrl: variant.imageUrl ?? variant.product.primaryImage,
       sellingPrice: price.toFixed(2),
       available: Math.max(0, onHand - booked),
     };

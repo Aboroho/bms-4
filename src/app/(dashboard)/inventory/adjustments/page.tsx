@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { SlidersHorizontal } from 'lucide-react';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
@@ -8,19 +9,22 @@ import { filterInputClass } from '@/components/shared/filters-bar';
 import { Pagination } from '@/components/shared/pagination';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { AdjustmentForm } from '@/features/inventory/components/adjustment-form';
+import { listAdjustments, type AdjustmentLineRow } from '@/features/inventory/adjustments';
 import { ADJUSTMENT_REASON_LABELS } from '@/features/inventory/adjustment-constants';
-import { listAdjustments } from '@/features/inventory/adjustments';
+import { BUCKET_SHORT_LABELS } from '@/features/inventory/buckets';
 import { formatDateTime } from '@/lib/dates';
-import type { AdjustmentReasonKind } from '@prisma/client';
 
 export const metadata: Metadata = { title: 'Stock adjustments' };
 
 const PAGE_SIZE = 20;
 
-type AdjustmentRow = Awaited<ReturnType<typeof listAdjustments>>['rows'][number];
+const STATUS_VARIANT: Record<string, 'secondary' | 'success' | 'warning' | 'destructive'> = {
+  DRAFT: 'warning',
+  POSTED: 'success',
+  REVERSED: 'destructive',
+};
 
 export default async function AdjustmentsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requirePermission('inventory.view');
@@ -28,7 +32,7 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
   const params = await searchParams;
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
   const q = first('q');
-  const bucket = first('bucket');
+  const status = first('status');
   const page = Math.max(1, Number(first('page') || 1));
 
   if (context.isAllStores) {
@@ -44,27 +48,28 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
     );
   }
 
-  const canAdjust = user.isAdministrator || user.permissions.has('inventory.adjust');
-  const canOverride = user.isAdministrator || user.permissions.has('inventory.override');
-  const { rows, total } = await listAdjustments({ storeId: context.activeStoreId, q, bucket, page, pageSize: PAGE_SIZE });
-  const activeFilterCount = [bucket].filter(Boolean).length;
+  const canAdjust = user.isAdministrator || user.permissions.has('inventory.adjust.create');
+  const { rows, total } = await listAdjustments(user, { storeId: context.activeStoreId, q, status, page, pageSize: PAGE_SIZE });
   const storeName = context.stores.find((store) => store.id === context.activeStoreId)?.name ?? 'Store';
   const makeHref = (nextPage: number) => {
     const search = new URLSearchParams();
     if (q) search.set('q', q);
-    if (bucket) search.set('bucket', bucket);
+    if (status) search.set('status', status);
     search.set('page', String(nextPage));
     return `/inventory/adjustments?${search.toString()}`;
   };
 
-  const columns: Column<AdjustmentRow>[] = [
+  const columns: Column<AdjustmentLineRow>[] = [
     {
       key: 'code',
       header: 'Adjustment',
       cell: (row) => (
         <div>
           <p className="font-mono text-sm font-medium">{row.code}</p>
-          <p className="text-xs text-muted-foreground">{formatDateTime(row.createdAt)}</p>
+          <div className="mt-0.5 flex items-center gap-1.5">
+            <Badge variant={STATUS_VARIANT[row.status] ?? 'secondary'}>{row.status.toLowerCase()}</Badge>
+            <span className="text-xs text-muted-foreground">{formatDateTime(row.createdAt)}</span>
+          </div>
         </div>
       ),
     },
@@ -73,8 +78,13 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
       header: 'Item',
       cell: (row) => (
         <div className="min-w-0">
-          <p className="truncate text-sm font-medium">{row.stockItem.title}</p>
-          <p className="font-mono text-xs text-muted-foreground">{row.stockItem.sku}</p>
+          <Link href={`/inventory/variants/${row.variantId}/movements`} className="truncate text-sm font-medium hover:underline">
+            {row.title}
+          </Link>
+          <p className="font-mono text-xs text-muted-foreground">
+            {row.sku}
+            {row.variantLabel ? ` · ${row.variantLabel}` : ''}
+          </p>
         </div>
       ),
     },
@@ -84,33 +94,30 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
       align: 'right',
       cell: (row) => (
         <div className="tabular-nums">
-          <p className={row.direction === 1 ? 'font-medium text-success' : 'font-medium text-destructive'}>
-            {row.direction === 1 ? '+' : '−'}
+          <p className={row.toBucket === 'ON_HAND' ? 'font-medium text-success' : 'font-medium text-destructive'}>
+            {row.toBucket === 'ON_HAND' ? '+' : row.fromBucket === 'ON_HAND' ? '−' : ''}
             {row.quantity}
           </p>
           <p className="text-xs text-muted-foreground">
-            {row.onHandBefore} → {row.onHandAfter}
+            {BUCKET_SHORT_LABELS[row.fromBucket as keyof typeof BUCKET_SHORT_LABELS] ?? row.fromBucket} →{' '}
+            {BUCKET_SHORT_LABELS[row.toBucket as keyof typeof BUCKET_SHORT_LABELS] ?? row.toBucket}
           </p>
         </div>
       ),
-    },
-    {
-      key: 'bucket',
-      header: 'Bucket',
-      hideOnMobile: true,
-      cell: (row) => <Badge variant="outline">{row.bucket.replaceAll('_', ' ').toLowerCase()}</Badge>,
     },
     {
       key: 'reason',
       header: 'Reason',
       cell: (row) => (
         <div className="max-w-[280px]">
-          <p className="text-sm">{ADJUSTMENT_REASON_LABELS[row.reasonKind as AdjustmentReasonKind] ?? row.reasonKind}</p>
+          <p className="text-sm">
+            {row.reasonKind ? (ADJUSTMENT_REASON_LABELS[row.reasonKind as keyof typeof ADJUSTMENT_REASON_LABELS] ?? row.reasonKind) : 'Adjustment'}
+          </p>
           <p className="truncate text-xs text-muted-foreground">{row.reason}</p>
         </div>
       ),
     },
-    { key: 'actor', header: 'By', hideOnMobile: true, cell: (row) => <span className="text-sm text-muted-foreground">{row.actorName ?? 'System'}</span> },
+    { key: 'actor', header: 'By', hideOnMobile: true, cell: (row) => <span className="text-sm text-muted-foreground">{row.createdByName ?? 'System'}</span> },
   ];
 
   return (
@@ -121,20 +128,13 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
         breadcrumbs={[{ label: 'Catalog' }, { label: 'Inventory', href: '/inventory' }, { label: 'Adjustments' }]}
         actions={
           <Button asChild variant="outline" size="sm">
-            <a href="#new-adjustment">New adjustment</a>
+            <Link href="/inventory">Back to inventory</Link>
           </Button>
         }
       />
 
       {canAdjust ? (
-        <Card id="new-adjustment">
-          <CardHeader>
-            <CardTitle className="text-base">Record an adjustment</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <AdjustmentForm storeId={context.activeStoreId} canOverrideNegative={canOverride} />
-          </CardContent>
-        </Card>
+        <AdjustmentForm storeId={context.activeStoreId} />
       ) : (
         <p className="rounded-lg border bg-card p-4 text-sm text-muted-foreground">
           You can review the adjustment history but your role cannot record adjustments.
@@ -148,13 +148,13 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
         </div>
         <ResponsiveFilters
           action="/inventory/adjustments"
-          activeCount={activeFilterCount}
+          activeCount={[q, status].filter(Boolean).length}
           clearHref="/inventory/adjustments"
           title="Filter adjustments"
-          description="Narrow adjustment history by bucket."
+          description="Narrow adjustment history by status."
           search={
             <form method="get" action="/inventory/adjustments" className="flex w-full items-center gap-2">
-              {bucket ? <input type="hidden" name="bucket" value={bucket} /> : null}
+              {status ? <input type="hidden" name="status" value={status} /> : null}
               <div className="relative min-w-0 flex-1">
                 <label htmlFor="q" className="sr-only">Search adjustments</label>
                 <input id="q" name="q" defaultValue={q} placeholder="Search code, SKU, item, or reason…" className={`${filterInputClass()} w-full`} />
@@ -164,12 +164,12 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
           }
         >
           {q ? <input type="hidden" name="q" value={q} /> : null}
-          <FilterField label="Bucket">
-            <select id="bucket" name="bucket" defaultValue={bucket} className={`${filterInputClass()} w-full`}>
-              <option value="">Any bucket</option>
-              <option value="SELLABLE">Sellable</option>
-              <option value="DAMAGED">Damaged</option>
-              <option value="PENDING_INSPECTION">Pending inspection</option>
+          <FilterField label="Status">
+            <select id="status" name="status" defaultValue={status} className={`${filterInputClass()} w-full`}>
+              <option value="">Any status</option>
+              <option value="DRAFT">Draft</option>
+              <option value="POSTED">Posted</option>
+              <option value="REVERSED">Reversed</option>
             </select>
           </FilterField>
         </ResponsiveFilters>
@@ -186,26 +186,28 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
                   <p className="mt-0.5 text-xs text-muted-foreground">{formatDateTime(row.createdAt)}</p>
                 </div>
                 <div className="shrink-0 text-right">
-                  <p className={row.direction === 1 ? 'text-sm font-semibold tabular-nums text-success' : 'text-sm font-semibold tabular-nums text-destructive'}>
-                    {row.direction === 1 ? '+' : '−'}{row.quantity}
+                  <p className={row.toBucket === 'ON_HAND' ? 'text-sm font-semibold tabular-nums text-success' : 'text-sm font-semibold tabular-nums text-destructive'}>
+                    {row.toBucket === 'ON_HAND' ? '+' : '−'}{row.quantity}
                   </p>
-                  <p className="text-[11px] tabular-nums text-muted-foreground">{row.onHandBefore} → {row.onHandAfter}</p>
+                  <p className="text-[11px] tabular-nums text-muted-foreground">
+                    {BUCKET_SHORT_LABELS[row.fromBucket as keyof typeof BUCKET_SHORT_LABELS] ?? row.fromBucket} →{' '}
+                    {BUCKET_SHORT_LABELS[row.toBucket as keyof typeof BUCKET_SHORT_LABELS] ?? row.toBucket}
+                  </p>
                 </div>
               </div>
               <div className="min-w-0">
-                <p className="truncate text-sm font-medium">{row.stockItem.title}</p>
-                <p className="font-mono text-[11px] text-muted-foreground">{row.stockItem.sku}</p>
+                <p className="truncate text-sm font-medium">{row.title}</p>
+                <p className="font-mono text-[11px] text-muted-foreground">{row.sku}</p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                <Badge variant="outline">{row.bucket.replaceAll('_', ' ').toLowerCase()}</Badge>
-                <span className="text-xs text-muted-foreground">{ADJUSTMENT_REASON_LABELS[row.reasonKind as AdjustmentReasonKind] ?? row.reasonKind}</span>
+                <Badge variant={STATUS_VARIANT[row.status] ?? 'secondary'}>{row.status.toLowerCase()}</Badge>
+                <span className="text-xs text-muted-foreground">{row.reason}</span>
               </div>
-              {row.reason ? <p className="line-clamp-2 text-xs text-muted-foreground">{row.reason}</p> : null}
-              <p className="text-[11px] text-muted-foreground">By {row.actorName ?? 'System'}</p>
+              <p className="text-[11px] text-muted-foreground">By {row.createdByName ?? 'System'}</p>
             </div>
           )}
           emptyTitle="No adjustments yet"
-          emptyDescription={q || bucket ? 'Try clearing the filters.' : 'Stock corrections recorded here will show up with a full audit trail.'}
+          emptyDescription={q || status ? 'Try clearing the filters.' : 'Stock corrections recorded here will show up with a full audit trail.'}
           emptyIcon={SlidersHorizontal}
           footer={<Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={makeHref} />}
         />

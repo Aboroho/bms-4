@@ -14,10 +14,12 @@ import { searchVariants } from '@/features/catalogue/queries';
  */
 export type PickerVariant = {
   id: string;
+  productId: string;
   sku: string;
   barcode: string | null;
   productTitle: string;
   variantLabel: string;
+  imageUrl: string | null;
   price: string;
   available: number;
 };
@@ -32,10 +34,12 @@ export async function searchVariantsAction(input: unknown): Promise<ActionResult
     return ok(
       variants.map((variant) => ({
         id: variant.id,
+        productId: variant.productId,
         sku: variant.sku,
         barcode: variant.barcode,
         productTitle: variant.productTitle,
         variantLabel: variant.variantLabel,
+        imageUrl: variant.imageUrl,
         price: variant.sellingPrice,
         available: variant.available,
       })),

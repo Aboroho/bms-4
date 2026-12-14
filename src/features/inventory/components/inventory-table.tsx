@@ -280,7 +280,7 @@ export function InventoryTable({
                 {isOpen
                   ? row.variants.map((variant) => (
                       <TableRow
-                        key={variant.stockItemId}
+                        key={variant.variantId}
                         className="bg-muted/20 align-top"
                       >
                         <TableCell className="pl-11">
@@ -360,7 +360,7 @@ export function InventoryTable({
                             {canAdjust ? (
                               <Button asChild size="sm" variant="warning">
                                 <Link
-                                  href={`/inventory/adjustments/new?variantId=${variant.stockItemId}`}
+                                  href={`/inventory/adjustments/new?variantId=${variant.variantId}`}
                                 >
                                   Adjust
                                 </Link>
@@ -369,7 +369,7 @@ export function InventoryTable({
                             {canTransfer ? (
                               <Button asChild size="sm" variant="soft">
                                 <Link
-                                  href={`/transfers/new?variantId=${variant.stockItemId}`}
+                                  href={`/transfers/new?variantId=${variant.variantId}`}
                                 >
                                   Transfer
                                 </Link>
@@ -377,7 +377,7 @@ export function InventoryTable({
                             ) : null}
                             <Button asChild size="sm" variant="outline">
                               <Link
-                                href={`/inventory/variants/${variant.stockItemId}/movements`}
+                                href={`/inventory/variants/${variant.variantId}/movements`}
                               >
                                 Movement history
                               </Link>
@@ -486,7 +486,7 @@ export function MobileProductCard({
             <div className="space-y-1.5">
               <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Variants</p>
               {row.variants.map((variant) => (
-                <div key={variant.stockItemId} className="rounded-lg border bg-card p-2">
+                <div key={variant.variantId} className="rounded-lg border bg-card p-2">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <p className="break-all font-mono text-xs">{variant.sku}</p>
@@ -511,16 +511,16 @@ export function MobileProductCard({
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {canAdjust ? (
                       <Button asChild size="sm" variant="warning" className="h-8">
-                        <Link href={`/inventory/adjustments/new?variantId=${variant.stockItemId}`}>Adjust</Link>
+                        <Link href={`/inventory/adjustments/new?variantId=${variant.variantId}`}>Adjust</Link>
                       </Button>
                     ) : null}
                     {canTransfer ? (
                       <Button asChild size="sm" variant="soft" className="h-8">
-                        <Link href={`/transfers/new?variantId=${variant.stockItemId}`}>Transfer</Link>
+                        <Link href={`/transfers/new?variantId=${variant.variantId}`}>Transfer</Link>
                       </Button>
                     ) : null}
                     <Button asChild size="sm" variant="outline" className="h-8">
-                      <Link href={`/inventory/variants/${variant.stockItemId}/movements`}>Movements</Link>
+                      <Link href={`/inventory/variants/${variant.variantId}/movements`}>Movements</Link>
                     </Button>
                   </div>
                 </div>

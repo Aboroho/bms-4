@@ -6,18 +6,35 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
-import { searchStockItemsAction } from '@/features/catalogue/picker-actions';
+import { searchVariantsAction, type PickerVariant } from '@/features/catalogue/picker-actions';
 import { formatMoney } from '@/lib/money';
 
+/** A picked variant: `id` is the variant id, which is what documents store. */
 export type PickedStockItem = {
   id: string;
+  productId: string;
   sku: string;
   title: string;
   variantLabel: string | null;
+  imageUrl: string | null;
   price: string;
   listPrice: string;
   available: number;
 };
+
+function toPickedStockItem(variant: PickerVariant): PickedStockItem {
+  return {
+    id: variant.id,
+    productId: variant.productId,
+    sku: variant.sku,
+    title: variant.productTitle,
+    variantLabel: variant.variantLabel,
+    imageUrl: variant.imageUrl,
+    price: variant.price,
+    listPrice: variant.price,
+    available: variant.available,
+  };
+}
 
 /**
  * Server-backed SKU picker. Results include the current store's availability so
@@ -51,10 +68,10 @@ export function ItemPicker({
       setLoading(true);
       setError(null);
       try {
-        const result = await searchStockItemsAction({ query, storeId });
+        const result = await searchVariantsAction({ query, storeId });
         if (cancelled) return;
         if (result.ok) {
-          setResults(result.data.filter((item) => !excludeIds.includes(item.id)));
+          setResults(result.data.map(toPickedStockItem).filter((item) => !excludeIds.includes(item.id)));
         } else {
           setError(result.error);
           setResults([]);
