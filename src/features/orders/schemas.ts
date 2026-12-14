@@ -153,6 +153,13 @@ export const transitionOrderLineAllocationSchema = z.object({
   note: optionalText(500),
 });
 
+/** Recording the physical handover of the parcel (order-level dispatch). */
+export const markOrderDispatchedSchema = z.object({
+  orderId: z.string().min(1),
+  note: optionalText(500),
+  idempotencyKey,
+});
+
 export const resolveDeliveryAttentionSchema = z.object({
   orderId: z.string().min(1),
   reason: reasonField,

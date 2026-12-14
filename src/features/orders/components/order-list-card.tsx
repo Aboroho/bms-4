@@ -79,7 +79,8 @@ export function lineStatusSummary(row: OrderListRow): Array<{ status: OrderLineS
     'ON_HOLD',
     'CONFIRMED',
     'READY_TO_DISPATCH',
-    'DISPATCHED',
+    // 'DISPATCHED' is deliberately absent: dispatch is an order-level fact, so a
+    // line breakdown never reports it. The order card shows that status itself.
     'DELIVERED',
     'RETURN_PROCESSING',
     'RETURNED',

@@ -79,7 +79,8 @@ async function advance(orderId: string, statuses: Array<'CONFIRMED' | 'DISPATCHE
     } else {
       const order = await prisma.order.findUniqueOrThrow({
         where: { id: orderId },
-        select: { version: true, lines: { where: { status: 'DISPATCHED' }, select: { id: true, quantity: true } } },
+        // Dispatch lives on the order; its undelivered lines stay reserving.
+        select: { version: true, lines: { where: { status: { in: ['DISPATCHED', 'CONFIRMED', 'READY_TO_DISPATCH'] } }, select: { id: true, quantity: true } } },
       });
       if (order.lines.length > 0) {
         await recordLineStatusChanges(admin, {

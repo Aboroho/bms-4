@@ -8,6 +8,7 @@ import {
   cancelOrderSchema,
   changeOrderStatusSchema,
   createOrderSchema,
+  markOrderDispatchedSchema,
   recordCollectedSchema,
   recordLineStatusChangesSchema,
   resolveDeliveryAttentionSchema,
@@ -18,6 +19,7 @@ import {
   assertOrderEditable,
   changeOrderStatus,
   createOrder,
+  markOrderDispatched,
   deleteCancelledOrder,
   recordCollectedAmount,
   recordLineStatusChanges,
@@ -176,6 +178,24 @@ export const recordLineStatusChangesAction = guardedAction(
     revalidatePath('/notifications');
     revalidatePath('/overview');
     return result;
+  },
+);
+
+/**
+ * The physical handover: the parcel leaves the shop. Dispatch is an order-level
+ * fact, so it is recorded once here — from the courier card, where the booking
+ * it depends on already lives — and never as a line or status edit.
+ */
+export const markOrderDispatchedAction = guardedAction(
+  { permissions: ['orders.mark_dispatched'], schema: markOrderDispatchedSchema, module: 'orders', action: 'DISPATCH', entityType: 'Order' },
+  async ({ input, user }) => {
+    const result = await markOrderDispatched(user, { orderId: input.orderId, note: input.note ?? null });
+    revalidatePath(`/orders/${input.orderId}`);
+    revalidatePath('/orders');
+    revalidatePath('/inventory');
+    revalidatePath('/reports');
+    revalidatePath('/overview');
+    return { ...result, orderId: input.orderId };
   },
 );
 

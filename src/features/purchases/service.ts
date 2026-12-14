@@ -11,6 +11,7 @@ import { recordActivity } from '@/lib/activity';
 import { lineAmount, dec } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 import { applyMovements } from '@/features/inventory/service';
+import type { MovementInput } from '@/features/inventory/types';
 import { PRODUCT_ATTRIBUTE_IMAGE_SELECT } from '@/features/catalogue/image-inheritance';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import type { PurchaseHeaderInput, PurchaseInput, ReceivePurchaseInput } from '@/features/purchases/schemas';
@@ -175,6 +176,67 @@ export async function updatePurchase(user: SessionUser, input: PurchaseHeaderInp
   });
 }
 
+/**
+ * Makes sure the ordered, not-yet-received units of a purchase are In air.
+ *
+ * Every line of a purchase posts `Null → In air` when it is ordered, so a
+ * receipt can move the units `In air → On hand`. Purchases that predate the
+ * inventory-ledger policy (imported rows, or documents created by an older
+ * build) have no such movement, which used to make them impossible to receive:
+ * the receipt was refused with "Not enough stock in In air (business-wide)".
+ *
+ * The quantity actually in air is what the purchase's own movements say: units
+ * that entered In air minus units that left it. Any gap against
+ * `ordered − received − lost` is posted now, from Null, which is the bucket
+ * that absorbs what the business declares into stock. This is a repair, so it
+ * is written once and is idempotent: after it runs the ledger says In air for
+ * exactly the pending quantity.
+ */
+async function ensurePurchaseInAir(tx: Tx, purchase: {
+  id: string;
+  code: string;
+  lines: Array<{ id: string; stockItemId: string; orderedQuantity: number; receivedQuantity: number; lostQuantity: number }>;
+}): Promise<number> {
+  const movements = await tx.inventoryMovement.findMany({
+    where: { referenceType: 'Purchase', referenceId: purchase.id, referenceLineId: { in: purchase.lines.map((line) => line.id) } },
+    select: { stockItemId: true, referenceLineId: true, sourceBucket: true, destinationBucket: true, quantity: true },
+  });
+  const inAirByKey = new Map<string, number>();
+  const key = (stockItemId: string, lineId: string | null) => `${stockItemId}:${lineId ?? ''}`;
+  for (const movement of movements) {
+    const k = key(movement.stockItemId, movement.referenceLineId);
+    let delta = 0;
+    if (movement.destinationBucket === 'IN_AIR') delta += movement.quantity;
+    if (movement.sourceBucket === 'IN_AIR') delta -= movement.quantity;
+    inAirByKey.set(k, (inAirByKey.get(k) ?? 0) + delta);
+  }
+
+  const repairs: MovementInput[] = [];
+  for (const line of purchase.lines) {
+    const pending = pendingOf(line);
+    if (pending <= 0) continue;
+    const alreadyInAir = inAirByKey.get(key(line.stockItemId, line.id)) ?? 0;
+    if (alreadyInAir >= pending) continue;
+    repairs.push({
+      stockItemId: line.stockItemId,
+      sourceBucket: 'NULL',
+      destinationBucket: 'IN_AIR',
+      sourceStoreId: null,
+      destinationStoreId: null,
+      quantity: pending - alreadyInAir,
+      type: 'PURCHASE_ORDER',
+      referenceType: 'Purchase',
+      referenceId: purchase.id,
+      referenceNumber: purchase.code,
+      referenceLineId: line.id,
+      reason: 'Purchase opened before the ledger policy: ordered units restored to In air',
+    });
+  }
+  if (repairs.length === 0) return 0;
+  await applyMovements(tx, repairs, { referenceLabel: purchase.code, isSystem: true });
+  return repairs.reduce((sum, movement) => sum + movement.quantity, 0);
+}
+
 export type ReceiptResult = { receiptId: string; code: string; overReceived: boolean };
 
 /**
@@ -202,6 +264,10 @@ export async function receivePurchase(canReceiveOver: boolean, user: SessionUser
     });
     if (!purchase) throw new NotFoundError('Purchase');
     if (purchase.status === 'COMPLETE') throw new DomainError('This purchase is already complete.', 'INVALID_STATUS');
+
+    // Purchases created before the ledger policy never posted their In-air leg;
+    // bring them in line before the receipt debits that bucket.
+    await ensurePurchaseInAir(tx, purchase);
 
     const requested = input.lines.filter((line) => line.quantity > 0);
     if (requested.length === 0) throw new ValidationError('Enter at least one received quantity.');
@@ -353,6 +419,9 @@ export async function completePurchase(user: SessionUser, input: { purchaseId: s
       if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: purchase.id } });
       return { lost: 0, alreadyComplete: true };
     }
+
+    // A pre-policy purchase has no In air to write off; restore the leg first.
+    await ensurePurchaseInAir(tx, purchase);
 
     const pendingLines = purchase.lines
       .map((line) => ({ ...line, pending: pendingOf(line) }))

@@ -320,23 +320,36 @@ describe('changeOrderStatus', () => {
 
     await markOrderDispatched(clerk, { orderId: id });
     const dispatched = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+    // Dispatch is recorded once, on the order: no line row reports Dispatched.
     expect(dispatched.status).toBe('DISPATCHED');
-    expect(dispatched.lines[0]!.status).toBe('DISPATCHED');
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 0, outgoingTransit: 2 });
+    expect(dispatched.lines[0]!.status).toBe('CONFIRMED');
+    // The units stay reserved for this order until the courier reports an outcome.
+    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2, complete: 0 });
 
-    // Dispatch is a physical handover: the ledger records the bucket move.
-    const movement = await prisma.inventoryMovement.findFirstOrThrow({
-      where: { referenceId: id, sourceBucket: 'BOOKED', destinationBucket: 'OUTGOING_TRANSIT' },
+    // The dispatch itself is one order-level history event.
+    const dispatchHistory = await prisma.orderStatusHistory.findFirstOrThrow({
+      where: { orderId: id, toStatus: 'DISPATCHED', scope: 'ORDER' },
+      select: { fromStatus: true, reason: true },
     });
-    expect(movement.quantity).toBe(2);
-    expect(movement.movementType).toBe('ORDER_STATUS');
+    expect(dispatchHistory).toMatchObject({ fromStatus: 'READY_TO_DISPATCH' });
+
+    // A second dispatch is refused outright.
+    await expect(markOrderDispatched(clerk, { orderId: id })).rejects.toMatchObject({ code: 'NOTHING_TO_DISPATCH' });
+    // Moving the order by hand is refused too: dispatch has its own action.
+    await expect(changeOrderStatus(clerk, { orderId: id, status: 'DISPATCHED' })).rejects.toMatchObject({ code: 'VALIDATION' });
   });
 
   it('refuses to dispatch twice, and never releases the reservation a second time', async () => {
     const { id } = await createOrder(clerk, baseOrder());
     await dispatchOrder(id);
+    const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: id } });
     await expect(markOrderDispatched(clerk, { orderId: id })).rejects.toMatchObject({ code: 'NOTHING_TO_DISPATCH' });
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 0, outgoingTransit: 2 });
+    // The parcel is out; the reservation is untouched by the refused retry.
+    expect((await prisma.order.findUniqueOrThrow({ where: { id } })).status).toBe('DISPATCHED');
+    expect((await prisma.orderLine.findUniqueOrThrow({ where: { id: line.id } })).status).toBe('CONFIRMED');
+    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2, complete: 0 });
+    // And no second dispatch history entry was written.
+    expect(await prisma.orderStatusHistory.count({ where: { orderId: id, toStatus: 'DISPATCHED', scope: 'ORDER' } })).toBe(1);
   });
 
   it('releases the booking on cancel, records the reason, and re-reserves when reopened', async () => {
@@ -653,11 +666,18 @@ describe('status transition permissions (spec 7.2/7.6)', () => {
 
 describe('per-line status rules (spec 7.5, BP-47/48)', () => {
   it('only allows the physical outcomes a line can reach', () => {
-    expect(canTransitionLine('DISPATCHED', 'DELIVERED')).toBe(true);
+    // A dispatched order's lines keep their reserving status (Confirmed), so the
+    // courier's outcomes are reachable from there — but nothing may *become*
+    // Dispatched at the line level: that status belongs to the order.
+    expect(canTransitionLine('CONFIRMED', 'DELIVERED')).toBe(true);
+    expect(canTransitionLine('CONFIRMED', 'RETURN_PROCESSING')).toBe(true);
+    expect(canTransitionLine('READY_TO_DISPATCH', 'DELIVERED')).toBe(true);
+    expect(canTransitionLine('READY_TO_DISPATCH', 'DISPATCHED')).toBe(false);
+    expect(canTransitionLine('CONFIRMED', 'DISPATCHED')).toBe(false);
     expect(canTransitionLine('DELIVERED', 'RETURN_PROCESSING')).toBe(true);
     expect(canTransitionLine('RETURN_PROCESSING', 'RETURNED')).toBe(true);
     expect(canTransitionLine('CONFIRMED', 'RETURNED')).toBe(false);
-    expect(canTransitionLine('PENDING', 'DELIVERED')).toBe(false);
+    expect(canTransitionLine('PENDING', 'CONFIRMED')).toBe(true);
     expect(canTransitionLine('DELIVERED', 'DELIVERED')).toBe(false);
     expect(canTransitionLine('CANCELLED', 'DELIVERED')).toBe(false);
     // Terminal outcomes only reopen through an authorised correction.
@@ -687,7 +707,7 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
       orderId: order.id,
       reason: 'Not dispatched yet',
       changes: [{ lineId: line.id, quantity: 1, targetStatus: 'DELIVERED' }],
-    })).rejects.toMatchObject({ code: 'INVALID_LINE_TRANSITION' });
+    })).rejects.toMatchObject({ code: 'ORDER_NOT_DISPATCHED' });
     expect((await prisma.orderLine.findUniqueOrThrow({ where: { id: line.id }, select: { status: true } })).status).toBe('PENDING');
   });
 
@@ -699,11 +719,15 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
       select: { version: true, lines: { orderBy: { position: 'asc' }, select: { id: true, quantity: true } } },
     });
 
+    // The dispatch is one order-level event; the line never reported Dispatched.
+    expect(await prisma.orderStatusHistory.count({
+      where: { orderId: order.id, toStatus: 'DISPATCHED', orderLineId: dispatched.lines[0]!.id },
+    })).toBe(0);
     const dispatchHistory = await prisma.orderStatusHistory.findFirstOrThrow({
-      where: { orderId: order.id, orderLineId: dispatched.lines[0]!.id, toStatus: 'DISPATCHED' },
-      select: { scope: true, quantity: true, actorId: true, reason: true },
+      where: { orderId: order.id, toStatus: 'DISPATCHED', scope: 'ORDER' },
+      select: { quantity: true, actorId: true, reason: true },
     });
-    expect(dispatchHistory).toMatchObject({ scope: 'LINE', quantity: 2, reason: 'Parcel dispatched' });
+    expect(dispatchHistory).toMatchObject({ quantity: null, reason: 'Parcel dispatched' });
 
     await recordLineStatusChanges(clerk, {
       orderId: order.id,
@@ -718,7 +742,9 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
       select: { quantity: true, status: true, lineTotal: true },
     });
     // The split keeps money proportional, so the two rows still add up to 2000.
-    expect(lines.map((line) => [line.status, line.quantity])).toEqual([['DISPATCHED', 1], ['DELIVERED', 1]]);
+    // The undelivered remainder waits in Confirmed (the order holds `DISPATCHED`,
+    // its lines keep the status their quantity is in); the split-off unit is out.
+    expect(lines.map((line) => [line.status, line.quantity])).toEqual([['CONFIRMED', 1], ['DELIVERED', 1]]);
     expect(lines.reduce((total, line) => total + Number(line.lineTotal), 0)).toBe(2000);
     expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('MIXED');
 
@@ -727,14 +753,14 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
       select: { fromStatus: true, scope: true, quantity: true, reason: true, actorId: true },
     });
     expect(deliveryHistory).toMatchObject({
-      fromStatus: 'DISPATCHED',
+      fromStatus: 'CONFIRMED',
       scope: 'LINE',
       quantity: 1,
       reason: 'First unit delivered',
       actorId: clerk.id,
     });
-    // Outgoing transit now holds the undelivered unit only.
-    expect(await balanceOf()).toMatchObject({ outgoingTransit: 1, complete: 1 });
+    // The delivered unit left the shop; the undelivered one is still reserved here.
+    expect(await balanceOf()).toMatchObject({ booked: 1, complete: 1, outgoingTransit: 0 });
   });
 
   it('delivers the remaining quantity and derives the completed order', async () => {
@@ -747,7 +773,7 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
       changes: [{ lineId: remaining.id, quantity: remaining.quantity, targetStatus: 'DELIVERED' }],
     });
     expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('DELIVERED');
-    expect(await balanceOf()).toMatchObject({ outgoingTransit: 0, complete: 2 });
+    expect(await balanceOf()).toMatchObject({ booked: 0, complete: 2, outgoingTransit: 0 });
   });
 });
 

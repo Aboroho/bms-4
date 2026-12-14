@@ -18,6 +18,9 @@ import { priceOrder } from '@/features/orders/pricing';
 import {
   canTransitionLine,
   deriveOrderStatus,
+  IN_FLIGHT_LINE_STATUSES,
+  MANUAL_ORDER_STATUSES,
+  POST_DISPATCH_ORDER_STATUSES,
   lineStatusForOrderTarget,
   ORDER_STATUS_LABELS,
   permissionForLineTransition,
@@ -92,7 +95,9 @@ const PRE_DISPATCH_LINE: OrderLineStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER
 const STAFF_EDITABLE_ORDER: OrderStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH'];
 
 /** Order-level targets reachable through an ordinary workflow action (§8.3). */
-export const ORDER_WORKFLOW_TARGETS: OrderStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'CANCELLED'];
+/* Manual statuses are the only ones staff may pick; both lists come from the
+ * shared rules module so the pickers, the bulk bar and this guard cannot drift. */
+export const ORDER_WORKFLOW_TARGETS: OrderStatus[] = MANUAL_ORDER_STATUSES;
 
 function requireChannelDetails(input: { channel: string; customerName: string; customerPhone: string; deliveryAddress: string; deliveryDistrict: string }) {
   if (input.channel === 'IN_STORE') return;
@@ -735,6 +740,19 @@ export async function changeOrderStatus(
 
     const target = lineStatusForOrderTarget(input.status);
     if (!target) throw new DomainError('That status is not a line status.', 'INVALID_TARGET');
+    /*
+     * Once the parcel has left, the goods are physically out of the shop: a
+     * cancellation would silently put the reserved units back on the shelf while
+     * they are with the courier, and drag the header back out of Dispatched. The
+     * honest paths from here are a recorded delivery outcome or return processing,
+     * plus a courier cancellation on the booking itself.
+     */
+    if (POST_DISPATCH_ORDER_STATUSES.includes(order.status) && input.status === 'CANCELLED') {
+      throw new DomainError(
+        'A dispatched order cannot be cancelled: the goods are with the courier. Record the delivery or return outcome instead.',
+        'ALREADY_DISPATCHED',
+      );
+    }
     if (target === 'CANCELLED') {
       const dispatched = order.lines.filter((line) => !['CANCELLED', 'DELIVERED', 'RETURNED', 'DAMAGED', 'LOST', 'EXCHANGED', 'RETURN_PROCESSING', 'EXCHANGE_PROCESSING', 'DISPATCHED'].includes(line.status));
       if (dispatched.length === 0) throw new DomainError('There is nothing left to cancel on this order.', 'NOTHING_TO_CANCEL');
@@ -859,6 +877,22 @@ export async function recordLineStatusChanges(
       if (change.targetStatus === 'EXCHANGE_PROCESSING' || change.targetStatus === 'EXCHANGED') {
         throw new DomainError('Exchange processing is started by the linked exchange order.', 'EXCHANGE_MANAGED');
       }
+      /*
+       * Delivery outcomes are the courier's report about a parcel that has left
+       * the store. A line of a not-yet-dispatched order may reach the outcome
+       * transitions through the matrix, but recording one would mark goods as
+       * delivered while they are still on the shelf, so the order has to be out
+       * first. Dispatch is order-level; the line status only carries the outcome.
+       */
+      if (
+        ['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'LOST'].includes(change.targetStatus) &&
+        !POST_DISPATCH_ORDER_STATUSES.includes(order.status)
+      ) {
+        throw new DomainError(
+          'Record delivery outcomes after the order is dispatched.',
+          'ORDER_NOT_DISPATCHED',
+        );
+      }
       return {
         line,
         request: {
@@ -928,7 +962,21 @@ export async function markLinesReadyToDispatch(
   return { moved: results.length };
 }
 
-/** Staff confirm that the parcel physically left the store. */
+/**
+ * Staff confirm that the parcel physically left the store.
+ *
+ * Dispatch is an *order-level* step: the order leaves the store once, as one
+ * parcel, so the order header carries `DISPATCHED` while the lines keep the
+ * status their quantity is actually in. Ordinary lines that were waiting in
+ * `READY_TO_DISPATCH` move back to the reserving status `CONFIRMED` — their
+ * units stay `Booked` (they are physically in the parcel, not on the shelf) and
+ * the line matrix has no `READY_TO_DISPATCH → DISPATCHED` edge any more, which
+ * is what keeps `DISPATCHED` out of line rows.
+ *
+ * Only the part of a line that has actually settled (`DELIVERED`,
+ * `RETURN_PROCESSING`, damages, …) keeps its own status; dispatch never invents
+ * a per-line outcome.
+ */
 export async function markOrderDispatched(
   user: SessionUser,
   input: { orderId: string; note?: string | null },
@@ -942,18 +990,45 @@ export async function markOrderDispatched(
     }
     const candidates = order.lines.filter((line) => line.status === 'READY_TO_DISPATCH');
     if (candidates.length === 0) throw new DomainError('No line is ready to dispatch.', 'NOTHING_TO_DISPATCH');
+
+    /*
+     * Dispatch is an order-level step: the parcel leaves the store once, as one
+     * shipment. The order header carries `DISPATCHED`; the line rows keep the
+     * status their quantity is actually in and simply lose the pending
+     * `Ready to dispatch` marker (back to `Confirmed`, which still reserves).
+     * No line row ever reports Dispatched — that fact belongs to the order.
+     *
+     * The units stay `Booked` until the courier reports what happened: a
+     * delivered line takes them `Booked → Complete` and a recalled one
+     * `Booked → Incoming transit`. The reservation keeps the stock committed to
+     * this order while the parcel is in flight, so nothing is lost or counted twice.
+     */
+    const transitions = candidates.map((line) => ({
+      line,
+      request: { lineId: line.id, quantity: line.quantity, targetStatus: 'CONFIRMED' as OrderLineStatus },
+    }));
     await applyLineTransitions(tx, { userId: user.id, userName: user.name }, {
       orderId: order.id,
       orderCode: order.code,
       orderStoreId: order.storeId,
-      transitions: candidates.map((line) => ({
-        line,
-        request: { lineId: line.id, quantity: line.quantity, targetStatus: 'DISPATCHED' as OrderLineStatus },
-      })),
+      transitions,
       reason: input.note ?? 'Parcel dispatched',
     });
-    await tx.order.update({ where: { id: order.id }, data: { dispatchedAt: new Date() } });
-    await rederiveOrderStatusTx(tx, order.id, { user, reason: 'Parcel dispatched' });
+    await tx.order.update({
+      where: { id: order.id },
+      data: { dispatchedAt: new Date(), status: 'DISPATCHED' },
+    });
+    await tx.orderStatusHistory.create({
+      data: {
+        orderId: order.id,
+        fromStatus: order.status,
+        toStatus: 'DISPATCHED',
+        scope: 'ORDER',
+        reason: input.note ?? 'Parcel dispatched',
+        actorId: user.id,
+        actorName: user.name,
+      },
+    });
     await tx.orderDeliveryLog.create({
       data: { orderId: order.id, event: 'DISPATCHED', detail: input.note ?? null, actorId: user.id, actorName: user.name },
     });
@@ -1519,12 +1594,17 @@ export async function resolveDeliveryAttention(user: SessionUser, orderId: strin
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to this order.');
     if (!order.attentionNeeded) return;
 
+    /*
+     * A dispatched order keeps its un-invoiced lines in a reserving status
+     * (Confirmed/Pending/Ready to dispatch) until an outcome is recorded, so
+     * those are the quantities the courier's report has not accounted for yet.
+     */
     const unresolved = await tx.orderLine.count({
-      where: { orderId: order.id, status: { in: ['DISPATCHED', 'READY_TO_DISPATCH'] } },
+      where: { orderId: order.id, status: { in: IN_FLIGHT_LINE_STATUSES } },
     });
     if (unresolved > 0 && ['DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED'].includes(order.courierStatus)) {
       throw new DomainError(
-        `Record the outcome for all dispatched quantities before resolving this attention flag (${unresolved} line(s) still dispatched).`,
+        `Record the outcome for all dispatched quantities before resolving this attention flag (${unresolved} line(s) still without an outcome).`,
         'DELIVERY_OUTCOMES_OUTSTANDING',
       );
     }

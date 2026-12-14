@@ -20,16 +20,23 @@ describe('line status matrix', () => {
   it('follows the happy path forward', () => {
     expect(canTransitionLine('PENDING', 'CONFIRMED')).toBe(true);
     expect(canTransitionLine('CONFIRMED', 'READY_TO_DISPATCH')).toBe(true);
-    expect(canTransitionLine('READY_TO_DISPATCH', 'DISPATCHED')).toBe(true);
-    expect(canTransitionLine('DISPATCHED', 'DELIVERED')).toBe(true);
+    // Dispatch is recorded on the order, so a line never *becomes* Dispatched.
+    // Its delivery outcome is reachable straight from the reserving status.
+    expect(canTransitionLine('READY_TO_DISPATCH', 'DELIVERED')).toBe(true);
+    expect(canTransitionLine('CONFIRMED', 'DELIVERED')).toBe(true);
     expect(canTransitionLine('DELIVERED', 'RETURN_PROCESSING')).toBe(true);
     expect(canTransitionLine('RETURN_PROCESSING', 'RETURNED')).toBe(true);
   });
 
-  it('blocks skipping dispatch', () => {
+  it('never lets a line report Dispatched, and keeps outcomes behind dispatch', () => {
+    // No line status can reach DISPATCHED: it is an order-level status.
+    expect(canTransitionLine('READY_TO_DISPATCH', 'DISPATCHED')).toBe(false);
+    expect(canTransitionLine('CONFIRMED', 'DISPATCHED')).toBe(false);
     expect(canTransitionLine('PENDING', 'DISPATCHED')).toBe(false);
-    expect(canTransitionLine('PENDING', 'DELIVERED')).toBe(false);
-    expect(canTransitionLine('READY_TO_DISPATCH', 'DELIVERED')).toBe(false);
+    // A delivery outcome is reachable from a reserving line because dispatch is
+    // order-level; a never-dispatched order is refused by the guard in
+    // recordLineStatusChanges (ORDER_NOT_DISPATCHED), which owns that rule.
+    expect(canTransitionLine('PENDING', 'DELIVERED')).toBe(true);
   });
 
   it('never starts an exchange by hand', () => {
@@ -92,11 +99,11 @@ describe('quantity-derived order status', () => {
 describe('Return & Delivery quantity status matrix', () => {
   it('mirrors the line matrix and never reopens dispatch or starts an exchange', () => {
     expect(RETURN_DELIVERY_TRANSITIONS).toEqual({
-      PENDING: ['CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'CANCELLED'],
-      CONFIRMED: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'CANCELLED'],
+      PENDING: ['CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'CANCELLED', 'DELIVERED', 'RETURN_PROCESSING'],
+      CONFIRMED: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'CANCELLED', 'DELIVERED', 'RETURN_PROCESSING'],
       PRE_ORDER: ['PENDING', 'CONFIRMED', 'ON_HOLD', 'CANCELLED', 'READY_TO_DISPATCH'],
       ON_HOLD: ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'CANCELLED', 'READY_TO_DISPATCH'],
-      READY_TO_DISPATCH: ['DISPATCHED', 'ON_HOLD', 'PRE_ORDER', 'CANCELLED'],
+      READY_TO_DISPATCH: ['CONFIRMED', 'ON_HOLD', 'PRE_ORDER', 'CANCELLED', 'DELIVERED', 'RETURN_PROCESSING'],
       DISPATCHED: ['DELIVERED', 'RETURN_PROCESSING'],
       DELIVERED: ['RETURN_PROCESSING', 'EXCHANGE_PROCESSING'],
       RETURN_PROCESSING: ['RETURNED', 'DAMAGED', 'LOST', 'DELIVERED'],

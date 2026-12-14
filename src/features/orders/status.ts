@@ -28,6 +28,11 @@ export {
   RETURN_DELIVERY_STATUS_LABELS,
   RETURN_DELIVERY_TRANSITIONS,
   RESERVING_LINE_STATUSES,
+  MANUAL_ORDER_STATUSES,
+  isManualOrderStatus,
+  IN_FLIGHT_LINE_STATUSES,
+  DISPATCHED_ORDER_STATUSES,
+  POST_DISPATCH_ORDER_STATUSES,
   PRE_DISPATCH_LINE_STATUSES,
   PRE_DISPATCH_ORDER_STATUSES,
   PRE_DISPATCH_STATUSES,
@@ -97,8 +102,6 @@ export function permissionForLineTransition(to: OrderLineStatusName, options: { 
       return 'orders.cancel';
     case 'READY_TO_DISPATCH':
       return 'orders.book_courier';
-    case 'DISPATCHED':
-      return 'orders.mark_dispatched';
     case 'DELIVERED':
       return 'returns.delivery_result';
     case 'RETURN_PROCESSING':

@@ -207,7 +207,8 @@ export function OrderFilters({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="any">Any outcome</SelectItem>
-              {['DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED'].map((status) => (
+              {/* Dispatch is an order-level status, so it is not a line outcome. */}
+              {['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED'].map((status) => (
                 <SelectItem key={status} value={status}>
                   {status.replaceAll('_', ' ').toLowerCase().replace(/^./, (letter) => letter.toUpperCase())}
                 </SelectItem>
@@ -287,7 +288,7 @@ export function OrderFilters({
           type="submit"
           size="sm"
           className="h-9 min-h-9 w-9 shrink-0 p-0 sm:h-9 sm:w-auto sm:min-h-0 sm:gap-1.5 sm:px-3"
-          aria-label="Search orders"
+          aria-label="Run order search"
           disabled={searching || (term.trim() === q.trim() && Boolean(q))}
         >
           {searching ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}

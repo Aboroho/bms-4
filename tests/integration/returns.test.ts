@@ -99,7 +99,9 @@ async function makeOrder(
 async function deliver(orderId: string) {
   const order = await prisma.order.findUniqueOrThrow({
     where: { id: orderId },
-    select: { status: true, lines: { where: { status: { in: ['DISPATCHED', 'READY_TO_DISPATCH'] } }, select: { id: true, quantity: true } } },
+    // Lines never become DISPATCHED: the order does, and its undelivered lines
+    // stay in a reserving status until the courier reports an outcome.
+    select: { status: true, lines: { where: { status: { in: ['DISPATCHED', 'READY_TO_DISPATCH', 'CONFIRMED', 'PENDING'] } }, select: { id: true, quantity: true } } },
   });
   if (order.lines.length === 0) return;
   await recordLineStatusChanges(admin, {

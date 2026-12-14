@@ -459,6 +459,9 @@ async function resolveVariantValues(
 
 export async function updateProduct(user: SessionUser, input: UpdateProductInput): Promise<{ id: string }> {
   const showCosts = requiresCostVisibility(user);
+  if (!showCosts && input.variants.some((variant) => (variant.cost ?? null) !== null)) {
+    throw new DomainError('You do not have permission to set the unit cost.', 'FORBIDDEN');
+  }
   try {
     await (async () => {
       let lastBarcodeError: unknown;

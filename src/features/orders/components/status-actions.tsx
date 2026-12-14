@@ -46,9 +46,11 @@ export function OrderStatusActions({
   } | null>(null);
   const allStatuses = Object.keys(ORDER_STATUS_LABELS) as OrderStatus[];
   const rawAllowed = allowedOrderTransitions(currentStatus);
-  // These moves have dedicated, audited workflows (booking, quantity-level
-  // delivery, return receipt, exchange linking) and are not generic status edits.
+  // These moves have dedicated, audited workflows (booking, the physical dispatch
+  // handover on the courier card, quantity-level delivery, return receipt,
+  // exchange linking) and are not generic status edits.
   const derivedOnly = new Set<OrderStatus>([
+    'DISPATCHED',
     'DELIVERED',
     'PARTIALLY_DELIVERED',
     'RETURN_PROCESSING',

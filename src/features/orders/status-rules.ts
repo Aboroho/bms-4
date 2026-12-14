@@ -84,11 +84,18 @@ export const LINE_STATUS_LABELS: Record<OrderLineStatus, string> = {
  * creating a linked exchange order; the workflow layer enforces both.
  */
 export const LINE_TRANSITIONS: Record<OrderLineStatus, OrderLineStatus[]> = {
-  PENDING: ['CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'CANCELLED'],
-  CONFIRMED: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'CANCELLED'],
+  // The delivery outcomes are also reachable from a reserving line because the
+  // parcel leaves at the order level: once it is dispatched, each line takes the
+  // outcome the courier reports for its quantity.
+  PENDING: ['CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'CANCELLED', 'DELIVERED', 'RETURN_PROCESSING'],
+  CONFIRMED: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'CANCELLED', 'DELIVERED', 'RETURN_PROCESSING'],
   PRE_ORDER: ['PENDING', 'CONFIRMED', 'ON_HOLD', 'CANCELLED', 'READY_TO_DISPATCH'],
   ON_HOLD: ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'CANCELLED', 'READY_TO_DISPATCH'],
-  READY_TO_DISPATCH: ['DISPATCHED', 'ON_HOLD', 'PRE_ORDER', 'CANCELLED'],
+  // Dispatch is an order-level step (the parcel leaves once); a line keeps the
+  // status its quantity is in, so no line ever becomes `DISPATCHED`.
+  // Confirmed is the dispatch hand-over: the parcel is out, the quantity is still
+  // reserved, and the line waits for the courier's outcome.
+  READY_TO_DISPATCH: ['CONFIRMED', 'ON_HOLD', 'PRE_ORDER', 'CANCELLED', 'DELIVERED', 'RETURN_PROCESSING'],
   DISPATCHED: ['DELIVERED', 'RETURN_PROCESSING'],
   DELIVERED: ['RETURN_PROCESSING', 'EXCHANGE_PROCESSING'],
   RETURN_PROCESSING: ['RETURNED', 'DAMAGED', 'LOST', 'DELIVERED'],
@@ -140,6 +147,8 @@ export const ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   CONFIRMED: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'CANCELLED'],
   PRE_ORDER: ['PENDING', 'CONFIRMED', 'ON_HOLD', 'CANCELLED'],
   ON_HOLD: ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'CANCELLED'],
+  // The only edge into `DISPATCHED` is the dispatch action itself, taken while
+  // the parcel is Ready to dispatch (see `markOrderDispatched`).
   READY_TO_DISPATCH: ['DISPATCHED', 'ON_HOLD', 'PRE_ORDER', 'CANCELLED'],
   // Reopening is allowed only from Cancelled, and only before dispatch.
   CANCELLED: ['PENDING'],
@@ -170,7 +179,6 @@ export function canTransitionOrder(from: OrderStatus, to: OrderStatus): boolean 
 
 /** Derived-only order statuses: reached from line quantities, never picked. */
 export const DERIVED_ONLY_ORDER_STATUSES: OrderStatus[] = [
-  'DISPATCHED',
   'DELIVERED',
   'RETURN_PROCESSING',
   'EXCHANGE_PROCESSING',
@@ -187,6 +195,29 @@ export const DERIVED_ONLY_ORDER_STATUSES: OrderStatus[] = [
 
 /** Statuses only the courier booking operation may assign (§7.2). */
 export const BOOKING_ONLY_STATUSES: OrderStatus[] = ['READY_TO_DISPATCH'];
+
+/**
+ * Order statuses whose lines all had their quantity status decided by an
+ * earlier handover, so re-deriving from line quantities alone would drag the
+ * header backwards. Once the parcel is out, the order keeps its status until
+ * the lines report an outcome (delivered, returned, …).
+ */
+export const DISPATCHED_ORDER_STATUSES: OrderStatus[] = ['DISPATCHED'];
+
+/**
+ * Order statuses in which the parcel has left the store, so a line may take a
+ * delivery outcome (Delivered / Return processing). Delivery outcomes are the
+ * courier's report about a parcel — they cannot be recorded before it shipped.
+ */
+export const POST_DISPATCH_ORDER_STATUSES: OrderStatus[] = [
+  'DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING',
+  'EXCHANGE_PROCESSING', 'RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST', 'MIXED',
+  'PD_PROCESSING', 'PX_PROCESSING', 'PARTIALLY_EXCHANGED',
+];
+
+/** Line statuses that still describe an open parcel on its way to the customer. */
+export const IN_FLIGHT_LINE_STATUSES: OrderLineStatus[] = ['CONFIRMED', 'PENDING', 'READY_TO_DISPATCH'];
+
 /** Statuses only an authorized override/reversal operation may assign. */
 export const CORRECTION_ONLY_STATUSES: OrderStatus[] = ['RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST'];
 
@@ -259,6 +290,17 @@ export function deriveOrderStatusFromLines(statuses: OrderLineStatus[]): OrderSt
 export function lineStatusForOrderTarget(target: OrderStatus): OrderLineStatus | null {
   const shared: OrderStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'CANCELLED'];
   return shared.includes(target) ? (target as OrderLineStatus) : null;
+}
+
+/**
+ * Order-level statuses a person may pick directly. `DISPATCHED` is not one of
+ * them: the parcel leaves through the dispatch action (which needs a courier
+ * booking), never by editing a status.
+ */
+export const MANUAL_ORDER_STATUSES: OrderStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'CANCELLED'];
+
+export function isManualOrderStatus(status: OrderStatus): boolean {
+  return MANUAL_ORDER_STATUSES.includes(status);
 }
 
 export const COURIER_STATUS_LABELS: Record<CourierStatus, string> = {

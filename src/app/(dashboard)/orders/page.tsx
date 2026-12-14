@@ -32,7 +32,7 @@ export const metadata: Metadata = { title: 'Orders' };
 const PAGE_SIZE = 25;
 
 const CHANNELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other' };
-const LINE_OUTCOME_FILTERS: OrderLineStatus[] = ['DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED'];
+const LINE_OUTCOME_FILTERS: OrderLineStatus[] = ['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED'];
 
 /** Every internal status, in workflow order, for the quick filters and indicators. */
 
@@ -280,7 +280,6 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         // own split row once they are physically back.
         const totals = row.lines.reduce((summary, line) => {
           if (line.status === 'READY_TO_DISPATCH') summary.ready += line.quantity;
-          if (line.status === 'DISPATCHED') summary.dispatched += line.quantity;
           if (line.status === 'DELIVERED') summary.delivered += line.quantity;
           if (line.status === 'RETURN_PROCESSING') summary.returnProcessing += line.quantity;
           if (line.status === 'RETURNED') summary.returned += line.quantity;
@@ -288,6 +287,14 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
           if (line.status === 'EXCHANGED' || line.status === 'EXCHANGE_PROCESSING') summary.exchanged += line.quantity;
           return summary;
         }, { ready: 0, dispatched: 0, delivered: 0, returnProcessing: 0, returned: 0, damaged: 0, exchanged: 0 });
+        // Dispatch is recorded once on the order: every unit not yet settled left
+        // the store in that parcel. Lines keep the status their quantity is in.
+        if (row.status === 'DISPATCHED') {
+          totals.dispatched = row.lines.reduce(
+            (sum, line) => sum + (['CANCELLED', 'RETURNED', 'DAMAGED', 'LOST'].includes(line.status) ? 0 : line.quantity),
+            0,
+          );
+        }
         const entries = [
           ['Ready', totals.ready],
           ['Dispatched', totals.dispatched],

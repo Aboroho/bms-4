@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { bulkCourierBookingAction, bulkOrderStatusAction, previewBulkStatusAction } from '@/features/orders/actions';
-import { allowedOrderTransitions, ORDER_STATUS_LABELS } from '@/features/orders/status-rules';
+import { allowedOrderTransitions, isManualOrderStatus, ORDER_STATUS_LABELS } from '@/features/orders/status-rules';
 import type { OrderStatus } from '@prisma/client';
 import type { BulkPreview, BulkResult } from '@/features/orders/bulk';
 
@@ -328,7 +328,7 @@ export function OrderBulkBar({
                   <SelectValue placeholder="Choose any status" />
                 </SelectTrigger>
                 <SelectContent>
-                  {(Object.keys(ORDER_STATUS_LABELS) as OrderStatus[]).filter((status) => !BULK_WORKFLOW_ONLY_TARGETS.has(status) && status !== 'DISPATCHED').map((status) => (
+                  {(Object.keys(ORDER_STATUS_LABELS) as OrderStatus[]).filter((status) => !BULK_WORKFLOW_ONLY_TARGETS.has(status) && !isManualOrderStatus(status)).map((status) => (
                     <SelectItem key={status} value={status}>
                       {ORDER_STATUS_LABELS[status]}
                     </SelectItem>

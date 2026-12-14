@@ -33,3 +33,5 @@ npm-debug.log*
 
 # local scratch (engine caches, ad-hoc scripts)
 /.cache
+# local MySQL (wasm) data directory used by the dev/test engine
+/.wasm-mysql

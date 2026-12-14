@@ -6,7 +6,7 @@ import { ConflictError, DomainError, ValidationError, VersionConflictError } fro
 import { dec, money } from '@/lib/money';
 import { applyMovements } from '@/features/inventory/service';
 import type { MovementInput } from '@/features/inventory/types';
-import { deriveOrderStatus } from '@/features/orders/status-rules';
+import { deriveOrderStatus, DISPATCHED_ORDER_STATUSES, IN_FLIGHT_LINE_STATUSES, RESERVING_LINE_STATUSES } from '@/features/orders/status-rules';
 
 /**
  * Line-item status orchestration (policy §7, §9).
@@ -73,17 +73,32 @@ export function movementForLineTransition(input: {
   const orderStore = input.orderStoreId;
   const transitStore = input.transitStoreId;
 
-  const reserving = new Set<OrderLineStatus>(['PENDING', 'CONFIRMED', 'READY_TO_DISPATCH']);
+  const reserving = new Set<OrderLineStatus>(RESERVING_LINE_STATUSES);
   const reservingFrom = reserving.has(from);
   const reservingTo = reserving.has(to);
+  /*
+   * Outcomes that settle a reservation rather than release it. A dispatched
+   * order keeps its lines in a reserving status (Confirmed), so the same
+   * "Booked" quantity can either be delivered or recalled; both must be decided
+   * before the generic "left the reservation → put the units back on the shelf"
+   * rule, which would otherwise silently restock a parcel that is still out.
+   */
+  const settlesFromReservation = reservingFrom && (to === 'DELIVERED' || to === 'RETURN_PROCESSING');
 
-  // Reserve / release inside the store.
-  if (reservingTo && !reservingFrom) return { ...base, sourceBucket: 'ON_HAND', destinationBucket: 'BOOKED', sourceStoreId: orderStore, destinationStoreId: orderStore, type: 'ORDER_STATUS' };
-  if (reservingFrom && !reservingTo && to !== 'DISPATCHED') {
-    // Dispatching is handled below (Booked → Outgoing transit).
-    return { ...base, sourceBucket: 'BOOKED', destinationBucket: 'ON_HAND', sourceStoreId: orderStore, destinationStoreId: orderStore, type: 'ORDER_STATUS' };
-  }
   if (reservingFrom && reservingTo) return null;
+  if (!settlesFromReservation) {
+    // Reserve / release inside the store.
+    if (reservingTo && !reservingFrom) return { ...base, sourceBucket: 'ON_HAND', destinationBucket: 'BOOKED', sourceStoreId: orderStore, destinationStoreId: orderStore, type: 'ORDER_STATUS' };
+    if (reservingFrom) {
+      return { ...base, sourceBucket: 'BOOKED', destinationBucket: 'ON_HAND', sourceStoreId: orderStore, destinationStoreId: orderStore, type: 'ORDER_STATUS' };
+    }
+  }
+  // Reserving → delivered without a dispatch stamp: the units were still booked
+  // in the store (booked and dispatched in one step), so the delivery takes them
+  // straight from Booked to Complete.
+  if (reservingFrom && to === 'DELIVERED') {
+    return { ...base, sourceBucket: 'BOOKED', destinationBucket: 'COMPLETE', sourceStoreId: orderStore, destinationStoreId: orderStore, type: 'ORDER_STATUS' };
+  }
 
   switch (to) {
     case 'DISPATCHED':
@@ -98,6 +113,12 @@ export function movementForLineTransition(input: {
       }
       return { ...base, sourceBucket: 'OUTGOING_TRANSIT', destinationBucket: 'COMPLETE', sourceStoreId: orderStore, destinationStoreId: orderStore, type: 'ORDER_STATUS' };
     case 'RETURN_PROCESSING':
+      // Recall the parcel: a line whose delivery was never recorded was still
+      // booked in the store, so its units come back from Booked; a delivered
+      // unit returns from Complete.
+      if (reservingFrom) {
+        return { ...base, sourceBucket: 'BOOKED', destinationBucket: 'INCOMING_TRANSIT', sourceStoreId: orderStore, destinationStoreId: transitStore, type: 'ORDER_STATUS' };
+      }
       return { ...base, sourceBucket: 'COMPLETE', destinationBucket: 'INCOMING_TRANSIT', sourceStoreId: orderStore, destinationStoreId: transitStore, type: 'ORDER_STATUS' };
     case 'RETURNED':
       return { ...base, sourceBucket: 'INCOMING_TRANSIT', destinationBucket: 'ON_HAND', sourceStoreId: transitStore, destinationStoreId: transitStore, type: 'ORDER_STATUS' };
@@ -376,8 +397,21 @@ export async function rederiveOrderStatus(
     select: { id: true, code: true, storeId: true, status: true, version: true, deliveredAt: true },
   });
   const lines = await tx.orderLine.findMany({ where: { orderId }, select: { status: true, quantity: true } });
-  const derived = deriveOrderStatus(lines);
+  let derived = deriveOrderStatus(lines);
   if (derived === null) return null;
+  /*
+   * Dispatch is an order-level fact: the parcel left the store while its lines
+   * still describe units in the parcel (Confirmed/Pending/Ready to dispatch).
+   * Deriving from those quantities alone would report "Pending", so a dispatched
+   * order keeps `DISPATCHED` while every unit is still out. As soon as one line
+   * reports an outcome the header describes the real mix instead (MIXED, PD
+   * processing, …) — that is the courier telling us what actually happened.
+   */
+  const inFlight = lines.some((line) => IN_FLIGHT_LINE_STATUSES.includes(line.status));
+  const settled = lines.some((line) => !IN_FLIGHT_LINE_STATUSES.includes(line.status) && line.quantity > 0);
+  if (DISPATCHED_ORDER_STATUSES.includes(order.status) && inFlight && !settled) {
+    derived = 'DISPATCHED';
+  }
   if (derived === order.status) return null;
 
   const changed = await tx.order.updateMany({

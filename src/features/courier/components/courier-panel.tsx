@@ -4,7 +4,7 @@ import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { CopyButton } from '@/components/shared/copy-button';
-import { Ban, BookOpen, Link2, Play, RefreshCw, Send, Truck, ExternalLink } from 'lucide-react';
+import { Ban, BookOpen, Link2, PackageCheck, Play, RefreshCw, Send, Truck, ExternalLink } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { StatusBadge } from '@/components/shared/status-badge';
+import { markOrderDispatchedAction } from '@/features/orders/actions';
 import {
   bookConsignmentAction,
   cancelConsignmentAction,
@@ -43,6 +44,7 @@ export function CourierPanel({
   providerOptions,
   demoAllowed,
   canBook,
+  canDispatch,
   canSync,
 }: {
   orderId: string;
@@ -66,6 +68,8 @@ export function CourierPanel({
   providerOptions: Option[];
   demoAllowed: boolean;
   canBook: boolean;
+  /** May record the physical handover (`orders.mark_dispatched`). */
+  canDispatch: boolean;
   canSync: boolean;
 }) {
   const router = useRouter();
@@ -162,6 +166,21 @@ export function CourierPanel({
   const sentToCourier =
     Boolean(consignment) ||
     ['BOOKED', 'PICKED_UP', 'IN_TRANSIT', 'OUT_FOR_DELIVERY', 'PARTIALLY_DELIVERED', 'DELIVERED'].includes(courierStatus);
+  // Dispatch needs a booking to hand over, and cannot be repeated: the order
+  // leaves this card's "booked" stage exactly once.
+  const showDispatch = canDispatch && status === 'READY_TO_DISPATCH' && Boolean(consignment) && !consignment?.cancelledAt;
+
+  const dispatchOrder = () => {
+    startTransition(async () => {
+      const result = await markOrderDispatchedAction({ orderId, note: null });
+      if (result.ok) {
+        toast.success('Parcel dispatched. Record the courier outcomes on each line when they arrive.');
+        router.refresh();
+      } else {
+        toast.error(result.error);
+      }
+    });
+  };
 
   return (
     <Card>
@@ -216,6 +235,19 @@ export function CourierPanel({
           ) : null}
 
           {/*
+            Dispatch is the physical handover and an order-level fact: the parcel
+            leaves once. It is offered here, beside the booking it depends on,
+            instead of in the status menu where a line-level change would be the
+            natural reading. Booked but not yet handed over is the only moment
+            it applies.
+          */}
+          {showDispatch ? (
+            <Button size="sm" variant="secondary" onClick={dispatchOrder} disabled={pending}>
+              <PackageCheck className="size-3.5" /> Mark dispatched
+            </Button>
+          ) : null}
+
+          {/*
             The tracking code is the courier's to give, not ours to invent. This is
             only for the case where a parcel was booked outside the system (a walk-in
             counter drop, a phone booking): the order has a consignment, the courier
@@ -265,7 +297,7 @@ export function CourierPanel({
         <p className="text-[11px] text-muted-foreground">
           The courier status is its own dimension. Booking a parcel does not dispatch the order, and a courier “delivered” event never
           settles payment.
-          {status !== 'DISPATCHED' && consignment ? ' Remember to dispatch it when the goods physically leave.' : ''}
+          {showDispatch ? ' Booking is done — mark the order dispatched when the goods physically leave.' : ''}
         </p>
       </CardContent>
 

@@ -4,7 +4,7 @@ import type { OrderStatus, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import type { SessionUser } from '@/lib/auth/session';
 import { changeOrderStatus, stockShortagesFor } from '@/features/orders/service';
-import { allowedOrderTransitions, lineStatusHoldsReservation, ORDER_STATUS_LABELS } from '@/features/orders/status';
+import { allowedOrderTransitions, lineStatusHoldsReservation, MANUAL_ORDER_STATUSES, ORDER_STATUS_LABELS } from '@/features/orders/status';
 import { canAccessStore } from '@/lib/auth/session';
 import { NotFoundError } from '@/lib/errors';
 
@@ -49,6 +49,7 @@ const WORKFLOW_ONLY_BULK_TARGETS = new Set<OrderStatus>([
 ]);
 
 const DERIVED_ONLY_BULK_TARGETS = new Set<OrderStatus>([
+  'DISPATCHED',
   'DELIVERED',
   'PARTIALLY_DELIVERED',
   'RETURN_PROCESSING',
@@ -63,7 +64,9 @@ const DERIVED_ONLY_BULK_TARGETS = new Set<OrderStatus>([
 const PRE_DISPATCH_LINE_STATUSES = new Set(['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH']);
 
 /** Header-only moves a bulk action may take; dispatch and booking have their own flows. */
-const BULK_TARGETS = new Set<OrderStatus>(['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'CANCELLED']);
+/* Bulk actions only ever pick a manual (staff-chosen) target status. Dispatch,
+ * delivery and the return/exchange statuses are derived from real events. */
+const BULK_TARGETS = new Set<OrderStatus>(MANUAL_ORDER_STATUSES);
 
 export function commonTargets(statuses: OrderStatus[]): OrderStatus[] {
   if (statuses.length === 0) return [];

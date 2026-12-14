@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import type { OrderLineStatus } from '@prisma/client';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { AlertTriangle, ArrowRight, BadgeCheck, Ban, Clock, MapPin, PackageCheck, PackageSearch, Pencil, Phone, ShoppingBag, Truck } from 'lucide-react';
@@ -36,7 +37,7 @@ import { CopyButton } from '@/components/shared/copy-button';
 import { formatPhone } from '@/lib/validation/phone';
 import { hasOrderStatusOverride } from '@/lib/permissions';
 import { InvoicePrintButton } from '@/features/pos/components/invoice-print-button';
-import { PRE_DISPATCH_STATUSES, RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/features/orders/status-rules';
+import { POST_DISPATCH_ORDER_STATUSES, PRE_DISPATCH_STATUSES, RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/features/orders/status-rules';
 import type { OrderStatus } from '@prisma/client';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
@@ -201,12 +202,23 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       }));
   };
 
+  /*
+   * Dispatch is recorded on the order, not on each line, so the return/delivery
+   * panel treats the lines of a dispatched parcel as shipped-but-unsettled and
+   * offers the delivery outcomes for them (the service still enforces the line
+   * matrix: CONFIRMED → DELIVERED / RETURN_PROCESSING).
+   */
+  const undeliveredLineStatuses: OrderLineStatus[] = ['PENDING', 'CONFIRMED', 'READY_TO_DISPATCH'];
+  // Any order that has been dispatched still carries at least one parcel fact
+  // that the lines have not settled (a header of DISPATCHED, MIXED, PD processing…).
+  const orderIsDispatched = POST_DISPATCH_ORDER_STATUSES.includes(order.status);
   const lineOutcomeAllocations = order.lines
-    .filter((line) => returnDeliveryStatuses.has(line.status))
+    .filter((line) => returnDeliveryStatuses.has(line.status) || (orderIsDispatched && undeliveredLineStatuses.includes(line.status)))
     .map((line) => {
-      const status = line.status as ReturnDeliveryStatus;
+      const status = (orderIsDispatched && undeliveredLineStatuses.includes(line.status) ? 'DISPATCHED' : line.status) as ReturnDeliveryStatus;
       const quantity = line.quantity;
       const availableByTarget: Partial<Record<ReturnDeliveryStatus, number>> = {};
+      void undeliveredLineStatuses;
 
       // Return receipt is one step now: an entry is either still expected
       // (RETURN_PROCESSING) or already received into stock. There is no
@@ -391,7 +403,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     });
   }
   const dispatchedCost = order.lines
-    .filter((line) => ['DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED'].includes(line.status))
+    .filter((line) => ['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED'].includes(line.status))
     .reduce((sum, line) => sum.plus(dec(line.productCostSnapshot ?? 0).mul(line.quantity)), dec(0));
   const hasUnresolvedLine = order.lines.some((line) => !['DELIVERED', 'RETURNED', 'EXCHANGED', 'DAMAGED'].includes(line.status));
   const exchangeRelationshipBlocks = [
@@ -916,6 +928,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               providerOptions={courierOptions}
               demoAllowed={isCourierDemoAllowed()}
               canBook={canManageCourier}
+              canDispatch={user.isAdministrator || user.permissions.has('orders.mark_dispatched')}
               canSync={canManageCourier}
             />
           ) : null}
