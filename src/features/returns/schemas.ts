@@ -46,27 +46,29 @@ export const recordRefundSchema = z.object({
   idempotencyKey,
 });
 
-/** Receive expected return quantities and commit their stock disposition together. */
+/**
+ * Return & Delivery outcome (§9.1): a list of (line, quantity, new status).
+ * The service validates each transition against the matrix and splits partial
+ * quantities; this schema only guarantees the shape.
+ */
 export const markReturnedSchema = z
   .object({
-    storeId: z.string().min(1, 'Choose a return store'),
-    receipts: z.array(z.object({
-      returnEntryId: z.string().min(1),
-      quantity: positiveInt,
-      disposition: z.enum(['RESTOCKED', 'DAMAGED']),
-    })).min(1, 'Pick at least one expected return'),
-    note: optionalText(500),
-    receivedDate: z
-      .string()
-      .trim()
-      .max(40)
-      .nullish()
-      .transform((value) => (value ? value : null)),
+    orderId: z.string().min(1),
+    storeId: z.string().min(1, 'Choose the return store'),
+    changes: z
+      .array(z.object({
+        lineId: z.string().min(1),
+        quantity: positiveInt,
+        targetStatus: z.enum(['RETURNED', 'DAMAGED', 'LOST', 'DELIVERED']),
+      }))
+      .min(1, 'Pick at least one quantity')
+      .max(100),
+    reason: z.string().trim().min(3, 'Give a reason').max(500),
     idempotencyKey,
   })
-  .refine((value) => new Set(value.receipts.map((receipt) => receipt.returnEntryId)).size === value.receipts.length, {
-    message: 'The same return appears twice',
-    path: ['receipts'],
+  .refine((value) => new Set(value.changes.map((change) => change.lineId)).size === value.changes.length, {
+    message: 'The same line appears twice',
+    path: ['changes'],
   });
 
 /**
@@ -120,9 +122,6 @@ export const createExchangeOrderSchema = z.object({
 export type CreateReturnInput = z.infer<typeof createReturnSchema>;
 export type RecordRefundInput = z.infer<typeof recordRefundSchema>;
 export type CreateExchangeOrderInput = z.infer<typeof createExchangeOrderSchema>;
-export type MarkReturnedInput = z.infer<typeof markReturnedSchema>;
-export type ReceiveExchangeGoodsInput = z.infer<typeof receiveExchangeGoodsSchema>;
-
 export const cancelExchangeSchema = z.object({
   exchangeLinkId: z.string().min(1),
   reason: z.string().trim().min(5).max(500),
@@ -133,25 +132,17 @@ export const cancelExchangeOrderSchema = z.object({
   reason: z.string().trim().min(5).max(500),
 });
 
-/** Receive expected exchange-original quantities and their stock disposition together (10.3). */
+/**
+ * Accept the original goods of one exchange (§9.2): Exchange processing →
+ * Exchanged, which moves the units from Incoming transit to the store's On hand.
+ */
 export const receiveExchangeGoodsSchema = z
   .object({
-    storeId: z.string().min(1, 'Choose a return store'),
-    receipts: z.array(z.object({
-      exchangeLinkId: z.string().min(1),
-      quantity: positiveInt,
-      disposition: z.enum(['RESTOCKED', 'DAMAGED']),
-    })).min(1, 'Pick at least one exchange line'),
+    exchangeLinkId: z.string().min(1),
+    storeId: z.string().min(1, 'Choose the receiving store'),
     note: optionalText(500),
-    receivedDate: z
-      .string()
-      .trim()
-      .max(40)
-      .nullish()
-      .transform((value) => (value ? value : null)),
     idempotencyKey,
-  })
-  .refine((value) => new Set(value.receipts.map((receipt) => receipt.exchangeLinkId)).size === value.receipts.length, {
-    message: 'The same exchange line appears twice',
-    path: ['receipts'],
   });
+
+export type MarkReturnedInput = z.infer<typeof markReturnedSchema>;
+export type ReceiveExchangeGoodsInput = z.infer<typeof receiveExchangeGoodsSchema>;

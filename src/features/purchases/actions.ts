@@ -4,12 +4,12 @@ import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
 import { requireStoreAccess } from '@/lib/auth/session';
 import {
-  cancelPurchaseActionSchema,
+  completePurchaseSchema,
   purchaseHeaderSchema,
   purchaseSchema,
   receivePurchaseSchema,
 } from '@/features/purchases/schemas';
-import { cancelPurchase, createPurchase, receivePurchase, updatePurchase } from '@/features/purchases/service';
+import { completePurchase, createPurchase, receivePurchase, updatePurchase } from '@/features/purchases/service';
 
 export const createPurchaseAction = guardedAction(
   { permissions: ['purchases.create'], schema: purchaseSchema, module: 'purchases', action: 'CREATE', entityType: 'Purchase' },
@@ -45,12 +45,18 @@ export const receivePurchaseAction = guardedAction(
   },
 );
 
-export const cancelPurchaseAction = guardedAction(
-  { permissions: ['purchases.cancel'], schema: cancelPurchaseActionSchema, module: 'purchases', action: 'CANCEL', entityType: 'Purchase' },
+/**
+ * Completing a purchase records every remaining pending unit as Lost in air.
+ * Cancellation is gone on purpose: an ordered purchase is closed, never erased,
+ * so the In-air movement always has a counterpart (policy §10).
+ */
+export const completePurchaseAction = guardedAction(
+  { permissions: ['purchases.complete'], schema: completePurchaseSchema, module: 'purchases', action: 'COMPLETE', entityType: 'Purchase' },
   async ({ input, user }) => {
-    await cancelPurchase(user, input.purchaseId, input.reason);
+    const result = await completePurchase(user, input);
     revalidatePath('/purchases');
     revalidatePath(`/purchases/${input.purchaseId}`);
-    return { id: input.purchaseId };
+    revalidatePath('/inventory');
+    return result;
   },
 );

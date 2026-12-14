@@ -15,14 +15,18 @@ export type PermissionKey =
   | 'inventory.view'
   | 'inventory.adjust'
   | 'inventory.override'
+  | 'inventory.movements.view'
+  | 'inventory.cost.view'
+  | 'inventory.reconcile'
   | 'transfers.view'
   | 'transfers.create'
-  | 'transfers.receive'
+  | 'transfers.reverse'
   | 'purchases.view'
   | 'purchases.create'
   | 'purchases.edit'
   | 'purchases.cancel'
   | 'purchases.receive'
+  | 'purchases.complete'
   | 'purchases.receive_over'
   | 'suppliers.view'
   | 'suppliers.manage'
@@ -42,6 +46,8 @@ export type PermissionKey =
   | 'orders.delete'
   | 'orders.courier'
   | 'orders.dispatch'
+  | 'orders.mark_dispatched'
+  | 'orders.book_courier'
   | 'orders.status.override'
   /** Legacy database key retained for existing role grants; new grants use the dotted key. */
   | 'orders.status_override'
@@ -49,6 +55,9 @@ export type PermissionKey =
   | 'orders.stock_override'
   | 'returns.manage'
   | 'returns.inspect'
+  | 'returns.process'
+  | 'returns.delivery_result'
+  | 'returns.outcome'
   | 'exchanges.manage'
   | 'exchanges.goods_receipt_override'
   | 'refunds.record'
@@ -91,12 +100,15 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'catalog_settings.manage', label: 'Manage categories, brands & attributes', group: 'Catalogue', adminOnly: false },
 
   // Inventory
-  { key: 'inventory.view', label: 'View inventory & movements', group: 'Inventory', adminOnly: false },
-  { key: 'inventory.adjust', label: 'Adjust inventory', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.view', label: 'View inventory balances', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.adjust', label: 'Create inventory adjustments', group: 'Inventory', adminOnly: false },
   { key: 'inventory.override', label: 'Override negative stock', group: 'Inventory', adminOnly: true },
+  { key: 'inventory.movements.view', label: 'View inventory movements', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.cost.view', label: 'View inventory cost information', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.reconcile', label: 'Run inventory reconciliation', group: 'Inventory', adminOnly: false },
   { key: 'transfers.view', label: 'View transfers', group: 'Inventory', adminOnly: false },
-  { key: 'transfers.create', label: 'Create & send transfers', group: 'Inventory', adminOnly: false },
-  { key: 'transfers.receive', label: 'Receive transfers', group: 'Inventory', adminOnly: false },
+  { key: 'transfers.create', label: 'Create & post transfers', group: 'Inventory', adminOnly: false },
+  { key: 'transfers.reverse', label: 'Reverse posted transfers', group: 'Inventory', adminOnly: true },
 
   // Purchasing
   { key: 'purchases.view', label: 'View purchases', group: 'Purchasing', adminOnly: false },
@@ -104,6 +116,7 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'purchases.edit', label: 'Edit purchases', group: 'Purchasing', adminOnly: false },
   { key: 'purchases.cancel', label: 'Cancel purchases', group: 'Purchasing', adminOnly: false },
   { key: 'purchases.receive', label: 'Receive purchase stock', group: 'Purchasing', adminOnly: false },
+  { key: 'purchases.complete', label: 'Complete purchases & record lost stock', group: 'Purchasing', adminOnly: false },
   { key: 'purchases.receive_over', label: 'Receive above ordered quantity', group: 'Purchasing', adminOnly: true },
   { key: 'suppliers.view', label: 'View suppliers', group: 'Purchasing', adminOnly: false },
   { key: 'suppliers.manage', label: 'Create, edit and archive suppliers', group: 'Purchasing', adminOnly: false },
@@ -127,15 +140,20 @@ export const PERMISSIONS: PermissionDefinition[] = [
   // Permanent removal of a cancelled order. Deliberately separate from cancel.
   { key: 'orders.delete', label: 'Permanently delete cancelled orders', group: 'Orders', adminOnly: false },
   { key: 'orders.courier', label: 'Send orders to courier', group: 'Orders', adminOnly: false },
-  { key: 'orders.dispatch', label: 'Mark orders dispatched', group: 'Orders', adminOnly: false },
+  { key: 'orders.dispatch', label: 'Process delivery results', group: 'Orders', adminOnly: false },
+  { key: 'orders.mark_dispatched', label: 'Mark orders dispatched after courier handover', group: 'Orders', adminOnly: false },
+  { key: 'orders.book_courier', label: 'Book courier parcels', group: 'Orders', adminOnly: false },
   { key: 'orders.status.override', label: 'Override internal order status', group: 'Orders', adminOnly: false },
   { key: 'orders.edit_after_dispatch', label: 'Edit orders after dispatch', group: 'Orders', adminOnly: true },
   { key: 'orders.stock_override', label: 'Confirm orders despite stock shortage', group: 'Orders', adminOnly: true },
   { key: 'invoices.print', label: 'Print invoices', group: 'Orders', adminOnly: false },
 
   // Returns & exchanges
-  { key: 'returns.manage', label: 'Start & receive returns', group: 'Returns', adminOnly: false },
+  { key: 'returns.manage', label: 'Manage return & delivery workspace', group: 'Returns', adminOnly: false },
   { key: 'returns.inspect', label: 'Inspect returned goods', group: 'Returns', adminOnly: false },
+  { key: 'returns.process', label: 'Send quantities into return processing', group: 'Returns', adminOnly: false },
+  { key: 'returns.delivery_result', label: 'Record delivered / return-processing outcomes', group: 'Returns', adminOnly: false },
+  { key: 'returns.outcome', label: 'Accept, damage or lose returned goods', group: 'Returns', adminOnly: false },
   { key: 'exchanges.manage', label: 'Create exchanges', group: 'Returns', adminOnly: false },
   { key: 'exchanges.goods_receipt_override', label: 'Reverse exchanged-goods receipt', group: 'Returns', adminOnly: true },
   { key: 'refunds.record', label: 'Record refunds', group: 'Returns', adminOnly: false },
@@ -147,7 +165,7 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'payments.sync', label: 'Sync courier payments', group: 'Payments', adminOnly: false },
   { key: 'payments.create', label: 'Enter payments manually', group: 'Payments', adminOnly: false },
   { key: 'payments.match', label: 'Match payments to orders', group: 'Payments', adminOnly: false },
-
+  
   // Insight
   { key: 'reports.view', label: 'View reports', group: 'Insight', adminOnly: false },
   { key: 'reports.export', label: 'Export reports & CSV', group: 'Insight', adminOnly: false },

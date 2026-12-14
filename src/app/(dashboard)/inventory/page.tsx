@@ -18,12 +18,12 @@ export const metadata: Metadata = { title: 'Inventory' };
 
 const PAGE_SIZE = 30;
 
-/** Quick filters from spec 4.1, mapped onto the stock status column. */
+/** Quick filters for the stock-status column (policy §5.1). */
 const QUICK_FILTERS = [
   { value: 'ALL', label: 'All' },
   { value: 'LOW', label: 'Low stock' },
   { value: 'OUT', label: 'Out of stock' },
-  { value: 'PENDING', label: 'Pending inspection' },
+  { value: 'NORMAL', label: 'Healthy' },
   { value: 'NEGATIVE', label: 'Negative stock' },
 ] as const;
 
@@ -58,8 +58,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   const canAdjust = user.isAdministrator || user.permissions.has('inventory.adjust');
   const canTransfer = user.isAdministrator || user.permissions.has('transfers.create');
 
-  // "Pending inspection" is a bucket filter, not a status filter.
-  const stockStatus = tab === 'PENDING' ? 'ALL' : tab === 'ALL' ? filterStatus || 'ALL' : tab;
+  const stockStatus = tab === 'ALL' ? filterStatus || 'ALL' : tab;
 
   // Independent reads: filter options and inventory overview do not depend on each other.
   const [categories, brands, { rows, total, summary }] = await Promise.all([
@@ -79,8 +78,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
     }),
   ]);
 
-  const pendingOnly = tab === 'PENDING';
-  const visibleRows = pendingOnly ? rows.filter((row) => row.pendingInspection > 0) : rows;
+  const visibleRows = rows;
 
   const makeHref = (nextPage: number) => {
     const search = new URLSearchParams();
@@ -96,18 +94,18 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
 
   const summaryCards: Array<{ label: string; value: number; hint?: string }> = [
     { label: 'On-hand units', value: summary.onHand },
-    { label: 'Reserved units', value: summary.reserved },
+    { label: 'Booked units', value: summary.booked },
     { label: 'Available units', value: summary.available },
     { label: 'Low-stock variants', value: summary.lowStockVariants },
     { label: 'Out-of-stock variants', value: summary.outOfStockVariants },
-    { label: 'Pending Inspection', value: summary.pendingInspection },
     { label: 'Damaged', value: summary.damaged },
+    { label: 'In air', value: summary.inAir },
   ];
   if (showCosts) {
     summaryCards.push({
       label: 'Inventory value',
       value: summary.inventoryValue,
-      hint: 'Average Cost × (On-hand + Pending Inspection + In Transit). Damaged excluded.',
+      hint: 'Variant cost × units held by the business (On hand, Damaged, Incoming and Outgoing transit).',
     });
   }
 
@@ -115,7 +113,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
     <div className="space-y-4">
       <PageHeader
         title="Inventory"
-        description={`${storeName}${scopedStoreId ? '' : ' · consolidated'} · available = on-hand − reserved. Damaged and inspection stock are held separately from sellable stock.`}
+        description={`${storeName}${scopedStoreId ? '' : ' · consolidated'} · available = on-hand − booked. Damaged, in-transit and in-air stock are held separately from sellable stock.`}
         breadcrumbs={[{ label: 'Catalog' }, { label: 'Inventory' }]}
         actions={
           <>

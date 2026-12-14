@@ -3,6 +3,7 @@ import 'server-only';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
+import { getAvailability } from '@/features/inventory/service';
 
 /**
  * Order product picker data (spec 7.4 C).
@@ -219,19 +220,15 @@ export async function listOrderPickerProducts(params: {
   let rows = products.map(mapProduct);
   if (params.availability) {
     const stockItemIds = rows.flatMap((product) => product.variants.map((variant) => variant.stockItemId)).filter((id): id is string => Boolean(id));
-    const balances = stockItemIds.length
-      ? await prisma.inventoryStockBalance.findMany({
-          where: { stockItemId: { in: stockItemIds }, ...(params.storeId ? { storeId: params.storeId } : {}) },
-          select: { stockItemId: true, onHand: true, reserved: true },
-        })
-      : [];
-    const availableByItem = new Map<string, number>();
-    for (const balance of balances) {
-      const available = Number(balance.onHand) - Number(balance.reserved);
-      availableByItem.set(balance.stockItemId, (availableByItem.get(balance.stockItemId) ?? 0) + available);
-    }
+    // Availability is always per store now; a picker without a store cannot say.
+    const availability = params.storeId && stockItemIds.length > 0 ? await getAvailability(params.storeId, stockItemIds) : null;
     rows = rows.filter((product) => {
-      const hasStock = product.variants.some((variant) => (availableByItem.get(variant.stockItemId ?? '') ?? 0) > 0);
+      const hasStock = params.storeId
+        ? product.variants.some((variant) => {
+            if (!variant.stockItemId) return false;
+            return (availability?.get(variant.stockItemId)?.onHand ?? 0) > 0;
+          })
+        : true;
       return params.availability === 'IN_STOCK' ? hasStock : !hasStock;
     });
   }
@@ -256,10 +253,6 @@ export async function orderPickerProduct(productId: string): Promise<PickerProdu
 /** Available stock per stock item at the order's store, for stepper limits. */
 export async function pickerAvailability(stockItemIds: string[], storeId: string | null): Promise<Record<string, number>> {
   if (stockItemIds.length === 0) return {};
-  const balances = await prisma.inventoryStockBalance.findMany({
-    where: { stockItemId: { in: stockItemIds }, ...(storeId ? { storeId } : {}) },
-    select: { stockItemId: true, onHand: true, reserved: true },
-  });
   /*
    * Every requested id gets an entry, zero included. Returning only the ids that
    * happen to own a balance row left the rest absent, and an absent id is
@@ -269,8 +262,8 @@ export async function pickerAvailability(stockItemIds: string[], storeId: string
    */
   const result: Record<string, number> = {};
   for (const id of stockItemIds) result[id] = 0;
-  for (const balance of balances) {
-    result[balance.stockItemId] = (result[balance.stockItemId] ?? 0) + Number(balance.onHand) - Number(balance.reserved);
-  }
+  if (!storeId) return result;
+  const availability = await getAvailability(storeId, stockItemIds);
+  for (const id of stockItemIds) result[id] = availability.get(id)?.available ?? 0;
   return result;
 }

@@ -19,7 +19,7 @@ export default async function NewTransferPage() {
     <div className="space-y-4">
       <PageHeader
         title="New transfer"
-        description="Stock moves between two branches. Saving keeps a draft — send it when the goods actually leave."
+        description="Stock moves between two branches. Posting moves it immediately, in one transaction."
         breadcrumbs={[{ label: 'Transfers', href: '/transfers' }, { label: 'New' }]}
       />
       {stores.length < 2 ? (

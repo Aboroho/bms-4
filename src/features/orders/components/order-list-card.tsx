@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { CalendarDays, MapPin, Truck } from 'lucide-react';
-import type { OrderInternalStatus, OrderLineStatus } from '@prisma/client';
+import type { OrderStatus, OrderLineStatus } from '@prisma/client';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { CopyButton } from '@/components/shared/copy-button';
 import { OrderRowActions, type RowActionTarget } from '@/features/orders/components/order-row-actions';
@@ -8,10 +8,10 @@ import { formatMoney } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
 import { formatPhone } from '@/lib/validation/phone';
 import { cn } from '@/lib/utils';
-import { INTERNAL_STATUS_LABELS, allowedInternalTransitions } from '@/features/orders/status';
+import { ORDER_STATUS_LABELS, allowedOrderTransitions } from '@/features/orders/status';
 import type { OrderListRow } from '@/features/orders/service';
 
-const ACTION_EFFECTS: Partial<Record<OrderInternalStatus, string>> = {
+const ACTION_EFFECTS: Partial<Record<OrderStatus, string>> = {
   CONFIRMED: 'Stock is re-checked and the reservation is kept. The order is now ready to book with a courier.',
   ON_HOLD: 'The order is paused and its stock reservation is released, so the units can be sold to someone else.',
   PRE_ORDER: 'The order is flagged as waiting for stock. It cannot be sent to the courier until the units are available.',
@@ -32,9 +32,9 @@ export function rowTargets(row: OrderListRow): RowActionTarget[] {
     'EXCHANGED',
     'CANCELLED',
   ]);
-  if (skip.has(row.internalStatus)) return [];
+  if (skip.has(row.status)) return [];
   const shortLines = row.lines.filter((line) => line.status === 'ON_HOLD' || line.status === 'PRE_ORDER');
-  return allowedInternalTransitions(row.internalStatus)
+  return allowedOrderTransitions(row.status)
     .filter((status) => status !== 'READY_TO_DISPATCH')
     .map((status) => ({
       status,
@@ -50,11 +50,9 @@ export function rowTargets(row: OrderListRow): RowActionTarget[] {
 }
 
 function hasOutstandingExchangeGoods(row: OrderListRow): boolean {
-  return [...row.exchangeLinks, ...row.exchangeLinksAsNew].some((link) => {
-    if (link.status === 'CANCELLED' || !link.exchangeOrderId) return false;
-    const received = link.goodsReceivedAt && link.goodsReceivedQuantity === 0 ? link.quantity : link.goodsReceivedQuantity;
-    return received < link.quantity;
-  });
+  // A link owes its original units until it reaches EXCHANGED; PROCESSING means
+  // the replacement went out but the original goods have not come back yet.
+  return [...row.exchangeLinks, ...row.exchangeLinksAsNew].some((link) => link.status === 'PROCESSING');
 }
 
 export function rowWarnings(row: OrderListRow): string[] {
@@ -63,13 +61,11 @@ export function rowWarnings(row: OrderListRow): string[] {
   if (row.courierStatus === 'UNKNOWN') warnings.push('Courier conflict');
   if (row.attentionNeeded) warnings.push('Courier delivery needs review');
   if (hasOutstandingExchangeGoods(row)) warnings.push('Exchanged goods not received');
-  if (row.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED'))
-    warnings.push('Pending inspection');
   return warnings;
 }
 
 function formatLineStatusLabel(status: string): string {
-  return (INTERNAL_STATUS_LABELS as Record<string, string>)[status] ?? status.replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+  return (ORDER_STATUS_LABELS as Record<string, string>)[status] ?? status.replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 export function lineStatusSummary(row: OrderListRow): Array<{ status: OrderLineStatus; label: string; quantity: number }> {
@@ -163,8 +159,8 @@ export function OrderListCard({
               </span>
             )}
             <StatusBadge
-              status={row.internalStatus}
-              label={row.internalStatus === 'PRE_ORDER' && row.preOrderAvailability === 'AVAILABLE' ? 'Pre-order (Available)' : undefined}
+              status={row.status}
+              label={row.status === 'PRE_ORDER' && row.preOrderAvailability === 'AVAILABLE' ? 'Pre-order (Available)' : undefined}
             />
           </div>
           <div className="space-y-1.5">
@@ -251,7 +247,7 @@ export function OrderListCard({
         <OrderRowActions
           orderId={row.id}
           code={row.code}
-          status={row.internalStatus}
+          status={row.status}
           total={row.customerCollectable.toString()}
           targets={rowTargets(row)}
           warnings={rowWarnings(row)}

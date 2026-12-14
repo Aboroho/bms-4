@@ -49,7 +49,7 @@ const SAMPLE_INVOICE: OrderInvoiceViewModel = {
   changeAmount: '0.00',
   courierCollectableAmount: '8180.00',
   isInStore: true,
-  internalStatus: 'DELIVERED',
+  status: 'DELIVERED',
   paymentStatus: 'Paid',
 };
 

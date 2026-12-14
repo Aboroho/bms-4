@@ -111,15 +111,12 @@ export const API_ACTIONS: Record<string, ApiActionHandler> = {
 
   'inventory/adjustments/create': InventoryAdjustments.createAdjustmentAction,
   'inventory/transfers/create': InventoryTransfers.createTransferAction,
-  'inventory/transfers/update': InventoryTransfers.updateTransferAction,
-  'inventory/transfers/send': InventoryTransfers.sendTransferAction,
-  'inventory/transfers/receive': InventoryTransfers.receiveTransferAction,
-  'inventory/transfers/cancel': InventoryTransfers.cancelTransferAction,
+  'inventory/transfers/reverse': InventoryTransfers.reverseTransferAction,
 
   'purchases/create': Purchases.createPurchaseAction,
   'purchases/update': Purchases.updatePurchaseAction,
   'purchases/receive': Purchases.receivePurchaseAction,
-  'purchases/cancel': Purchases.cancelPurchaseAction,
+  'purchases/complete': Purchases.completePurchaseAction,
 
   'orders/create': Orders.createOrderAction,
   'orders/update': Orders.updateOrderAction,

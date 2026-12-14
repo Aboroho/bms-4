@@ -30,7 +30,8 @@ export type ProductListRow = {
   brandName: string | null;
   variantCount: number;
   stockOnHand: number;
-  purchaseCost: Prisma.Decimal | null;
+  /** Cheapest variant cost — the "from" price used by the list's Cost column. */
+  cost: Prisma.Decimal | null;
 };
 
 export async function listProducts(filters: ProductListFilters): Promise<{ rows: ProductListRow[]; total: number }> {
@@ -70,15 +71,18 @@ export async function listProducts(filters: ProductListFilters): Promise<{ rows:
         status: true,
         sellingPrice: true,
         primaryImage: true,
-        purchaseCost: true,
         category: { select: { name: true } },
         brand: { select: { name: true } },
         _count: { select: { variants: true } },
+        variants: { select: { cost: true }, orderBy: { position: 'asc' } },
         stockItems: {
           select: {
-            stockBalances: {
-              where: filters.storeId ? { storeId: filters.storeId } : undefined,
-              select: { onHand: true },
+            balances: {
+              where: {
+                bucket: 'ON_HAND',
+                ...(filters.storeId ? { storeId: filters.storeId } : {}),
+              },
+              select: { quantity: true },
             },
           },
         },
@@ -99,10 +103,13 @@ export async function listProducts(filters: ProductListFilters): Promise<{ rows:
     brandName: product.brand?.name ?? null,
     variantCount: product._count.variants,
     stockOnHand: product.stockItems.reduce(
-      (sum, item) => sum + item.stockBalances.reduce((inner, balance) => inner + balance.onHand, 0),
+      (sum, item) => sum + item.balances.reduce((inner, balance) => inner + balance.quantity, 0),
       0,
     ),
-    purchaseCost: product.purchaseCost,
+    cost: product.variants.reduce<Prisma.Decimal | null>((cheapest, variant) => {
+      if (!variant.cost) return cheapest;
+      return cheapest === null || variant.cost.lessThan(cheapest) ? variant.cost : cheapest;
+    }, null),
   }));
 
   if (filters.stock && filters.stock !== 'ALL') {
@@ -181,7 +188,10 @@ export async function searchStockItems(query: string, storeId: string | null, li
           },
         },
       },
-      stockBalances: { where: storeId ? { storeId } : undefined, select: { storeId: true, onHand: true, reserved: true } },
+      balances: {
+        where: { bucket: { in: ['ON_HAND', 'BOOKED'] }, ...(storeId ? { storeId } : {}) },
+        select: { bucket: true, quantity: true },
+      },
     },
   });
   return items.map((item) => {
@@ -207,7 +217,10 @@ export async function searchStockItems(query: string, storeId: string | null, li
       imageUrl,
       productType: item.product.productType,
       productId: item.productId,
-      available: item.stockBalances.reduce((sum, balance) => sum + balance.onHand - balance.reserved, 0),
+      available: item.balances.reduce(
+        (sum, balance) => sum + (balance.bucket === 'ON_HAND' ? balance.quantity : -balance.quantity),
+        0,
+      ),
     };
   });
 }

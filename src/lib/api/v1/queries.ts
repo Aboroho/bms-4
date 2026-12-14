@@ -9,12 +9,13 @@ import { REPORTS, REPORT_CATEGORIES, REPORT_RANGE_PRESETS, reportBySlug } from '
 import { parseFilters, listExports } from '@/features/reports/export-jobs';
 import { defaultReportRange } from '@/lib/dates';
 import { getInventoryOverview } from '@/features/inventory/stock-list';
-import { getAdjustment, listAdjustments, recentMovements } from '@/features/inventory/adjustments';
+import { getAvailability } from '@/features/inventory/service';
+import { getAdjustment, listAdjustments } from '@/features/inventory/adjustments';
+import { recentMovements } from '@/features/inventory/movements';
 import {
   getTransferDetail,
   listTransfers,
   transferAvailability,
-  transferStatusCounts,
   transferStoreOptions,
 } from '@/features/inventory/transfers';
 import { listProducts, getCatalogueOptions } from '@/features/catalogue/queries';
@@ -302,35 +303,40 @@ async function productsQuery(url: URL, user: SessionUser) {
       ? context.stores
       : context.stores.filter((store) => store.id === context.activeStoreId);
     const scopedStoreIds = scopedStores.map((store) => store.id);
-    const storedBalances = await prisma.inventoryStockBalance.findMany({
-      where: {
-        stockItemId: { in: product.stockItems.map((item) => item.id) },
-        storeId: { in: scopedStoreIds },
-      },
-      select: { stockItemId: true, storeId: true, onHand: true, reserved: true, damaged: true, pendingInspection: true },
-    });
-    const byKey = new Map(storedBalances.map((balance) => [`${balance.stockItemId}:${balance.storeId}`, balance]));
+    // Nine-bucket ledger read per store through the inventory service (policy §9).
+    const stockItemIds = product.stockItems.map((item) => item.id);
+    const availabilityByStore = await Promise.all(
+      scopedStores.map(async (store) => ({ store, availability: await getAvailability(store.id, stockItemIds) })),
+    );
     const balances = product.stockItems.flatMap((item) => {
-      const storeRows = scopedStores.map((store) => {
-        const balance = byKey.get(`${item.id}:${store.id}`);
+      const storeRows = availabilityByStore.map(({ store, availability }) => {
+        const balance = availability.get(item.id);
         return {
           stockItemId: item.id,
           storeId: store.id,
           storeName: store.name,
           onHand: balance?.onHand ?? 0,
-          reserved: balance?.reserved ?? 0,
+          booked: balance?.booked ?? 0,
+          available: balance?.available ?? 0,
           damaged: balance?.damaged ?? 0,
-          pendingInspection: balance?.pendingInspection ?? 0,
+          incomingTransit: balance?.incomingTransit ?? 0,
+          outgoingTransit: balance?.outgoingTransit ?? 0,
+          complete: balance?.complete ?? 0,
+          lost: balance?.lost ?? 0,
           isBusinessWideTotal: false,
           isAggregateTotal: false,
         };
       });
       const total = storeRows.reduce((sum, balance) => ({
         onHand: sum.onHand + balance.onHand,
-        reserved: sum.reserved + balance.reserved,
+        booked: sum.booked + balance.booked,
+        available: sum.available + balance.available,
         damaged: sum.damaged + balance.damaged,
-        pendingInspection: sum.pendingInspection + balance.pendingInspection,
-      }), { onHand: 0, reserved: 0, damaged: 0, pendingInspection: 0 });
+        incomingTransit: sum.incomingTransit + balance.incomingTransit,
+        outgoingTransit: sum.outgoingTransit + balance.outgoingTransit,
+        complete: sum.complete + balance.complete,
+        lost: sum.lost + balance.lost,
+      }), { onHand: 0, booked: 0, available: 0, damaged: 0, incomingTransit: 0, outgoingTransit: 0, complete: 0, lost: 0 });
       return [...storeRows, {
         stockItemId: item.id,
         storeId: `total:${item.id}`,
@@ -343,8 +349,8 @@ async function productsQuery(url: URL, user: SessionUser) {
     const scopedBalances = balances.filter((balance) => !balance.isAggregateTotal);
     const movements = await prisma.inventoryMovement.findMany({
       where: {
-        stockItemId: { in: product.stockItems.map((item) => item.id) },
-        storeId: { in: scopedStoreIds },
+        stockItemId: { in: stockItemIds },
+        OR: [{ sourceStoreId: { in: scopedStoreIds } }, { destinationStoreId: { in: scopedStoreIds } }],
       },
       orderBy: { createdAt: 'desc' },
       take: 30,
@@ -352,10 +358,13 @@ async function productsQuery(url: URL, user: SessionUser) {
         id: true,
         movementType: true,
         quantity: true,
-        balanceAfter: true,
+        sourceBucket: true,
+        destinationBucket: true,
         reason: true,
+        referenceNumber: true,
         createdAt: true,
-        store: { select: { name: true } },
+        sourceStore: { select: { name: true } },
+        destinationStore: { select: { name: true } },
         stockItem: { select: { sku: true } },
         actorName: true,
       },
@@ -431,7 +440,7 @@ async function inventoryAdjustmentsQuery(url: URL, user: SessionUser) {
     ...(await listAdjustments({
       storeId: context.isAllStores ? null : context.activeStoreId,
       q: text(url, 'q'),
-      bucket: enumText(url, 'bucket', ['SELLABLE', 'PENDING_INSPECTION', 'DAMAGED'] as const),
+      status: enumText(url, 'status', ['DRAFT', 'POSTED', 'REVERSED'] as const),
       ...paging,
     })),
     ...paging,
@@ -444,7 +453,18 @@ async function inventoryMovementsQuery(url: URL, user: SessionUser) {
   const stockItemId = requiredText(url, 'stockItemId');
   await requireActiveStore(storeId, user);
   const take = z.coerce.number().int().min(1).max(100).default(10).parse(url.searchParams.get('take') ?? undefined);
-  return recentMovements(stockItemId, storeId, take);
+  void storeId;
+  return recentMovements(stockItemId, take);
+}
+
+/** Transfer counts per status across the stores the caller can see. */
+async function transferStatusCounts(storeIds: string[]): Promise<Record<string, number>> {
+  const groups = await prisma.transfer.groupBy({
+    by: ['status'],
+    where: { OR: [{ fromStoreId: { in: storeIds } }, { toStoreId: { in: storeIds } }] },
+    _count: { _all: true },
+  });
+  return Object.fromEntries(groups.map((group) => [group.status, group._count._all]));
 }
 
 async function transfersQuery(url: URL, user: SessionUser) {
@@ -490,7 +510,7 @@ async function purchasesQuery(url: URL, user: SessionUser) {
   const result = await listPurchases({
     q: text(url, 'q'),
     status: enumText(url, 'status', ['ALL', ...PURCHASE_STATUSES] as const) as never,
-    supplierId: text(url, 'supplierId'),
+    vendorId: text(url, 'vendorId'),
     storeId: context.isAllStores ? null : context.activeStoreId,
     ...paging,
   });
@@ -521,7 +541,7 @@ async function customersQuery(url: URL, user: SessionUser) {
         where: orderWhere,
         orderBy: { createdAt: 'desc' },
         take: 25,
-        select: { id: true, code: true, internalStatus: true, customerCollectable: true, createdAt: true, store: { select: { name: true } } },
+        select: { id: true, code: true, status: true, customerCollectable: true, createdAt: true, store: { select: { name: true } } },
       }),
       prisma.order.count({ where: orderWhere }),
       prisma.order.findFirst({ where: orderWhere, orderBy: { createdAt: 'desc' }, select: { createdAt: true } }),
@@ -668,8 +688,8 @@ async function overviewQuery(url: URL, user: SessionUser) {
   const storeIds = context.isAllStores ? null : [context.activeStoreId];
   const scope = storeIds ? { storeId: { in: storeIds } } : {};
   const [newOrders, toDispatch, awaitingSettlement, products, recentOrders, orderWarnings, inventoryWarnings, courierUnconfigured] = await Promise.all([
-    prisma.order.count({ where: { ...scope, internalStatus: { in: ['PENDING', 'ON_HOLD', 'PRE_ORDER', 'CONFIRMED', 'READY_TO_DISPATCH'] } } }),
-    prisma.order.count({ where: { ...scope, internalStatus: { in: ['CONFIRMED', 'READY_TO_DISPATCH'] } } }),
+    prisma.order.count({ where: { ...scope, status: { in: ['PENDING', 'ON_HOLD', 'PRE_ORDER', 'CONFIRMED', 'READY_TO_DISPATCH'] } } }),
+    prisma.order.count({ where: { ...scope, status: { in: ['CONFIRMED', 'READY_TO_DISPATCH'] } } }),
     prisma.order.count({ where: { ...scope, courierStatus: { in: ['BOOKED', 'IN_TRANSIT', 'DELIVERED'] }, settlementStatus: { notIn: ['SETTLED', 'NOT_APPLICABLE'] } } }),
     prisma.product.count({ where: { archivedAt: null } }),
     prisma.order.findMany({
@@ -681,7 +701,7 @@ async function overviewQuery(url: URL, user: SessionUser) {
         code: true,
         customerName: true,
         customerCollectable: true,
-        internalStatus: true,
+        status: true,
         courierStatus: true,
         settlementStatus: true,
         createdAt: true,

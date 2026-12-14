@@ -16,7 +16,7 @@ import {
 } from '@/features/orders/schemas';
 import {
   assertOrderEditable,
-  changeInternalStatus,
+  changeOrderStatus,
   createOrder,
   deleteCancelledOrder,
   recordCollectedAmount,
@@ -25,7 +25,6 @@ import {
   stockShortagesFor,
   updateOrder,
 } from '@/features/orders/service';
-import { transitionOrderLineAllocation } from '@/features/orders/line-allocation-service';
 import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, overridePreview, previewBulkStatus } from '@/features/orders/bulk';
 import { permissionForTransition } from '@/features/orders/status';
 import { hasOrderStatusOverride } from '@/lib/permissions';
@@ -68,12 +67,11 @@ export const changeOrderStatusAction = guardedAction(
     // Override is authorised directly so legacy underscore grants remain valid;
     // normal operations still require the exact target permission.
     if (!input.override) await requirePermission(permissionForTransition(input.status));
-    const result = await changeInternalStatus(user, {
+    const result = await changeOrderStatus(user, {
       orderId: input.orderId,
       status: input.status,
       reason: input.reason,
       override: input.override && canOverride,
-      allowStockOverride: user.isAdministrator || user.permissions.has('orders.stock_override'),
     });
     revalidatePath('/orders');
     revalidatePath(`/orders/${input.orderId}`);
@@ -86,7 +84,7 @@ export const changeOrderStatusAction = guardedAction(
 export const cancelOrderAction = guardedAction(
   { permissions: ['orders.cancel'], schema: cancelOrderSchema, module: 'orders', action: 'CANCEL', entityType: 'Order' },
   async ({ input, user }) => {
-    await changeInternalStatus(user, { orderId: input.orderId, status: 'CANCELLED', reason: input.reason });
+    await changeOrderStatus(user, { orderId: input.orderId, status: 'CANCELLED', reason: input.reason });
     revalidatePath('/orders');
     revalidatePath(`/orders/${input.orderId}`);
     revalidatePath('/overview');
@@ -115,25 +113,6 @@ export const deleteOrderAction = guardedAction(
  * Pre-flight for confirming an order (spec 7.6): the dialog shows Required /
  * Available / Short by per line instead of letting the confirm fail obscurely.
  */
-export const stockShortagesAction = guardedAction(
-  { permissions: ['orders.view'], schema: z.object({ orderId: z.string().min(1) }), module: 'orders', action: 'STOCK_CHECK', entityType: 'Order' },
-  async ({ input, user }) => ({ shortages: await stockShortagesFor(input.orderId, user) }),
-);
-
-export const recordLineStatusChangesAction = guardedAction(
-  { permissions: ['orders.view'], schema: recordLineStatusChangesSchema, module: 'orders', action: 'LINE_STATUS_CHANGE', entityType: 'Order' },
-  async ({ input, user }) => {
-    const result = await recordLineStatusChanges(user, input);
-    revalidatePath(`/orders/${input.orderId}`);
-    revalidatePath('/orders');
-    revalidatePath('/inventory');
-    revalidatePath('/returns');
-    revalidatePath('/notifications');
-    revalidatePath('/overview');
-    return result;
-  },
-);
-
 export const changeOrderLineAllocationAction = guardedAction(
   {
     permissions: ['orders.view'],
@@ -143,8 +122,54 @@ export const changeOrderLineAllocationAction = guardedAction(
     entityType: 'Order',
   },
   async ({ input, user }) => {
-    const result = await transitionOrderLineAllocation(user, input);
-    for (const orderId of result.relatedOrderIds) revalidatePath(`/orders/${orderId}`);
+    // Exchange units are received through the exchange order, never here.
+    if (input.targetStatus === 'EXCHANGED') {
+      throw new DomainError('Exchange goods are received from the exchange panel, not from the delivery list.', 'EXCHANGE_MANAGED');
+    }
+    const reason = input.reason?.trim() || input.note?.trim() || `Quantity marked ${input.targetStatus.replaceAll('_', ' ').toLowerCase()}`;
+    if (reason.length < 5) throw new ValidationError('Describe the reason for this change.', { reason: ['Required'] });
+    const result = await recordLineStatusChanges(user, {
+      orderId: input.orderId,
+      expectedVersion: input.expectedVersion,
+      idempotencyKey: input.idempotencyKey,
+      reason,
+      changes: [{
+        lineId: input.orderLineId,
+        quantity: input.quantity,
+        targetStatus: input.targetStatus,
+        transitStoreId: input.storeId ?? null,
+      }],
+    });
+    revalidatePath(`/orders/${input.orderId}`);
+    revalidatePath('/orders');
+    revalidatePath('/inventory');
+    revalidatePath('/returns');
+    revalidatePath('/notifications');
+    revalidatePath('/overview');
+    return { ...result, relatedOrderIds: [input.orderId] };
+  },
+);
+
+export const stockShortagesAction = guardedAction(
+  { permissions: ['orders.view'], schema: z.object({ orderId: z.string().min(1) }), module: 'orders', action: 'STOCK_CHECK', entityType: 'Order' },
+  async ({ input, user }) => ({ shortages: await stockShortagesFor(input.orderId, user) }),
+);
+
+export const recordLineStatusChangesAction = guardedAction(
+  { permissions: ['orders.view'], schema: recordLineStatusChangesSchema, module: 'orders', action: 'LINE_STATUS_CHANGE', entityType: 'Order' },
+  async ({ input, user }) => {
+    const result = await recordLineStatusChanges(user, {
+      orderId: input.orderId,
+      expectedVersion: input.expectedVersion,
+      idempotencyKey: input.idempotencyKey,
+      reason: input.reason,
+      changes: input.changes.map((change) => ({
+        lineId: change.orderLineId,
+        quantity: change.quantity,
+        targetStatus: change.status,
+      })),
+    });
+    revalidatePath(`/orders/${input.orderId}`);
     revalidatePath('/orders');
     revalidatePath('/inventory');
     revalidatePath('/returns');

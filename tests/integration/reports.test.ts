@@ -4,8 +4,8 @@ import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { withTransaction } from '@/lib/db-utils';
-import { applyStockMovements } from '@/features/inventory/service';
-import { changeInternalStatus, createOrder, recordCollectedAmount, recordLineStatusChanges } from '@/features/orders/service';
+import { applyMovements } from '@/features/inventory/service';
+import { changeOrderStatus, createOrder, recordCollectedAmount, recordLineStatusChanges, markOrderDispatched } from '@/features/orders/service';
 import { bookConsignment } from '@/features/courier/service';
 import { createReturn, markReturned } from '@/features/returns/service';
 import { runReport, type ReportFilters } from '@/features/reports/engine';
@@ -65,7 +65,7 @@ async function makeOrder(options: OrderOptions = {}) {
 async function advance(orderId: string, statuses: Array<'CONFIRMED' | 'DISPATCHED' | 'DELIVERED'>) {
   for (const status of statuses) {
     if (status === 'CONFIRMED') {
-      await changeInternalStatus(admin, { orderId, status, reason: `Test ${status}` });
+      await changeOrderStatus(admin, { orderId, status: 'CONFIRMED', reason: `Test ${status}` });
     } else if (status === 'DISPATCHED') {
       await bookConsignment(admin, {
         orderId,
@@ -75,7 +75,7 @@ async function advance(orderId: string, statuses: Array<'CONFIRMED' | 'DISPATCHE
         codAmount: '1060.00',
         note: null,
       });
-      await changeInternalStatus(admin, { orderId, status, reason: `Test ${status}` });
+      await markOrderDispatched(admin, { orderId, note: `Test ${status}` });
     } else {
       const order = await prisma.order.findUniqueOrThrow({
         where: { id: orderId },
@@ -87,8 +87,7 @@ async function advance(orderId: string, statuses: Array<'CONFIRMED' | 'DISPATCHE
           expectedVersion: order.version,
           idempotencyKey: unique('report-delivery'),
           reason: `Test ${status}`,
-          reasonKind: 'OTHER',
-          changes: order.lines.map((line) => ({ orderLineId: line.id, quantity: line.quantity, status: 'DELIVERED' as const })),
+          changes: order.lines.map((line) => ({ lineId: line.id, quantity: line.quantity, targetStatus: 'DELIVERED' as const })),
         });
       }
     }
@@ -123,13 +122,12 @@ beforeEach(async () => {
   const { id } = await createProduct(admin, {
     title: unique('Report shoe'),
     baseSku: unique('RPT').toUpperCase(),
-    productType: 'REGULAR',
+    productType: 'VARIANT',
     categoryId: category.id,
     brandId: null,
     description: null,
     sellingPrice: '1000.00',
     discountPrice: null,
-    purchaseCost: '600.00',
     lowStockThreshold: null,
     isFeatured: false,
     primaryImage: null,
@@ -137,11 +135,21 @@ beforeEach(async () => {
     seoTitle: null,
     seoDescription: null,
     attributeIds: [],
-    variants: [],
+    variants: [{ sku: unique('RPTV').toUpperCase(), label: null, attributeValueIds: {}, sellingPrice: '1000.00', cost: '600.00', isActive: true }],
   });
   stockItemId = (await prisma.stockItem.findFirstOrThrow({ where: { productId: id } })).id;
   await withTransaction(async (tx) => {
-    await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 50, type: 'PURCHASE_RECEIPT' }], {
+    await applyMovements(tx, [{
+      stockItemId,
+      sourceBucket: 'NULL',
+      destinationBucket: 'ON_HAND',
+      destinationStoreId: storeId,
+      quantity: 50,
+      type: 'PURCHASE_RECEIPT',
+      referenceType: 'Test',
+      referenceId: unique('report-opening'),
+      reason: 'Opening stock for report tests',
+    }], {
       actorId: admin.id,
       actorName: admin.name,
     });
@@ -211,11 +219,14 @@ describe('profit and loss rules', () => {
       reasonKind: 'WRONG_SIZE',
       note: null,
     });
+    expect(created.returnCode).toMatch(/^RET-/);
+    const returnLine = await prisma.orderLine.findUniqueOrThrow({ where: { id: line.id }, select: { status: true } });
+    expect(returnLine.status).toBe('RETURN_PROCESSING');
     await markReturned(admin, {
-      storeId,
-      receipts: [{ returnEntryId: created.entryIds[0]!, quantity: 1, disposition: 'RESTOCKED' }],
-      note: null,
-      receivedDate: null,
+      orderId: order.id,
+      changes: [{ lineId: line.id, quantity: 1, targetStatus: 'RETURNED', storeId }],
+      reason: 'Customer sent it back',
+      idempotencyKey: unique('report-return'),
     });
 
     const detail = await orderProfitDetail(order.id);
@@ -235,11 +246,12 @@ describe('profit and loss rules', () => {
       reasonKind: 'DEFECTIVE',
       note: null,
     });
+    expect(created.entryIds).toHaveLength(1);
     await markReturned(admin, {
-      storeId,
-      receipts: [{ returnEntryId: created.entryIds[0]!, quantity: 1, disposition: 'DAMAGED' }],
-      note: null,
-      receivedDate: null,
+      orderId: order.id,
+      changes: [{ lineId: line.id, quantity: 1, targetStatus: 'DAMAGED', storeId }],
+      reason: 'Arrived damaged',
+      idempotencyKey: unique('report-return'),
     });
 
     const detail = await orderProfitDetail(order.id);
@@ -279,14 +291,16 @@ describe('sales reports', () => {
 });
 
 describe('stock reports', () => {
-  it('reports on hand, reserved and available per variant', async () => {
+  it('reports on hand, booked and available per variant', async () => {
     await makeOrder({ quantity: 3 });
     const result = await runReport(admin, 'current-stock', filters(), RANGE());
     const row = result!.table.rows.find((entry) => String(entry.sku).startsWith('RPT'));
     expect(row).toBeTruthy();
-    expect(row!.onHand).toBe(50);
-    expect(row!.reserved).toBe(3);
-    expect(row!.available).toBe(47);
+    // An order books its units: they leave On hand and wait in Booked.
+    expect(row!.onHand).toBe(47);
+    expect(row!.booked).toBe(3);
+    expect(row!.available).toBe(44);
+    expect(result!.table.totals).toMatchObject({ onHand: 47, booked: 3, available: 44 });
   });
 
   it('shows the ledger movement for the period', async () => {

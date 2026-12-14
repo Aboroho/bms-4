@@ -31,7 +31,7 @@ export default async function EditOrderPage({ params }: { params: Promise<{ id: 
   // decision. The action re-checks all of this on save; the page only decides
   // whether showing the form is sensible, and answers "not found" rather than an
   // error page when it is not.
-  const staffMayEdit = user.permissions.has('orders.create') && STAFF_EDITABLE.includes(order.internalStatus);
+  const staffMayEdit = user.permissions.has('orders.create') && STAFF_EDITABLE.includes(order.status);
   if (!user.isAdministrator && !staffMayEdit) notFound();
 
   const stores = context.stores.filter((store) => user.isAdministrator || user.storeIds.includes(store.id));
@@ -85,7 +85,7 @@ export default async function EditOrderPage({ params }: { params: Promise<{ id: 
     <div className="space-y-5">
       <PageHeader
         title={`Edit ${order.code}`}
-        description={`${order.internalStatus.replaceAll('_', ' ')} order for ${order.customerName}. Saving re-prices the lines and reconciles the store's stock reservation.`}
+        description={`${order.status.replaceAll('_', ' ')} order for ${order.customerName}. Saving re-prices the lines and reconciles the store's stock reservation.`}
         breadcrumbs={[{ label: 'Orders', href: '/orders' }, { label: order.code, href: `/orders/${order.id}` }, { label: 'Edit' }]}
       />
       <OrderForm

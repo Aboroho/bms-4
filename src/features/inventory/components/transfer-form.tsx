@@ -15,7 +15,7 @@ import { FormStages, type FormStage } from '@/components/shared/form-stages';
 import { FieldError } from '@/components/shared/form-field';
 import { useFieldErrors } from '@/lib/forms/field-errors';
 import { TransferItemPicker } from '@/features/inventory/components/transfer-item-picker';
-import { createTransferAction, updateTransferAction } from '@/features/inventory/transfer-actions';
+import { createTransferAction } from '@/features/inventory/transfer-actions';
 import { useLocalDraft } from '@/lib/use-local-draft';
 import { Package } from 'lucide-react';
 import { generateIdempotencyKey } from '@/lib/utils';
@@ -32,35 +32,21 @@ type DraftLine = {
 type TransferDraft = { fromStoreId: string; toStoreId: string; note: string; lines: DraftLine[] };
 
 /**
- * Transfer builder. Drafts never move stock, so the page can be filled in
- * gradually; sending is a separate, explicit step on the transfer detail page.
+ * Transfer builder. A transfer posts the moment it is created — both legs of the
+ * move are written in one transaction — so the builder is a single submit and
+ * there is no draft state to edit afterwards.
  */
-export type TransferFormInitial = {
-  transferId: string;
-  code: string;
-  expectedVersion: number;
-  fromStoreId: string;
-  toStoreId: string;
-  note: string;
-  lines: DraftLine[];
-};
+
 
 export function TransferForm({
   stores,
   defaultFromStoreId,
-  initial,
 }: {
   stores: Array<{ id: string; name: string }>;
   defaultFromStoreId: string;
-  /** Present when editing a draft transfer (spec 4.5). */
-  initial?: TransferFormInitial;
 }) {
   const router = useRouter();
-  const [draft, setDraft] = React.useState<TransferDraft>(
-    initial
-      ? { fromStoreId: initial.fromStoreId, toStoreId: initial.toStoreId, note: initial.note, lines: initial.lines }
-      : { fromStoreId: defaultFromStoreId, toStoreId: '', note: '', lines: [] },
-  );
+  const [draft, setDraft] = React.useState<TransferDraft>({ fromStoreId: defaultFromStoreId, toStoreId: '', note: '', lines: [] });
   const { clear: clearDraft } = useLocalDraft<TransferDraft>('bms-transfer-draft-v2', draft, (saved) => {
     if (saved) setDraft({ ...saved, fromStoreId: saved.fromStoreId || defaultFromStoreId });
   });
@@ -117,25 +103,6 @@ export function TransferForm({
       return;
     }
     startTransition(async () => {
-      if (initial) {
-        const updated = await updateTransferAction({
-          transferId: initial.transferId,
-          expectedVersion: initial.expectedVersion,
-          fromStoreId: draft.fromStoreId,
-          toStoreId: draft.toStoreId,
-          note: draft.note || null,
-          lines: draft.lines.map((line) => ({ stockItemId: line.stockItemId, quantity: line.quantity })),
-        });
-        if (updated.ok) {
-          clearDraft();
-          toast.success(`Draft ${initial.code} updated.`);
-          router.push(`/transfers/${initial.transferId}`);
-          router.refresh();
-          return;
-        }
-        toast.error(updated.error);
-        return;
-      }
       const result = await createTransferAction({
         fromStoreId: draft.fromStoreId,
         toStoreId: draft.toStoreId,
@@ -147,7 +114,7 @@ export function TransferForm({
         idempotencyRef.current = generateIdempotencyKey();
         clearDraft();
         setDraft({ fromStoreId: draft.fromStoreId, toStoreId: '', note: '', lines: [] });
-        toast.success(`Transfer ${result.data.code} saved as a draft.`);
+        toast.success(`Transfer ${result.data.code} posted — stock moved to the receiving store.`);
         router.push(`/transfers/${result.data.id}`);
       } else {
         // Put the message under the control it belongs to, and move the cursor there.
@@ -166,7 +133,7 @@ export function TransferForm({
   const stages: FormStage[] = [
     { id: 'stage-route', label: 'Route', hint: 'From & to store', done: Boolean(draft.fromStoreId && draft.toStoreId) },
     { id: 'stage-items', label: 'Items', hint: `${totalUnits} unit${totalUnits === 1 ? '' : 's'}`, done: draft.lines.length > 0, error: draft.lines.length === 0 },
-    { id: 'stage-save', label: 'Review', hint: 'Save draft', done: false },
+    { id: 'stage-save', label: 'Review', hint: 'Post transfer', done: false },
   ];
 
   return (
@@ -296,15 +263,16 @@ export function TransferForm({
               <dd className="font-medium tabular-nums">{totalUnits}</dd>
             </div>
             <div className="flex justify-between gap-2">
-              <dt className="text-muted-foreground">Saved as</dt>
-              <dd className="font-medium">Draft</dd>
+              <dt className="text-muted-foreground">Effect</dt>
+              <dd className="font-medium">Immediate</dd>
             </div>
           </dl>
           <p className="rounded-md bg-muted/40 p-2 text-xs text-muted-foreground">
-            Saving a draft does not move stock. Stock leaves the sending store only when you send it, and reaches the destination when it is received.
+            Posting moves stock immediately: units leave the sending store and arrive at the receiving store in the same transaction. A mistake is corrected by reversing the
+            transfer.
           </p>
           <Button type="submit" className="w-full" loading={pending} disabled={pending || draft.lines.length === 0 || !draft.toStoreId}>
-            {pending ? null : <Plus className="size-4" />} {pending ? 'Saving…' : initial ? 'Save changes' : 'Save draft transfer'}
+            {pending ? null : <Plus className="size-4" />} {pending ? 'Posting…' : 'Post transfer'}
           </Button>
           {!pending && (draft.lines.length === 0 || !draft.toStoreId) ? (
             <p className="text-center text-xs text-muted-foreground">

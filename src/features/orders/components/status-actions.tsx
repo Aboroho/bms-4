@@ -8,8 +8,8 @@ import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { changeOrderStatusAction, overridePreviewAction, stockShortagesAction } from '@/features/orders/actions';
-import { allowedInternalTransitions, INTERNAL_STATUS_LABELS } from '@/features/orders/status-rules';
-import type { OrderInternalStatus } from '@prisma/client';
+import { allowedOrderTransitions, ORDER_STATUS_LABELS } from '@/features/orders/status-rules';
+import type { OrderStatus } from '@prisma/client';
 
 /**
  * Status menu built from the transition matrix. Transitions that change stock
@@ -26,7 +26,7 @@ export function OrderStatusActions({
   isExchange = false,
 }: {
   orderId: string;
-  currentStatus: OrderInternalStatus;
+  currentStatus: OrderStatus;
   version: number;
   canOverride: boolean;
   canChangeStatus: boolean;
@@ -34,7 +34,7 @@ export function OrderStatusActions({
   isExchange?: boolean;
 }) {
   const router = useRouter();
-  const [target, setTarget] = React.useState<OrderInternalStatus | null>(null);
+  const [target, setTarget] = React.useState<OrderStatus | null>(null);
   const [overrideMode, setOverrideMode] = React.useState(false);
   const [pending, startTransition] = React.useTransition();
   // Spec 7.6: confirming checks stock first and explains any shortfall.
@@ -46,11 +46,11 @@ export function OrderStatusActions({
     courier: string;
     settlement: string;
   } | null>(null);
-  const allStatuses = Object.keys(INTERNAL_STATUS_LABELS) as OrderInternalStatus[];
-  const rawAllowed = allowedInternalTransitions(currentStatus);
+  const allStatuses = Object.keys(ORDER_STATUS_LABELS) as OrderStatus[];
+  const rawAllowed = allowedOrderTransitions(currentStatus);
   // These moves have dedicated, audited workflows (booking, quantity-level
   // delivery, return receipt, exchange linking) and are not generic status edits.
-  const derivedOnly = new Set<OrderInternalStatus>([
+  const derivedOnly = new Set<OrderStatus>([
     'DELIVERED',
     'PARTIALLY_DELIVERED',
     'RETURN_PROCESSING',
@@ -88,7 +88,7 @@ export function OrderStatusActions({
     startTransition(async () => {
       const result = await changeOrderStatusAction({ orderId, status: nextTarget, reason: null, override: overrideMode });
       if (result.ok) {
-        toast.success(`Order moved to ${INTERNAL_STATUS_LABELS[nextTarget]}.`);
+        toast.success(`Order moved to ${ORDER_STATUS_LABELS[nextTarget]}.`);
         setTarget(null);
         setOverrideMode(false);
         setShortages(null);
@@ -102,7 +102,7 @@ export function OrderStatusActions({
 
   if (!canChangeStatus) return null;
 
-  const stockEffect = (status: OrderInternalStatus) => {
+  const stockEffect = (status: OrderStatus) => {
     if (status === 'DISPATCHED') return 'This consumes the reservation, reduces on-hand stock, and records a SALE movement.';
     if (status === 'CANCELLED') return 'Any held reservation is released. On-hand stock is unchanged.';
     if (['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'].includes(status)) return 'Stock stays reserved for this order.';
@@ -112,10 +112,10 @@ export function OrderStatusActions({
   const effectiveTarget = target && shortages && shortages.length > 0 && target === 'CONFIRMED' && !overrideMode ? 'ON_HOLD' : target;
   const actionSummary = target
     ? overrideMode
-      ? `Force the order from ${INTERNAL_STATUS_LABELS[currentStatus]} to ${INTERNAL_STATUS_LABELS[target]}.`
+      ? `Force the order from ${ORDER_STATUS_LABELS[currentStatus]} to ${ORDER_STATUS_LABELS[target]}.`
       : effectiveTarget && effectiveTarget !== target
-        ? `Move the order from ${INTERNAL_STATUS_LABELS[currentStatus]} to ${INTERNAL_STATUS_LABELS[effectiveTarget]} (stock shortage prevents confirmation).`
-        : `Move the order from ${INTERNAL_STATUS_LABELS[currentStatus]} to ${INTERNAL_STATUS_LABELS[target]}.`
+        ? `Move the order from ${ORDER_STATUS_LABELS[currentStatus]} to ${ORDER_STATUS_LABELS[effectiveTarget]} (stock shortage prevents confirmation).`
+        : `Move the order from ${ORDER_STATUS_LABELS[currentStatus]} to ${ORDER_STATUS_LABELS[target]}.`
     : '';
 
   return (
@@ -146,7 +146,7 @@ export function OrderStatusActions({
                 }
               }}
             >
-              {INTERNAL_STATUS_LABELS[status]}
+              {ORDER_STATUS_LABELS[status]}
             </DropdownMenuItem>
           ))}
           {canOverride && unavailable.length > 0 ? (
@@ -175,7 +175,7 @@ export function OrderStatusActions({
                     });
                   }}
                 >
-                  Force {INTERNAL_STATUS_LABELS[status]}
+                  Force {ORDER_STATUS_LABELS[status]}
                 </DropdownMenuItem>
               ))}
             </>
@@ -186,7 +186,7 @@ export function OrderStatusActions({
       <ResponsiveDialog
         open={Boolean(target)}
         onOpenChange={(open) => { if (!open) { setTarget(null); setOverrideMode(false); } }}
-        title={(effectiveTarget ?? target) ? `${overrideMode ? 'Override status' : 'Change status'} to ${INTERNAL_STATUS_LABELS[(effectiveTarget ?? target) as OrderInternalStatus]}` : 'Change status'}
+        title={(effectiveTarget ?? target) ? `${overrideMode ? 'Override status' : 'Change status'} to ${ORDER_STATUS_LABELS[(effectiveTarget ?? target) as OrderStatus]}` : 'Change status'}
         description={actionSummary}
         maxWidth="sm:max-w-md"
         footer={
@@ -218,7 +218,7 @@ export function OrderStatusActions({
                   ? 'Administrative status override only. It does not create or verify a courier booking.'
                   : 'This changes only the internal status. Stock, courier, settlement, line quantities, receipts, and timestamps stay unchanged.'
                 : (effectiveTarget ?? target)
-                  ? stockEffect((effectiveTarget ?? target) as OrderInternalStatus)
+                  ? stockEffect((effectiveTarget ?? target) as OrderStatus)
                   : ''}
             </p>
           </div>

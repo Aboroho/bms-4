@@ -3,7 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { applyStockMovements } from '@/features/inventory/service';
+import { applyMovements } from '@/features/inventory/service';
 import { withTransaction } from '@/lib/db-utils';
 import { createOrder, updateOrder } from '@/features/orders/service';
 
@@ -29,7 +29,6 @@ async function makeProduct(title: string): Promise<string> {
     description: null,
     sellingPrice: '1000.00',
     discountPrice: null,
-    purchaseCost: '600.00',
     lowStockThreshold: null,
     isFeatured: false,
     primaryImage: null,
@@ -43,12 +42,20 @@ async function makeProduct(title: string): Promise<string> {
   return (await prisma.stockItem.findFirstOrThrow({ where: { productId: id } })).id;
 }
 
+/** Opening stock is an On-hand ledger row (policy §9), never a fixed column. */
 async function stockIn(quantity: number) {
   await withTransaction(async (tx) => {
-    await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity, type: 'PURCHASE_RECEIPT' }], {
-      actorId: admin.id,
-      actorName: admin.name,
-    });
+    await applyMovements(tx, [{
+      stockItemId,
+      sourceBucket: 'NULL',
+      destinationBucket: 'ON_HAND',
+      destinationStoreId: storeId,
+      quantity,
+      type: 'PURCHASE_RECEIPT',
+      referenceType: 'Test',
+      referenceId: unique('opening'),
+      reason: 'Opening stock for a test',
+    }], { actorId: admin.id, actorName: admin.name });
   });
 }
 

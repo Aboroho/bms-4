@@ -6,7 +6,7 @@ import {
   archiveProduct,
   createProduct,
   restoreProduct,
-  setPurchaseCost,
+  setVariantCost,
   updateProduct,
 } from '@/features/catalogue/service';
 import {
@@ -60,7 +60,7 @@ export const restoreProductAction = guardedAction(
 export const setProductCostAction = guardedAction(
   { permissions: ['costs.view'], schema: setProductCostSchema, module: 'products', action: 'SET_COST', entityType: 'Product' },
   async ({ input, user }) => {
-    await setPurchaseCost(user, input);
+    await setVariantCost(user, input);
     revalidatePath(`/products/${input.productId}`);
     return { id: input.productId };
   },

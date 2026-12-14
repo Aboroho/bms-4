@@ -53,7 +53,7 @@ describe('form schemas accept cleared fields', () => {
     expect(parsed.secretKey).toBe('••••1234');
   });
 
-  it('parses expected returns, combined receipt/disposition, and refund payloads with null notes', () => {
+  it('parses a return request, a line-status return outcome, and refund payloads with null notes', () => {
     const returned = createReturnSchema.safeParse({
       orderId: 'order-1',
       lines: [{ orderLineId: 'line-1', quantity: 1 }],
@@ -62,11 +62,13 @@ describe('form schemas accept cleared fields', () => {
     });
     expect(returned.success).toBe(true);
 
+    // The return outcome is a set of (line, quantity, target status) changes — there
+    // is no receipt sub-table and therefore no disposition field (policy §8–§12).
     const receipt = markReturnedSchema.safeParse({
+      orderId: 'order-1',
       storeId: 'store-1',
-      receipts: [{ returnEntryId: 'ret-1', quantity: 1, disposition: 'RESTOCKED' }],
-      note: null,
-      receivedDate: null,
+      changes: [{ lineId: 'line-1', quantity: 1, targetStatus: 'RETURNED' }],
+      reason: 'Customer returned the parcel',
     });
     expect(receipt.success).toBe(true);
 
@@ -116,12 +118,12 @@ describe('form schemas accept cleared fields', () => {
     }
   });
 
-  it('requires a positive receipt quantity and an explicit disposition', () => {
+  it('requires a positive quantity on every return outcome change', () => {
     const parsed = markReturnedSchema.safeParse({
+      orderId: 'order-1',
       storeId: 'store-1',
-      receipts: [{ returnEntryId: 'ret-1', quantity: 0 }],
-      note: null,
-      receivedDate: null,
+      changes: [{ lineId: 'line-1', quantity: 0, targetStatus: 'RETURNED' }],
+      reason: 'Customer returned the parcel',
     });
     expect(parsed.success).toBe(false);
   });

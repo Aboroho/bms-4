@@ -37,7 +37,6 @@ const formSchema = z.object({
   description: z.string(),
   sellingPrice: z.string().min(1, 'Enter a selling price'),
   discountPrice: z.string(),
-  purchaseCost: z.string(),
   lowStockThreshold: z.string(),
   isFeatured: z.boolean(),
   seoTitle: z.string(),
@@ -57,7 +56,6 @@ export type ProductFormInitial = {
   description: string;
   sellingPrice: string;
   discountPrice: string;
-  purchaseCost: string;
   lowStockThreshold: string;
   isFeatured: boolean;
   seoTitle: string;
@@ -117,7 +115,6 @@ export function ProductForm({
       description: initial.description,
       sellingPrice: initial.sellingPrice,
       discountPrice: initial.discountPrice,
-      purchaseCost: initial.purchaseCost,
       lowStockThreshold: initial.lowStockThreshold,
       isFeatured: initial.isFeatured,
       seoTitle: initial.seoTitle,
@@ -173,7 +170,7 @@ export function ProductForm({
               label: row.label,
               attributeValueIds: row.attributeValueIds,
               sellingPrice: row.sellingPrice || values.sellingPrice,
-              purchaseCost: initial.canEditCost ? row.purchaseCost || null : null,
+              cost: initial.canEditCost ? row.cost || null : null,
               imageUrl: row.imageUrl || null,
               isActive: row.isActive,
             }))
@@ -183,7 +180,7 @@ export function ProductForm({
                 label: DEFAULT_VARIANT_LABEL,
                 attributeValueIds: {},
                 sellingPrice: values.sellingPrice,
-                purchaseCost: initial.canEditCost ? values.purchaseCost || null : null,
+                cost: null,
                 imageUrl: null,
                 isActive: true,
               },
@@ -201,7 +198,6 @@ export function ProductForm({
       description: values.description || null,
       sellingPrice: values.sellingPrice,
       discountPrice: values.discountPrice || null,
-      purchaseCost: initial.canEditCost ? values.purchaseCost || null : null,
       lowStockThreshold: values.lowStockThreshold ? Number(values.lowStockThreshold) : null,
       isFeatured: values.isFeatured,
       primaryImage: images[0]?.url ?? null,
@@ -253,7 +249,7 @@ export function ProductForm({
   const errorEntries = Object.entries(form.formState.errors).filter(([field]) => field !== 'variants');
   const FIELD_LABELS: Record<string, string> = {
     title: 'Title', slug: 'Slug', baseSku: 'Base SKU', categoryId: 'Category', sellingPrice: 'Selling price',
-    discountPrice: 'Discount price', purchaseCost: 'Purchase cost', lowStockThreshold: 'Low stock threshold',
+    discountPrice: 'Discount price', lowStockThreshold: 'Low stock threshold',
     description: 'Description', seoTitle: 'SEO title', seoDescription: 'SEO description',
   };
 
@@ -506,14 +502,9 @@ export function ProductForm({
                 <Input id="discountPrice" inputMode="decimal" className="text-right tabular-nums" {...form.register('discountPrice')} />
               </FormField>
               {initial.canEditCost ? (
-                <FormField
-                  id="purchaseCost"
-                  label="Purchase cost (৳)"
-                  hint="Manual only. Orders and receipts never change this automatically."
-                  error={form.formState.errors.purchaseCost?.message}
-                >
-                  <Input id="purchaseCost" inputMode="decimal" className="text-right tabular-nums" {...form.register('purchaseCost')} />
-                </FormField>
+                <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground sm:col-span-2">
+                  Cost is set per variant: use the variant grid below, or the Edit cost button on the product page. Purchases record their own receipt cost and never change it.
+                </p>
               ) : (
                 <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground">Cost fields are hidden for your role.</p>
               )}

@@ -11,11 +11,11 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { bulkCourierBookingAction, bulkOrderStatusAction, previewBulkStatusAction } from '@/features/orders/actions';
-import { allowedInternalTransitions, INTERNAL_STATUS_LABELS } from '@/features/orders/status-rules';
-import type { OrderInternalStatus } from '@prisma/client';
+import { allowedOrderTransitions, ORDER_STATUS_LABELS } from '@/features/orders/status-rules';
+import type { OrderStatus } from '@prisma/client';
 import type { BulkPreview, BulkResult } from '@/features/orders/bulk';
 
-const BULK_WORKFLOW_ONLY_TARGETS = new Set<OrderInternalStatus>([
+const BULK_WORKFLOW_ONLY_TARGETS = new Set<OrderStatus>([
   'READY_TO_DISPATCH', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED',
   'DAMAGED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'EXCHANGED', 'MIXED',
 ]);
@@ -36,7 +36,7 @@ export function OrderBulkBar({
 }: {
   orderIds: string[];
   /** Status of every selectable order, so the target list is never empty before a preview. */
-  currentStatuses: Record<string, OrderInternalStatus>;
+  currentStatuses: Record<string, OrderStatus>;
   canBookCourier: boolean;
   canChangeStatus: boolean;
   canOverride: boolean;
@@ -45,7 +45,7 @@ export function OrderBulkBar({
   const [selected, setSelected] = React.useState<string[]>([]);
   const [booking, setBooking] = React.useState(false);
   const [statusOpen, setStatusOpen] = React.useState(false);
-  const [target, setTarget] = React.useState<OrderInternalStatus | ''>('');
+  const [target, setTarget] = React.useState<OrderStatus | ''>('');
   const [override, setOverride] = React.useState(false);
   const [reason, setReason] = React.useState('');
   const [preview, setPreview] = React.useState<BulkPreview | null>(null);
@@ -98,7 +98,7 @@ export function OrderBulkBar({
   };
 
   const runPreview = React.useCallback(
-    async (nextTarget: OrderInternalStatus, isOverride: boolean) => {
+    async (nextTarget: OrderStatus, isOverride: boolean) => {
       setPreviewing(true);
       const response = await previewBulkStatusAction({ orderIds: selected, target: nextTarget, override: isOverride });
       setPreviewing(false);
@@ -120,14 +120,14 @@ export function OrderBulkBar({
       return;
     }
     setOverride(false);
-    const nextTarget = value as OrderInternalStatus;
+    const nextTarget = value as OrderStatus;
     setTarget(nextTarget);
     setPreview(null);
     void runPreview(nextTarget, false);
   };
 
   const chooseOverrideTarget = (value: string) => {
-    const nextTarget = value as OrderInternalStatus;
+    const nextTarget = value as OrderStatus;
     setTarget(nextTarget);
     setPreview(null);
     void runPreview(nextTarget, true);
@@ -147,10 +147,10 @@ export function OrderBulkBar({
    */
   const commonTargets = React.useMemo(() => {
     const selectedStatuses = selected.map((id) => currentStatuses[id]).filter(Boolean);
-    if (selectedStatuses.length === 0) return [] as OrderInternalStatus[];
+    if (selectedStatuses.length === 0) return [] as OrderStatus[];
     const [first, ...rest] = selectedStatuses;
-    return allowedInternalTransitions(first).filter(
-      (status) => status !== first && !BULK_WORKFLOW_ONLY_TARGETS.has(status) && rest.every((from) => allowedInternalTransitions(from).includes(status)),
+    return allowedOrderTransitions(first).filter(
+      (status) => status !== first && !BULK_WORKFLOW_ONLY_TARGETS.has(status) && rest.every((from) => allowedOrderTransitions(from).includes(status)),
     );
   }, [selected, currentStatuses]);
 
@@ -305,7 +305,7 @@ export function OrderBulkBar({
               <SelectContent>
                 {(preview?.reachable.length ? preview.reachable : commonTargets).map((status) => (
                   <SelectItem key={status} value={status}>
-                    {INTERNAL_STATUS_LABELS[status]}
+                    {ORDER_STATUS_LABELS[status]}
                   </SelectItem>
                 ))}
                 {(preview?.reachable.length ? preview.reachable : commonTargets).length === 0 ? (
@@ -328,9 +328,9 @@ export function OrderBulkBar({
                   <SelectValue placeholder="Choose any status" />
                 </SelectTrigger>
                 <SelectContent>
-                  {(Object.keys(INTERNAL_STATUS_LABELS) as OrderInternalStatus[]).filter((status) => !BULK_WORKFLOW_ONLY_TARGETS.has(status) && status !== 'DISPATCHED').map((status) => (
+                  {(Object.keys(ORDER_STATUS_LABELS) as OrderStatus[]).filter((status) => !BULK_WORKFLOW_ONLY_TARGETS.has(status) && status !== 'DISPATCHED').map((status) => (
                     <SelectItem key={status} value={status}>
-                      {INTERNAL_STATUS_LABELS[status]}
+                      {ORDER_STATUS_LABELS[status]}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -397,9 +397,8 @@ export function OrderBulkBar({
               <div className="rounded-md bg-muted/40 p-2 text-[11px] text-muted-foreground">
                 {preview.unitsToReserve > 0 ? `${preview.unitsToReserve} units will be reserved. ` : ''}
                 {preview.unitsToRelease > 0 ? `${preview.unitsToRelease} units will be released. ` : ''}
-                {preview.unitsToDeduct > 0 ? `${preview.unitsToDeduct} units will leave stock (dispatched). ` : ''}
                 {preview.courierCalls > 0 ? `${preview.courierCalls} courier call(s) may be made. ` : ''}
-                {preview.unitsToReserve + preview.unitsToRelease + preview.unitsToDeduct + preview.courierCalls === 0
+                {preview.unitsToReserve + preview.unitsToRelease + preview.courierCalls === 0
                   ? 'No stock or courier consequences.'
                   : ''}
               </div>

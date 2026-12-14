@@ -1,28 +1,29 @@
 import { z } from 'zod';
-import { dateInput, idempotencyKey, nonNegativeInt, optionalMoney, optionalPhoneField, optionalText, reasonField, requiredMoney } from '@/lib/validation/primitives';
+import { dateInput, idempotencyKey, nonNegativeInt, optionalMoney, optionalPhoneField, optionalText } from '@/lib/validation/primitives';
 
 /**
+ * Purchase documents (policy §10).
+ *
  * Purchase lines are entered per variant. A zero quantity is accepted so the
- * form can send the grid as-is; the service drops those rows before saving
- * (spec 5, "Variants with quantity 0 are not saved").
+ * form can send the grid as-is; the service drops those rows before saving.
  */
 export const purchaseLineSchema = z.object({
   stockItemId: z.string().min(1, 'Choose an item'),
   quantity: nonNegativeInt,
-  plannedUnitCost: optionalMoney,
+  unitCost: optionalMoney,
 });
 
 export const purchaseSchema = z.object({
-  storeId: z.string().min(1, 'Choose the receiving store'),
+  storeId: z.string().min(1, 'Choose the store'),
   purchaseDate: dateInput,
-  /** Optional link to the supplier directory; the snapshot below stays authoritative. */
-  supplierId: z.string().trim().max(40).nullish(),
-  supplierName: optionalText(200),
-  supplierContactPerson: optionalText(200),
-  supplierPhone: optionalPhoneField,
-  supplierEmail: z.union([z.string().trim().email('Enter a valid email'), z.literal('')]).nullish().transform((value) => (value ? value : null)),
-  supplierAddress: optionalText(500),
-  supplierInvoiceNo: optionalText(100),
+  /** Optional link to the vendor (supplier) directory; the snapshot stays authoritative. */
+  vendorId: z.string().trim().max(40).nullish(),
+  vendorName: optionalText(200),
+  vendorContactPerson: optionalText(200),
+  vendorPhone: optionalPhoneField,
+  vendorEmail: z.union([z.string().trim().email('Enter a valid email'), z.literal('')]).nullish().transform((value) => (value ? value : null)),
+  vendorAddress: optionalText(500),
+  invoiceNo: optionalText(100),
   declaredTotal: optionalMoney,
   extraCharge: optionalMoney,
   note: optionalText(1000),
@@ -37,13 +38,13 @@ export const purchaseHeaderSchema = z.object({
   purchaseId: z.string().min(1),
   expectedVersion: z.coerce.number().int().min(0),
   purchaseDate: dateInput,
-  supplierId: z.string().trim().max(40).nullish(),
-  supplierName: optionalText(200),
-  supplierContactPerson: optionalText(200),
-  supplierPhone: optionalPhoneField,
-  supplierEmail: z.union([z.string().trim().email(), z.literal('')]).nullish().transform((value) => (value ? value : null)),
-  supplierAddress: optionalText(500),
-  supplierInvoiceNo: optionalText(100),
+  vendorId: z.string().trim().max(40).nullish(),
+  vendorName: optionalText(200),
+  vendorContactPerson: optionalText(200),
+  vendorPhone: optionalPhoneField,
+  vendorEmail: z.union([z.string().trim().email(), z.literal('')]).nullish().transform((value) => (value ? value : null)),
+  vendorAddress: optionalText(500),
+  invoiceNo: optionalText(100),
   declaredTotal: optionalMoney,
   extraCharge: optionalMoney,
   note: optionalText(1000),
@@ -51,14 +52,16 @@ export const purchaseHeaderSchema = z.object({
 
 export type PurchaseHeaderInput = z.infer<typeof purchaseHeaderSchema>;
 
+/** A receipt is a list of (purchase line, quantity, unit cost) rows. */
 export const receiveLineSchema = z.object({
   purchaseLineId: z.string().min(1),
   quantity: nonNegativeInt,
-  actualUnitCost: requiredMoney,
+  unitCost: optionalMoney,
 });
 
 export const receivePurchaseSchema = z.object({
   purchaseId: z.string().min(1),
+  storeId: z.string().min(1, 'Choose the receiving store'),
   receivedAt: dateInput,
   note: optionalText(500),
   lines: z.array(receiveLineSchema).min(1, 'Enter received quantities'),
@@ -66,9 +69,10 @@ export const receivePurchaseSchema = z.object({
   idempotencyKey,
 });
 
-export const cancelPurchaseActionSchema = z.object({
+export const completePurchaseSchema = z.object({
   purchaseId: z.string().min(1),
-  reason: reasonField,
+  reason: z.string().trim().max(500).nullish().transform((value) => (value ? value : null)),
+  idempotencyKey,
 });
 
 export type PurchaseInput = z.infer<typeof purchaseSchema>;

@@ -11,6 +11,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { BUCKET_LABELS, MOVEMENT_LABELS, getMovementContext, listMovements, movementActors, movementStoreOptions } from '@/features/inventory/movements';
+import { getAvailability, getBusinessAvailability } from '@/features/inventory/service';
 import { formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 import { cn } from '@/lib/utils';
@@ -20,6 +21,11 @@ export const metadata: Metadata = { title: 'Movement history' };
 const PAGE_SIZE = 50;
 
 const MOVEMENT_TYPES = Object.keys(MOVEMENT_LABELS) as Array<keyof typeof MOVEMENT_LABELS>;
+
+/** Resolve the store a movement happened at (destination wins, then source). */
+function movementStore(row: { sourceStore: { name: string } | null; destinationStore: { name: string } | null }): string {
+  return row.destinationStore?.name ?? row.sourceStore?.name ?? 'Business-wide';
+}
 
 export default async function VariantMovementsPage({
   params,
@@ -39,25 +45,39 @@ export default async function VariantMovementsPage({
   const storeId = first('store');
   const bucket = first('bucket');
   const movementType = first('type');
-  const from = first('from');
-  const to = first('to');
   const actorId = first('actor');
   const includeReservations = first('reservations') === '1';
   const page = Math.max(1, Number(first('page') || 1));
 
-  const [{ rows, total }, actors, stores] = await Promise.all([
-    listMovements({ stockItemId: variantId, storeId, bucket, movementType, from, to, actorId, includeReservations, page, pageSize: PAGE_SIZE }),
+  const [{ rows, total }, actors, stores, business] = await Promise.all([
+    listMovements({ stockItemId: variantId, storeId: storeId || null, bucket: bucket || null, movementType: movementType || null, actorId: actorId || null, page, pageSize: PAGE_SIZE }),
     movementActors(variantId),
     movementStoreOptions(),
+    getBusinessAvailability([variantId]),
   ]);
-
-  const showCosts = user.isAdministrator || user.permissions.has('costs.view');
+  const perStore = await Promise.all(stores.map(async (store) => ({ store, availability: (await getAvailability(store.id, [variantId])).get(variantId)! })));
+  const balances = business.get(variantId) ?? { nullBalance: 0, inAir: 0, lostInAir: 0 };
+  const visiblePerStore = storeId ? perStore.filter((entry) => entry.store.id === storeId) : perStore;
+  const availabilityTotals = visiblePerStore.reduce(
+    (totals, entry) => ({
+      onHand: totals.onHand + (entry.availability?.onHand ?? 0),
+      booked: totals.booked + (entry.availability?.booked ?? 0),
+      available: totals.available + (entry.availability?.available ?? 0),
+      damaged: totals.damaged + (entry.availability?.damaged ?? 0),
+      incomingTransit: totals.incomingTransit + (entry.availability?.incomingTransit ?? 0),
+      outgoingTransit: totals.outgoingTransit + (entry.availability?.outgoingTransit ?? 0),
+      complete: totals.complete + (entry.availability?.complete ?? 0),
+      lost: totals.lost + (entry.availability?.lost ?? 0),
+    }),
+    { onHand: 0, booked: 0, available: 0, damaged: 0, incomingTransit: 0, outgoingTransit: 0, complete: 0, lost: 0 },
+  );
+  const showCosts = user.isAdministrator || user.permissions.has('costs.view') || user.permissions.has('inventory.cost.view');
   const canExport = user.isAdministrator || user.permissions.has('reports.export');
-  const activeFilterCount = [storeId, bucket, movementType, from, to, actorId, includeReservations ? '1' : ''].filter(Boolean).length;
+  const activeFilterCount = [storeId, bucket, movementType, actorId, includeReservations ? '1' : ''].filter(Boolean).length;
 
   const makeHref = (nextPage: number) => {
     const query = new URLSearchParams();
-    for (const [key, value] of Object.entries({ store: storeId, bucket, type: movementType, from, to, actor: actorId })) {
+    for (const [key, value] of Object.entries({ store: storeId, bucket, type: movementType, actor: actorId })) {
       if (value) query.set(key, value);
     }
     if (includeReservations) query.set('reservations', '1');
@@ -66,12 +86,17 @@ export default async function VariantMovementsPage({
   };
 
   const cards = [
-    { label: 'On-hand', value: context.balances.onHand },
-    { label: 'Reserved', value: context.balances.reserved },
-    { label: 'Available', value: context.balances.available },
-    { label: 'Pending Inspection', value: context.balances.pendingInspection },
-    { label: 'Damaged', value: context.balances.damaged },
-    { label: 'In Transit', value: context.balances.inTransit },
+    { label: 'On hand', value: availabilityTotals.onHand },
+    { label: 'Booked', value: availabilityTotals.booked },
+    { label: 'Available', value: availabilityTotals.available },
+    { label: 'Damaged', value: availabilityTotals.damaged },
+    { label: 'Incoming transit', value: availabilityTotals.incomingTransit },
+    { label: 'Outgoing transit', value: availabilityTotals.outgoingTransit },
+    { label: 'Complete', value: availabilityTotals.complete },
+    { label: 'Lost', value: availabilityTotals.lost },
+    { label: 'In air', value: balances.inAir },
+    { label: 'Lost in air', value: balances.lostInAir },
+    { label: 'Null (business)', value: balances.nullBalance },
   ];
 
   return (
@@ -87,12 +112,7 @@ export default async function VariantMovementsPage({
                 {attribute}
               </Badge>
             ))}
-            {showCosts ? (
-              <span className="text-muted-foreground">
-                · Purchase cost {context.purchaseCost ? formatMoney(context.purchaseCost) : '—'} · Average cost{' '}
-                {context.averageCost ? formatMoney(context.averageCost) : '—'}
-              </span>
-            ) : null}
+            {showCosts ? <span className="text-muted-foreground">· Current unit cost {context.unitCost ? formatMoney(context.unitCost) : '—'}</span> : null}
           </span>
         }
         breadcrumbs={[
@@ -125,7 +145,7 @@ export default async function VariantMovementsPage({
         activeCount={activeFilterCount}
         clearHref={`/inventory/variants/${variantId}/movements`}
         title="Filter movements"
-        description="Narrow the ledger by store, bucket, type, date range, or user."
+        description="Narrow the ledger by store, bucket, type or user."
       >
         <FilterField label="Store">
           <select id="store" name="store" defaultValue={storeId} className={`${filterInputClass()} w-full`}>
@@ -151,27 +171,19 @@ export default async function VariantMovementsPage({
             ))}
           </select>
         </FilterField>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <FilterField label="From">
-            <input id="from" name="from" type="date" defaultValue={from} className={`${filterInputClass()} w-full`} />
-          </FilterField>
-          <FilterField label="To">
-            <input id="to" name="to" type="date" defaultValue={to} className={`${filterInputClass()} w-full`} />
-          </FilterField>
-        </div>
         <FilterField label="User">
           <select id="actor" name="actor" defaultValue={actorId} className={`${filterInputClass()} w-full`}>
             <option value="">Anyone</option>
             {actors.map((actor) => (
-              <option key={actor.actorId} value={actor.actorId}>{actor.actorName ?? actor.actorId}</option>
+              <option key={actor.id} value={actor.id}>{actor.name}</option>
             ))}
           </select>
         </FilterField>
         <label className="flex items-start gap-3 rounded-lg border bg-muted/20 p-3 text-sm">
           <input type="checkbox" name="reservations" value="1" defaultChecked={includeReservations} className="mt-0.5 size-4 rounded border-input" />
           <span>
-            <span className="font-medium">Show reservation events</span>
-            <span className="mt-0.5 block text-xs text-muted-foreground">Include reserve/release rows alongside stock movements.</span>
+            <span className="font-medium">Highlight order movements</span>
+            <span className="mt-0.5 block text-xs text-muted-foreground">Reservations are ordinary ledger rows now, so this only tightens the type filter.</span>
           </span>
         </label>
       </ResponsiveFilters>
@@ -183,9 +195,8 @@ export default async function VariantMovementsPage({
               <TableHead className="pl-3">Date and time</TableHead>
               <TableHead>Store</TableHead>
               <TableHead>Type</TableHead>
-              <TableHead>Bucket</TableHead>
+              <TableHead>Movement</TableHead>
               <TableHead className="text-right">Quantity</TableHead>
-              <TableHead className="text-right">Balance after</TableHead>
               <TableHead>Reference</TableHead>
               <TableHead>User</TableHead>
               <TableHead>Reason or note</TableHead>
@@ -194,7 +205,7 @@ export default async function VariantMovementsPage({
           <TableBody>
             {rows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={9} className="py-8 text-center text-sm text-muted-foreground">
+                <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">
                   No movements match these filters.
                 </TableCell>
               </TableRow>
@@ -202,29 +213,25 @@ export default async function VariantMovementsPage({
               rows.map((row) => (
                 <TableRow key={row.id}>
                   <TableCell className="pl-3 text-xs tabular-nums">{formatDateTime(row.createdAt)}</TableCell>
-                  <TableCell className="text-sm">{row.store.name}</TableCell>
+                  <TableCell className="text-sm">{movementStore(row)}</TableCell>
                   <TableCell className="text-sm">{MOVEMENT_LABELS[row.movementType]}</TableCell>
                   <TableCell>
-                    <Badge variant="muted" className="text-[10px]">
-                      {BUCKET_LABELS[row.bucket]}
-                    </Badge>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <Badge variant="muted" className="text-[10px]">{BUCKET_LABELS[row.sourceBucket]}</Badge>
+                      <span className="text-muted-foreground">→</span>
+                      <Badge variant="muted" className="text-[10px]">{BUCKET_LABELS[row.destinationBucket]}</Badge>
+                    </div>
                   </TableCell>
-                  <TableCell className={cn('text-right font-medium tabular-nums', row.quantity > 0 ? 'text-success' : 'text-destructive')}>
-                    {row.quantity > 0 ? `+${row.quantity}` : row.quantity}
+                  <TableCell className="text-right font-medium tabular-nums">
+                    {row.quantity}
+                    {row.reversesMovementId ? <span className="ml-1 text-[10px] text-muted-foreground">reversal</span> : null}
                   </TableCell>
-                  <TableCell className="text-right tabular-nums">{row.balanceAfter}</TableCell>
                   <TableCell className="text-sm">
-                    {row.href && row.referenceNumber ? (
-                      <Link href={row.href} className="underline-offset-2 hover:underline">
-                        {row.referenceNumber}
-                      </Link>
-                    ) : (
-                      <span className="text-muted-foreground">{row.referenceNumber ?? '—'}</span>
-                    )}
+                    {row.referenceNumber ? <span className="font-mono text-xs">{row.referenceNumber}</span> : <span className="text-muted-foreground">—</span>}
                   </TableCell>
-                  <TableCell className="text-sm">{row.actorName ?? 'System'}</TableCell>
-                  <TableCell className="max-w-[260px] break-words text-xs text-muted-foreground" title={row.reason ?? row.note ?? ''}>
-                    {row.reason ?? row.note ?? '—'}
+                  <TableCell className="text-sm">{row.isSystem ? 'System' : row.actorName ?? 'Staff'}</TableCell>
+                  <TableCell className="max-w-[260px] break-words text-xs text-muted-foreground" title={row.reason ?? ''}>
+                    {row.reason ?? '—'}
                   </TableCell>
                 </TableRow>
               ))
@@ -235,7 +242,7 @@ export default async function VariantMovementsPage({
 
       <div className="flex items-center justify-between">
         <p className="text-xs text-muted-foreground">
-          Movements are read-only. A mistake is corrected with a new adjustment. {canExport ? 'Use the export below for the current filters.' : ''}
+          Movements are read-only and append-only. A mistake is corrected by reversing it or posting a new adjustment.
         </p>
         {canExport ? (
           <Button asChild size="sm" variant="outline">

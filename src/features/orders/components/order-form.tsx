@@ -1274,7 +1274,7 @@ export function OrderForm({
                 <div className="min-w-0">
                   <p className="font-mono text-sm font-medium">{order.code}</p>
                   <p className="text-xs text-muted-foreground">
-                    {INTERNAL_STATUS_LABELS[order.internalStatus as keyof typeof INTERNAL_STATUS_LABELS] ?? order.internalStatus} ·{' '}
+                    {INTERNAL_STATUS_LABELS[order.status as keyof typeof INTERNAL_STATUS_LABELS] ?? order.status} ·{' '}
                     {formatMoney(order.total)} · {order.storeName} · {order.customerName}
                   </p>
                 </div>

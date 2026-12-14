@@ -68,6 +68,10 @@ function availableClass(available: number) {
 
 function StockByStore({ variant }: { variant: VariantStock }) {
   if (variant.byStore.length === 0) return null;
+  const totals = variant.byStore.reduce(
+    (sum, store) => ({ onHand: sum.onHand + store.onHand, booked: sum.booked + store.booked, available: sum.available + store.available }),
+    { onHand: 0, booked: 0, available: 0 },
+  );
   return (
     <div className="mt-2 overflow-hidden rounded-md border">
       <table className="w-full text-xs">
@@ -75,7 +79,7 @@ function StockByStore({ variant }: { variant: VariantStock }) {
           <tr>
             <th className="px-2 py-1 text-left font-medium">Store</th>
             <th className="px-2 py-1 text-right font-medium">On-hand</th>
-            <th className="px-2 py-1 text-right font-medium">Reserved</th>
+            <th className="px-2 py-1 text-right font-medium">Booked</th>
             <th className="px-2 py-1 text-right font-medium">Available</th>
           </tr>
         </thead>
@@ -84,7 +88,7 @@ function StockByStore({ variant }: { variant: VariantStock }) {
             <tr key={store.storeId} className="border-t">
               <td className="px-2 py-1">{store.storeName}</td>
               <td className="px-2 py-1 text-right tabular-nums">{store.onHand}</td>
-              <td className="px-2 py-1 text-right tabular-nums">{store.reserved}</td>
+              <td className="px-2 py-1 text-right tabular-nums">{store.booked}</td>
               <td className={cn("px-2 py-1 text-right tabular-nums", availableClass(store.available))}>
                 {store.available}
               </td>
@@ -92,10 +96,10 @@ function StockByStore({ variant }: { variant: VariantStock }) {
           ))}
           <tr className="border-t bg-muted/30 font-semibold">
             <td className="px-2 py-1">{variant.byStoreTotalLabel}</td>
-            <td className="px-2 py-1 text-right tabular-nums">{variant.byStoreTotal.onHand}</td>
-            <td className="px-2 py-1 text-right tabular-nums">{variant.byStoreTotal.reserved}</td>
-            <td className={cn("px-2 py-1 text-right tabular-nums", availableClass(variant.byStoreTotal.available))}>
-              {variant.byStoreTotal.available}
+            <td className="px-2 py-1 text-right tabular-nums">{totals.onHand}</td>
+            <td className="px-2 py-1 text-right tabular-nums">{totals.booked}</td>
+            <td className={cn("px-2 py-1 text-right tabular-nums", availableClass(totals.available))}>
+              {totals.available}
             </td>
           </tr>
         </tbody>
@@ -215,7 +219,7 @@ export function InventoryTable({
                     {row.onHand}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
-                    {row.reserved}
+                    {row.booked}
                   </TableCell>
                   <TableCell
                     className={cn(
@@ -224,9 +228,6 @@ export function InventoryTable({
                     )}
                   >
                     {row.available}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {row.pendingInspection}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
                     {row.damaged}
@@ -326,7 +327,7 @@ export function InventoryTable({
                           {variant.onHand}
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
-                          {variant.reserved}
+                          {variant.booked}
                         </TableCell>
                         <TableCell
                           className={cn(
@@ -335,9 +336,6 @@ export function InventoryTable({
                           )}
                         >
                           {variant.available}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {variant.pendingInspection}
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
                           {variant.damaged}
@@ -475,9 +473,8 @@ export function MobileProductCard({
         <div className="space-y-3 border-t bg-muted/20 p-3">
           <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-sm">
             <StockFigure label="On hand" value={row.onHand} />
-            <StockFigure label="Reserved" value={row.reserved} />
+            <StockFigure label="Booked" value={row.booked} />
             <StockFigure label="Available" value={row.available} highlight={availableClass(row.available)} />
-            <StockFigure label="Pending inspection" value={row.pendingInspection} />
             <StockFigure label="Damaged" value={row.damaged} />
             {showInTransit ? <StockFigure label="In transit" value={row.inTransit} /> : null}
           </dl>

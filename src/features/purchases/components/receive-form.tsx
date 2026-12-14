@@ -31,7 +31,7 @@ type ReceivableLine = {
   chips: string[];
   quantity: number;
   receivedQuantity: number;
-  plannedUnitCost: string | null;
+  reportedUnitCost: string | null;
 };
 
 type ReceivableProduct = {
@@ -55,7 +55,8 @@ type ReceivableProduct = {
 export function ReceiveForm({
   purchaseId,
   purchaseCode,
-  supplierName,
+  vendorName,
+  storeId,
   lines,
   canOverReceive,
   showCosts,
@@ -63,7 +64,8 @@ export function ReceiveForm({
 }: {
   purchaseId: string;
   purchaseCode: string;
-  supplierName: string;
+  vendorName: string;
+  storeId: string;
   lines: ReceivableLine[];
   canOverReceive: boolean;
   showCosts: boolean;
@@ -105,7 +107,7 @@ export function ReceiveForm({
         line.id,
         {
           quantity: String(Math.max(line.quantity - line.receivedQuantity, 0)),
-          cost: line.plannedUnitCost ?? "",
+          cost: line.reportedUnitCost ?? "",
         },
       ]),
     ),
@@ -195,6 +197,7 @@ export function ReceiveForm({
     startTransition(async () => {
       const result = await receivePurchaseAction({
         purchaseId,
+        storeId,
         receivedAt: receivedAt || null,
         note: note.trim() || null,
         overReceiptReason: hasOver ? overReason.trim() : null,
@@ -204,7 +207,7 @@ export function ReceiveForm({
           .map((row) => ({
             purchaseLineId: row.id,
             quantity: row.requested,
-            actualUnitCost: row.cost || row.plannedUnitCost || "0",
+            unitCost: row.cost || row.reportedUnitCost || "0",
           })),
       });
       if (result.ok) {
@@ -275,7 +278,7 @@ export function ReceiveForm({
               id="note"
               value={note}
               onChange={(event) => setNote(event.target.value)}
-              placeholder={`e.g. invoice from ${supplierName}`}
+              placeholder={`e.g. invoice from ${vendorName}`}
             />
           </div>
         </CardContent>

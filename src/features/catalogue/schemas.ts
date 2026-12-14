@@ -22,7 +22,8 @@ export const variantInputSchema = z.object({
   /** attributeId -> attributeValueId */
   attributeValueIds: z.record(z.string(), z.string()).default({}),
   sellingPrice: optionalMoney,
-  purchaseCost: optionalMoney,
+  /** Current unit cost of this variant (policy §6). */
+  cost: optionalMoney,
   /** Optional variant-specific photo; the product image is the fallback. */
   imageUrl: z.string().trim().max(1000).nullish(),
   isActive: z.boolean().default(true),
@@ -57,7 +58,6 @@ export const productBaseSchema = z.object({
   description: optionalText(4000),
   sellingPrice: requiredMoney,
   discountPrice: optionalMoney,
-  purchaseCost: optionalMoney,
   lowStockThreshold: z.coerce.number().int().min(0).max(100000).optional().nullable(),
   isFeatured: z.boolean().default(false),
   primaryImage: z.string().trim().max(1000).optional().nullable(),
@@ -138,7 +138,8 @@ export const archiveProductSchema = z.object({
 
 export const setProductCostSchema = z.object({
   productId: z.string().min(1),
-  /** When provided, updates this specific stock item (variant) cost. */
+  /** The variant whose current unit cost changes. */
+  variantId: z.string().min(1).optional(),
   stockItemId: z.string().optional(),
   cost: optionalMoney,
   reason: z.string().trim().min(5, 'Provide a reason (5+ characters)').max(500),

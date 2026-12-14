@@ -1,17 +1,29 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
-import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createCategory, createStore, createUserContext, resetDatabase, stockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { applyStockMovements, getAvailability } from '@/features/inventory/service';
-import { createAdjustment } from '@/features/inventory/adjustments';
+import { applyMovements, getAvailability } from '@/features/inventory/service';
+import { createAdjustment, getAdjustment, listAdjustments, postAdjustment, reverseAdjustment } from '@/features/inventory/adjustments';
 import { getInventoryOverview } from '@/features/inventory/stock-list';
-import { withTransaction, lockStockBalances } from '@/lib/db-utils';
+import { withTransaction } from '@/lib/db-utils';
+
+/*
+ * Inventory ledger (policy §5 and §9).
+ *
+ * Every quantity in the system is one row of `InventoryBalance` per
+ * (variant, bucket, store), and every change to it is one immutable
+ * `InventoryMovement` that names a source bucket and a destination bucket. The
+ * tests below assert that invariant from both sides: the balances the screens
+ * read and the ledger rows that explain them.
+ */
 
 let prisma: PrismaClient;
 let actor: Awaited<ReturnType<typeof createUserContext>>;
 let storeId: string;
 let stockItemId: string;
+
+const context = { actorId: 'test-actor', actorName: 'Test Actor' };
 
 beforeAll(async () => {
   prisma = createTestClient();
@@ -30,13 +42,12 @@ beforeEach(async () => {
   const { id } = await createProduct(actor, {
     title: unique('Ledger item'),
     baseSku: unique('LG').toUpperCase(),
-    productType: 'REGULAR',
+    productType: 'VARIANT',
     categoryId: category.id,
     brandId: null,
     description: null,
     sellingPrice: '500.00',
     discountPrice: null,
-    purchaseCost: '300.00',
     lowStockThreshold: null,
     isFeatured: false,
     primaryImage: null,
@@ -44,306 +55,378 @@ beforeEach(async () => {
     seoTitle: null,
     seoDescription: null,
     attributeIds: [],
-    variants: [],
+    variants: [{ sku: unique('LGV').toUpperCase(), label: null, attributeValueIds: {}, sellingPrice: '500.00', cost: '300.00', isActive: true }],
   });
   const item = await prisma.stockItem.findFirstOrThrow({ where: { productId: id } });
   stockItemId = item.id;
 });
 
-const context = { actorId: 'test-actor', actorName: 'Test Actor' };
+/** A movement helper so each test states the bucket pair, not the SQL. */
+function move(input: {
+  source?: 'NULL' | 'IN_AIR' | 'LOST_IN_AIR' | 'ON_HAND' | 'BOOKED' | 'INCOMING_TRANSIT' | 'OUTGOING_TRANSIT' | 'DAMAGED' | 'COMPLETE' | 'LOST';
+  destination?: 'NULL' | 'IN_AIR' | 'LOST_IN_AIR' | 'ON_HAND' | 'BOOKED' | 'INCOMING_TRANSIT' | 'OUTGOING_TRANSIT' | 'DAMAGED' | 'COMPLETE' | 'LOST';
+  quantity: number;
+  type?: Parameters<typeof applyMovements>[1][number]['type'];
+  /** Business-wide buckets reject a store; store buckets require one. */
+  storeScoped?: boolean;
+}) {
+  const storeScoped = input.storeScoped ?? true;
+  return {
+    stockItemId,
+    sourceBucket: input.source ?? 'NULL',
+    destinationBucket: input.destination ?? 'ON_HAND',
+    sourceStoreId: storeScoped && (input.source ?? 'NULL') !== 'NULL' ? storeId : null,
+    destinationStoreId: storeScoped && (input.destination ?? 'ON_HAND') !== 'NULL' ? storeId : null,
+    quantity: input.quantity,
+    type: input.type ?? 'PURCHASE_RECEIPT',
+    referenceType: 'Test',
+    referenceId: unique('movement'),
+    reason: 'Ledger test movement',
+  } as Parameters<typeof applyMovements>[1][number];
+}
+
+async function movements() {
+  return prisma.inventoryMovement.findMany({
+    where: { stockItemId },
+    orderBy: { createdAt: 'asc' },
+    select: {
+      quantity: true,
+      sourceBucket: true,
+      destinationBucket: true,
+      sourceAfter: true,
+      destinationAfter: true,
+      sourceStoreId: true,
+      destinationStoreId: true,
+      referenceType: true,
+      referenceId: true,
+    },
+  });
+}
 
 describe('inventory ledger', () => {
-  it('records signed movements and keeps a replayable running balance', async () => {
+  it('moves stock through a bucket pair and records both balances on the movement', async () => {
     await withTransaction(async (tx) => {
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 10, type: 'PURCHASE_RECEIPT' }], context);
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -3, type: 'SALE' }], context);
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 2, type: 'SALE_RETURN' }], context);
+      await applyMovements(tx, [move({ quantity: 10 })], context);
+      await applyMovements(tx, [move({ source: 'ON_HAND', destination: 'BOOKED', quantity: 3, type: 'ORDER_STATUS' })], context);
     });
-    const balance = await prisma.inventoryStockBalance.findFirstOrThrow({ where: { stockItemId, storeId } });
-    expect(balance.onHand).toBe(9);
-    const movements = await prisma.inventoryMovement.findMany({ where: { stockItemId, storeId }, orderBy: { createdAt: 'asc' } });
-    expect(movements.map((movement) => movement.quantity)).toEqual([10, -3, 2]);
-    expect(movements.at(-1)?.balanceAfter).toBe(9);
-    // Replay the ledger to prove the balance is derivable
-    expect(movements.reduce((total, movement) => total + movement.quantity, 0)).toBe(balance.onHand);
+
+    const onHand = await prisma.inventoryBalance.findUniqueOrThrow({
+      where: { stockItemId_bucket_storeId: { stockItemId, bucket: 'ON_HAND', storeId } },
+      select: { quantity: true },
+    });
+    const booked = await prisma.inventoryBalance.findUniqueOrThrow({
+      where: { stockItemId_bucket_storeId: { stockItemId, bucket: 'BOOKED', storeId } },
+      select: { quantity: true },
+    });
+    expect({ onHand: onHand.quantity, booked: booked.quantity }).toEqual({ onHand: 7, booked: 3 });
+
+    const [receipt, reservation] = await movements();
+    // A receipt has no source store bucket named NULL; a reservation names both.
+    expect(receipt).toMatchObject({ sourceBucket: 'NULL', destinationBucket: 'ON_HAND', quantity: 10, destinationAfter: 10, destinationStoreId: storeId });
+    expect(reservation).toMatchObject({ sourceBucket: 'ON_HAND', destinationBucket: 'BOOKED', quantity: 3, sourceAfter: 7, destinationAfter: 3 });
+    expect(await prisma.inventoryMovement.count({ where: { stockItemId } })).toBe(2);
   });
 
-  it('rejects a sale that would make available stock negative', async () => {
+  it('refuses a movement that would take a source bucket negative', async () => {
     await withTransaction(async (tx) => {
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 2, type: 'PURCHASE_RECEIPT' }], context);
+      await applyMovements(tx, [move({ quantity: 2 })], context);
     });
+
     await expect(
       withTransaction(async (tx) => {
-        await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -3, type: 'SALE' }], context);
+        await applyMovements(tx, [move({ source: 'ON_HAND', destination: 'DAMAGED', quantity: 3, type: 'ORDER_STATUS' })], context);
       }),
-    ).rejects.toThrow(/Not enough available stock/i);
-    const balance = await prisma.inventoryStockBalance.findFirstOrThrow({ where: { stockItemId, storeId } });
-    expect(balance.onHand).toBe(2);
+    ).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK', message: expect.stringMatching(/Not enough stock in On hand/i) });
+
+    // Nothing half-applied: the balance and the ledger still show the receipt.
+    const balance = await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, bucket: 'ON_HAND' } });
+    expect(balance.quantity).toBe(2);
+    expect(await prisma.inventoryMovement.count({ where: { stockItemId } })).toBe(1);
   });
 
-  it('reservation reduces availability without changing on-hand', async () => {
-    await withTransaction(async (tx) => {
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 5, type: 'PURCHASE_RECEIPT' }], context);
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 2, type: 'RESERVATION' }], context);
-    });
-    const availability = await getAvailability(storeId, [stockItemId]);
-    expect(availability.get(stockItemId)).toMatchObject({ onHand: 5, reserved: 2, available: 3 });
-
+  it('requires a document reference on every movement', async () => {
     await expect(
       withTransaction(async (tx) => {
-        await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -4, type: 'SALE' }], context);
+        await applyMovements(tx, [{ ...move({ quantity: 1 }), referenceType: '' }], context);
       }),
-    ).rejects.toThrow(/Not enough available stock/i);
-
-    await withTransaction(async (tx) => {
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -2, type: 'RESERVATION_RELEASE' }], context);
-    });
-    expect((await getAvailability(storeId, [stockItemId])).get(stockItemId)).toMatchObject({ reserved: 0, available: 5 });
-  });
-
-  it('keeps damaged and pending-inspection stock in separate buckets', async () => {
-    await withTransaction(async (tx) => {
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 6, type: 'PURCHASE_RECEIPT' }], context);
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'PENDING_INSPECTION', quantity: 2, type: 'SALE_RETURN' }], context);
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'DAMAGED', quantity: 1, type: 'INSPECTION_DAMAGE' }], context);
-    });
-    const availability = (await getAvailability(storeId, [stockItemId])).get(stockItemId)!;
-    expect(availability).toMatchObject({ onHand: 6, pendingInspection: 2, damaged: 1 });
-  });
-
-  it('rolls back the balance when the transaction fails', async () => {
+    ).rejects.toMatchObject({ code: 'MOVEMENT_REFERENCE_REQUIRED' });
     await expect(
       withTransaction(async (tx) => {
-        await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 4, type: 'ADJUSTMENT_IN' }], context);
+        await applyMovements(tx, [move({ quantity: 1, storeScoped: false })], context);
+      }),
+    ).rejects.toMatchObject({ code: 'BUCKET_STORE_REQUIRED' });
+  });
+
+  it('rolls back every balance and ledger row when the surrounding transaction fails', async () => {
+    await expect(
+      withTransaction(async (tx) => {
+        await applyMovements(tx, [move({ quantity: 4 })], context);
         throw new Error('boom');
       }),
     ).rejects.toThrow('boom');
-    expect(await prisma.inventoryStockBalance.count({ where: { stockItemId, storeId } })).toBe(0);
-    expect(await prisma.inventoryMovement.count({ where: { stockItemId, storeId } })).toBe(0);
+    expect(await prisma.inventoryBalance.count({ where: { stockItemId } })).toBe(0);
+    expect(await prisma.inventoryMovement.count({ where: { stockItemId } })).toBe(0);
   });
 
-  it('serialises concurrent sales and never oversells', async () => {
+  it('serialises concurrent reservations and never books more than is on hand', async () => {
     await withTransaction(async (tx) => {
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 5, type: 'PURCHASE_RECEIPT' }], context);
+      await applyMovements(tx, [move({ quantity: 5 })], context);
     });
+
     const results: string[] = [];
     await Promise.allSettled(
       Array.from({ length: 8 }).map(async () => {
         try {
           await withTransaction((tx) =>
-            applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -1, type: 'SALE' }], context),
+            applyMovements(tx, [move({ source: 'ON_HAND', destination: 'BOOKED', quantity: 1, type: 'ORDER_STATUS' })], context),
           );
-          results.push('sold');
+          results.push('booked');
         } catch (error) {
-          // Row-lock timeouts and stock errors both mean "not sold"; either way
-          // the invariant is that no more than 5 sales can commit.
+          // Lock timeouts and stock errors both mean "not booked"; the invariant
+          // is that no more than five units can ever be committed.
           results.push(String((error as Error).message).slice(0, 40));
         }
       }),
     );
-    expect(results.filter((result) => result === 'sold')).toHaveLength(5);
-    const balance = await prisma.inventoryStockBalance.findFirstOrThrow({ where: { stockItemId, storeId } });
-    expect(balance.onHand).toBe(0);
-    expect(await prisma.inventoryMovement.count({ where: { stockItemId, storeId, movementType: 'SALE' } })).toBe(5);
+
+    expect(results.filter((result) => result === 'booked')).toHaveLength(5);
+    const available = (await getAvailability(storeId, [stockItemId])).get(stockItemId)!;
+    expect(available).toMatchObject({ onHand: 0, booked: 5, available: -5 });
+    expect(await prisma.inventoryMovement.count({ where: { stockItemId, movementType: 'ORDER_STATUS' } })).toBe(5);
   });
 
-  it('locks balances in a stable order for multiple items', async () => {
-    const category = await createCategory(prisma);
-    const other = await createProduct(actor, {
-      title: unique('Ledger item 2'),
-      baseSku: unique('LG2').toUpperCase(),
-      productType: 'REGULAR',
-      categoryId: category.id,
-      brandId: null,
-      description: null,
-      sellingPrice: '100.00',
-      discountPrice: null,
-      purchaseCost: null,
-      lowStockThreshold: null,
-      isFeatured: false,
-      primaryImage: null,
-      images: [],
-      seoTitle: null,
-      seoDescription: null,
-      attributeIds: [],
-      variants: [],
-    });
-    const otherItem = await prisma.stockItem.findFirstOrThrow({ where: { productId: other.id } });
+  it('nets a reversal of the same bucket pair inside one batch', async () => {
     await withTransaction(async (tx) => {
-      const locked = await lockStockBalances(tx, [
-        { stockItemId: otherItem.id, storeId },
-        { stockItemId, storeId },
-        { stockItemId, storeId },
-      ]);
-      expect(locked.size).toBe(2);
-    });
-  });
-
-  it('allows negative stock only with an explicit override', async () => {
-    await expect(
-      withTransaction(async (tx) => {
-        await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -2, type: 'ADJUSTMENT_OUT' }], context);
-      }),
-    ).rejects.toThrow();
-    await withTransaction(async (tx) => {
-      await applyStockMovements(
+      await applyMovements(tx, [move({ quantity: 6 })], context);
+      // Grant and release in the same call: debit-first ordering must not
+      // transiently report the second movement as an oversell.
+      await applyMovements(
         tx,
-        [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: -2, type: 'ADJUSTMENT_OUT', allowNegative: true }],
+        [
+          move({ source: 'ON_HAND', destination: 'BOOKED', quantity: 4, type: 'ORDER_STATUS' }),
+          move({ source: 'BOOKED', destination: 'ON_HAND', quantity: 4, type: 'REVERSAL' }),
+        ],
         context,
       );
     });
-    const balance = await prisma.inventoryStockBalance.findFirstOrThrow({ where: { stockItemId, storeId } });
-    expect(balance.onHand).toBe(-2);
+    const available = (await getAvailability(storeId, [stockItemId])).get(stockItemId)!;
+    expect(available).toMatchObject({ onHand: 6, booked: 0 });
   });
 });
 
-describe('inventory overview store totals', () => {
-  it('scopes stock values behind costs.view and uses average cost consistently', async () => {
+describe('availability and bucket scope', () => {
+  it('reports every bucket for a variant and derives available from on hand minus booked', async () => {
     await withTransaction(async (tx) => {
-      await applyStockMovements(tx, [
-        { stockItemId, storeId, bucket: 'SELLABLE', quantity: 5, type: 'PURCHASE_RECEIPT' },
-        { stockItemId, storeId, bucket: 'PENDING_INSPECTION', quantity: 2, type: 'SALE_RETURN' },
-        { stockItemId, storeId, bucket: 'DAMAGED', quantity: 1, type: 'INSPECTION_DAMAGE' },
-      ], context);
+      await applyMovements(tx, [move({ quantity: 8 })], context);
+      await applyMovements(tx, [move({ source: 'ON_HAND', destination: 'BOOKED', quantity: 3, type: 'ORDER_STATUS' })], context);
+      await applyMovements(tx, [move({ source: 'ON_HAND', destination: 'DAMAGED', quantity: 1, type: 'ORDER_STATUS' })], context);
+      await applyMovements(tx, [move({ source: 'ON_HAND', destination: 'OUTGOING_TRANSIT', quantity: 2, type: 'ORDER_STATUS' })], context);
     });
-    await prisma.stockItem.update({ where: { id: stockItemId }, data: { averageCost: '12.50' } });
 
-    const params = {
-      storeId: null,
-      stores: [{ id: storeId, name: 'Store 1' }],
-      page: 1,
-      pageSize: 30,
-    };
-    const withCosts = await getInventoryOverview({ ...params, includeValue: true });
-    expect(withCosts.rows[0]?.stockValue).toBe(87.5);
-    expect(withCosts.rows[0]?.variants[0]?.stockValue).toBe(87.5);
-    expect(withCosts.summary.inventoryValue).toBe(87.5);
+    const availability = (await getAvailability(storeId, [stockItemId])).get(stockItemId)!;
+    expect(availability).toMatchObject({
+      onHand: 2,
+      booked: 3,
+      damaged: 1,
+      outgoingTransit: 2,
+      available: -1,
+    });
+  });
 
-    const withoutCosts = await getInventoryOverview({ ...params, includeValue: false });
-    expect(withoutCosts.rows[0]?.stockValue).toBe(0);
-    expect(withoutCosts.rows[0]?.variants[0]?.stockValue).toBe(0);
+  it('keeps business-wide buckets free of any store', async () => {
+    await withTransaction(async (tx) => {
+      await applyMovements(tx, [move({ source: 'IN_AIR', destination: 'ON_HAND', quantity: 4, type: 'PURCHASE_RECEIPT', storeScoped: false })], context);
+    });
+    const inAir = await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, bucket: 'IN_AIR' } });
+    expect(inAir.storeId).toBeNull();
+    expect(inAir.quantity).toBe(-4);
+    const onHand = await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, bucket: 'ON_HAND' } });
+    expect(onHand).toMatchObject({ storeId, quantity: 4 });
+  });
+
+  it('rejects a store-scoped bucket without a store and a business bucket with one', async () => {
+    await expect(
+      withTransaction(async (tx) => {
+        await applyMovements(tx, [{ ...move({ quantity: 1 }), destinationStoreId: null }], context);
+      }),
+    ).rejects.toMatchObject({ code: 'BUCKET_STORE_REQUIRED' });
+
+    await expect(
+      withTransaction(async (tx) => {
+        await applyMovements(tx, [{ ...move({ source: 'IN_AIR', destination: 'ON_HAND', quantity: 1 }), sourceStoreId: storeId }], context);
+      }),
+    ).rejects.toMatchObject({ code: 'BUCKET_STORE_FORBIDDEN' });
+  });
+});
+
+describe('inventory overview', () => {
+  const params = () => ({ stores: [{ id: storeId, name: 'Store 1' }], page: 1, pageSize: 30 });
+
+  it('values stock behind costs.view and counts damaged and in-transit units', async () => {
+    await withTransaction(async (tx) => {
+      await applyMovements(tx, [move({ quantity: 5 })], context);
+      await applyMovements(tx, [move({ source: 'ON_HAND', destination: 'DAMAGED', quantity: 1, type: 'ORDER_STATUS' })], context);
+      await applyMovements(tx, [move({ source: 'ON_HAND', destination: 'INCOMING_TRANSIT', quantity: 2, type: 'ORDER_STATUS' })], context);
+    });
+
+    const withCosts = await getInventoryOverview({ ...params(), storeId: null, includeValue: true });
+    const variant = withCosts.rows[0]!.variants[0]!;
+    expect(variant).toMatchObject({ onHand: 2, damaged: 1, incomingTransit: 2, unitCost: 300 });
+    // On hand + damaged + incoming + outgoing are all held at cost.
+    expect(variant.stockValue).toBe(1500);
+    expect(withCosts.rows[0]!.stockValue).toBe(1500);
+    expect(withCosts.summary.inventoryValue).toBe(1500);
+    expect(withCosts.summary.damaged).toBe(1);
+    expect(withCosts.summary.inTransit).toBe(2);
+
+    const withoutCosts = await getInventoryOverview({ ...params(), storeId: null, includeValue: false });
+    expect(withoutCosts.rows[0]!.variants[0]!.stockValue).toBe(0);
+    expect(withoutCosts.rows[0]!.variants[0]!.unitCost).toBeNull();
     expect(withoutCosts.summary.inventoryValue).toBe(0);
   });
 
-  it('includes zero-stock variants and every store plus a business-wide total', async () => {
+  it('shows every visible store, zero-fills the ones without stock, and keeps a business-wide total', async () => {
     const secondStore = await createStore(prisma, 'Store 2');
     const stores = [
       { id: storeId, name: 'Store 1' },
       { id: secondStore.id, name: 'Store 2' },
     ];
 
-    const empty = await getInventoryOverview({
-      storeId: null,
-      stores,
-      storeTotalLabel: 'Business-wide total',
-      page: 1,
-      pageSize: 30,
-      includeValue: false,
-    });
+    const empty = await getInventoryOverview({ storeId: null, stores, storeTotalLabel: 'Business-wide total', page: 1, pageSize: 30, includeValue: false });
     expect(empty.total).toBe(1);
-    expect(empty.rows[0]?.variants[0]).toMatchObject({
+    expect(empty.rows[0]!.variants[0]).toMatchObject({
       onHand: 0,
-      reserved: 0,
+      booked: 0,
       available: 0,
       status: 'OUT',
       byStore: [
-        { storeId, storeName: 'Store 1', onHand: 0, reserved: 0, available: 0 },
-        { storeId: secondStore.id, storeName: 'Store 2', onHand: 0, reserved: 0, available: 0 },
+        { storeId, storeName: 'Store 1', onHand: 0, booked: 0, available: 0 },
+        { storeId: secondStore.id, storeName: 'Store 2', onHand: 0, booked: 0, available: 0 },
       ],
-      byStoreTotal: { onHand: 0, reserved: 0, available: 0 },
       byStoreTotalLabel: 'Business-wide total',
     });
 
     await withTransaction(async (tx) => {
-      await applyStockMovements(tx, [
-        { stockItemId, storeId, bucket: 'SELLABLE', quantity: 5, type: 'PURCHASE_RECEIPT' },
-        { stockItemId, storeId, bucket: 'SELLABLE', quantity: 2, type: 'RESERVATION' },
-      ], context);
+      await applyMovements(tx, [move({ quantity: 5 })], context);
+      await applyMovements(tx, [move({ source: 'ON_HAND', destination: 'BOOKED', quantity: 2, type: 'ORDER_STATUS' })], context);
     });
 
-    const consolidated = await getInventoryOverview({
-      storeId: null,
-      stores,
-      storeTotalLabel: 'Business-wide total',
-      page: 1,
-      pageSize: 30,
-      includeValue: false,
-    });
+    const consolidated = await getInventoryOverview({ storeId: null, stores, storeTotalLabel: 'Business-wide total', page: 1, pageSize: 30, includeValue: false });
     const variant = consolidated.rows[0]!.variants[0]!;
-    expect(variant).toMatchObject({ onHand: 5, reserved: 2, available: 3, status: 'LOW' });
+    expect(variant).toMatchObject({ onHand: 5, booked: 2, available: 3, status: 'LOW' });
     expect(variant.byStore).toEqual([
-      { storeId, storeName: 'Store 1', onHand: 5, reserved: 2, available: 3 },
-      { storeId: secondStore.id, storeName: 'Store 2', onHand: 0, reserved: 0, available: 0 },
+      expect.objectContaining({ storeId, storeName: 'Store 1', onHand: 5, booked: 2, available: 3 }),
+      expect.objectContaining({ storeId: secondStore.id, storeName: 'Store 2', onHand: 0, booked: 0, available: 0 }),
     ]);
-    expect(variant.byStoreTotal).toEqual({ onHand: 5, reserved: 2, available: 3 });
 
-    const storeTwoView = await getInventoryOverview({
-      storeId: secondStore.id,
-      stores,
-      storeTotalLabel: 'Business-wide total',
-      page: 1,
-      pageSize: 30,
-      includeValue: false,
+    const storeTwoView = await getInventoryOverview({ storeId: secondStore.id, stores, storeTotalLabel: 'Business-wide total', page: 1, pageSize: 30, includeValue: false });
+    expect(storeTwoView.rows[0]!.variants[0]).toMatchObject({ onHand: 0, booked: 0, available: 0, status: 'OUT' });
+    // The breakdown still lists the other store, so staff can see where stock is.
+    expect(storeTwoView.rows[0]!.variants[0]!.byStore[0]).toMatchObject({ storeId, onHand: 5, booked: 2 });
+  });
+
+  it('marks a variant OUT at zero available and NEGATIVE below it', async () => {
+    await withTransaction(async (tx) => {
+      await applyMovements(tx, [move({ quantity: 1 })], context);
+      await applyMovements(tx, [move({ source: 'ON_HAND', destination: 'BOOKED', quantity: 1, type: 'ORDER_STATUS' })], context);
     });
-    expect(storeTwoView.rows[0]?.variants[0]).toMatchObject({
-      onHand: 0,
-      reserved: 0,
-      available: 0,
-      status: 'OUT',
-      byStore: [
-        { storeId, storeName: 'Store 1', onHand: 5, reserved: 2, available: 3 },
-        { storeId: secondStore.id, storeName: 'Store 2', onHand: 0, reserved: 0, available: 0 },
-      ],
-      byStoreTotal: { onHand: 5, reserved: 2, available: 3 },
-      byStoreTotalLabel: 'Business-wide total',
+    const out = await getInventoryOverview({ ...params(), storeId: null, includeValue: false });
+    expect(out.rows[0]!.variants[0]!.status).toBe('OUT');
+
+    await withTransaction(async (tx) => {
+      await applyMovements(tx, [move({ source: 'ON_HAND', destination: 'BOOKED', quantity: 1, type: 'ORDER_STATUS' })], context);
     });
+    const negative = await getInventoryOverview({ ...params(), storeId: null, includeValue: false });
+    expect(negative.rows[0]!.variants[0]!.status).toBe('NEGATIVE');
+    expect(negative.summary.outOfStockVariants).toBe(1);
   });
 });
 
-describe('adjustment against reserved stock (spec 4.3)', () => {
-  const base = () => ({
+describe('adjustments', () => {
+  const base = (overrides: Partial<Parameters<typeof createAdjustment>[1]> = {}) => ({
     storeId,
-    stockItemId,
-    bucket: 'SELLABLE' as const,
-    direction: -1 as const,
-    quantity: 6,
     reasonKind: 'STOCK_COUNT' as const,
-    reason: 'Physical count found fewer units',
-    note: null,
+    reason: 'Physical count correction',
+    lines: [{ stockItemId, sourceBucket: 'ON_HAND' as const, destinationBucket: 'DAMAGED' as const, quantity: 2 }],
+    post: true,
+    ...overrides,
   });
 
-  it('blocks a decrease that would push available below zero', async () => {
-    // 10 on hand, 5 reserved: dropping by 6 would leave 4, below the 5 reserved.
-    await withTransaction(async (tx) => {
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 10, type: 'ADJUSTMENT_IN' }], context);
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 5, type: 'RESERVATION' }], context);
-    });
-    await expect(createAdjustment(actor, base())).rejects.toMatchObject({
-      code: 'RESERVED_EXCEEDS',
-      message: 'Reserved stock exceeds the resulting On-hand quantity.',
-    });
+  it('posts a draft as ledger movements and stamps the document posted', async () => {
+    await stockIn(prisma, { storeId, stockItemId, quantity: 10 });
+
+    const created = await createAdjustment(actor, base());
+    expect(created).toMatchObject({ status: 'POSTED' });
+    expect(created.code).toMatch(/^ADJ-/);
+
+    const detail = await getAdjustment(created.id);
+    expect(detail).toMatchObject({ status: 'POSTED', postedByName: actor.name });
+    expect(detail.lines[0]).toMatchObject({ sourceBucket: 'ON_HAND', destinationBucket: 'DAMAGED', quantity: 2 });
+
+    const availability = (await getAvailability(storeId, [stockItemId])).get(stockItemId)!;
+    expect(availability).toMatchObject({ onHand: 8, damaged: 2 });
+    const adjustmentMovements = await prisma.inventoryMovement.findMany({ where: { referenceType: 'InventoryAdjustment', referenceId: created.id } });
+    expect(adjustmentMovements).toHaveLength(1);
+    expect(adjustmentMovements[0]).toMatchObject({ movementType: 'INVENTORY_ADJUSTMENT', sourceBucket: 'ON_HAND', destinationBucket: 'DAMAGED' });
   });
 
-  it('requires a reason before the override can bypass the block', async () => {
-    await withTransaction(async (tx) => {
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 10, type: 'ADJUSTMENT_IN' }], context);
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 5, type: 'RESERVATION' }], context);
-    });
-    await expect(createAdjustment(actor, { ...base(), allowNegative: true })).rejects.toMatchObject({ code: 'VALIDATION' });
+  it('leaves a draft holding no stock until it is posted', async () => {
+    await stockIn(prisma, { storeId, stockItemId, quantity: 10 });
+    const draft = await createAdjustment(actor, base({ post: false }));
+    expect(draft.status).toBe('DRAFT');
+    expect((await getAvailability(storeId, [stockItemId])).get(stockItemId)).toMatchObject({ onHand: 10, damaged: 0 });
 
-    const result = await createAdjustment(actor, { ...base(), allowNegative: true, overrideReason: 'Recount confirmed the goods are gone' });
-    const saved = await prisma.inventoryAdjustment.findUniqueOrThrow({ where: { id: result.id } });
-    expect(saved.isOverride).toBe(true);
-    expect(saved.overrideReason).toBe('Recount confirmed the goods are gone');
-    expect(saved.onHandAfter).toBe(4);
+    await postAdjustment(actor, draft.id);
+    expect((await getAvailability(storeId, [stockItemId])).get(stockItemId)).toMatchObject({ onHand: 8, damaged: 2 });
+    await expect(postAdjustment(actor, draft.id)).rejects.toMatchObject({ code: 'INVALID_STATUS' });
   });
 
-  it('allows a decrease that keeps available positive', async () => {
-    await withTransaction(async (tx) => {
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 10, type: 'ADJUSTMENT_IN' }], context);
-      await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 2, type: 'RESERVATION' }], context);
-    });
-    const result = await createAdjustment(actor, { ...base(), quantity: 3 });
-    expect(result.code).toMatch(/^ADJ-/);
+  it('refuses a posting that would overdrawn its source bucket and keeps the draft', async () => {
+    await stockIn(prisma, { storeId, stockItemId, quantity: 1 });
+    const draft = await createAdjustment(actor, base({ post: false }));
+    await expect(postAdjustment(actor, draft.id)).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });
+
+    expect((await getAdjustment(draft.id)).status).toBe('DRAFT');
+    expect(await prisma.inventoryMovement.count({ where: { referenceType: 'InventoryAdjustment' } })).toBe(0);
+    expect((await getAvailability(storeId, [stockItemId])).get(stockItemId)).toMatchObject({ onHand: 1, damaged: 0 });
+  });
+
+  it('reverses a posted adjustment with compensating movements and blocks a second reversal', async () => {
+    await stockIn(prisma, { storeId, stockItemId, quantity: 10 });
+    const created = await createAdjustment(actor, base());
+    const reversed = await reverseAdjustment(actor, { adjustmentId: created.id, reason: 'Counted the units again' });
+
+    expect(reversed.code).toMatch(/^ADJ-/);
+    expect((await getAvailability(storeId, [stockItemId])).get(stockItemId)).toMatchObject({ onHand: 10, damaged: 0 });
+
+    const original = await getAdjustment(created.id);
+    expect(original).toMatchObject({ status: 'REVERSED', reversalReason: 'Counted the units again' });
+    await expect(reverseAdjustment(actor, { adjustmentId: created.id, reason: 'Twice now' })).rejects.toMatchObject({ code: 'INVALID_STATUS' });
+  });
+
+  it('enforces adjustment permissions, store scope and a descriptive reason', async () => {
+    await stockIn(prisma, { storeId, stockItemId, quantity: 10 });
+    const otherStore = await createStore(prisma, 'Other store');
+    const clerk = await createUserContext(prisma, { permissions: ['inventory.view'] });
+
+    await expect(createAdjustment(clerk, base())).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(createAdjustment(actor, base({ storeId: otherStore.id }))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(createAdjustment(actor, base({ reason: 'oops' }))).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(createAdjustment(actor, base({ lines: [] }))).rejects.toMatchObject({ code: 'VALIDATION' });
+  });
+
+  it('lists adjustments by store, status and text', async () => {
+    await stockIn(prisma, { storeId, stockItemId, quantity: 10 });
+    const posted = await createAdjustment(actor, base({ reason: 'Water damage in the back room' }));
+    await createAdjustment(actor, base({ post: false, reason: 'Pending recount' }));
+
+    const all = await listAdjustments({ storeId, page: 1, pageSize: 10 });
+    expect(all.total).toBe(2);
+
+    const postedOnly = await listAdjustments({ storeId, status: 'POSTED', page: 1, pageSize: 10 });
+    expect(postedOnly.rows.map((row) => row.id)).toEqual([posted.id]);
+
+    const searched = await listAdjustments({ storeId, q: 'Water damage', page: 1, pageSize: 10 });
+    expect(searched.rows.map((row) => row.code)).toEqual([posted.code]);
   });
 });

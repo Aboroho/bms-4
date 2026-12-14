@@ -11,10 +11,12 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { AdjustmentForm } from '@/features/inventory/components/adjustment-form';
+import { AdjustmentActions } from '@/features/inventory/components/adjustment-actions';
 import { ADJUSTMENT_REASON_LABELS } from '@/features/inventory/adjustment-constants';
+import { BUCKET_LABELS } from '@/features/inventory/types';
 import { listAdjustments } from '@/features/inventory/adjustments';
 import { formatDateTime } from '@/lib/dates';
-import type { AdjustmentReasonKind } from '@prisma/client';
+import type { AdjustmentReasonKind, InventoryBucket } from '@prisma/client';
 
 export const metadata: Metadata = { title: 'Stock adjustments' };
 
@@ -22,13 +24,23 @@ const PAGE_SIZE = 20;
 
 type AdjustmentRow = Awaited<ReturnType<typeof listAdjustments>>['rows'][number];
 
+const STATUS_TONE: Record<string, string> = {
+  DRAFT: 'border-muted-foreground/30 bg-muted text-muted-foreground',
+  POSTED: 'border-success/30 bg-success/15 text-success',
+  REVERSED: 'border-destructive/30 bg-destructive/15 text-destructive',
+};
+
+function bucketName(bucket: InventoryBucket): string {
+  return BUCKET_LABELS[bucket] ?? bucket;
+}
+
 export default async function AdjustmentsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requirePermission('inventory.view');
   const context = await getStoreContext();
   const params = await searchParams;
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
   const q = first('q');
-  const bucket = first('bucket');
+  const status = first('status');
   const page = Math.max(1, Number(first('page') || 1));
 
   if (context.isAllStores) {
@@ -45,14 +57,14 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
   }
 
   const canAdjust = user.isAdministrator || user.permissions.has('inventory.adjust');
-  const canOverride = user.isAdministrator || user.permissions.has('inventory.override');
-  const { rows, total } = await listAdjustments({ storeId: context.activeStoreId, q, bucket, page, pageSize: PAGE_SIZE });
-  const activeFilterCount = [bucket].filter(Boolean).length;
+  const canReverse = user.isAdministrator || user.permissions.has('inventory.override');
+  const { rows, total } = await listAdjustments({ storeId: context.activeStoreId, q, status, page, pageSize: PAGE_SIZE });
+  const activeFilterCount = [status].filter(Boolean).length;
   const storeName = context.stores.find((store) => store.id === context.activeStoreId)?.name ?? 'Store';
   const makeHref = (nextPage: number) => {
     const search = new URLSearchParams();
     if (q) search.set('q', q);
-    if (bucket) search.set('bucket', bucket);
+    if (status) search.set('status', status);
     search.set('page', String(nextPage));
     return `/inventory/adjustments?${search.toString()}`;
   };
@@ -69,36 +81,46 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
       ),
     },
     {
-      key: 'item',
-      header: 'Item',
-      cell: (row) => (
-        <div className="min-w-0">
-          <p className="truncate text-sm font-medium">{row.stockItem.title}</p>
-          <p className="font-mono text-xs text-muted-foreground">{row.stockItem.sku}</p>
-        </div>
-      ),
+      key: 'lines',
+      header: 'Items',
+      cell: (row) => {
+        const units = row.lines.reduce((totalUnits, line) => totalUnits + line.quantity, 0);
+        const firstLine = row.lines[0];
+        return (
+          <div className="min-w-0">
+            <p className="truncate text-sm font-medium">
+              {firstLine ? firstLine.stockItem.title : `${row.lines.length} line(s)`}
+              {row.lines.length > 1 ? <span className="text-muted-foreground"> +{row.lines.length - 1} more</span> : null}
+            </p>
+            <p className="text-xs text-muted-foreground">{units} unit(s) · {row.lines.length} line(s)</p>
+          </div>
+        );
+      },
     },
     {
-      key: 'change',
-      header: 'Change',
-      align: 'right',
-      cell: (row) => (
-        <div className="tabular-nums">
-          <p className={row.direction === 1 ? 'font-medium text-success' : 'font-medium text-destructive'}>
-            {row.direction === 1 ? '+' : '−'}
-            {row.quantity}
-          </p>
-          <p className="text-xs text-muted-foreground">
-            {row.onHandBefore} → {row.onHandAfter}
-          </p>
-        </div>
-      ),
-    },
-    {
-      key: 'bucket',
-      header: 'Bucket',
+      key: 'movement',
+      header: 'Movement',
       hideOnMobile: true,
-      cell: (row) => <Badge variant="outline">{row.bucket.replaceAll('_', ' ').toLowerCase()}</Badge>,
+      cell: (row) => (
+        <div className="space-y-1">
+          {row.lines.slice(0, 3).map((line) => (
+            <p key={line.id} className="text-xs">
+              <span className="font-medium tabular-nums">{line.quantity}</span>{' '}
+              {bucketName(line.sourceBucket)} → {bucketName(line.destinationBucket)}
+            </p>
+          ))}
+          {row.lines.length > 3 ? <p className="text-xs text-muted-foreground">+{row.lines.length - 3} more</p> : null}
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      cell: (row) => (
+        <Badge variant="outline" className={STATUS_TONE[row.status] ?? ''}>
+          {row.status.toLowerCase()}
+        </Badge>
+      ),
     },
     {
       key: 'reason',
@@ -110,14 +132,36 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
         </div>
       ),
     },
-    { key: 'actor', header: 'By', hideOnMobile: true, cell: (row) => <span className="text-sm text-muted-foreground">{row.actorName ?? 'System'}</span> },
+    {
+      key: 'actor',
+      header: 'By',
+      hideOnMobile: true,
+      cell: (row) => (
+        <div className="text-sm text-muted-foreground">
+          <p>{row.postedByName ?? 'Draft'}</p>
+          {row.reversedAt ? <p className="text-xs">{formatDateTime(row.reversedAt)}</p> : null}
+        </div>
+      ),
+    },
+    {
+      key: 'actions',
+      header: '',
+      cell: (row) => (
+        <AdjustmentActions
+          adjustmentId={row.id}
+          code={row.code}
+          status={row.status}
+          canReverse={canReverse}
+        />
+      ),
+    },
   ];
 
   return (
     <div className="space-y-4">
       <PageHeader
         title="Stock adjustments"
-        description={`Correcting stock at ${storeName}. Every correction writes a ledger entry and an activity record — nothing is edited silently.`}
+        description={`Correcting stock at ${storeName}. Every correction writes a ledger entry and an activity record — posted adjustments are never edited, only reversed.`}
         breadcrumbs={[{ label: 'Catalog' }, { label: 'Inventory', href: '/inventory' }, { label: 'Adjustments' }]}
         actions={
           <Button asChild variant="outline" size="sm">
@@ -132,7 +176,7 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
             <CardTitle className="text-base">Record an adjustment</CardTitle>
           </CardHeader>
           <CardContent>
-            <AdjustmentForm storeId={context.activeStoreId} canOverrideNegative={canOverride} />
+            <AdjustmentForm storeId={context.activeStoreId} />
           </CardContent>
         </Card>
       ) : (
@@ -151,10 +195,10 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
           activeCount={activeFilterCount}
           clearHref="/inventory/adjustments"
           title="Filter adjustments"
-          description="Narrow adjustment history by bucket."
+          description="Narrow adjustment history by status or bucket."
           search={
             <form method="get" action="/inventory/adjustments" className="flex w-full items-center gap-2">
-              {bucket ? <input type="hidden" name="bucket" value={bucket} /> : null}
+              {status ? <input type="hidden" name="status" value={status} /> : null}
               <div className="relative min-w-0 flex-1">
                 <label htmlFor="q" className="sr-only">Search adjustments</label>
                 <input id="q" name="q" defaultValue={q} placeholder="Search code, SKU, item, or reason…" className={`${filterInputClass()} w-full`} />
@@ -164,12 +208,12 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
           }
         >
           {q ? <input type="hidden" name="q" value={q} /> : null}
-          <FilterField label="Bucket">
-            <select id="bucket" name="bucket" defaultValue={bucket} className={`${filterInputClass()} w-full`}>
-              <option value="">Any bucket</option>
-              <option value="SELLABLE">Sellable</option>
-              <option value="DAMAGED">Damaged</option>
-              <option value="PENDING_INSPECTION">Pending inspection</option>
+          <FilterField label="Status">
+            <select id="status" name="status" defaultValue={status} className={`${filterInputClass()} w-full`}>
+              <option value="">Any status</option>
+              <option value="DRAFT">Draft</option>
+              <option value="POSTED">Posted</option>
+              <option value="REVERSED">Reversed</option>
             </select>
           </FilterField>
         </ResponsiveFilters>
@@ -178,34 +222,36 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
           columns={columns}
           rows={rows}
           getRowKey={(row) => row.id}
-          mobileCard={(row) => (
-            <div className="space-y-2">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="font-mono text-sm font-semibold">{row.code}</p>
-                  <p className="mt-0.5 text-xs text-muted-foreground">{formatDateTime(row.createdAt)}</p>
+          mobileCard={(row) => {
+            const units = row.lines.reduce((totalUnits, line) => totalUnits + line.quantity, 0);
+            return (
+              <div className="space-y-2">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="font-mono text-sm font-semibold">{row.code}</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">{formatDateTime(row.createdAt)}</p>
+                  </div>
+                  <Badge variant="outline" className={`shrink-0 ${STATUS_TONE[row.status] ?? ''}`}>{row.status.toLowerCase()}</Badge>
                 </div>
-                <div className="shrink-0 text-right">
-                  <p className={row.direction === 1 ? 'text-sm font-semibold tabular-nums text-success' : 'text-sm font-semibold tabular-nums text-destructive'}>
-                    {row.direction === 1 ? '+' : '−'}{row.quantity}
-                  </p>
-                  <p className="text-[11px] tabular-nums text-muted-foreground">{row.onHandBefore} → {row.onHandAfter}</p>
+                <div className="space-y-1">
+                  {row.lines.map((line) => (
+                    <p key={line.id} className="truncate text-sm">
+                      <span className="font-medium">{line.stockItem.sku}</span> · {line.quantity} {bucketName(line.sourceBucket)} → {bucketName(line.destinationBucket)}
+                    </p>
+                  ))}
                 </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-muted-foreground">{ADJUSTMENT_REASON_LABELS[row.reasonKind as AdjustmentReasonKind] ?? row.reasonKind}</span>
+                  <span className="text-xs text-muted-foreground">· {units} unit(s)</span>
+                </div>
+                {row.reason ? <p className="line-clamp-2 text-xs text-muted-foreground">{row.reason}</p> : null}
+                <p className="text-[11px] text-muted-foreground">By {row.postedByName ?? row.store.name}</p>
+                <AdjustmentActions adjustmentId={row.id} code={row.code} status={row.status} canReverse={canReverse} />
               </div>
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium">{row.stockItem.title}</p>
-                <p className="font-mono text-[11px] text-muted-foreground">{row.stockItem.sku}</p>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Badge variant="outline">{row.bucket.replaceAll('_', ' ').toLowerCase()}</Badge>
-                <span className="text-xs text-muted-foreground">{ADJUSTMENT_REASON_LABELS[row.reasonKind as AdjustmentReasonKind] ?? row.reasonKind}</span>
-              </div>
-              {row.reason ? <p className="line-clamp-2 text-xs text-muted-foreground">{row.reason}</p> : null}
-              <p className="text-[11px] text-muted-foreground">By {row.actorName ?? 'System'}</p>
-            </div>
-          )}
+            );
+          }}
           emptyTitle="No adjustments yet"
-          emptyDescription={q || bucket ? 'Try clearing the filters.' : 'Stock corrections recorded here will show up with a full audit trail.'}
+          emptyDescription={q || status ? 'Try clearing the filters.' : 'Stock corrections recorded here will show up with a full audit trail.'}
           emptyIcon={SlidersHorizontal}
           footer={<Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={makeHref} />}
         />

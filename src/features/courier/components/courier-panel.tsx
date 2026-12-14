@@ -37,7 +37,7 @@ export function CourierPanel({
   orderCode,
   orderConfirmed,
   courierStatus,
-  internalStatus,
+  status,
   consignment,
   defaults,
   providerOptions,
@@ -49,7 +49,7 @@ export function CourierPanel({
   orderCode: string;
   orderConfirmed: boolean;
   courierStatus: string;
-  internalStatus: string;
+  status: string;
   consignment: {
     provider: string;
     providerName: string;
@@ -265,7 +265,7 @@ export function CourierPanel({
         <p className="text-[11px] text-muted-foreground">
           The courier status is its own dimension. Booking a parcel does not dispatch the order, and a courier “delivered” event never
           settles payment.
-          {internalStatus !== 'DISPATCHED' && consignment ? ' Remember to dispatch it when the goods physically leave.' : ''}
+          {status !== 'DISPATCHED' && consignment ? ' Remember to dispatch it when the goods physically leave.' : ''}
         </p>
       </CardContent>
 

@@ -189,7 +189,7 @@ async function main() {
     where: { slug: 'classic-canvas-casual-shoe' },
     create: {
       title: 'Classic Canvas Casual Shoe', slug: 'classic-canvas-casual-shoe', baseSku: 'REG-CANVAS-01', productType: 'REGULAR',
-      categoryId: sneakers!.id, brandId: bata!.id, sellingPrice: DEC('1250.00'), discountPrice: DEC('1100.00'), purchaseCost: DEC('750.00'),
+      categoryId: sneakers!.id, brandId: bata!.id, sellingPrice: DEC('1250.00'), discountPrice: DEC('1100.00'),
       status: 'ACTIVE', primaryImage: null, description: 'Everyday canvas sneaker with a cushioned insole.',
     },
     update: {},
@@ -205,7 +205,7 @@ async function main() {
     where: { slug: 'speedline-running-shoe' },
     create: {
       title: 'Speedline Running Shoe', slug: 'speedline-running-shoe', baseSku: 'VAR-RUN-01', productType: 'VARIANT',
-      categoryId: sneakers!.id, brandId: lotto!.id, sellingPrice: DEC('2500.00'), discountPrice: DEC('2299.00'), purchaseCost: null,
+      categoryId: sneakers!.id, brandId: lotto!.id, sellingPrice: DEC('2500.00'), discountPrice: DEC('2299.00'),
       status: 'ACTIVE', description: 'Lightweight running shoe with breathable mesh.',
       attributes: { create: [{ attributeId: color.id }, { attributeId: size.id }] },
     },
@@ -236,7 +236,8 @@ async function main() {
       const variant = await prisma.productVariant.upsert({
         where: { sku },
         create: {
-          productId: runner.id, sku, label: `${c.value} / ${s.value}`, purchaseCost: DEC(1500 + variantIndex * 10), isActive: true, position: variantIndex,
+          // Cost lives on the variant and is the only cost field (policy §6).
+          productId: runner.id, sku, label: `${c.value} / ${s.value}`, cost: DEC(1500 + variantIndex * 10), isActive: true, position: variantIndex,
           attributes: { create: [{ attributeId: color.id, attributeValueId: c.id }, { attributeId: size.id, attributeValueId: s.id }] },
         },
         update: {},
@@ -254,7 +255,7 @@ async function main() {
     where: { slug: 'trek-30l-backpack' },
     create: {
       title: 'Trek 30L Backpack', slug: 'trek-30l-backpack', baseSku: 'REG-TREK-30', productType: 'REGULAR', categoryId: backpacks!.id, brandId: wildcraft!.id,
-      sellingPrice: DEC('3200.00'), purchaseCost: DEC('2100.00'), status: 'ACTIVE', description: 'Water-resistant 30L trekking backpack.',
+      sellingPrice: DEC('3200.00'), status: 'ACTIVE', description: 'Water-resistant 30L trekking backpack.',
     },
     update: {},
   });
@@ -264,29 +265,25 @@ async function main() {
     update: {},
   });
 
+  /*
+   * Opening stock is an On-hand bucket row per store (policy §9). There is no
+   * fixed stock column any more: every quantity lives in the nine-bucket ledger,
+   * so the seed writes the same ledger row the purchase receipt would.
+   */
   console.log('• stock');
   const allItems = await prisma.stockItem.findMany({ select: { id: true, sku: true } });
   for (const store of stores) {
     for (const item of allItems) {
       const qty = store.id === mainStore.id ? 25 : store.id === outletStore.id ? 10 : 40;
-      await prisma.inventoryStockBalance.upsert({
-        where: { stockItemId_storeId: { stockItemId: item.id, storeId: store.id } },
-        create: { stockItemId: item.id, storeId: store.id, onHand: qty },
+      await prisma.inventoryBalance.upsert({
+        where: { stockItemId_bucket_storeId: { stockItemId: item.id, bucket: 'ON_HAND', storeId: store.id } },
+        create: { stockItemId: item.id, bucket: 'ON_HAND', storeId: store.id, quantity: qty },
         update: {},
       });
     }
   }
-
-  console.log('• initial cost history');
-  for (const item of [canvasItem, trekItem]) {
-    const exists = await prisma.purchaseCostHistory.findFirst({ where: { stockItemId: item.id } });
-    if (!exists) {
-      const product = await prisma.product.findUnique({ where: { id: item.productId } });
-      await prisma.purchaseCostHistory.create({
-        data: { stockItemId: item.id, productId: item.productId, source: 'INITIAL', previousCost: null, newCost: product?.purchaseCost ?? null, reason: 'Initial catalogue cost' },
-      });
-    }
-  }
+  void canvasItem;
+  void trekItem;
 
   console.log('• customers');
   const customer = await prisma.customer.upsert({

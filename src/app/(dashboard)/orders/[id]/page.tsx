@@ -37,7 +37,7 @@ import { formatPhone } from '@/lib/validation/phone';
 import { hasOrderStatusOverride } from '@/lib/permissions';
 import { InvoicePrintButton } from '@/features/pos/components/invoice-print-button';
 import { PRE_DISPATCH_STATUSES, RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/features/orders/status-rules';
-import type { OrderInternalStatus } from '@prisma/client';
+import type { OrderStatus } from '@prisma/client';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
@@ -72,7 +72,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const hasCourierStatus = order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment);
   const hasDispatchedHistory = hasCourierStatus || Boolean(order.dispatchedAt);
   const requiresEditReason = hasDispatchedHistory || order.settlementStatus === 'SETTLED';
-  const requiresAfterDispatchPermission = requiresEditReason || !EDITABLE_STATUSES.includes(order.internalStatus);
+  const requiresAfterDispatchPermission = requiresEditReason || !EDITABLE_STATUSES.includes(order.status);
   const canEditOrder = user.isAdministrator || (
     can('orders.edit') &&
     (!requiresAfterDispatchPermission || can('orders.edit_after_dispatch'))
@@ -88,7 +88,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
 
   // Independent reads: run together to cut order-detail latency without changing behavior.
   const [preOrderAvailable, catalogueOptions, returns, returnStores] = await Promise.all([
-    order.internalStatus === 'PRE_ORDER'
+    order.status === 'PRE_ORDER'
       ? stockShortagesFor(order.id, user).then((shortages) => shortages.length === 0)
       : Promise.resolve(false),
     canEditLineItems ? getCatalogueOptions() : Promise.resolve({ categories: [], brands: [] }),
@@ -100,16 +100,18 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     }),
   ]);
 
+  // Under the current policy a link's status alone says whether the goods landed:
+  // PROCESSING means the units are still owed, EXCHANGED means they were received.
   const exchangeReceiptLinks = [...returns.order.exchangeLinks, ...returns.order.exchangeLinksAsNew];
   const outstandingExchangeGoods = exchangeReceiptLinks
     .filter((link) => link.status !== 'CANCELLED')
-    .reduce((total, link) => total + Math.max(0, link.quantity - (link.goodsReceivedQuantity || (link.goodsReceivedAt ? link.quantity : 0))), 0);
+    .reduce((total, link) => total + (link.status === 'EXCHANGED' ? 0 : link.quantity), 0);
   const exchangeGoodsAlreadyReceived = returns.order.exchangeLinksAsNew.some(
-    (link) => link.status !== 'CANCELLED' && (link.goodsReceivedQuantity > 0 || Boolean(link.goodsReceivedAt)),
+    (link) => link.status === 'EXCHANGED',
   );
-  const internalStatusDisplay = order.internalStatus === 'PRE_ORDER' && preOrderAvailable
+  const internalStatusDisplay = order.status === 'PRE_ORDER' && preOrderAvailable
     ? 'Pre-order (Available)'
-    : ['EXCHANGED', 'PARTIALLY_EXCHANGED'].includes(order.internalStatus) && outstandingExchangeGoods > 0
+    : ['EXCHANGED', 'PARTIALLY_EXCHANGED'].includes(order.status) && outstandingExchangeGoods > 0
       ? 'Exchanged — Good Not Received'
       : undefined;
   const defaultReturnStoreId = returnStores.some((store) => store.id === order.store.id)
@@ -206,27 +208,16 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       const quantity = line.quantity;
       const availableByTarget: Partial<Record<ReturnDeliveryStatus, number>> = {};
 
+      // Return receipt is one step now: an entry is either still expected
+      // (RETURN_PROCESSING) or already received into stock. There is no
+      // inspection stage, so the outstanding units are simply the in-transit ones.
       const activeReturns = returns.order.returnEntries.filter(
         (entry) => entry.orderLineId === line.id && entry.status !== 'CANCELLED',
       );
-      const entryReceived = (entry: (typeof activeReturns)[number]) => {
-        if (entry.receivedQuantity > 0) return Math.min(entry.quantity, entry.receivedQuantity);
-        if (entry.receivedAt && ['PENDING_INSPECTION', 'PARTIALLY_INSPECTED', 'INSPECTED', 'DAMAGED'].includes(entry.status)) {
-          return entry.quantity;
-        }
-        return 0;
-      };
-      const isLegacyPending = (entry: (typeof activeReturns)[number]) => Boolean(
-        entry.receivedAt && entry.receivedQuantity === 0 && ['PENDING_INSPECTION', 'PARTIALLY_INSPECTED'].includes(entry.status),
-      );
-      const receiveAvailable = activeReturns.reduce((sum, entry) => sum + (
-        isLegacyPending(entry)
-          ? Math.max(0, entry.quantity - entry.restockedQuantity - entry.damagedQuantity)
-          : Math.max(0, entry.quantity - entryReceived(entry))
-      ), 0);
-      const unreceivedForReversal = activeReturns.reduce((sum, entry) => sum + (
-        isLegacyPending(entry) ? 0 : Math.max(0, entry.quantity - entryReceived(entry))
-      ), 0);
+      const receiveAvailable = activeReturns
+        .filter((entry) => entry.status === 'RETURN_PROCESSING')
+        .reduce((sum, entry) => sum + entry.quantity, 0);
+      const unreceivedForReversal = receiveAvailable;
 
       switch (status) {
         case 'DISPATCHED':
@@ -252,10 +243,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             (link) => link.originalLineId === line.id && link.status === 'PROCESSING',
           );
           const link = activeLinks.length === 1 ? activeLinks[0] : null;
-          const received = link?.goodsReceivedAt && link.goodsReceivedQuantity === 0
-            ? link.quantity
-            : link?.goodsReceivedQuantity ?? 0;
-          const outstanding = link ? Math.max(0, link.quantity - received) : 0;
+          // A PROCESSING link still owes its units; there is no partial receipt field.
+          const outstanding = link?.quantity ?? 0;
           if (link && link.quantity === quantity && outstanding > 0) {
             availableByTarget.EXCHANGED = outstanding;
             availableByTarget.DAMAGED = outstanding;
@@ -265,7 +254,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         }
         case 'RETURNED':
         case 'EXCHANGED':
-          availableByTarget.DELIVERED = Math.min(quantity, line.restockedQuantity);
+          // Every unit on a returned line has already been put back into stock,
+          // so all of it can be reversed back to delivered if the outcome was wrong.
+          availableByTarget.DELIVERED = quantity;
           break;
       }
 
@@ -286,9 +277,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const previousExchangeOrder = previousOrderSnapshot ? {
     id: previousOrderSnapshot.id,
     code: previousOrderSnapshot.code,
-    status: previousOrderSnapshot.internalStatus,
+    status: previousOrderSnapshot.status,
     lines: coverage ? coverage.lines.map((link) => {
-      const received = link.goodsReceivedAt && link.goodsReceivedQuantity === 0 ? link.quantity : link.goodsReceivedQuantity;
+      const received = link.status === 'EXCHANGED' ? link.quantity : 0;
       return {
         id: link.id,
         sku: link.originalLine.sku,
@@ -296,8 +287,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         linkStatus: link.status,
         sourceLineStatus: link.originalLine.status,
         received,
-        restocked: link.goodsRestockedQuantity,
-        damaged: link.goodsDamagedQuantity,
+        restocked: received,
+        damaged: 0,
         outstanding: Math.max(0, link.quantity - received),
       };
     }) : [],
@@ -313,7 +304,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     const item = createdExchangeOrdersById.get(link.exchangeOrder.id) ?? {
       id: link.exchangeOrder.id,
       code: link.exchangeOrder.code,
-      status: link.exchangeOrder.internalStatus,
+      status: link.exchangeOrder.status,
       lines: [],
     };
     item.lines.push({
@@ -323,15 +314,15 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       linkStatus: link.status,
       sourceLineStatus: link.originalLine.status,
       received: link.goodsReceivedQuantity,
-      restocked: link.goodsRestockedQuantity,
-      damaged: link.goodsDamagedQuantity,
+      restocked: link.goodsReceivedQuantity,
+      damaged: 0,
       outstanding: link.goodsOutstandingQuantity,
     });
     createdExchangeOrdersById.set(item.id, item);
   }
   for (const child of order.exchangeOrders) {
     if (!createdExchangeOrdersById.has(child.id)) {
-      createdExchangeOrdersById.set(child.id, { id: child.id, code: child.code, status: child.internalStatus, lines: [] });
+      createdExchangeOrdersById.set(child.id, { id: child.id, code: child.code, status: child.status, lines: [] });
     }
   }
   const createdExchangeOrders = [...createdExchangeOrdersById.values()];
@@ -418,7 +409,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       right: {
         code: order.code,
         href: `/orders/${order.id}`,
-        status: order.internalStatus,
+        status: order.status,
         isCurrent: true,
         roleLabel: 'Current order (replacement)',
         itemLabel: 'Exchange counterpart items',
@@ -432,7 +423,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         left: {
           code: order.code,
           href: `/orders/${order.id}`,
-          status: order.internalStatus,
+          status: order.status,
           isCurrent: true,
           roleLabel: 'Current order (original)',
           itemLabel: 'Items selected for exchange',
@@ -502,13 +493,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // Flag linked exchange quantities whose original goods remain unreceived.
   if (
     order.isExchange &&
-    returns.order.exchangeLinksAsNew.some((link) => {
-      const received = link.goodsReceivedQuantity || (link.goodsReceivedAt ? link.quantity : 0);
-      return link.status !== 'CANCELLED' && link.quantity > received;
-    })
+    returns.order.exchangeLinksAsNew.some((link) => link.status !== 'CANCELLED' && link.status !== 'EXCHANGED')
   ) warnings.push('Exchanged goods not received');
-  if (order.lines.some((line) => line.pendingInspectionQuantity > 0))
-    warnings.push('Legacy return disposition pending');
 
   return (
     <div className="space-y-5">
@@ -543,15 +529,15 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         }
         description={
           <span className="flex flex-wrap items-center gap-2 text-sm">
-            <StatusBadge status={order.internalStatus} label={internalStatusDisplay} />
+            <StatusBadge status={order.status} label={internalStatusDisplay} />
             <span className="text-muted-foreground">Courier</span>
             <StatusBadge status={order.courierStatus} />
             <span className="text-muted-foreground">Settlement</span>
             <StatusBadge status={order.settlementStatus} />
             <Badge variant="outline">{order.store.name}</Badge>
             {order.isExchange ? <Badge variant="info">Exchange order</Badge> : null}
-            {order.internalStatus === 'PARTIALLY_EXCHANGED' ? <Badge variant="warning">Partially exchanged</Badge> : null}
-            {order.internalStatus === 'EXCHANGED' ? <Badge variant="info">Exchanged</Badge> : null}
+            {order.status === 'PARTIALLY_EXCHANGED' ? <Badge variant="warning">Partially exchanged</Badge> : null}
+            {order.status === 'EXCHANGED' ? <Badge variant="info">Exchanged</Badge> : null}
             {order.originalOrder ? (
               <Link href={`/orders/${order.originalOrder.id}`} className="text-xs underline">
                 from {order.originalOrder.code}
@@ -566,7 +552,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               <OrderLifecycleActions
                 orderId={order.id}
                 code={order.code}
-                status={order.internalStatus}
+                status={order.status}
                 canCancel={can('orders.cancel')}
                 canRestore={can('orders.cancel')}
                 canDelete={can('orders.delete')}
@@ -583,12 +569,12 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             {order.isExchange &&
             can('exchanges.manage') &&
             !exchangeGoodsAlreadyReceived &&
-            PRE_DISPATCH_STATUSES.includes(order.internalStatus) ? (
+            PRE_DISPATCH_STATUSES.includes(order.status) ? (
               <CancelExchangeOrderButton exchangeOrderId={order.id} orderCode={order.code} />
             ) : null}
             <OrderStatusActions
               orderId={order.id}
-              currentStatus={order.internalStatus}
+              currentStatus={order.status}
               version={order.version}
               canOverride={canOverride}
               canChangeStatus={canChangeStatus}
@@ -912,9 +898,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             <CourierPanel
               orderId={order.id}
               orderCode={order.code}
-              orderConfirmed={order.internalStatus === 'CONFIRMED'}
+              orderConfirmed={order.status === 'CONFIRMED'}
               courierStatus={order.courierStatus}
-              internalStatus={order.internalStatus}
+              status={order.status}
               consignment={order.consignment ? {
                 provider: order.consignment.provider,
                 providerName,
@@ -1123,7 +1109,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   .filter((entry) => entry.value)
                   .map((entry) => {
                     const Icon = entry.icon;
-                    const isLatest = entry.label === LATEST_STAGE[order.internalStatus];
+                    const isLatest = entry.label === LATEST_STAGE[order.status];
                     return (
                       <div key={entry.label} className="flex min-w-0 items-start gap-1.5">
                         <Icon className={isLatest ? 'mt-0.5 size-3.5 shrink-0 text-primary' : 'mt-0.5 size-3.5 shrink-0 text-muted-foreground'} aria-hidden />
@@ -1183,7 +1169,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
  * a single date to highlight in the timeline band — a list where every entry is
  * emphasised is the same as a list where none is.
  */
-const LATEST_STAGE: Partial<Record<OrderInternalStatus, string>> = {
+const LATEST_STAGE: Partial<Record<OrderStatus, string>> = {
   PENDING: 'Placed',
   PRE_ORDER: 'Placed',
   ON_HOLD: 'Placed',

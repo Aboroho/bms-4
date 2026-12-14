@@ -24,25 +24,25 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
   const params = await searchParams;
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
   const q = first('q');
-  const status = (first('status') || 'ALL') as 'ALL' | 'PENDING' | 'PARTIALLY_RECEIVED' | 'RECEIVED' | 'CANCELLED';
+  const status = (first('status') || 'ALL') as 'ALL' | 'PENDING' | 'PARTIALLY_RECEIVED' | 'COMPLETE';
   const page = Math.max(1, Number(first('page') || 1));
-  const supplierId = first('supplierId');
+  const vendorId = first('vendorId');
   const { rows, total } = await listPurchases({
     q,
     status,
-    supplierId,
+    vendorId,
     storeId: context.isAllStores ? null : context.activeStoreId,
     page,
     pageSize: PAGE_SIZE,
   });
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
-  const activeFilterCount = [supplierId, status !== 'ALL' ? status : ''].filter(Boolean).length;
+  const activeFilterCount = [vendorId, status !== 'ALL' ? status : ''].filter(Boolean).length;
 
   const makeHref = (nextPage: number) => {
     const search = new URLSearchParams();
     if (q) search.set('q', q);
     if (status !== 'ALL') search.set('status', status);
-    if (supplierId) search.set('supplierId', supplierId);
+    if (vendorId) search.set('vendorId', vendorId);
     search.set('page', String(nextPage));
     return `/purchases?${search.toString()}`;
   };
@@ -60,19 +60,20 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
         </div>
       ),
     },
-    { key: 'supplier', header: 'Supplier', cell: (row) => <span className="text-sm">{row.supplierName ?? '—'}</span>, hideOnMobile: true },
+    { key: 'vendor', header: 'Vendor', cell: (row) => <span className="text-sm">{row.vendorName ?? '—'}</span>, hideOnMobile: true },
     {
       key: 'progress',
       header: 'Receiving',
       cell: (row) => {
-        const ordered = row.lines.reduce((sum, line) => sum + line.quantity, 0);
+        const ordered = row.lines.reduce((sum, line) => sum + line.orderedQuantity, 0);
         const received = row.lines.reduce((sum, line) => sum + line.receivedQuantity, 0);
-        const percent = ordered === 0 ? 0 : Math.round((received / ordered) * 100);
+        const lost = row.lines.reduce((sum, line) => sum + line.lostQuantity, 0);
+        const percent = ordered === 0 ? 0 : Math.round(((received + lost) / ordered) * 100);
         return (
           <div className="w-32 space-y-1">
             <Progress value={percent} className="h-1.5" />
             <p className="text-xs tabular-nums text-muted-foreground">
-              {received}/{ordered} units · {percent}%
+              {received}/{ordered} received{lost > 0 ? ` · ${lost} lost` : ''}
             </p>
           </div>
         );
@@ -96,7 +97,7 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
     <div className="space-y-4">
       <PageHeader
         title="Purchases"
-        description="Supplier details are captured per purchase. Stock moves only when goods are received."
+        description="Vendor details are captured per purchase. Units enter In air when ordered and move On hand only when received."
         breadcrumbs={[{ label: 'Purchasing' }, { label: 'Purchases' }]}
         actions={
           user.permissions.has('purchases.create') || user.isAdministrator ? (
@@ -113,33 +114,32 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
         activeCount={activeFilterCount}
         clearHref="/purchases"
         title="Filter purchases"
-        description="Find purchases by supplier or status."
+        description="Find purchases by vendor or status."
         search={
           <form method="get" action="/purchases" className="flex w-full items-center gap-2">
             {status !== 'ALL' ? <input type="hidden" name="status" value={status} /> : null}
-            {supplierId ? <input type="hidden" name="supplierId" value={supplierId} /> : null}
+            {vendorId ? <input type="hidden" name="vendorId" value={vendorId} /> : null}
             <div className="relative min-w-0 flex-1">
               <label htmlFor="q" className="sr-only">Search purchases</label>
-              <input id="q" name="q" defaultValue={q} placeholder="Search purchase code or supplier…" className={`${filterInputClass()} w-full`} />
+              <input id="q" name="q" defaultValue={q} placeholder="Search purchase code, vendor or invoice…" className={`${filterInputClass()} w-full`} />
             </div>
             <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
           </form>
         }
       >
         {q ? <input type="hidden" name="q" value={q} /> : null}
-        {supplierId ? <input type="hidden" name="supplierId" value={supplierId} /> : null}
+        {vendorId ? <input type="hidden" name="vendorId" value={vendorId} /> : null}
         <FilterField label="Status">
           <select id="status" name="status" defaultValue={status} className={`${filterInputClass()} w-full`}>
             <option value="ALL">All statuses</option>
             <option value="PENDING">Pending</option>
             <option value="PARTIALLY_RECEIVED">Partially received</option>
-            <option value="RECEIVED">Received</option>
-            <option value="CANCELLED">Cancelled</option>
+            <option value="COMPLETE">Complete</option>
           </select>
         </FilterField>
-        {supplierId ? (
+        {vendorId ? (
           <p className="rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-            Filtered to a specific supplier. <Link href="/purchases" className="underline underline-offset-2">Clear supplier filter</Link>
+            Filtered to a specific vendor. <Link href="/purchases" className="underline underline-offset-2">Clear vendor filter</Link>
           </p>
         ) : null}
       </ResponsiveFilters>
@@ -149,7 +149,7 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
         getRowKey={(row) => row.id}
         getRowHref={(row) => `/purchases/${row.id}`}
         mobileCard={(row) => {
-          const ordered = row.lines.reduce((sum, line) => sum + line.quantity, 0);
+          const ordered = row.lines.reduce((sum, line) => sum + line.orderedQuantity, 0);
           const received = row.lines.reduce((sum, line) => sum + line.receivedQuantity, 0);
           const percent = ordered === 0 ? 0 : Math.round((received / ordered) * 100);
           return (
@@ -158,7 +158,7 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
                 <div className="min-w-0">
                   <p className="font-mono text-sm font-semibold">{row.code}</p>
                   <p className="mt-0.5 truncate text-xs text-muted-foreground">{row.store.name} · {formatDate(row.purchaseDate)}</p>
-                  {row.supplierName ? <p className="mt-0.5 truncate text-xs text-muted-foreground">{row.supplierName}</p> : null}
+                  {row.vendorName ? <p className="mt-0.5 truncate text-xs text-muted-foreground">{row.vendorName}</p> : null}
                 </div>
                 <div className="shrink-0 text-right">
                   {showCosts ? <p className="text-sm font-semibold tabular-nums">{formatMoney(row.declaredTotal)}</p> : null}

@@ -349,7 +349,7 @@ export async function listCustomers(params: {
   const [revenue, recency] = await Promise.all([
     prisma.order.groupBy({
       by: ['customerId'],
-      where: { customerId: { in: ids }, internalStatus: revenueStatuses },
+      where: { customerId: { in: ids }, status: revenueStatuses },
       _sum: { customerCollectable: true },
     }),
     prisma.order.groupBy({ by: ['customerId'], where: { customerId: { in: ids } }, _max: { orderDate: true } }),
@@ -459,7 +459,7 @@ export async function searchCustomers(rawQuery: string): Promise<CustomerMatch[]
 export type PendingOrderMatch = {
   id: string;
   code: string;
-  internalStatus: string;
+  status: string;
   orderDate: Date;
   customerName: string;
   total: string;
@@ -481,7 +481,7 @@ export async function pendingOrdersForPhone(rawPhone: string, excludeOrderId?: s
   const orders = await prisma.order.findMany({
     where: {
       customerPhone: phone,
-      internalStatus: { in: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED'] },
+      status: { in: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED'] },
       ...(excludeOrderId ? { id: { not: excludeOrderId } } : {}),
     },
     orderBy: { createdAt: 'desc' },
@@ -489,7 +489,7 @@ export async function pendingOrdersForPhone(rawPhone: string, excludeOrderId?: s
     select: {
       id: true,
       code: true,
-      internalStatus: true,
+      status: true,
       orderDate: true,
       customerName: true,
       customerCollectable: true,
@@ -499,7 +499,7 @@ export async function pendingOrdersForPhone(rawPhone: string, excludeOrderId?: s
   return orders.map((order) => ({
     id: order.id,
     code: order.code,
-    internalStatus: order.internalStatus,
+    status: order.status,
     orderDate: order.orderDate,
     customerName: order.customerName,
     total: order.customerCollectable.toString(),

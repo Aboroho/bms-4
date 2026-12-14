@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { AlertTriangle, Plus, ShoppingBag } from 'lucide-react';
-import type { OrderInternalStatus, OrderLineStatus } from '@prisma/client';
+import type { OrderStatus, OrderLineStatus } from '@prisma/client';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
@@ -53,7 +53,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const many = (key: string) => (Array.isArray(params[key]) ? (params[key] as string[]) : params[key] ? [params[key] as string] : []);
 
   const q = first('q');
-  const statuses = many('status').filter((value): value is OrderInternalStatus => STATUS_ORDER.includes(value as OrderInternalStatus));
+  const statuses = many('status').filter((value): value is OrderStatus => STATUS_ORDER.includes(value as OrderStatus));
   const lineStatusValue = first('lineStatus');
   const lineStatus = LINE_OUTCOME_FILTERS.includes(lineStatusValue as OrderLineStatus) ? lineStatusValue as OrderLineStatus : undefined;
   const courier = first('courier');
@@ -126,7 +126,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       accumulator[status] = counts[status] ?? 0;
       return accumulator;
     },
-    {} as Record<OrderInternalStatus, number>,
+    {} as Record<OrderStatus, number>,
   );
   const grandTotal = Object.values(totalsByStatus).reduce((sum, value) => sum + value, 0);
 
@@ -169,7 +169,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
    * narrowed to nothing — an empty list that looked like a bug rather than a
    * filter. Picking the active chip again clears the filter.
    */
-  const toggleStatus = (status: OrderInternalStatus) => {
+  const toggleStatus = (status: OrderStatus) => {
     const next = statuses.includes(status) && statuses.length === 1 ? [] : [status];
     const search = query({ status: next, page: undefined });
     return `/orders?${search.toString()}`;
@@ -262,11 +262,11 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     },
     {
       key: 'internal',
-      header: 'Internal status',
+      header: 'Status',
       cell: (row) => (
         <StatusBadge
-          status={row.internalStatus}
-          label={row.internalStatus === 'PRE_ORDER' && row.preOrderAvailability === 'AVAILABLE' ? 'Pre-order (Available)' : undefined}
+          status={row.status}
+          label={row.status === 'PRE_ORDER' && row.preOrderAvailability === 'AVAILABLE' ? 'Pre-order (Available)' : undefined}
         />
       ),
     },
@@ -274,16 +274,21 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       key: 'outcomes',
       header: 'Quantity outcomes',
       cell: (row) => {
+        // Each line holds exactly one status, so the tallies are plain sums. A
+        // line in RETURN_PROCESSING is still owed; returned units live on their
+        // own split row once they are physically back.
         const totals = row.lines.reduce((summary, line) => {
+          if (line.status === 'READY_TO_DISPATCH') summary.ready += line.quantity;
           if (line.status === 'DISPATCHED') summary.dispatched += line.quantity;
           if (line.status === 'DELIVERED') summary.delivered += line.quantity;
-          if (line.status === 'RETURN_PROCESSING') summary.returnProcessing += Math.max(0, line.returnedQuantity - line.restockedQuantity - line.damagedQuantity);
-          summary.returned += line.restockedQuantity;
-          summary.damaged += line.damagedQuantity || (line.status === 'DAMAGED' ? line.quantity : 0);
-          summary.exchanged += line.exchangedQuantity;
+          if (line.status === 'RETURN_PROCESSING') summary.returnProcessing += line.quantity;
+          if (line.status === 'RETURNED') summary.returned += line.quantity;
+          if (line.status === 'DAMAGED') summary.damaged += line.quantity;
+          if (line.status === 'EXCHANGED' || line.status === 'EXCHANGE_PROCESSING') summary.exchanged += line.quantity;
           return summary;
-        }, { dispatched: 0, delivered: 0, returnProcessing: 0, returned: 0, damaged: 0, exchanged: 0 });
+        }, { ready: 0, dispatched: 0, delivered: 0, returnProcessing: 0, returned: 0, damaged: 0, exchanged: 0 });
         const entries = [
+          ['Ready', totals.ready],
           ['Dispatched', totals.dispatched],
           ['Delivered', totals.delivered],
           ['Return processing', totals.returnProcessing],
@@ -358,7 +363,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         <OrderRowActions
           orderId={row.id}
           code={row.code}
-          status={row.internalStatus}
+          status={row.status}
           total={row.customerCollectable.toString()}
           targets={rowTargets(row)}
           warnings={rowWarnings(row)}
@@ -467,7 +472,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         bulkBar={
           <OrderBulkBar
             orderIds={rows.map((row) => row.id)}
-            currentStatuses={Object.fromEntries(rows.map((row) => [row.id, row.internalStatus]))}
+            currentStatuses={Object.fromEntries(rows.map((row) => [row.id, row.status]))}
             canBookCourier={canBookCourier}
             canChangeStatus={canChangeStatus}
             canOverride={canOverride}

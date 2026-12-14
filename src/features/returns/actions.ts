@@ -63,7 +63,7 @@ export const cancelExchangeAction = guardedAction(
 
 /** Return receipt and disposition are saved together before this action succeeds. */
 export const markReturnedAction = guardedAction(
-  { permissions: ['returns.manage'], schema: markReturnedSchema, module: 'returns', action: 'RECEIVE_AND_DISPOSITION', entityType: 'ReturnEntry' },
+  { permissions: ['returns.process'], schema: markReturnedSchema, module: 'returns', action: 'RETURN_OUTCOME', entityType: 'Order' },
   async ({ input, user }) => {
     const result = await markReturned(user, input);
     orderRefresh(result.orderId);
@@ -99,7 +99,7 @@ export const receiveExchangeGoodsAction = guardedAction(
   },
   async ({ input, user }) => {
     const result = await receiveExchangeGoods(user, input);
-    for (const relatedOrderId of result.relatedOrderIds) orderRefresh(relatedOrderId);
+    orderRefresh(result.orderId);
     return result;
   },
 );

@@ -147,7 +147,7 @@ export const REPORTS: ReportDefinition[] = [
     slug: 'purchase-costs',
     title: 'Purchase costs',
     category: 'Purchases',
-    description: 'Every receipt batch with its actual unit cost and value — the basis of the weighted average cost.',
+    description: "Every receipt batch with the unit cost recorded on the receipt and its line value. Receipt costs never rewrite the variant's current cost.",
     filters: ['supplier'],
   },
   {

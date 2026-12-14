@@ -3,7 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { applyStockMovements } from '@/features/inventory/service';
+import { applyMovements } from '@/features/inventory/service';
 import { withTransaction } from '@/lib/db-utils';
 import { createOrder } from '@/features/orders/service';
 import { pendingOrdersForPhone } from '@/features/customers/service';
@@ -23,13 +23,23 @@ beforeEach(async () => {
   const category = await createCategory(prisma);
   const { id } = await createProduct(admin, {
     title: unique('Dup'), baseSku: unique('DUP').toUpperCase(), productType: 'REGULAR', categoryId: category.id,
-    brandId: null, description: null, sellingPrice: '1000.00', discountPrice: null, purchaseCost: '600.00',
+    brandId: null, description: null, sellingPrice: '1000.00', discountPrice: null,
     lowStockThreshold: null, isFeatured: false, primaryImage: null, images: [], seoTitle: null, seoDescription: null,
     attributeIds: [], variants: [],
   });
   stockItemId = (await prisma.stockItem.findFirstOrThrow({ where: { productId: id } })).id;
   await withTransaction(async (tx) => {
-    await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 10, type: 'PURCHASE_RECEIPT' }], { actorId: admin.id, actorName: admin.name });
+    await applyMovements(tx, [{
+      stockItemId,
+      sourceBucket: 'NULL',
+      destinationBucket: 'ON_HAND',
+      destinationStoreId: storeId,
+      quantity: 10,
+      type: 'PURCHASE_RECEIPT',
+      referenceType: 'Test',
+      referenceId: unique('opening'),
+      reason: 'Opening stock for a test',
+    }], { actorId: admin.id, actorName: admin.name });
   });
 });
 

@@ -31,7 +31,7 @@ export type PurchasePickerProduct = {
     chips: string[];
     /** Variant photo, or the product photo when it has none. */
     imageUrl: string | null;
-    /** Variant's own Purchase Cost when it has one, else the product's. */
+    /** The variant's current unit cost, used to prefill the purchase line. */
     defaultUnitCost: string | null;
   }>;
 };
@@ -91,7 +91,6 @@ export async function listPurchasePickerProducts(params: {
         title: true,
         baseSku: true,
         primaryImage: true,
-        purchaseCost: true,
         attributes: {
           orderBy: { attribute: { position: 'asc' } },
           select: PRODUCT_ATTRIBUTE_IMAGE_SELECT,
@@ -109,7 +108,7 @@ export async function listPurchasePickerProducts(params: {
             variant: {
               select: {
                 label: true,
-                purchaseCost: true,
+                cost: true,
                 imageUrl: true,
                 attributes: {
                   orderBy: { attributeValue: { attribute: { position: 'asc' } } },
@@ -146,8 +145,7 @@ export async function listPurchasePickerProducts(params: {
           label: item.variant?.label ?? item.variantLabel ?? 'Default',
           chips: item.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
           imageUrl: effectiveImageForStockItem(item, product.primaryImage, attributeImages),
-          defaultUnitCost:
-            item.variant?.purchaseCost?.toString() ?? product.purchaseCost?.toString() ?? null,
+          defaultUnitCost: item.variant?.cost?.toString() ?? null,
         })),
       };
     }),
@@ -166,7 +164,6 @@ export async function purchasePickerProduct(productId: string): Promise<Purchase
       title: true,
       baseSku: true,
       primaryImage: true,
-      purchaseCost: true,
       attributes: {
         orderBy: { attribute: { position: 'asc' } },
         select: PRODUCT_ATTRIBUTE_IMAGE_SELECT,
@@ -184,7 +181,7 @@ export async function purchasePickerProduct(productId: string): Promise<Purchase
           variant: {
             select: {
               label: true,
-              purchaseCost: true,
+              cost: true,
               imageUrl: true,
               attributes: {
                 orderBy: { attributeValue: { attribute: { position: 'asc' } } },
@@ -214,7 +211,7 @@ export async function purchasePickerProduct(productId: string): Promise<Purchase
       label: item.variant?.label ?? item.variantLabel ?? 'Default',
       chips: item.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
       imageUrl: effectiveImageForStockItem(item, product.primaryImage, attributeImages),
-      defaultUnitCost: item.variant?.purchaseCost?.toString() ?? product.purchaseCost?.toString() ?? null,
+      defaultUnitCost: item.variant?.cost?.toString() ?? null,
     })),
   };
 }

@@ -68,7 +68,6 @@ async function makeProduct(admin: Awaited<ReturnType<typeof createUserContext>>)
     description: null,
     sellingPrice: '100.00',
     discountPrice: null,
-    purchaseCost: '40.00',
     lowStockThreshold: null,
     isFeatured: false,
     primaryImage: null,
@@ -91,7 +90,7 @@ async function makeOrder(storeId: string, stockItemId: string, customerId?: stri
       customerId: customerId ?? null,
       customerName: 'API Test Customer',
       customerPhone: '01712345678',
-      internalStatus: 'DELIVERED',
+      status: 'DELIVERED',
       courierStatus: 'DELIVERED',
       customerCollectable: '100.00',
       amountPaid: '80.00',
@@ -122,16 +121,40 @@ describe('v1 query store and financial visibility', () => {
     const admin = await createUserContext(prisma, { isAdministrator: true });
     const product = await makeProduct(admin);
 
-    await prisma.inventoryStockBalance.createMany({
+    // Ledger rows are per (item, bucket, store) now; stock-in writes the pair so
+    // the movement history and the balance agree, exactly as production does.
+    await prisma.inventoryBalance.createMany({
       data: [
-        { stockItemId: product.stockItem.id, storeId: storeA.id, onHand: 2 },
-        { stockItemId: product.stockItem.id, storeId: storeB.id, onHand: 7 },
+        { stockItemId: product.stockItem.id, storeId: storeA.id, bucket: 'ON_HAND', quantity: 2 },
+        { stockItemId: product.stockItem.id, storeId: storeB.id, bucket: 'ON_HAND', quantity: 7 },
       ],
     });
     await prisma.inventoryMovement.createMany({
       data: [
-        { stockItemId: product.stockItem.id, storeId: storeA.id, quantity: 2, balanceAfter: 2, movementType: 'ADJUSTMENT_IN', reason: 'A movement' },
-        { stockItemId: product.stockItem.id, storeId: storeB.id, quantity: 7, balanceAfter: 7, movementType: 'ADJUSTMENT_IN', reason: 'B movement' },
+        {
+          stockItemId: product.stockItem.id,
+          sourceBucket: 'NULL',
+          destinationBucket: 'ON_HAND',
+          destinationStoreId: storeA.id,
+          quantity: 2,
+          destinationAfter: 2,
+          movementType: 'INVENTORY_ADJUSTMENT',
+          referenceType: 'Test',
+          referenceId: unique('adj-a'),
+          reason: 'A movement',
+        },
+        {
+          stockItemId: product.stockItem.id,
+          sourceBucket: 'NULL',
+          destinationBucket: 'ON_HAND',
+          destinationStoreId: storeB.id,
+          quantity: 7,
+          destinationAfter: 7,
+          movementType: 'INVENTORY_ADJUSTMENT',
+          referenceType: 'Test',
+          referenceId: unique('adj-b'),
+          reason: 'B movement',
+        },
       ],
     });
 
@@ -142,15 +165,15 @@ describe('v1 query store and financial visibility', () => {
     expect(response.status).toBe(200);
     const body = await response.json();
     const data = body.data as {
-      product: { purchaseCost: string | null; costHistory: unknown[] };
-      balances: Array<{ storeId: string }>;
+      product: { variants: Array<{ cost: string | null }> };
+      balances: Array<{ storeId: string; onHand: number }>;
       scopedBalances: Array<{ storeId: string }>;
       totalStock: number;
       movements: Array<{ reason: string | null }>;
     };
 
-    expect(data.product.purchaseCost).toBeNull();
-    expect(data.product.costHistory).toEqual([]);
+    // Cost lives on the variant and is hidden for a caller without costs.view.
+    expect(data.product.variants.map((variant) => variant.cost)).toEqual([null]);
     expect(data.balances.some((row) => row.storeId === storeA.id)).toBe(true);
     expect(data.balances.some((row) => row.storeId === storeB.id)).toBe(false);
     expect(data.scopedBalances.map((row) => row.storeId)).toEqual([storeA.id]);
@@ -165,8 +188,6 @@ describe('v1 query store and financial visibility', () => {
     expect(allStoresData.balances.some((row) => row.storeId === storeB.id)).toBe(true);
     expect(allStoresData.totalStock).toBe(9);
     expect(allStoresData.movements).toHaveLength(2);
-    expect(Number(allStoresData.product.purchaseCost)).toBe(40);
-    expect(allStoresData.product.costHistory).toHaveLength(1);
   });
 
   it('scopes customer order history and hides order-history summaries without orders.view', async () => {

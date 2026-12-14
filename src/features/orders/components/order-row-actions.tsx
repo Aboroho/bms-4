@@ -11,12 +11,12 @@ import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { changeOrderStatusAction } from '@/features/orders/actions';
-import { INTERNAL_STATUS_LABELS, STATUS_TONE_CLASSES, statusTone, type StatusTone } from '@/features/orders/status-rules';
+import { ORDER_STATUS_LABELS, STATUS_TONE_CLASSES, statusTone, type StatusTone } from '@/features/orders/status-rules';
 import { formatMoney } from '@/lib/money';
-import type { OrderInternalStatus } from '@prisma/client';
+import type { OrderStatus } from '@prisma/client';
 
 export type RowActionTarget = {
-  status: OrderInternalStatus;
+  status: OrderStatus;
   /** Why this target is offered, shown in the dialog so the action is understood. */
   effect: string;
   /** Things that will stop or flag the move (stock short, courier already booked). */
@@ -43,7 +43,7 @@ export function OrderRowActions({
 }: {
   orderId: string;
   code: string;
-  status: OrderInternalStatus;
+  status: OrderStatus;
   /** Customer collectable, restated in the dialog so the value at stake is visible. */
   total: string;
   targets: RowActionTarget[];
@@ -52,7 +52,7 @@ export function OrderRowActions({
 }) {
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
-  const [target, setTarget] = React.useState<OrderInternalStatus | null>(null);
+  const [target, setTarget] = React.useState<OrderStatus | null>(null);
   const [reason, setReason] = React.useState('');
   const [pending, setPending] = React.useState(false);
 
@@ -60,7 +60,7 @@ export function OrderRowActions({
   const needsReason = Boolean(chosen?.warnings?.length);
   const currentTone = STATUS_TONE_CLASSES[statusTone(status)] as string;
 
-  const openFor = (next: OrderInternalStatus) => {
+  const openFor = (next: OrderStatus) => {
     setTarget(next);
     setReason('');
     setOpen(true);
@@ -79,7 +79,7 @@ export function OrderRowActions({
         toast.error(result.error);
         return;
       }
-      toast.success(`${code} is now ${INTERNAL_STATUS_LABELS[target].toLowerCase()}.`);
+      toast.success(`${code} is now ${ORDER_STATUS_LABELS[target].toLowerCase()}.`);
       setOpen(false);
       router.refresh();
     } finally {
@@ -91,7 +91,7 @@ export function OrderRowActions({
     <div className="flex flex-wrap items-center justify-end gap-1">
       {targets.length > 0 ? (
         <Button type="button" size="sm" variant="success" className="h-8 min-h-9 gap-1 px-2 text-[11px] leading-none sm:h-8 sm:min-h-0 sm:px-2.5 sm:text-xs" onClick={() => openFor(targets[0]!.status)}>
-          <Check className="size-3 sm:size-3.5" /> {INTERNAL_STATUS_LABELS[targets[0]!.status]}
+          <Check className="size-3 sm:size-3.5" /> {ORDER_STATUS_LABELS[targets[0]!.status]}
         </Button>
       ) : null}
       {targets.length > 1 ? (
@@ -104,7 +104,7 @@ export function OrderRowActions({
           <DropdownMenuContent align="end">
             {targets.slice(1).map((entry) => (
               <DropdownMenuItem key={entry.status} onSelect={() => openFor(entry.status)}>
-                {INTERNAL_STATUS_LABELS[entry.status]}
+                {ORDER_STATUS_LABELS[entry.status]}
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>
@@ -120,7 +120,7 @@ export function OrderRowActions({
         open={open}
         onOpenChange={setOpen}
         mobilePresentation="dialog"
-        title={chosen ? `Move ${code} to ${INTERNAL_STATUS_LABELS[chosen.status]}` : code}
+        title={chosen ? `Move ${code} to ${ORDER_STATUS_LABELS[chosen.status]}` : code}
         description="Review what this does before it is applied."
         footer={
           <>
@@ -128,7 +128,7 @@ export function OrderRowActions({
               Cancel
             </Button>
             <Button type="button" className="h-9 min-h-9 sm:min-h-0" onClick={() => void confirm()} loading={pending} disabled={pending}>
-              {chosen ? `Yes, ${INTERNAL_STATUS_LABELS[chosen.status].toLowerCase()}` : 'Confirm'}
+              {chosen ? `Yes, ${ORDER_STATUS_LABELS[chosen.status].toLowerCase()}` : 'Confirm'}
             </Button>
           </>
         }
@@ -136,11 +136,11 @@ export function OrderRowActions({
         <div className="space-y-3 text-sm">
           <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3">
             <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium ${currentTone}`}>
-              {INTERNAL_STATUS_LABELS[status]}
+              {ORDER_STATUS_LABELS[status]}
             </span>
             <ArrowRight className="size-3.5 text-muted-foreground" aria-hidden />
             <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium ${chosen ? STATUS_TONE_CLASSES[statusTone(chosen.status) as StatusTone] : ''}`}>
-              {chosen ? INTERNAL_STATUS_LABELS[chosen.status] : '—'}
+              {chosen ? ORDER_STATUS_LABELS[chosen.status] : '—'}
             </span>
             <span className="ml-auto text-xs text-muted-foreground">
               Customer pays <span className="font-semibold tabular-nums text-foreground">{formatMoney(total)}</span>

@@ -274,13 +274,9 @@ describe('responsive layout', () => {
 
     for (const file of [
       'src/features/returns/components/exchange-dialogs.tsx',
-      'src/features/returns/components/mark-returned-dialog.tsx',
       'src/features/catalogue/components/variant-matrix.tsx',
     ]) {
       expect(read(file), file).toContain('size-11 shrink-0 cursor-pointer');
-    }
-    for (const file of ['src/features/returns/components/exchange-dialogs.tsx', 'src/features/returns/components/mark-returned-dialog.tsx']) {
-      expect(read(file), file).toContain('col-span-3 w-full sm:col-span-1');
     }
     expect(read('src/features/catalogue/components/product-form.tsx')).toContain('size-11 shrink-0 cursor-pointer');
   });

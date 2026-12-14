@@ -1,18 +1,17 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { requirePermission, getStoreContext } from '@/lib/auth/session';
+import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { PurchaseForm, type PurchaseFormInitial } from '@/features/purchases/components/purchase-form';
 import { getPurchaseDetail } from '@/features/purchases/service';
 import { activeSupplierOptions } from '@/features/suppliers/service';
-import { dec } from '@/lib/money';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
 import { toDateInputValue } from '@/lib/dates';
 
 export const metadata: Metadata = { title: 'Edit purchase' };
 
 /** Form inputs take a plain decimal: no currency symbol and no digit grouping. */
-const inputAmount = (value: unknown) => (value === null || value === undefined ? '' : dec(value as never).toFixed(2));
+const inputAmount = (value: { toFixed: (digits: number) => string } | null) => (value === null ? '' : value.toFixed(2));
 
 type PurchaseLine = Awaited<ReturnType<typeof getPurchaseDetail>>['lines'][number];
 
@@ -50,11 +49,9 @@ function groupLinesByProduct(lines: PurchaseLine[], showCosts: boolean): Purchas
         attributeImages: attributeImageMap(product.attributes),
         productImage: product.primaryImage,
       }),
-      defaultUnitCost: showCosts
-        ? line.stockItem.variant?.purchaseCost?.toString() ?? product.purchaseCost?.toString() ?? null
-        : null,
-      quantity: String(line.quantity),
-      unitCost: showCosts ? inputAmount(line.plannedUnitCost) : '',
+      defaultUnitCost: showCosts ? line.stockItem.variant?.cost?.toString() ?? null : null,
+      quantity: String(line.orderedQuantity),
+      unitCost: showCosts && line.unitCost !== null ? inputAmount(line.unitCost) : '',
     });
   }
   return [...byProduct.values()];
@@ -63,21 +60,18 @@ function groupLinesByProduct(lines: PurchaseLine[], showCosts: boolean): Purchas
 export default async function EditPurchasePage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const user = await requirePermission('purchases.edit');
-  const context = await getStoreContext();
   const purchase = await getPurchaseDetail(id);
 
-  // A received or cancelled purchase is closed history and cannot be reopened;
-  // the service enforces the same rule again on save.
-  if (purchase.status === 'RECEIVED' || purchase.status === 'CANCELLED') notFound();
+  // A completed purchase is closed history; the service enforces the same rule on save.
+  if (purchase.status === 'COMPLETE') notFound();
 
-  const stores = context.stores.filter((store) => user.isAdministrator || user.storeIds.includes(store.id));
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
   const canSeeSuppliers = user.isAdministrator || user.permissions.has('suppliers.view');
   const suppliers = canSeeSuppliers ? await activeSupplierOptions() : [];
-  // Keep the purchase's own supplier selectable even after it was archived.
-  const supplierOptions =
-    purchase.supplier && !suppliers.some((supplier) => supplier.id === purchase.supplier?.id)
-      ? [...suppliers, { id: purchase.supplier.id, name: purchase.supplier.name, contactPerson: null, phone: null }]
+  // Keep the purchase's own vendor selectable even after it was archived.
+  const vendorOptions =
+    purchase.vendor && !suppliers.some((supplier) => supplier.id === purchase.vendor?.id)
+      ? [...suppliers, { id: purchase.vendor.id, name: purchase.vendor.name, contactPerson: null, phone: null }]
       : suppliers;
 
   const initial: PurchaseFormInitial = {
@@ -87,13 +81,13 @@ export default async function EditPurchasePage({ params }: { params: Promise<{ i
     hasReceipts: purchase.receipts.length > 0,
     storeId: purchase.storeId,
     purchaseDate: toDateInputValue(purchase.purchaseDate),
-    supplierId: purchase.supplierId ?? '',
-    supplierName: purchase.supplierName ?? '',
-    supplierContactPerson: purchase.supplierContactPerson ?? '',
-    supplierPhone: purchase.supplierPhone ?? '',
-    supplierEmail: purchase.supplierEmail ?? '',
-    supplierAddress: purchase.supplierAddress ?? '',
-    supplierInvoiceNo: purchase.supplierInvoiceNo ?? '',
+    vendorId: purchase.vendorId ?? '',
+    vendorName: purchase.vendorName ?? '',
+    vendorContactPerson: purchase.vendorContactPerson ?? '',
+    vendorPhone: purchase.vendorPhone ?? '',
+    vendorEmail: purchase.vendorEmail ?? '',
+    vendorAddress: purchase.vendorAddress ?? '',
+    invoiceNo: purchase.invoiceNo ?? '',
     declaredTotal: showCosts ? inputAmount(purchase.declaredTotal) : '',
     extraCharge: showCosts ? inputAmount(purchase.extraCharge) : '',
     note: purchase.note ?? '',
@@ -106,7 +100,7 @@ export default async function EditPurchasePage({ params }: { params: Promise<{ i
     <div className="space-y-5">
       <PageHeader
         title={`Edit ${purchase.code}`}
-        description="Supplier, date and note stay editable. Once stock has been received the items and quantities are locked history."
+        description="Vendor, date and note stay editable until the purchase is completed. Received quantities and costs are locked history."
         breadcrumbs={[
           { label: 'Purchases', href: '/purchases' },
           { label: purchase.code, href: `/purchases/${purchase.id}` },
@@ -114,10 +108,10 @@ export default async function EditPurchasePage({ params }: { params: Promise<{ i
         ]}
       />
       <PurchaseForm
-        stores={stores.map((store) => ({ id: store.id, name: store.name }))}
+        stores={[{ id: purchase.storeId, name: purchase.store.name }]}
         activeStoreId={purchase.storeId}
         showCosts={showCosts}
-        suppliers={supplierOptions}
+        suppliers={vendorOptions}
         initial={initial}
       />
     </div>

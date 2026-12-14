@@ -49,9 +49,9 @@ demo-only.
 
 | Area | Highlights |
 | --- | --- |
-| **Catalogue** | Regular and variant products (variant matrix), categories, brands, attributes, images, purchase-cost history, archive/restore. Costs are redacted without `costs.view`. |
-| **Inventory** | One stock identity per sellable SKU (`StockItem`). Ledger-based balances (sellable / damaged / pending inspection), reservations, adjustments with a document number, inter-store transfers with shortfalls. |
-| **Purchasing** | Supplier data as a per-purchase snapshot, partial and over-receipts (permission + reason), receipt costs recorded on the receipt without rewriting catalogue costs. |
+| **Catalogue** | Regular and variant products (variant matrix), categories, brands, attributes, images, archive/restore. The current unit cost lives on the variant, so each size/colour can cost differently; `products/set-cost` edits it with a reason and the purchase history keeps the audit. Costs are redacted without `costs.view`. |
+| **Inventory** | One stock identity per sellable SKU (`StockItem`). A nine-bucket ledger (`NULL`, `IN_AIR`, `LOST_IN_AIR`, `ON_HAND`, `BOOKED`, `INCOMING_TRANSIT`, `OUTGOING_TRANSIT`, `DAMAGED`, `COMPLETE`, `LOST`) where every quantity change is one movement naming a source and a destination bucket. Adjustments are documents that post atomically and are corrected only by reversal; store transfers post both legs immediately. |
+| **Purchasing** | Vendor data as a per-purchase snapshot (`vendorId` optional link), units ordered into `IN_AIR` and received into `ON_HAND`, partial and over-receipts (permission + reason), and a completion step that books never-received units into `LOST_IN_AIR`. Receipt unit costs are recorded on the receipt and never rewrite the variant cost. |
 | **Customers** | Phone lookup that tolerates shared numbers and never merges; archive instead of delete when orders exist. |
 | **Orders** | Creation with live pricing preview and stock reservation. After dispatch, the internal header is re-derived transactionally from persisted line quantities (`Partially delivered`, `Partially exchanged`, or `Mixed outcomes`); bulk actions are blocked when quantities are ambiguous. Courier and settlement remain independent dimensions. Optimistic concurrency (`version`), idempotency keys, and dedicated workflow transitions. |
 | **Returns** | Return & Delivery is the single quantity-status and physical-receipt workspace. Split-quantity status history records actor, time, quantity, status and reason; physical receipt dispositions stock through the ledger without deleting prior events. Refunds are managed only in Customer & Courier and capped at collected money unless a reasoned override is approved. Exchanges create a normal editable replacement order atomically with the direct links and source-quantity status changes. |
@@ -82,10 +82,13 @@ Regular products own exactly one (`variantId = NULL`); variant products own one
 per variant. Orders, purchases, transfers and the ledger reference `stockItemId`
 only, so a stock question always has one answer.
 
-**Concurrency.** Every stock change goes through `applyStockMovements`, which
-locks balance rows in a deterministic order inside a short interactive
-transaction, re-validates availability, then writes the balance and the immutable
-ledger row together. Editable aggregates carry `version` for optimistic
+**Concurrency.** Every stock change goes through `applyMovements`, which
+declares a source bucket and a destination bucket (both sides of the ledger),
+inserts any missing balance rows, locks them by key in a deterministic order
+inside a short interactive transaction, re-validates that every source holds its
+quantity, then writes the balances and the immutable ledger rows together. A
+reversal is another movement pair with `reversesMovementId` set, so no posted
+document is ever edited or deleted. Editable aggregates carry `version` for optimistic
 concurrency, and mutations accept idempotency keys so double submits and webhook
 retries are safe.
 
@@ -126,7 +129,9 @@ confirmation, keep prior audit rows, and use compensating inventory-ledger
 movements when a received disposition changes. Return and exchange receipts
 remain separate from refunds. `EXCHANGE_PROCESSING` can only be created by the
 atomic exchange-order workflow, and `EXCHANGED` is reached only after physical
-receipt of the linked original goods.
+receipt of the linked original goods. `markReturned` receives one disposition per
+change (`RETURNED`, `DAMAGED`, `LOST`) and a store, so a mixed parcel restocks and
+writes off in one transaction.
 
 Exchange selection is temporary until the normal editable replacement-order
 form saves. The replacement, direct links, source-line splits/status changes,
@@ -138,15 +143,14 @@ second chain visualization. Exchange History contains only the direct previous
 order and direct replacement orders, in separate sections with linked quantities,
 statuses, receipt/disposition counts and links to open each order.
 
-`npm run db:migrate` runs the idempotent, targeted cleanup for the obsolete
-`Order.lineResolutionNeeded` column, adds nullable `OrderStatusHistory.orderLineId`
-and `quantity` fields plus their lookup index, then applies the Prisma schema
-without `--accept-data-loss`. Existing audit rows remain intact with null quantity
-references; new rows carry the split line and quantity. The cleanup and additive
-migration inspect only their named columns/index and preserve order, line, stock,
-and activity history. Check the configured target database and planned DDL before
-running it. `npm run db:reset` remains a destructive development/test utility
-and must not be used as a production schema migration.
+`prisma/migrations/20261213120000_order_inventory_policy` is the policy
+migration: it replaces the fixed stock columns with the bucket ledger, moves the
+current unit cost from the product to the variant, and reworks purchases,
+transfers and adjustments to their document forms. It is destructive by design
+(old fixed-quantity columns and product-level costs cannot be mapped onto the new
+model automatically), so check the configured target database and the planned DDL
+before running it. `npm run db:reset` remains a destructive development/test
+utility and must not be used as a production schema migration.
 
 **Courier setup.** Settings → Courier stores credentials per provider. The
 effective courier is shown at the top of the screen; with nothing configured, a

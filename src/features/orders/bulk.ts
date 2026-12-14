@@ -1,10 +1,10 @@
 import 'server-only';
 
-import type { OrderInternalStatus, Prisma } from '@prisma/client';
+import type { OrderStatus, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import type { SessionUser } from '@/lib/auth/session';
-import { changeInternalStatus, stockShortagesFor } from '@/features/orders/service';
-import { allowedInternalTransitions, statusHoldsReservation, INTERNAL_STATUS_LABELS } from '@/features/orders/status';
+import { changeOrderStatus, stockShortagesFor } from '@/features/orders/service';
+import { allowedOrderTransitions, lineStatusHoldsReservation, ORDER_STATUS_LABELS } from '@/features/orders/status';
 import { canAccessStore } from '@/lib/auth/session';
 import { NotFoundError } from '@/lib/errors';
 
@@ -18,24 +18,24 @@ import { NotFoundError } from '@/lib/errors';
  *      and the failures are reported back individually.
  */
 
-export type BulkBlockReason = { orderId: string; code: string; reason: string; from: OrderInternalStatus };
+export type BulkBlockReason = { orderId: string; code: string; reason: string; from: OrderStatus };
 
 export type BulkPreview = {
   /** Statuses reachable from EVERY selected order, so the dropdown is safe. */
-  reachable: OrderInternalStatus[];
-  eligible: Array<{ orderId: string; code: string; from: OrderInternalStatus }>;
+  reachable: OrderStatus[];
+  eligible: Array<{ orderId: string; code: string; from: OrderStatus }>;
   blocked: BulkBlockReason[];
-  /** Units that will be reserved (+), released (−) or deducted. */
+  /** Units that will be reserved or released by the move. */
   unitsToReserve: number;
   unitsToRelease: number;
-  unitsToDeduct: number;
+  /** External courier calls the move implies (booking or cancelling a parcel). */
   courierCalls: number;
 };
 
-const STATUS_FLOW_LABEL = (status: OrderInternalStatus) => INTERNAL_STATUS_LABELS[status] ?? status;
+const STATUS_FLOW_LABEL = (status: OrderStatus) => ORDER_STATUS_LABELS[status] ?? status;
 
 /** Statuses every selected order can reach without an override. */
-const WORKFLOW_ONLY_BULK_TARGETS = new Set<OrderInternalStatus>([
+const WORKFLOW_ONLY_BULK_TARGETS = new Set<OrderStatus>([
   'READY_TO_DISPATCH',
   'DELIVERED',
   'PARTIALLY_DELIVERED',
@@ -48,7 +48,7 @@ const WORKFLOW_ONLY_BULK_TARGETS = new Set<OrderInternalStatus>([
   'MIXED',
 ]);
 
-const DERIVED_ONLY_BULK_TARGETS = new Set<OrderInternalStatus>([
+const DERIVED_ONLY_BULK_TARGETS = new Set<OrderStatus>([
   'DELIVERED',
   'PARTIALLY_DELIVERED',
   'RETURN_PROCESSING',
@@ -62,11 +62,14 @@ const DERIVED_ONLY_BULK_TARGETS = new Set<OrderInternalStatus>([
 
 const PRE_DISPATCH_LINE_STATUSES = new Set(['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH']);
 
-export function commonTargets(statuses: OrderInternalStatus[]): OrderInternalStatus[] {
+/** Header-only moves a bulk action may take; dispatch and booking have their own flows. */
+const BULK_TARGETS = new Set<OrderStatus>(['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'CANCELLED']);
+
+export function commonTargets(statuses: OrderStatus[]): OrderStatus[] {
   if (statuses.length === 0) return [];
   const [first, ...rest] = statuses;
-  const candidates = allowedInternalTransitions(first!).filter((status) => status !== first && !WORKFLOW_ONLY_BULK_TARGETS.has(status));
-  return candidates.filter((status) => rest.every((from) => allowedInternalTransitions(from).includes(status)));
+  const candidates = allowedOrderTransitions(first!).filter((status) => status !== first && BULK_TARGETS.has(status) && !WORKFLOW_ONLY_BULK_TARGETS.has(status));
+  return candidates.filter((status) => rest.every((from) => allowedOrderTransitions(from).includes(status)));
 }
 
 /**
@@ -77,12 +80,12 @@ export function commonTargets(statuses: OrderInternalStatus[]): OrderInternalSta
  * cancellation, not an internal status flip. Confirmation re-checks stock.
  */
 async function blockReasonFor(
-  order: { id: string; code: string; internalStatus: OrderInternalStatus; storeId: string; isExchange: boolean },
-  target: OrderInternalStatus,
+  order: { id: string; code: string; status: OrderStatus; storeId: string; isExchange: boolean },
+  target: OrderStatus,
   override: boolean,
   allowStockOverride: boolean,
 ): Promise<string | null> {
-  const from = order.internalStatus;
+  const from = order.status;
   if (override && target === 'DISPATCHED') {
     return `${order.code}: bulk Dispatch must use the stock-aware standard workflow, not the status-only override.`;
   }
@@ -107,7 +110,7 @@ async function blockReasonFor(
   if (!override && target === 'CANCELLED' && ['DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURNED', 'RETURN_PROCESSING'].includes(from)) {
     return `${order.code} is ${STATUS_FLOW_LABEL(from)}; cancellation is not allowed after dispatch.`;
   }
-  const allowed = allowedInternalTransitions(from).includes(target);
+  const allowed = allowedOrderTransitions(from).includes(target);
   if (!allowed && !override) {
     return `${order.code} is ${STATUS_FLOW_LABEL(from)}; ${STATUS_FLOW_LABEL(target).toLowerCase()} is not an allowed next step.`;
   }
@@ -136,10 +139,10 @@ async function blockReasonFor(
  * person taking it needs to see exactly which lines will move stock, in which
  * direction, and what happens to the courier before they commit.
  */
-export async function overridePreview(orderId: string, target: OrderInternalStatus): Promise<{
+export async function overridePreview(orderId: string, target: OrderStatus): Promise<{
   code: string;
-  from: OrderInternalStatus;
-  to: OrderInternalStatus;
+  from: OrderStatus;
+  to: OrderStatus;
   stock: Array<{ sku: string; productTitle: string; quantity: number; effect: 'reserve' | 'release' | 'deduct' | 'none'; note: string }>;
   courier: string;
   settlement: string;
@@ -148,7 +151,7 @@ export async function overridePreview(orderId: string, target: OrderInternalStat
     where: { id: orderId },
     select: {
       code: true,
-      internalStatus: true,
+      status: true,
       courierStatus: true,
       settlementStatus: true,
       consignment: { select: { id: true } },
@@ -165,7 +168,7 @@ export async function overridePreview(orderId: string, target: OrderInternalStat
   }));
   return {
     code: order.code,
-    from: order.internalStatus,
+    from: order.status,
     to: target,
     stock,
     courier: 'No courier action — this is a status-only override',
@@ -175,14 +178,14 @@ export async function overridePreview(orderId: string, target: OrderInternalStat
 
 export async function previewBulkStatus(
   user: SessionUser,
-  input: { orderIds: string[]; target: OrderInternalStatus; override?: boolean },
+  input: { orderIds: string[]; target: OrderStatus; override?: boolean },
 ): Promise<BulkPreview> {
   const orders = await prisma.order.findMany({
     where: { id: { in: input.orderIds } },
     select: {
       id: true,
       code: true,
-      internalStatus: true,
+      status: true,
       storeId: true,
       isExchange: true,
       courierStatus: true,
@@ -202,13 +205,13 @@ export async function previewBulkStatus(
       continue;
     }
     if (!canAccessStore(user, order.storeId)) {
-      blocked.push({ orderId, code: order.code, reason: `You do not have access to ${order.code}'s store.`, from: order.internalStatus });
+      blocked.push({ orderId, code: order.code, reason: `You do not have access to ${order.code}'s store.`, from: order.status });
       continue;
     }
     const override = Boolean(input.override);
     const activeStatuses = order.lines.filter((line) => line.status !== 'CANCELLED').map((line) => line.status);
     let reason = await blockReasonFor(order, input.target, override, allowStockOverride);
-    const restoringCancelled = order.internalStatus === 'CANCELLED' && input.target === 'PENDING' &&
+    const restoringCancelled = order.status === 'CANCELLED' && input.target === 'PENDING' &&
       order.lines.length > 0 && order.lines.every((line) => line.status === 'CANCELLED');
     if (!reason && activeStatuses.length === 0 && !restoringCancelled) {
       reason = `${order.code} has no active quantities eligible for this bulk status change.`;
@@ -232,35 +235,37 @@ export async function previewBulkStatus(
         reason = `${order.code} has line quantities outside the cancellable pre-dispatch states.`;
       }
     }
-    if (reason) blocked.push({ orderId: order.id, code: order.code, reason, from: order.internalStatus });
-    else eligible.push({ orderId: order.id, code: order.code, from: order.internalStatus });
+    if (reason) blocked.push({ orderId: order.id, code: order.code, reason, from: order.status });
+    else eligible.push({ orderId: order.id, code: order.code, from: order.status });
   }
 
   // Consequences, computed only from orders that will actually change.
   let unitsToReserve = 0;
   let unitsToRelease = 0;
-  let unitsToDeduct = 0;
   let courierCalls = 0;
   for (const entry of eligible) {
     const order = byId.get(entry.orderId)!;
     const units = order.lines.filter((line) => line.status !== 'CANCELLED').reduce((total, line) => total + line.quantity, 0);
-    const wasHolding = statusHoldsReservation(entry.from);
-    const willHold = statusHoldsReservation(input.target);
-    if (!wasHolding && willHold) unitsToReserve += units;
-    if (wasHolding && !willHold && input.target !== 'DISPATCHED') unitsToRelease += units;
-    if (input.target === 'DISPATCHED' && wasHolding) unitsToDeduct += units;
+    // Reservation follows the line statuses, so weigh the units that actually
+    // hold stock now against what the target will hold afterwards.
+    const heldNow = order.lines
+      .filter((line) => lineStatusHoldsReservation(line.status))
+      .reduce((total, line) => total + line.quantity, 0);
+    const targetHolds = input.target === 'PENDING' || input.target === 'CONFIRMED';
+    const heldAfter = targetHolds ? units : 0;
+    if (heldAfter > heldNow) unitsToReserve += heldAfter - heldNow;
+    if (heldNow > heldAfter) unitsToRelease += heldNow - heldAfter;
     // Booking/cancelling consignments is an external call, surfaced as a warning.
     if (input.target === 'READY_TO_DISPATCH' || (input.target === 'CANCELLED' && order.courierStatus !== 'NOT_BOOKED')) courierCalls += 1;
   }
 
-  const statuses = orders.map((order) => order.internalStatus);
+  const statuses = orders.map((order) => order.status);
   return {
     reachable: commonTargets(statuses),
     eligible,
     blocked,
     unitsToReserve,
     unitsToRelease,
-    unitsToDeduct,
     courierCalls,
   };
 }
@@ -279,21 +284,19 @@ export type BulkResult = {
  */
 export async function bulkChangeStatus(
   user: SessionUser,
-  input: { orderIds: string[]; target: OrderInternalStatus; reason?: string | null; override?: boolean },
+  input: { orderIds: string[]; target: OrderStatus; reason?: string | null; override?: boolean },
 ): Promise<BulkResult> {
   const preview = await previewBulkStatus(user, input);
   const updated: BulkResult['updated'] = [];
   const failed: BulkResult['failed'] = preview.blocked.map((entry) => ({ orderId: entry.orderId, code: entry.code, reason: entry.reason }));
-  const allowStockOverride = user.isAdministrator || user.permissions.has('orders.stock_override');
 
   for (const entry of preview.eligible) {
     try {
-      await changeInternalStatus(user, {
+      await changeOrderStatus(user, {
         orderId: entry.orderId,
         status: input.target,
         reason: input.reason ?? null,
         override: Boolean(input.override),
-        allowStockOverride,
       });
       updated.push({ orderId: entry.orderId, code: entry.code });
     } catch (error) {
@@ -339,7 +342,7 @@ export async function bulkBookAllConfirmed(
   user: SessionUser,
   input: { storeId: string | null; provider?: string; filters?: { q?: string; from?: string; to?: string; district?: string }; limit?: number },
 ): Promise<BulkResult> {
-  const conditions: Prisma.OrderWhereInput[] = [{ internalStatus: 'CONFIRMED' }, { consignment: { is: null } }];
+  const conditions: Prisma.OrderWhereInput[] = [{ status: 'CONFIRMED' }, { consignment: { is: null } }];
   if (input.storeId) conditions.push({ storeId: input.storeId });
   if (!user.isAdministrator) conditions.push({ storeId: { in: user.storeIds.length ? user.storeIds : ['__none__'] } });
   if (input.filters?.q) {
@@ -366,7 +369,7 @@ export async function bulkBookAllConfirmed(
 }
 
 /** Statuses present in a selection, for the dialog's dropdown. */
-export async function selectionStatuses(orderIds: string[]): Promise<OrderInternalStatus[]> {
-  const rows = await prisma.order.findMany({ where: { id: { in: orderIds } }, select: { internalStatus: true } });
-  return [...new Set(rows.map((row) => row.internalStatus))];
+export async function selectionStatuses(orderIds: string[]): Promise<OrderStatus[]> {
+  const rows = await prisma.order.findMany({ where: { id: { in: orderIds } }, select: { status: true } });
+  return [...new Set(rows.map((row) => row.status))];
 }

@@ -1,31 +1,49 @@
 import 'server-only';
 
 import type { Prisma } from '@prisma/client';
-import { prisma } from '@/lib/db';
+import { prisma, type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
-import { DomainError, ForbiddenError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
+import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { nextDocumentNumber } from '@/lib/documents';
 import { recordActivity } from '@/lib/activity';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
-import { applyStockMovements, getBalanceList } from '@/features/inventory/service';
+import { parseBusinessDate } from '@/lib/dates';
+import { applyMovements, getAvailability, reverseMovements } from '@/features/inventory/service';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
-import type { TransferInput, TransferLineInput, UpdateTransferInput } from '@/features/inventory/transfer-schemas';
+
+/**
+ * Store transfers (policy §11).
+ *
+ * A transfer is immediate: both legs are posted in the same transaction, so the
+ * business-wide total for a variant never changes and no in-transit state exists.
+ * A posted transfer is corrected only by a reversal (compensating movements).
+ */
+
+export type TransferLineInput = { stockItemId: string; quantity: number };
+
+export type TransferInput = {
+  fromStoreId: string;
+  toStoreId: string;
+  transferDate?: string | null;
+  note?: string | null;
+  lines: TransferLineInput[];
+  idempotencyKey?: string | null;
+};
 
 const TRANSFER_SELECT = {
   id: true,
   code: true,
   status: true,
+  transferDate: true,
   note: true,
-  sendNote: true,
-  receiveNote: true,
   version: true,
-  createdByName: true,
-  sentAt: true,
-  receivedAt: true,
-  receivedByName: true,
-  cancelledAt: true,
-  cancelReason: true,
   createdAt: true,
+  postedAt: true,
+  postedByName: true,
+  reversedAt: true,
+  reversedByName: true,
+  reversalReason: true,
+  createdByName: true,
   fromStoreId: true,
   toStoreId: true,
   fromStore: { select: { id: true, name: true, code: true } },
@@ -35,7 +53,6 @@ const TRANSFER_SELECT = {
       id: true,
       stockItemId: true,
       quantity: true,
-      receivedQuantity: true,
       snapshotTitle: true,
       snapshotSku: true,
       snapshotVariantLabel: true,
@@ -46,64 +63,153 @@ const TRANSFER_SELECT = {
 
 export type TransferRow = Prisma.TransferGetPayload<{ select: typeof TRANSFER_SELECT }>;
 
-function requireStore(user: SessionUser, storeId: string): void {
-  if (!canAccessStore(user, storeId)) throw new ForbiddenError('You do not have access to one of those stores.');
+const TRANSFER_LIST_SELECT = {
+  id: true,
+  code: true,
+  status: true,
+  transferDate: true,
+  createdAt: true,
+  note: true,
+  reversedAt: true,
+  fromStore: { select: { name: true } },
+  toStore: { select: { name: true } },
+  _count: { select: { lines: true } },
+  lines: { select: { quantity: true } },
+} satisfies Prisma.TransferSelect;
+
+export type TransferListRow = Prisma.TransferGetPayload<{ select: typeof TRANSFER_LIST_SELECT }>;
+
+function requireStores(user: SessionUser, fromStoreId: string, toStoreId: string): void {
+  if (!canAccessStore(user, fromStoreId) || !canAccessStore(user, toStoreId)) {
+    throw new ForbiddenError('You do not have access to one of those stores.');
+  }
+  if (fromStoreId === toStoreId) throw new ValidationError('Choose two different stores.', { toStoreId: ['Same store'] });
 }
 
-/**
- * Creates a DRAFT transfer. Drafts hold no stock: nothing leaves the sending
- * branch until someone sends it, so a half-finished transfer can never block a
- * sale. The sending store must have the quantity available at send time.
- */
+/** Posts a transfer: source On hand → Null, then Null → destination On hand. */
+export async function postTransferInTx(
+  tx: Tx,
+  user: SessionUser,
+  input: {
+    fromStoreId: string;
+    toStoreId: string;
+    transferDate: Date;
+    note?: string | null;
+    lines: TransferLineInput[];
+    idempotencyKey?: string | null;
+  },
+): Promise<{ id: string; code: string }> {
+  if (input.lines.length === 0) throw new ValidationError('Add at least one line to transfer.');
+  if (input.lines.some((line) => !Number.isInteger(line.quantity) || line.quantity <= 0)) {
+    throw new ValidationError('Transfer quantities must be whole numbers greater than zero.');
+  }
+  const uniqueItems = new Set(input.lines.map((line) => line.stockItemId));
+  if (uniqueItems.size !== input.lines.length) throw new ValidationError('The same item appears twice. Combine the quantities.');
+
+  const stores = await tx.store.findMany({
+    where: { id: { in: [input.fromStoreId, input.toStoreId] }, isActive: true },
+    select: { id: true },
+  });
+  if (stores.length !== 2) throw new ValidationError('Both stores must be active.');
+
+  const items = await tx.stockItem.findMany({
+    where: { id: { in: [...uniqueItems] }, isActive: true },
+    select: { id: true, sku: true, title: true, variantLabel: true },
+  });
+  if (items.length !== uniqueItems.size) throw new ValidationError('One or more items are no longer available.');
+
+  const code = await nextDocumentNumber(tx, 'TRANSFER');
+  const transfer = await tx.transfer.create({
+    data: {
+      code,
+      fromStoreId: input.fromStoreId,
+      toStoreId: input.toStoreId,
+      transferDate: input.transferDate,
+      note: input.note ?? null,
+      status: 'POSTED',
+      postedAt: new Date(),
+      postedById: user.id,
+      postedByName: user.name,
+      createdById: user.id,
+      createdByName: user.name,
+      idempotencyKey: input.idempotencyKey ?? null,
+      lines: {
+        create: input.lines.map((line) => {
+          const item = items.find((candidate) => candidate.id === line.stockItemId)!;
+          return {
+            stockItemId: item.id,
+            quantity: line.quantity,
+            snapshotTitle: item.title,
+            snapshotSku: item.sku,
+            snapshotVariantLabel: item.variantLabel,
+          };
+        }),
+      },
+    },
+    select: { id: true, code: true },
+  });
+
+  // One movement per line per leg, applied atomically by the shared service.
+  const movements = input.lines.flatMap((line) => [
+    {
+      stockItemId: line.stockItemId,
+      sourceBucket: 'ON_HAND' as const,
+      destinationBucket: 'NULL' as const,
+      sourceStoreId: input.fromStoreId,
+      destinationStoreId: null,
+      quantity: line.quantity,
+      type: 'INVENTORY_TRANSFER' as const,
+      referenceType: 'Transfer',
+      referenceId: transfer.id,
+      referenceNumber: transfer.code,
+      reason: 'Transfer out',
+    },
+    {
+      stockItemId: line.stockItemId,
+      sourceBucket: 'NULL' as const,
+      destinationBucket: 'ON_HAND' as const,
+      sourceStoreId: null,
+      destinationStoreId: input.toStoreId,
+      quantity: line.quantity,
+      type: 'INVENTORY_TRANSFER' as const,
+      referenceType: 'Transfer',
+      referenceId: transfer.id,
+      referenceNumber: transfer.code,
+      reason: 'Transfer in',
+    },
+  ]);
+  const applied = await applyMovements(tx, movements, { actorId: user.id, actorName: user.name, referenceLabel: transfer.code });
+
+  const lines = await tx.transferLine.findMany({ where: { transferId: transfer.id }, orderBy: { id: 'asc' }, select: { id: true } });
+  for (const [index, line] of lines.entries()) {
+    const ids = applied.slice(index * 2, index * 2 + 2).map((movement) => movement.movementId);
+    await tx.transferLine.update({ where: { id: line.id }, data: { movementIds: ids } });
+  }
+  return transfer;
+}
+
 export async function createTransfer(user: SessionUser, input: TransferInput): Promise<{ id: string; code: string }> {
-  requireStore(user, input.fromStoreId);
-  if (input.toStoreId !== input.fromStoreId) requireStore(user, input.toStoreId);
-  if (input.fromStoreId === input.toStoreId) throw new ValidationError('Choose two different stores.', { toStoreId: ['Same store'] });
+  if (!user.isAdministrator && !user.permissions.has('transfers.create')) {
+    throw new ForbiddenError('You need the "transfers.create" permission to transfer stock.');
+  }
+  requireStores(user, input.fromStoreId, input.toStoreId);
 
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'transfer.create');
-    const stores = await tx.store.findMany({
-      where: { id: { in: [input.fromStoreId, input.toStoreId] }, isActive: true },
-      select: { id: true },
+    const transfer = await postTransferInTx(tx, user, {
+      fromStoreId: input.fromStoreId,
+      toStoreId: input.toStoreId,
+      transferDate: input.transferDate ? parseBusinessDate(input.transferDate) : new Date(),
+      note: input.note,
+      lines: input.lines,
+      idempotencyKey: input.idempotencyKey,
     });
-    if (stores.length !== 2) throw new ValidationError('Both stores must be active.');
-
-    const items = await tx.stockItem.findMany({
-      where: { id: { in: input.lines.map((line) => line.stockItemId) }, isActive: true },
-      select: { id: true, sku: true, title: true, variantLabel: true },
-    });
-    if (items.length !== input.lines.length) throw new ValidationError('One or more items are no longer available.');
-
-    const code = await nextDocumentNumber(tx, 'TRANSFER');
-    const transfer = await tx.transfer.create({
-      data: {
-        code,
-        fromStoreId: input.fromStoreId,
-        toStoreId: input.toStoreId,
-        note: input.note ?? null,
-        status: 'DRAFT',
-        createdById: user.id,
-        createdByName: user.name,
-        idempotencyKey: input.idempotencyKey ?? null,
-        lines: {
-          create: input.lines.map((line: TransferLineInput) => {
-            const item = items.find((candidate) => candidate.id === line.stockItemId)!;
-            return {
-              stockItemId: item.id,
-              quantity: line.quantity,
-              snapshotTitle: item.title,
-              snapshotSku: item.sku,
-              snapshotVariantLabel: item.variantLabel,
-            };
-          }),
-        },
-      },
-      select: { id: true, code: true },
-    });
-    if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: transfer.id } });
+    if (input.idempotencyKey) {
+      await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: transfer.id } });
+    }
     await recordActivity(tx, user, {
       module: 'transfers',
-      action: 'TRANSFER_CREATED',
+      action: 'TRANSFER_POSTED',
       entityType: 'Transfer',
       entityId: transfer.id,
       entityRef: transfer.code,
@@ -114,236 +220,95 @@ export async function createTransfer(user: SessionUser, input: TransferInput): P
   });
 }
 
-/**
- * Sends a draft: stock leaves the sending store (`TRANSFER_OUT`) and the goods
- * are in transit. Nothing is added to the destination until it is received, so
- * a lost parcel is visible as an in-transit shortage rather than phantom stock.
- */
-export async function sendTransfer(user: SessionUser, input: { transferId: string; expectedVersion: number; sendNote?: string | null }): Promise<void> {
-  await withTransaction(async (tx) => {
+/** Reverses a posted transfer with compensating movements. */
+export async function reverseTransfer(
+  user: SessionUser,
+  input: { transferId: string; reason: string },
+): Promise<{ code: string }> {
+  if (!user.isAdministrator && !user.permissions.has('transfers.reverse')) {
+    throw new ForbiddenError('You need the "transfers.reverse" permission to reverse a transfer.');
+  }
+  if (input.reason.trim().length < 5) throw new ValidationError('A reason of at least 5 characters is required.', { reason: ['Required'] });
+
+  return withTransaction(async (tx) => {
     const transfer = await tx.transfer.findUnique({
       where: { id: input.transferId },
-      select: { ...TRANSFER_SELECT, status: true },
+      select: { id: true, code: true, status: true, fromStoreId: true, toStoreId: true, version: true, lines: { select: { id: true } } },
     });
     if (!transfer) throw new NotFoundError('Transfer');
-    requireStore(user, transfer.fromStoreId);
-    if (transfer.version !== input.expectedVersion) throw new VersionConflictError('transfer');
-    if (transfer.status !== 'DRAFT') throw new DomainError('Only a draft transfer can be sent.', 'INVALID_TRANSITION');
-    if (transfer.lines.length === 0) throw new ValidationError('Add at least one line before sending.');
+    requireStores(user, transfer.fromStoreId, transfer.toStoreId);
+    if (transfer.status !== 'POSTED') throw new DomainError('Only a posted transfer can be reversed.', 'INVALID_STATUS');
 
-    await applyStockMovements(
+    const movementRows = await tx.inventoryMovement.findMany({
+      where: { referenceType: 'Transfer', referenceId: transfer.id, reversesMovementId: null },
+      select: { id: true, stockItemId: true, sourceBucket: true, destinationBucket: true, sourceStoreId: true, destinationStoreId: true, quantity: true },
+    });
+    if (movementRows.length === 0) throw new ConflictError('No posted movements were found for this transfer.');
+
+    await reverseMovements(
       tx,
-      transfer.lines.map((line) => ({
-        stockItemId: line.stockItemId,
-        storeId: transfer.fromStoreId,
-        bucket: 'SELLABLE' as const,
-        quantity: -line.quantity,
-        type: 'TRANSFER_OUT' as const,
+      movementRows,
+      {
+        reason: `Transfer ${transfer.code} reversed: ${input.reason}`,
         referenceType: 'Transfer',
         referenceId: transfer.id,
         referenceNumber: transfer.code,
-        reason: `Transfer to ${transfer.toStore.name}`,
-      })),
+      },
       { actorId: user.id, actorName: user.name, referenceLabel: transfer.code },
     );
-
-    await tx.transfer.update({
-      where: { id: transfer.id },
-      data: { status: 'IN_TRANSIT', sentAt: new Date(), sentById: user.id, sendNote: input.sendNote ?? null, version: { increment: 1 } },
+    const claimed = await tx.transfer.updateMany({
+      where: { id: transfer.id, status: 'POSTED', version: transfer.version },
+      data: { status: 'REVERSED', reversedAt: new Date(), reversedById: user.id, reversedByName: user.name, reversalReason: input.reason, version: { increment: 1 } },
     });
+    if (claimed.count !== 1) throw new VersionConflictError('transfer');
     await recordActivity(tx, user, {
       module: 'transfers',
-      action: 'TRANSFER_SENT',
-      entityType: 'Transfer',
-      entityId: transfer.id,
-      entityRef: transfer.code,
-      storeId: transfer.fromStoreId,
-      beforeData: { status: 'DRAFT' },
-      afterData: { status: 'IN_TRANSIT', to: transfer.toStoreId },
-    });
-  });
-}
-
-/**
- * Receives an in-transit transfer. Shortfalls are allowed and are recorded on
- * each line (`receivedQuantity`); only the quantity actually received enters the
- * destination's sellable balance.
- */
-export async function receiveTransfer(
-  user: SessionUser,
-  input: { transferId: string; expectedVersion: number; receiveNote?: string | null; lines?: Array<{ lineId: string; receivedQuantity: number }> },
-): Promise<void> {
-  await withTransaction(async (tx) => {
-    const transfer = await tx.transfer.findUnique({ where: { id: input.transferId }, select: TRANSFER_SELECT });
-    if (!transfer) throw new NotFoundError('Transfer');
-    requireStore(user, transfer.toStoreId);
-    if (transfer.version !== input.expectedVersion) throw new VersionConflictError('transfer');
-    if (transfer.status !== 'IN_TRANSIT') throw new DomainError('Only a transfer in transit can be received.', 'INVALID_TRANSITION');
-
-    const requested = new Map((input.lines ?? []).map((line) => [line.lineId, line.receivedQuantity]));
-    const receipts = transfer.lines.map((line) => {
-      const quantity = requested.get(line.id) ?? line.quantity;
-      if (quantity > line.quantity) throw new ValidationError('Received quantity cannot exceed the sent quantity.');
-      if (quantity < 0) throw new ValidationError('Received quantity cannot be negative.');
-      return { line, quantity };
-    });
-    if (receipts.every((receipt) => receipt.quantity === 0)) throw new ValidationError('Record at least one received unit.');
-
-    const incoming = receipts.filter((receipt) => receipt.quantity > 0);
-    if (incoming.length > 0) {
-      await applyStockMovements(
-        tx,
-        incoming.map(({ line, quantity }) => ({
-          stockItemId: line.stockItemId,
-          storeId: transfer.toStoreId,
-          bucket: 'SELLABLE' as const,
-          quantity,
-          type: 'TRANSFER_IN' as const,
-          referenceType: 'Transfer',
-          referenceId: transfer.id,
-          referenceNumber: transfer.code,
-          reason: `Transfer from ${transfer.fromStore.name}`,
-        })),
-        { actorId: user.id, actorName: user.name, referenceLabel: transfer.code },
-      );
-    }
-    for (const { line, quantity } of receipts) {
-      if (quantity !== line.receivedQuantity) {
-        await tx.transferLine.update({ where: { id: line.id }, data: { receivedQuantity: quantity } });
-      }
-    }
-    await tx.transfer.update({
-      where: { id: transfer.id },
-      data: {
-        status: 'RECEIVED',
-        receivedAt: new Date(),
-        receivedById: user.id,
-        receivedByName: user.name,
-        receiveNote: input.receiveNote ?? null,
-        version: { increment: 1 },
-      },
-    });
-    const shortfall = receipts.filter((receipt) => receipt.quantity < receipt.line.quantity);
-    await recordActivity(tx, user, {
-      module: 'transfers',
-      action: 'TRANSFER_RECEIVED',
-      entityType: 'Transfer',
-      entityId: transfer.id,
-      entityRef: transfer.code,
-      storeId: transfer.toStoreId,
-      beforeData: { status: 'IN_TRANSIT' },
-      afterData: { status: 'RECEIVED', shortfalls: shortfall.map((receipt) => `${receipt.line.snapshotSku}: ${receipt.quantity}/${receipt.line.quantity}`) },
-    });
-  });
-}
-
-/**
- * Cancels a draft (nothing moves) or an in-transit transfer, in which case the
- * goods are put back into the sending store — the physical stock never left.
- */
-export async function cancelTransfer(user: SessionUser, input: { transferId: string; expectedVersion: number; reason: string }): Promise<void> {
-  await withTransaction(async (tx) => {
-    const transfer = await tx.transfer.findUnique({ where: { id: input.transferId }, select: TRANSFER_SELECT });
-    if (!transfer) throw new NotFoundError('Transfer');
-    requireStore(user, transfer.fromStoreId);
-    if (transfer.version !== input.expectedVersion) throw new VersionConflictError('transfer');
-    if (transfer.status === 'RECEIVED') throw new DomainError('A received transfer cannot be cancelled — record a return transfer instead.', 'ALREADY_RECEIVED');
-    if (transfer.status === 'CANCELLED') return;
-
-    if (transfer.status === 'IN_TRANSIT') {
-      await applyStockMovements(
-        tx,
-        transfer.lines.map((line) => ({
-          stockItemId: line.stockItemId,
-          storeId: transfer.fromStoreId,
-          bucket: 'SELLABLE' as const,
-          quantity: line.quantity,
-          type: 'TRANSFER_IN' as const,
-          referenceType: 'Transfer',
-          referenceId: transfer.id,
-          referenceNumber: transfer.code,
-          reason: 'Transfer cancelled — returned to sender',
-        })),
-        { actorId: user.id, actorName: user.name, referenceLabel: transfer.code },
-      );
-    }
-    await tx.transfer.update({
-      where: { id: transfer.id },
-      data: { status: 'CANCELLED', cancelledAt: new Date(), cancelReason: input.reason, version: { increment: 1 } },
-    });
-    await recordActivity(tx, user, {
-      module: 'transfers',
-      action: 'TRANSFER_CANCELLED',
+      action: 'TRANSFER_REVERSED',
       entityType: 'Transfer',
       entityId: transfer.id,
       entityRef: transfer.code,
       storeId: transfer.fromStoreId,
       reason: input.reason,
-      beforeData: { status: transfer.status },
-      afterData: { status: 'CANCELLED' },
     });
+    return { code: transfer.code };
   });
 }
 
-/**
- * Rewrites a DRAFT transfer (spec 4.5). Drafts hold no stock, so editing one is
- * pure record-keeping; once it is in transit the lines are frozen and any
- * correction goes through receiving and adjusting instead.
- */
-export async function updateTransfer(user: SessionUser, input: UpdateTransferInput): Promise<void> {
-  requireStore(user, input.fromStoreId);
-  requireStore(user, input.toStoreId);
-  if (input.fromStoreId === input.toStoreId) throw new ValidationError('Source and destination must be different.', { toStoreId: ['Same store'] });
-
-  await withTransaction(async (tx) => {
-    const transfer = await tx.transfer.findUnique({ where: { id: input.transferId }, select: { id: true, code: true, status: true, version: true } });
-    if (!transfer) throw new NotFoundError('Transfer');
-    if (transfer.version !== input.expectedVersion) throw new VersionConflictError('transfer');
-    if (transfer.status !== 'DRAFT') throw new DomainError('Only a draft transfer can be edited.', 'INVALID_TRANSITION');
-
-    const items = await tx.stockItem.findMany({
-      where: { id: { in: input.lines.map((line) => line.stockItemId) }, isActive: true },
-      select: { id: true, sku: true, title: true, variantLabel: true },
+export async function listTransfers(params: {
+  storeId?: string | null;
+  storeIds?: string[];
+  q?: string;
+  status?: string | null;
+  page: number;
+  pageSize: number;
+}) {
+  const conditions: Prisma.TransferWhereInput[] = [];
+  if (params.storeId) conditions.push({ OR: [{ fromStoreId: params.storeId }, { toStoreId: params.storeId }] });
+  else if (params.storeIds && params.storeIds.length > 0) {
+    conditions.push({ OR: [{ fromStoreId: { in: params.storeIds } }, { toStoreId: { in: params.storeIds } }] });
+  }
+  if (params.status) conditions.push({ status: params.status as never });
+  if (params.q) {
+    conditions.push({
+      OR: [
+        { code: { contains: params.q } },
+        { note: { contains: params.q } },
+        { lines: { some: { snapshotSku: { contains: params.q } } } },
+      ],
     });
-    if (items.length !== input.lines.length) throw new ValidationError('One or more items are no longer available.');
-
-    await tx.transferLine.deleteMany({ where: { transferId: transfer.id } });
-    await tx.transfer.update({
-      where: { id: transfer.id },
-      data: {
-        fromStoreId: input.fromStoreId,
-        toStoreId: input.toStoreId,
-        note: input.note,
-        version: { increment: 1 },
-        lines: {
-          create: input.lines.map((line) => {
-            const item = items.find((candidate) => candidate.id === line.stockItemId)!;
-            return {
-              stockItemId: item.id,
-              quantity: line.quantity,
-              snapshotTitle: item.title,
-              snapshotSku: item.sku,
-              snapshotVariantLabel: item.variantLabel,
-            };
-          }),
-        },
-      },
-    });
-    await recordActivity(tx, user, {
-      module: 'transfers',
-      action: 'TRANSFER_UPDATED',
-      entityType: 'Transfer',
-      entityId: transfer.id,
-      entityRef: transfer.code,
-      storeId: input.fromStoreId,
-      afterData: { lines: input.lines.length },
-    });
-  });
-}
-
-/** Stores offered by the transfer form. */
-export async function transferStoreOptions() {
-  return prisma.store.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true } });
+  }
+  const where: Prisma.TransferWhereInput = conditions.length > 0 ? { AND: conditions } : {};
+  const [rows, total] = await Promise.all([
+    prisma.transfer.findMany({
+      where,
+      skip: (params.page - 1) * params.pageSize,
+      take: params.pageSize,
+      orderBy: { createdAt: 'desc' },
+      select: TRANSFER_LIST_SELECT,
+    }),
+    prisma.transfer.count({ where }),
+  ]);
+  return { rows, total };
 }
 
 export async function getTransferDetail(id: string): Promise<TransferRow> {
@@ -352,49 +317,11 @@ export async function getTransferDetail(id: string): Promise<TransferRow> {
   return transfer;
 }
 
-/** Availability in the sending store for each line, shown before sending. */
+export async function transferStoreOptions() {
+  return prisma.store.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true, code: true } });
+}
+
+/** On-hand/booked availability used by the transfer picker. */
 export async function transferAvailability(storeId: string, stockItemIds: string[]) {
-  return getBalanceList(storeId, stockItemIds);
-}
-
-export async function listTransfers(params: {
-  storeIds: string[];
-  q?: string;
-  status?: string;
-  page: number;
-  pageSize: number;
-}) {
-  const conditions: Prisma.TransferWhereInput[] = [];
-  if (params.storeIds.length > 0) {
-    conditions.push({ OR: [{ fromStoreId: { in: params.storeIds } }, { toStoreId: { in: params.storeIds } }] });
-  } else {
-    conditions.push({ id: '__none__' });
-  }
-  if (params.status) conditions.push({ status: params.status as never });
-  if (params.q) {
-    conditions.push({
-      OR: [{ code: { contains: params.q } }, { fromStore: { name: { contains: params.q } } }, { toStore: { name: { contains: params.q } } }],
-    });
-  }
-  const where: Prisma.TransferWhereInput = { AND: conditions };
-  const [rows, total] = await Promise.all([
-    prisma.transfer.findMany({
-      where,
-      skip: (params.page - 1) * params.pageSize,
-      take: params.pageSize,
-      orderBy: { createdAt: 'desc' },
-      select: TRANSFER_SELECT,
-    }),
-    prisma.transfer.count({ where }),
-  ]);
-  return { rows, total };
-}
-
-export async function transferStatusCounts(storeIds: string[]): Promise<Record<string, number>> {
-  const groups = await prisma.transfer.groupBy({
-    by: ['status'],
-    where: storeIds.length > 0 ? { OR: [{ fromStoreId: { in: storeIds } }, { toStoreId: { in: storeIds } }] } : { id: '__none__' },
-    _count: { _all: true },
-  });
-  return Object.fromEntries(groups.map((group) => [group.status, group._count._all]));
+  return getAvailability(storeId, stockItemIds);
 }

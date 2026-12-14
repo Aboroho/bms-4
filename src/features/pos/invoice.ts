@@ -42,7 +42,7 @@ export type OrderInvoiceViewModel = {
   changeAmount: string;
   courierCollectableAmount: string;
   isInStore: boolean;
-  internalStatus: string;
+  status: string;
   paymentStatus: string;
 };
 
@@ -59,7 +59,7 @@ export async function buildOrderInvoiceViewModel(orderId: string): Promise<Order
       channel: true,
       createdAt: true,
       orderDate: true,
-      internalStatus: true,
+      status: true,
       customerName: true,
       customerPhone: true,
       customerAltPhone: true,
@@ -163,7 +163,7 @@ export async function buildOrderInvoiceViewModel(orderId: string): Promise<Order
     changeAmount: change.greaterThan(0) ? moneyStr(change) : '0.00',
     courierCollectableAmount: moneyStr(courierCollectable),
     isInStore,
-    internalStatus: order.internalStatus,
+    status: order.status,
     paymentStatus,
   };
 }

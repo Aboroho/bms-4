@@ -37,7 +37,6 @@ const productSelect = {
   status: true,
   sellingPrice: true,
   discountPrice: true,
-  purchaseCost: true,
   primaryImage: true,
   lowStockThreshold: true,
   isFeatured: true,
@@ -63,7 +62,7 @@ const productSelect = {
       label: true,
       sellingPrice: true,
       discountPrice: true,
-      purchaseCost: true,
+      cost: true,
       imageUrl: true,
       isActive: true,
       position: true,
@@ -76,11 +75,6 @@ const productSelect = {
     orderBy: { position: 'asc' },
   },
   stockItems: { select: { id: true, sku: true, barcode: true, variantId: true, isActive: true, listPrice: true, sellingPrice: true, discountPrice: true, imageUrl: true } },
-  costHistory: {
-    select: { id: true, previousCost: true, newCost: true, reason: true, source: true, changedAt: true, changedById: true },
-    orderBy: { changedAt: 'desc' },
-    take: 20,
-  },
 } satisfies Prisma.ProductSelect;
 
 export type ProductDetail = Prisma.ProductGetPayload<{ select: typeof productSelect }>;
@@ -107,9 +101,7 @@ export function redactCosts(product: ProductDetail, showCosts: boolean): Product
   if (showCosts) return product;
   return {
     ...product,
-    purchaseCost: null,
-    costHistory: [],
-    variants: product.variants.map((variant) => ({ ...variant, purchaseCost: null })),
+    variants: product.variants.map((variant) => ({ ...variant, cost: null })),
   };
 }
 
@@ -139,8 +131,8 @@ export async function buildVariantLabel(
 
 export async function createProduct(user: SessionUser, input: CreateProductInput): Promise<{ id: string }> {
   const showCosts = requiresCostVisibility(user);
-  if (!showCosts && (input.purchaseCost ?? null) !== null) {
-    throw new DomainError('You do not have permission to set purchase cost.', 'FORBIDDEN');
+  if (!showCosts && input.variants.some((variant) => (variant.cost ?? null) !== null)) {
+    throw new DomainError('You do not have permission to set the unit cost.', 'FORBIDDEN');
   }
 
   try {
@@ -185,7 +177,6 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
           description: input.description,
           sellingPrice: new Prisma.Decimal(input.sellingPrice),
           discountPrice: decOrNull(input.discountPrice),
-          purchaseCost: showCosts ? decOrNull(input.purchaseCost) : null,
           lowStockThreshold: input.lowStockThreshold ?? null,
           isFeatured: input.isFeatured,
           primaryImage: input.primaryImage || input.images[0]?.url || null,
@@ -241,7 +232,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
         // A variant product with no attribute axes always owns one Default variant.
         const variantInputs = input.variants.length > 0
           ? input.variants
-          : [{ id: undefined, sku: input.baseSku, label: DEFAULT_VARIANT_LABEL, attributeValueIds: {}, sellingPrice: input.sellingPrice, purchaseCost: input.purchaseCost ?? null, isActive: true }];
+          : [{ id: undefined, sku: input.baseSku, label: DEFAULT_VARIANT_LABEL, attributeValueIds: {}, sellingPrice: input.sellingPrice, cost: null, isActive: true }];
         const seen = new Set<string>();
         for (const [index, variantInput] of variantInputs.entries()) {
           const valueIds = Object.values(variantInput.attributeValueIds ?? {});
@@ -260,7 +251,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
               label,
               sellingPrice: decOrNull(variantInput.sellingPrice),
               discountPrice: decOrNull(input.discountPrice),
-              purchaseCost: showCosts ? decOrNull(variantInput.purchaseCost) : null,
+              cost: showCosts ? decOrNull(variantInput.cost) : null,
               imageUrl: variantInput.imageUrl || null,
               isActive: variantInput.isActive,
               position: index,
@@ -300,29 +291,6 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
               // follows the same variant -> attribute -> product order as the UI.
               imageUrl: inheritedImage,
               lowStockThreshold: input.lowStockThreshold ?? null,
-            },
-          });
-        }
-      }
-
-      // Initial cost history for every stock item that has a cost
-      const stockItems = await tx.stockItem.findMany({
-        where: { productId: product.id },
-        select: { id: true, variantId: true, variant: { select: { purchaseCost: true } } },
-      });
-      for (const stockItem of stockItems) {
-        const cost = stockItem.variant ? stockItem.variant.purchaseCost : decOrNull(input.purchaseCost);
-        if (cost !== null) {
-          await tx.purchaseCostHistory.create({
-            data: {
-              stockItemId: stockItem.id,
-              productId: product.id,
-              variantId: stockItem.variantId,
-              source: 'INITIAL',
-              previousCost: null,
-              newCost: cost,
-              reason: 'Initial product cost',
-              changedById: user.id,
             },
           });
         }
@@ -506,8 +474,7 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
           title: true,
           slug: true,
           status: true,
-          purchaseCost: true,
-          variants: { select: { id: true, sku: true, purchaseCost: true } },
+          variants: { select: { id: true, sku: true, cost: true } },
           stockItems: { select: { id: true, variantId: true, imageUrl: true } },
         },
       });
@@ -530,7 +497,6 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
           description: input.description,
           sellingPrice: new Prisma.Decimal(input.sellingPrice),
           discountPrice: decOrNull(input.discountPrice),
-          purchaseCost: showCosts ? decOrNull(input.purchaseCost) : current.purchaseCost,
           lowStockThreshold: input.lowStockThreshold ?? null,
           isFeatured: input.isFeatured,
           primaryImage: input.primaryImage || input.images[0]?.url || null,
@@ -560,7 +526,7 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
       if (current.productType === 'REGULAR') {
         const stockItemId = current.stockItems[0]?.id;
         if (!stockItemId) throw new DomainError('This regular product is missing its stock item. Contact an administrator.', 'DATA_INTEGRITY');
-        const previousCost = current.stockItems[0] ? current.purchaseCost : null;
+
         await tx.stockItem.update({
           where: { id: stockItemId },
           data: {
@@ -573,17 +539,6 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
             lowStockThreshold: input.lowStockThreshold ?? null,
           },
         });
-        if (showCosts) {
-          await recordCostChange(tx, {
-            stockItemId,
-            productId: current.id,
-            variantId: null,
-            previousCost,
-            nextCost: decOrNull(input.purchaseCost),
-            userId: user.id,
-            reason: 'Product cost updated on edit',
-          });
-        }
       } else {
         await syncVariants(tx, current.id, input.variants, showCosts, user.id, input.attributeIds);
       }
@@ -632,14 +587,14 @@ async function syncVariants(
       id: true,
       sku: true,
       barcode: true,
-      purchaseCost: true,
+      cost: true,
       stockItem: {
         select: {
           id: true,
           barcode: true,
           imageUrl: true,
           _count: { select: { movements: true, orderLines: true, purchaseLines: true, transferLines: true } },
-          stockBalances: { select: { onHand: true, reserved: true, damaged: true, pendingInspection: true } },
+          balances: { select: { bucket: true, quantity: true } },
         },
       },
     },
@@ -668,7 +623,7 @@ async function syncVariants(
           sku: inputVariant.sku,
           label,
           sellingPrice: decOrNull(inputVariant.sellingPrice),
-          purchaseCost: showCosts ? decOrNull(inputVariant.purchaseCost) : current.purchaseCost,
+          cost: showCosts ? decOrNull(inputVariant.cost) : current.cost,
           imageUrl: inputVariant.imageUrl || null,
           isActive: inputVariant.isActive,
           position: index,
@@ -705,23 +660,12 @@ async function syncVariants(
             imageUrl: resolvedImage ?? current.stockItem.imageUrl ?? null,
           },
         });
-        if (showCosts) {
-          await recordCostChange(tx, {
-            stockItemId: current.stockItem.id,
-            productId,
-            variantId: current.id,
-            previousCost: current.purchaseCost,
-            nextCost: decOrNull(inputVariant.purchaseCost),
-            userId,
-            reason: 'Variant cost updated on edit',
-          });
-        }
       } else {
         const barcode = current.barcode ?? (await nextSellableBarcode(tx));
         if (!current.barcode) {
           await tx.productVariant.update({ where: { id: current.id }, data: { barcode } });
         }
-        const created = await tx.stockItem.create({
+        await tx.stockItem.create({
           data: {
             sku: inputVariant.sku,
             barcode,
@@ -735,17 +679,6 @@ async function syncVariants(
           },
           select: { id: true },
         });
-        if (showCosts && inputVariant.purchaseCost) {
-          await recordCostChange(tx, {
-            stockItemId: created.id,
-            productId,
-            variantId: current.id,
-            previousCost: null,
-            nextCost: decOrNull(inputVariant.purchaseCost),
-            userId,
-            reason: 'Variant cost set on edit',
-          });
-        }
       }
     } else {
       // New variant added to an existing product
@@ -759,7 +692,7 @@ async function syncVariants(
           barcode,
           label,
           sellingPrice: decOrNull(inputVariant.sellingPrice),
-          purchaseCost: showCosts ? decOrNull(inputVariant.purchaseCost) : null,
+          cost: showCosts ? decOrNull(inputVariant.cost) : null,
           imageUrl: inputVariant.imageUrl || null,
           isActive: inputVariant.isActive,
           position: index,
@@ -799,9 +732,7 @@ async function syncVariants(
       (stock?._count.orderLines ?? 0) > 0 ||
       (stock?._count.purchaseLines ?? 0) > 0 ||
       (stock?._count.transferLines ?? 0) > 0;
-    const hasStock = (stock?.stockBalances ?? []).some(
-      (balance) => balance.onHand !== 0 || balance.reserved !== 0 || balance.damaged !== 0 || balance.pendingInspection !== 0,
-    );
+    const hasStock = (stock?.balances ?? []).some((balance) => balance.quantity !== 0);
     if (hasHistory || hasStock) {
       await tx.productVariant.update({ where: { id: variant.id }, data: { isActive: false } });
       if (stock) await tx.stockItem.update({ where: { id: stock.id }, data: { isActive: false } });
@@ -811,8 +742,7 @@ async function syncVariants(
       await tx.productVariantAttribute.deleteMany({ where: { variantId: variant.id } });
       if (stock) {
         await tx.inventoryMovement.deleteMany({ where: { stockItemId: stock.id } });
-        await tx.inventoryStockBalance.deleteMany({ where: { stockItemId: stock.id } });
-        await tx.purchaseCostHistory.deleteMany({ where: { stockItemId: stock.id } });
+        await tx.inventoryBalance.deleteMany({ where: { stockItemId: stock.id } });
         await tx.stockItem.delete({ where: { id: stock.id } });
       }
       await tx.productVariant.delete({ where: { id: variant.id } });
@@ -843,36 +773,6 @@ async function labelsForValues(tx: Tx, rows: Array<{ attributeValueId: string }>
   return rows.map((row) => values.find((value) => value.id === row.attributeValueId)?.value ?? '');
 }
 
-async function recordCostChange(
-  tx: Tx,
-  params: {
-    stockItemId: string;
-    productId: string;
-    variantId: string | null;
-    previousCost: Prisma.Decimal | null;
-    nextCost: Prisma.Decimal | null;
-    userId: string;
-    reason: string;
-  },
-) {
-  const previous = params.previousCost ? new Prisma.Decimal(params.previousCost) : null;
-  const changed = (previous === null) !== (params.nextCost === null) || (previous !== null && params.nextCost !== null && !previous.equals(params.nextCost));
-  if (!changed) return;
-  if (params.variantId) await tx.productVariant.update({ where: { id: params.variantId }, data: { purchaseCost: params.nextCost } });
-  await tx.purchaseCostHistory.create({
-    data: {
-      stockItemId: params.stockItemId,
-      productId: params.productId,
-      variantId: params.variantId,
-      source: 'MANUAL',
-      previousCost: previous,
-      newCost: params.nextCost,
-      reason: params.reason,
-      changedById: params.userId,
-    },
-  });
-}
-
 async function uniqueSlug(tx: Tx, base: string): Promise<string> {
   let candidate = base;
   let counter = 1;
@@ -891,44 +791,45 @@ function translateProductError(error: unknown, sku: string): Error {
   return error instanceof Error ? error : new Error('Unknown error');
 }
 
-/** Manually set the purchase cost of a stock item, recording immutable history. */
-export async function setPurchaseCost(
+/**
+ * Manually sets the current unit cost of a variant (§6).
+ *
+ * Cost is a single mutable value on the variant — there is no cost ledger and no
+ * history table any more. Orders snapshot the cost on the line when they are
+ * created, so changing it here never re-prices old paperwork.
+ */
+export async function setVariantCost(
   user: SessionUser,
-  input: { productId: string; stockItemId?: string; cost: string | null; reason: string },
+  input: { productId: string; variantId?: string | null; stockItemId?: string | null; cost: string | null; reason: string },
 ): Promise<void> {
-  if (!requiresCostVisibility(user)) throw new DomainError('You do not have permission to change purchase cost.', 'FORBIDDEN');
+  if (!requiresCostVisibility(user)) throw new DomainError('You do not have permission to change the unit cost.', 'FORBIDDEN');
+  if (input.reason.trim().length < 5) throw new ValidationError('Explain why the cost is changing.', { reason: ['At least 5 characters'] });
   await withTransaction(async (tx) => {
     const stockItem = await tx.stockItem.findFirst({
-      where: { productId: input.productId, ...(input.stockItemId ? { id: input.stockItemId } : {}) },
+      where: {
+        productId: input.productId,
+        ...(input.stockItemId ? { id: input.stockItemId } : {}),
+        ...(input.variantId ? { variantId: input.variantId } : {}),
+      },
       orderBy: { createdAt: 'asc' },
-      select: { id: true, variantId: true, variant: { select: { purchaseCost: true } }, product: { select: { purchaseCost: true } } },
+      select: { id: true, variantId: true, variant: { select: { id: true, label: true, cost: true } } },
     });
     if (!stockItem) throw new NotFoundError('Stock item');
-    const previous = stockItem.variantId ? stockItem.variant?.purchaseCost ?? null : stockItem.product.purchaseCost;
+    if (!stockItem.variantId || !stockItem.variant) {
+      throw new DomainError('Only a variant carries a unit cost. Convert this product to a variant product first.', 'NO_VARIANT');
+    }
+    const previous = stockItem.variant.cost;
     const next = input.cost === null || input.cost === '' ? null : new Prisma.Decimal(input.cost);
-    await tx.purchaseCostHistory.create({
-      data: {
-        stockItemId: stockItem.id,
-        productId: input.productId,
-        variantId: stockItem.variantId,
-        source: 'MANUAL',
-        previousCost: previous,
-        newCost: next,
-        reason: input.reason,
-        changedById: user.id,
-      },
-    });
-    if (stockItem.variantId) {
-      await tx.productVariant.update({ where: { id: stockItem.variantId }, data: { purchaseCost: next } });
-    } else {
-      await tx.product.update({ where: { id: input.productId }, data: { purchaseCost: next } });
+    if ((previous === null) !== (next === null) || (previous !== null && next !== null && !previous.equals(next))) {
+      await tx.productVariant.update({ where: { id: stockItem.variantId }, data: { cost: next } });
     }
     await recordActivity(tx, user, {
       module: 'products',
-      action: 'PURCHASE_COST_CHANGED',
-      entityType: 'Product',
-      entityId: input.productId,
-      beforeData: { cost: previous?.toString() ?? null },
+      action: 'UNIT_COST_CHANGED',
+      entityType: 'ProductVariant',
+      entityId: stockItem.variantId,
+      entityRef: input.productId,
+      beforeData: { cost: previous?.toString() ?? null, variant: stockItem.variant.label },
       afterData: { cost: next?.toString() ?? null },
       reason: input.reason,
     });

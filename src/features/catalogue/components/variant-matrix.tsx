@@ -28,7 +28,7 @@ export type VariantRow = {
   label: string;
   attributeValueIds: Record<string, string>;
   sellingPrice: string;
-  purchaseCost: string;
+  cost: string;
   isActive: boolean;
   /** Variant-specific photo; falls back to the product image when empty. */
   imageUrl?: string;
@@ -199,7 +199,7 @@ export function VariantMatrix({
         label,
         attributeValueIds: combination,
         sellingPrice: existing?.sellingPrice ?? defaultPrice,
-        purchaseCost: existing?.purchaseCost ?? "",
+        cost: existing?.cost ?? "",
         isActive: existing?.isActive ?? true,
         imageUrl: existing?.imageUrl,
       };
@@ -257,7 +257,7 @@ export function VariantMatrix({
 
   const applyAllCost = (value: string) => {
     if (value === "") return;
-    publish(rows.map((row) => ({ ...row, purchaseCost: value })));
+    publish(rows.map((row) => ({ ...row, cost: value })));
   };
 
   const setAllActive = (isActive: boolean) =>
@@ -536,8 +536,8 @@ export function VariantMatrix({
                     <label className="block space-y-1">
                       <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Purchase cost</span>
                       <Input
-                        value={row.purchaseCost}
-                        onChange={(event) => updateRow(row.key, { purchaseCost: event.target.value })}
+                        value={row.cost}
+                        onChange={(event) => updateRow(row.key, { cost: event.target.value })}
                         inputMode="decimal"
                         className="h-9 text-right tabular-nums"
                         aria-label={`Purchase cost for ${row.label}`}
@@ -673,10 +673,10 @@ export function VariantMatrix({
                     {showCosts ? (
                       <td className="px-3 py-2">
                         <Input
-                          value={row.purchaseCost}
+                          value={row.cost}
                           onChange={(event) =>
                             updateRow(row.key, {
-                              purchaseCost: event.target.value,
+                              cost: event.target.value,
                             })
                           }
                           inputMode="decimal"

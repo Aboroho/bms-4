@@ -223,7 +223,7 @@ export function NormalInvoice({ invoice, settings }: Props) {
         <div>
           <div style={{ fontSize: '0.85em', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: '#555', marginBottom: '1.5mm' }}>Sale details</div>
           {invoice.cashierName ? <div><span className="n-muted">Cashier: </span>{invoice.cashierName}</div> : null}
-          <div><span className="n-muted">Order status: </span>{invoice.internalStatus.replaceAll('_', ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase())}</div>
+          <div><span className="n-muted">Order status: </span>{invoice.status.replaceAll('_', ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase())}</div>
           <div><span className="n-muted">Payment: </span>{invoice.paymentStatus}</div>
         </div>
       </div>

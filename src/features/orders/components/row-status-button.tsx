@@ -7,8 +7,8 @@ import { Check, ChevronDown, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { changeOrderStatusAction } from '@/features/orders/actions';
-import { INTERNAL_STATUS_LABELS } from '@/features/orders/status-rules';
-import type { OrderInternalStatus } from '@prisma/client';
+import { ORDER_STATUS_LABELS } from '@/features/orders/status-rules';
+import type { OrderStatus } from '@prisma/client';
 
 /**
  * One-click workflow action on a list row.
@@ -26,12 +26,12 @@ export function OrderRowAction({
 }: {
   orderId: string;
   code: string;
-  targets: OrderInternalStatus[];
+  targets: OrderStatus[];
 }) {
   const router = useRouter();
-  const [pending, setPending] = React.useState<OrderInternalStatus | null>(null);
+  const [pending, setPending] = React.useState<OrderStatus | null>(null);
 
-  const run = async (status: OrderInternalStatus) => {
+  const run = async (status: OrderStatus) => {
     setPending(status);
     try {
       const result = await changeOrderStatusAction({ orderId, status, reason: null });
@@ -39,7 +39,7 @@ export function OrderRowAction({
         toast.error(result.error);
         return;
       }
-      toast.success(`${code} is now ${INTERNAL_STATUS_LABELS[status].toLowerCase()}.`);
+      toast.success(`${code} is now ${ORDER_STATUS_LABELS[status].toLowerCase()}.`);
       router.refresh();
     } finally {
       setPending(null);
@@ -60,7 +60,7 @@ export function OrderRowAction({
         onClick={() => void run(primary)}
       >
         {pending === primary ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
-        {INTERNAL_STATUS_LABELS[primary]}
+        {ORDER_STATUS_LABELS[primary]}
       </Button>
       {others.length > 0 ? (
         <DropdownMenu>
@@ -80,7 +80,7 @@ export function OrderRowAction({
             {others.map((status) => (
               <DropdownMenuItem key={status} disabled={Boolean(pending)} onSelect={() => void run(status)}>
                 {pending === status ? <Loader2 className="size-3.5 animate-spin" /> : null}
-                {INTERNAL_STATUS_LABELS[status]}
+                {ORDER_STATUS_LABELS[status]}
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>

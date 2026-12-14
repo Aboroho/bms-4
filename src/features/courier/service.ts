@@ -208,7 +208,7 @@ async function loadBookingOrder(orderId: string) {
       id: true,
       code: true,
       storeId: true,
-      internalStatus: true,
+      status: true,
       courierStatus: true,
       customerName: true,
       customerPhone: true,
@@ -266,8 +266,8 @@ async function prepareCourierBooking(
   if (!order) throw new NotFoundError('Order');
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
   if (order.consignment) throw new DomainError('This order already has a courier booking. Refresh its tracking instead of booking another parcel.', 'ALREADY_BOOKED');
-  if (order.internalStatus !== 'CONFIRMED') {
-    const current = order.internalStatus.replaceAll('_', ' ').toLowerCase();
+  if (order.status !== 'CONFIRMED') {
+    const current = order.status.replaceAll('_', ' ').toLowerCase();
     throw new DomainError(`Must be Confirmed before courier booking (currently ${current}).`, 'ORDER_NOT_CONFIRMED');
   }
 
@@ -330,7 +330,7 @@ async function persistBooking(user: SessionUser, prepared: PreparedBooking, resu
   await withTransaction(async (tx) => {
     const latestOrder = await tx.order.findUnique({
       where: { id: order.id },
-      select: { internalStatus: true, metadata: true },
+      select: { status: true, metadata: true },
     });
     if (!latestOrder) throw new NotFoundError('Order');
     await tx.courierConsignment.create({
@@ -361,10 +361,10 @@ async function persistBooking(user: SessionUser, prepared: PreparedBooking, resu
     // Booking success is the only ordinary route from Confirmed to Ready to
     // Dispatch. Guard the write against a status change that raced the external
     // request; the successful courier booking is still retained if that happens.
-    if (latestOrder.internalStatus === 'CONFIRMED') {
+    if (latestOrder.status === 'CONFIRMED') {
       const moved = await tx.order.updateMany({
-        where: { id: order.id, internalStatus: 'CONFIRMED' },
-        data: { internalStatus: 'READY_TO_DISPATCH', version: { increment: 1 } },
+        where: { id: order.id, status: 'CONFIRMED' },
+        data: { status: 'READY_TO_DISPATCH', version: { increment: 1 } },
       });
       if (moved.count === 1) {
         await tx.orderLine.updateMany({
@@ -580,7 +580,7 @@ export async function recordManualConsignment(
       id: true,
       code: true,
       storeId: true,
-      internalStatus: true,
+      status: true,
       courierStatus: true,
       customerName: true,
       customerPhone: true,
@@ -612,8 +612,8 @@ export async function recordManualConsignment(
   // Recording an external booking is still a booking: without an existing
   // consignment it may only be recorded while Confirmed. Filling a tracking-code
   // gap on an already-saved consignment does not create another booking.
-  if (!order.consignment && order.internalStatus !== 'CONFIRMED') {
-    throw new DomainError(`Must be Confirmed before courier booking (currently ${order.internalStatus.replaceAll('_', ' ').toLowerCase()}).`, 'ORDER_NOT_CONFIRMED');
+  if (!order.consignment && order.status !== 'CONFIRMED') {
+    throw new DomainError(`Must be Confirmed before courier booking (currently ${order.status.replaceAll('_', ' ').toLowerCase()}).`, 'ORDER_NOT_CONFIRMED');
   }
   const clash = await prisma.courierConsignment.findFirst({ where: { trackingCode: input.trackingCode }, select: { id: true } });
   if (clash) throw new DomainError('That tracking code is already attached to another order.', 'TRACKING_IN_USE');
@@ -668,8 +668,8 @@ export async function recordManualConsignment(
         submittedById: user.id,
       },
     });
-    if (order.internalStatus === 'CONFIRMED') {
-      await tx.order.update({ where: { id: order.id }, data: { internalStatus: 'READY_TO_DISPATCH', version: { increment: 1 } } });
+    if (order.status === 'CONFIRMED') {
+      await tx.order.update({ where: { id: order.id }, data: { status: 'READY_TO_DISPATCH', version: { increment: 1 } } });
       await tx.orderLine.updateMany({
         where: { orderId: order.id, status: { in: ['PENDING', 'CONFIRMED'] } },
         data: { status: 'READY_TO_DISPATCH' },
@@ -726,14 +726,14 @@ export async function attemptCourierCancellationForOrderCancellation(
       id: true,
       code: true,
       storeId: true,
-      internalStatus: true,
+      status: true,
       courierStatus: true,
       consignment: { select: { id: true, provider: true, consignmentId: true, trackingCode: true, cancelledAt: true } },
     },
   });
   if (!order) throw new NotFoundError('Order');
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
-  if (!['READY_TO_DISPATCH', 'CANCELLED'].includes(order.internalStatus) || !order.consignment || order.consignment.cancelledAt) return;
+  if (!['READY_TO_DISPATCH', 'CANCELLED'].includes(order.status) || !order.consignment || order.consignment.cancelledAt) return;
 
   const recordFailure = async (detail: string, event = 'COURIER_CANCEL_FAILED') => {
     await withTransaction(async (tx) => {
@@ -876,7 +876,7 @@ export async function syncCourierStatus(
       storeId: true,
       courierStatus: true,
       courierSyncStatus: true,
-      internalStatus: true,
+      status: true,
       consignment: { select: { id: true, provider: true, consignmentId: true, trackingCode: true, submittedAt: true, status: true, metadata: true } },
     },
   });

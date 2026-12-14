@@ -25,8 +25,8 @@ export default async function OverviewPage() {
 
   const scope = storeIds ? { storeId: { in: storeIds } } : {};
   const [newOrders, toDispatch, awaitingSettlement, products, recentOrders, warnings, inventoryWarnings, courierUnconfigured] = await Promise.all([
-    prisma.order.count({ where: { ...scope, internalStatus: { in: ['PENDING', 'ON_HOLD', 'PRE_ORDER', 'CONFIRMED', 'READY_TO_DISPATCH'] } } }),
-    prisma.order.count({ where: { ...scope, internalStatus: { in: ['CONFIRMED', 'READY_TO_DISPATCH'] } } }),
+    prisma.order.count({ where: { ...scope, status: { in: ['PENDING', 'ON_HOLD', 'PRE_ORDER', 'CONFIRMED', 'READY_TO_DISPATCH'] } } }),
+    prisma.order.count({ where: { ...scope, status: { in: ['CONFIRMED', 'READY_TO_DISPATCH'] } } }),
     prisma.order.count({ where: { ...scope, courierStatus: { in: ['BOOKED', 'IN_TRANSIT', 'DELIVERED'] }, settlementStatus: { notIn: ['SETTLED', 'NOT_APPLICABLE'] } } }),
     prisma.product.count({ where: { archivedAt: null } }),
     prisma.order.findMany({
@@ -38,7 +38,7 @@ export default async function OverviewPage() {
         code: true,
         customerName: true,
         customerCollectable: true,
-        internalStatus: true,
+        status: true,
         courierStatus: true,
         settlementStatus: true,
         createdAt: true,
@@ -136,7 +136,7 @@ export default async function OverviewPage() {
                   <Badge variant="outline" className="shrink-0 tabular-nums">{formatMoney(order.customerCollectable)}</Badge>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <StatusBadge status={order.internalStatus} />
+                  <StatusBadge status={order.status} />
                   <StatusBadge status={order.courierStatus} />
                 </div>
                 <p className="text-[11px] text-muted-foreground">

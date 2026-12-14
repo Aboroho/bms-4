@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { cancelOrderAction, changeOrderStatusAction, deleteOrderAction } from '@/features/orders/actions';
 import { PRE_DISPATCH_STATUSES } from '@/features/orders/status-rules';
-import type { OrderInternalStatus } from '@prisma/client';
+import type { OrderStatus } from '@prisma/client';
 
 type Mode = 'cancel' | 'restore' | 'delete';
 
@@ -34,7 +34,7 @@ export function OrderLifecycleActions({
 }: {
   orderId: string;
   code: string;
-  status: OrderInternalStatus;
+  status: OrderStatus;
   canCancel: boolean;
   canRestore: boolean;
   canDelete: boolean;

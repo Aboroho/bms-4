@@ -3,7 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createAttribute, createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { cancelPurchase, createPurchase, getPurchaseDetail, receivePurchase, updatePurchase } from '@/features/purchases/service';
+import { completePurchase, createPurchase, getPurchaseDetail, listPurchases, pendingOf, receivePurchase, updatePurchase } from '@/features/purchases/service';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
 
 let prisma: PrismaClient;
@@ -12,18 +12,17 @@ let receiver: Awaited<ReturnType<typeof createUserContext>>;
 let storeId: string;
 let stockItemId: string;
 
-async function makeProduct(title: string): Promise<string> {
+async function makeProduct(title: string, cost: string | null = '500.00'): Promise<string> {
   const category = await createCategory(prisma);
   const { id } = await createProduct(admin, {
     title,
     baseSku: unique('PUR').toUpperCase(),
-    productType: 'REGULAR',
+    productType: 'VARIANT',
     categoryId: category.id,
     brandId: null,
     description: null,
     sellingPrice: '800.00',
     discountPrice: null,
-    purchaseCost: '500.00',
     lowStockThreshold: null,
     isFeatured: false,
     primaryImage: null,
@@ -31,10 +30,9 @@ async function makeProduct(title: string): Promise<string> {
     seoTitle: null,
     seoDescription: null,
     attributeIds: [],
-    variants: [],
+    variants: [{ sku: unique('PVAR').toUpperCase(), label: null, attributeValueIds: {}, sellingPrice: '800.00', cost, isActive: true }],
   });
-  const item = await prisma.stockItem.findFirstOrThrow({ where: { productId: id } });
-  return item.id;
+  return (await prisma.stockItem.findFirstOrThrow({ where: { productId: id } })).id;
 }
 
 beforeAll(async () => {
@@ -51,7 +49,7 @@ beforeEach(async () => {
   const store = await createStore(prisma);
   storeId = store.id;
   receiver = await createUserContext(prisma, {
-    permissions: ['purchases.view', 'purchases.create', 'purchases.receive', 'purchases.cancel'],
+    permissions: ['purchases.view', 'purchases.create', 'purchases.receive', 'purchases.complete'],
     storeIds: [storeId],
   });
   stockItemId = await makeProduct(unique('Purchased item'));
@@ -60,278 +58,57 @@ beforeEach(async () => {
 const basePurchase = () => ({
   storeId,
   purchaseDate: '',
-  supplierName: 'Acme Supply',
-  supplierContactPerson: null,
-  supplierPhone: null,
-  supplierEmail: null,
-  supplierAddress: null,
-  supplierInvoiceNo: 'INV-1',
+  vendorId: null,
+  vendorName: 'Acme Supply',
+  vendorContactPerson: null,
+  vendorPhone: null,
+  vendorEmail: null,
+  vendorAddress: null,
+  invoiceNo: 'INV-1',
   declaredTotal: '10000.00',
   extraCharge: '250.00',
   note: null,
-  lines: [{ stockItemId, quantity: 10, plannedUnitCost: '500.00' }],
+  lines: [{ stockItemId, quantity: 10, unitCost: '500.00' }],
+  idempotencyKey: unique('purchase-create'),
 });
 
-describe('average cost', () => {
-  it('weights the average cost across two receipts (policy BP-19)', async () => {
+/** Receives a quantity against the purchase's only line. */
+async function receive(purchaseId: string, quantity: number, options: { unitCost?: string | null; receiveOver?: boolean; overReceiptReason?: string | null; store?: string } = {}) {
+  const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId } });
+  return receivePurchase(options.receiveOver ?? false, options.receiveOver ? admin : receiver, {
+    purchaseId,
+    storeId: options.store ?? storeId,
+    receivedAt: '',
+    note: null,
+    lines: [{ purchaseLineId: line.id, quantity, unitCost: options.unitCost ?? '500.00' }],
+    overReceiptReason: options.overReceiptReason ?? null,
+    idempotencyKey: unique('rcv'),
+  });
+}
+
+/** Reads one bucket for the fixture item in the receiving store. */
+async function bucket(name: 'ON_HAND' | 'IN_AIR' | 'LOST_IN_AIR' | 'COMPLETE', store: string | null = storeId) {
+  const row = await prisma.inventoryBalance.findFirst({
+    where: { stockItemId, bucket: name, storeId: name === 'IN_AIR' || name === 'LOST_IN_AIR' ? null : store },
+    select: { quantity: true },
+  });
+  return row?.quantity ?? 0;
+}
+
+describe('purchase documents', () => {
+  it('assigns sequential document numbers and opens PENDING, putting the order In air', async () => {
+    const second_item = await makeProduct(unique('other'));
     const first = await createPurchase(admin, basePurchase());
-    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: first.id } });
-
-    // Batch one: 4 units at 100 each.
-    await receivePurchase(false, admin, {
-      purchaseId: first.id,
-      receivedAt: '',
-      note: null,
-      overReceiptReason: null,
-      lines: [{ purchaseLineId: line.id, quantity: 4, actualUnitCost: '100.00' }],
-      idempotencyKey: unique('rcv'),
-    });
-    let stock = await prisma.stockItem.findUniqueOrThrow({ where: { id: line.stockItemId } });
-    expect(stock.averageCost?.toFixed(2)).toBe('100.00');
-
-    // Batch two: 6 units at 200 each -> (400 + 1200) / 10 = 160.
-    const second = await createPurchase(admin, basePurchase());
-    const secondLine = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: second.id } });
-    await receivePurchase(false, admin, {
-      purchaseId: second.id,
-      receivedAt: '',
-      note: null,
-      overReceiptReason: null,
-      lines: [{ purchaseLineId: secondLine.id, quantity: 6, actualUnitCost: '200.00' }],
-      idempotencyKey: unique('rcv'),
-    });
-    stock = await prisma.stockItem.findUniqueOrThrow({ where: { id: line.stockItemId } });
-    expect(stock.averageCost?.toFixed(2)).toBe('160.00');
-  });
-});
-
-describe('updatePurchase', () => {
-  it('edits the header of a pending purchase and bumps the version', async () => {
-    const { id } = await createPurchase(admin, basePurchase());
-    const before = await prisma.purchase.findUniqueOrThrow({ where: { id } });
-    await updatePurchase(admin, {
-      purchaseId: id,
-      expectedVersion: before.version,
-      purchaseDate: before.purchaseDate.toISOString().slice(0, 10),
-      supplierId: null,
-      supplierName: 'Renamed Supplier',
-      supplierContactPerson: null,
-      supplierPhone: null,
-      supplierEmail: null,
-      supplierAddress: null,
-      supplierInvoiceNo: 'INV-NEW',
-      declaredTotal: null,
-      extraCharge: null,
-      note: null,
-    });
-    const after = await prisma.purchase.findUniqueOrThrow({ where: { id } });
-    expect(after.supplierName).toBe('Renamed Supplier');
-    expect(after.supplierInvoiceNo).toBe('INV-NEW');
-    expect(after.version).toBe(before.version + 1);
-  });
-
-  it('preserves header totals when a user without costs.view edits other fields', async () => {
-    const { id } = await createPurchase(admin, {
-      ...basePurchase(),
-      declaredTotal: '10000.00',
-      extraCharge: '250.00',
-    });
-    const before = await prisma.purchase.findUniqueOrThrow({ where: { id } });
-    await updatePurchase(receiver, {
-      purchaseId: id,
-      expectedVersion: before.version,
-      purchaseDate: before.purchaseDate.toISOString().slice(0, 10),
-      supplierId: null,
-      supplierName: 'Supplier updated without cost access',
-      supplierContactPerson: null,
-      supplierPhone: null,
-      supplierEmail: null,
-      supplierAddress: null,
-      supplierInvoiceNo: null,
-      declaredTotal: null,
-      extraCharge: null,
-      note: null,
-    });
-    const after = await prisma.purchase.findUniqueOrThrow({ where: { id } });
-    expect(after.declaredTotal?.toFixed(2)).toBe('10000.00');
-    expect(after.extraCharge?.toFixed(2)).toBe('250.00');
-  });
-
-  it('clears optional supplier fields when they are emptied', async () => {
-    const { id } = await createPurchase(admin, basePurchase());
-    const before = await prisma.purchase.findUniqueOrThrow({ where: { id } });
-    await updatePurchase(admin, {
-      purchaseId: id,
-      expectedVersion: before.version,
-      purchaseDate: before.purchaseDate.toISOString().slice(0, 10),
-      supplierId: null,
-      supplierName: null,
-      supplierContactPerson: null,
-      supplierPhone: null,
-      supplierEmail: null,
-      supplierAddress: null,
-      supplierInvoiceNo: null,
-      declaredTotal: null,
-      extraCharge: null,
-      note: null,
-    });
-    const after = await prisma.purchase.findUniqueOrThrow({ where: { id } });
-    expect(after.supplierName).toBeNull();
-    expect(after.supplierInvoiceNo).toBeNull();
-  });
-
-  it('refuses to edit a received or cancelled purchase', async () => {
-    const { id } = await createPurchase(admin, basePurchase());
-    await prisma.purchase.update({ where: { id }, data: { status: 'CANCELLED' } });
-    const row = await prisma.purchase.findUniqueOrThrow({ where: { id } });
-    await expect(
-      updatePurchase(admin, {
-        purchaseId: id,
-        expectedVersion: row.version,
-        purchaseDate: row.purchaseDate.toISOString().slice(0, 10),
-        supplierId: null,
-        supplierName: null,
-        supplierContactPerson: null,
-        supplierPhone: null,
-        supplierEmail: null,
-        supplierAddress: null,
-        supplierInvoiceNo: null,
-        declaredTotal: null,
-        extraCharge: null,
-        note: null,
-      }),
-    ).rejects.toMatchObject({ code: 'INVALID_STATUS' });
-  });
-});
-
-describe('purchases', () => {
-  it('assigns sequential document numbers and starts PENDING', async () => {
-    const first = await createPurchase(admin, basePurchase());
-    const second = await createPurchase(admin, { ...basePurchase(), lines: [{ stockItemId: await makeProduct(unique('other')), quantity: 1, plannedUnitCost: '1.00' }] });
+    const second = await createPurchase(admin, { ...basePurchase(), lines: [{ stockItemId: second_item, quantity: 1, unitCost: '1.00' }] });
     expect(first.code).toMatch(/^PUR-\d{6}$/);
     expect(second.code).toMatch(/^PUR-\d{6}$/);
     expect(Number(second.code.slice(4))).toBe(Number(first.code.slice(4)) + 1);
-    const purchase = await prisma.purchase.findUniqueOrThrow({ where: { id: first.id } });
+
+    const purchase = await prisma.purchase.findUniqueOrThrow({ where: { id: first.id }, select: { status: true } });
     expect(purchase.status).toBe('PENDING');
-  });
-
-  it('receives stock and records the actual receipt cost without changing catalogue cost', async () => {
-    const purchase = await createPurchase(admin, basePurchase());
-    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
-    const receipt = await receivePurchase(false, receiver, {
-      purchaseId: purchase.id,
-      receivedAt: '',
-      note: null,
-      overReceiptReason: null,
-      lines: [{ purchaseLineId: line.id, quantity: 10, actualUnitCost: '520.00' }],
-    });
-    expect(receipt.code).toMatch(/^RCV-\d{6}$/);
-    expect(receipt.overReceived).toBe(false);
-
-    const balance = await prisma.inventoryStockBalance.findFirstOrThrow({ where: { stockItemId, storeId } });
-    expect(balance.onHand).toBe(10);
-    const updated = await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } });
-    expect(updated.status).toBe('RECEIVED');
-    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
-    expect(receiptLine.actualUnitCost.toString()).toBe('520');
-    expect(receiptLine.lineTotal.toString()).toBe('5200');
-    // Catalogue cost is untouched (manual only)
-    const fixture = await prisma.stockItem.findUniqueOrThrow({ where: { id: stockItemId }, select: { product: { select: { purchaseCost: true } } } });
-    expect(fixture.product.purchaseCost?.toString()).toBe('500');
-    // Movement ledger references the purchase
-    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { stockItemId } });
-    expect(movement.referenceNumber).toBe(purchase.code);
-    expect(movement.movementType).toBe('PURCHASE_RECEIPT');
-  });
-
-  it('supports partial receipts and keeps the purchase PARTIALLY_RECEIVED', async () => {
-    const purchase = await createPurchase(admin, basePurchase());
-    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
-    await receivePurchase(false, receiver, {
-      purchaseId: purchase.id,
-      receivedAt: '',
-      note: null,
-      overReceiptReason: null,
-      lines: [{ purchaseLineId: line.id, quantity: 4, actualUnitCost: '500.00' }],
-    });
-    let purchaseRow = await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } });
-    expect(purchaseRow.status).toBe('PARTIALLY_RECEIVED');
-    await receivePurchase(false, receiver, {
-      purchaseId: purchase.id,
-      receivedAt: '',
-      note: null,
-      overReceiptReason: null,
-      lines: [{ purchaseLineId: line.id, quantity: 6, actualUnitCost: '500.00' }],
-    });
-    purchaseRow = await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } });
-    expect(purchaseRow.status).toBe('RECEIVED');
-    const balance = await prisma.inventoryStockBalance.findFirstOrThrow({ where: { stockItemId, storeId } });
-    expect(balance.onHand).toBe(10);
-    expect(await prisma.purchaseReceipt.count({ where: { purchaseId: purchase.id } })).toBe(2);
-  });
-
-  it('blocks over-receipt without permission and requires a reason with permission', async () => {
-    const purchase = await createPurchase(admin, basePurchase());
-    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
-    await expect(
-      receivePurchase(false, receiver, {
-        purchaseId: purchase.id,
-        receivedAt: '',
-        note: null,
-        overReceiptReason: 'supplier sent extra',
-        lines: [{ purchaseLineId: line.id, quantity: 12, actualUnitCost: '500.00' }],
-      }),
-    ).rejects.toThrow(/receive_over/);
-
-    await expect(
-      receivePurchase(true, admin, {
-        purchaseId: purchase.id,
-        receivedAt: '',
-        note: null,
-        overReceiptReason: null,
-        lines: [{ purchaseLineId: line.id, quantity: 12, actualUnitCost: '500.00' }],
-      }),
-    ).rejects.toThrow(/reason is required/i);
-
-    const receipt = await receivePurchase(true, admin, {
-      purchaseId: purchase.id,
-      receivedAt: '',
-      note: null,
-      overReceiptReason: 'Supplier shipped two extra pairs',
-      lines: [{ purchaseLineId: line.id, quantity: 12, actualUnitCost: '500.00' }],
-    });
-    expect(receipt.overReceived).toBe(true);
-    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
-    expect(receiptLine.quantity).toBe(10);
-    expect(receiptLine.overQuantity).toBe(2);
-    const balance = await prisma.inventoryStockBalance.findFirstOrThrow({ where: { stockItemId, storeId } });
-    expect(balance.onHand).toBe(12);
-    const activity = await prisma.activityLog.findFirstOrThrow({ where: { action: 'PURCHASE_RECEIVED_OVER' } });
-    expect(activity.reason).toContain('extra');
-  });
-
-  it('refuses to cancel a purchase that has receipts', async () => {
-    const purchase = await createPurchase(admin, basePurchase());
-    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
-    await receivePurchase(false, receiver, {
-      purchaseId: purchase.id,
-      receivedAt: '',
-      note: null,
-      overReceiptReason: null,
-      lines: [{ purchaseLineId: line.id, quantity: 2, actualUnitCost: '500.00' }],
-    });
-    await expect(cancelPurchase(admin, purchase.id, 'changed my mind')).rejects.toThrow(/cannot be cancelled/i);
-  });
-
-  it('cancels unreceived purchases only once and logs the reason', async () => {
-    const purchase = await createPurchase(admin, basePurchase());
-    await cancelPurchase(admin, purchase.id, 'supplier cancelled the order');
-    const row = await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true, cancelReason: true } });
-    expect(row.status).toBe('CANCELLED');
-    expect(row.cancelReason).toContain('supplier');
-    // Idempotent no-op on a second cancel
-    await cancelPurchase(admin, purchase.id, 'again');
-    expect((await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id } })).cancelReason).toContain('supplier');
+    // Ordered units leave Null and wait in the business-wide In air bucket.
+    expect(await bucket('IN_AIR', null)).toBe(10);
+    expect(await bucket('ON_HAND')).toBe(0);
   });
 
   it('rejects duplicate items in one purchase', async () => {
@@ -339,8 +116,8 @@ describe('purchases', () => {
       createPurchase(admin, {
         ...basePurchase(),
         lines: [
-          { stockItemId, quantity: 1, plannedUnitCost: '1.00' },
-          { stockItemId, quantity: 2, plannedUnitCost: '1.00' },
+          { stockItemId, quantity: 1, unitCost: '1.00' },
+          { stockItemId, quantity: 2, unitCost: '1.00' },
         ],
       }),
     ).rejects.toThrow(/appears twice/i);
@@ -353,30 +130,288 @@ describe('purchases', () => {
     expect(await prisma.purchase.count({ where: { id: first.id } })).toBe(1);
   });
 
-  it('rejects receiving more than ordered even when the line already has receipts', async () => {
+  it('drops variants left at zero instead of saving empty lines', async () => {
+    const second = await makeProduct(unique('Zero variant'));
     const purchase = await createPurchase(admin, {
       ...basePurchase(),
       lines: [
-        { stockItemId, quantity: 3, plannedUnitCost: '100.00' },
+        { stockItemId, quantity: 3, unitCost: '500.00' },
+        { stockItemId: second, quantity: 0, unitCost: '400.00' },
       ],
     });
-    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
-    await receivePurchase(false, receiver, {
-      purchaseId: purchase.id,
-      receivedAt: '',
-      note: null,
-      overReceiptReason: null,
-      lines: [{ purchaseLineId: line.id, quantity: 2, actualUnitCost: '100.00' }],
-    });
+    const lines = await prisma.purchaseLine.findMany({ where: { purchaseId: purchase.id } });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.orderedQuantity).toBe(3);
+  });
+
+  it('rejects a purchase where every variant sits at zero', async () => {
     await expect(
-      receivePurchase(false, receiver, {
-        purchaseId: purchase.id,
-        receivedAt: '',
+      createPurchase(admin, { ...basePurchase(), lines: [{ stockItemId, quantity: 0, unitCost: null }] }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+  });
+
+  it('falls back to the variant cost when none is typed, without rewriting it', async () => {
+    const purchase = await createPurchase(admin, {
+      ...basePurchase(),
+      lines: [{ stockItemId, quantity: 2, unitCost: null }],
+    });
+    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id }, select: { unitCost: true } });
+    expect(line.unitCost?.toFixed(2)).toBe('500.00');
+
+    // A typed cost is recorded on the document and never rewrites the variant.
+    await createPurchase(admin, { ...basePurchase(), lines: [{ stockItemId, quantity: 1, unitCost: '999.00' }] });
+    const variant = await prisma.productVariant.findFirstOrThrow({ where: { stockItem: { id: stockItemId } }, select: { cost: true } });
+    expect(variant.cost?.toFixed(2)).toBe('500.00');
+  });
+});
+
+describe('purchase headers', () => {
+  it('edits the header of a pending purchase and bumps the version', async () => {
+    const { id } = await createPurchase(admin, basePurchase());
+    const before = await prisma.purchase.findUniqueOrThrow({ where: { id } });
+    await updatePurchase(admin, {
+      purchaseId: id,
+      expectedVersion: before.version,
+      purchaseDate: before.purchaseDate.toISOString().slice(0, 10),
+      vendorId: null,
+      vendorName: 'Renamed Supplier',
+      vendorContactPerson: null,
+      vendorPhone: null,
+      vendorEmail: null,
+      vendorAddress: null,
+      invoiceNo: 'INV-NEW',
+      declaredTotal: null,
+      extraCharge: null,
+      note: null,
+    });
+    const after = await prisma.purchase.findUniqueOrThrow({ where: { id } });
+    expect(after.vendorName).toBe('Renamed Supplier');
+    expect(after.invoiceNo).toBe('INV-NEW');
+    expect(after.version).toBe(before.version + 1);
+  });
+
+  it('preserves declared totals when a user without cost visibility edits other fields', async () => {
+    const { id } = await createPurchase(admin, basePurchase());
+    const before = await prisma.purchase.findUniqueOrThrow({ where: { id } });
+    await updatePurchase(receiver, {
+      purchaseId: id,
+      expectedVersion: before.version,
+      purchaseDate: before.purchaseDate.toISOString().slice(0, 10),
+      vendorId: null,
+      vendorName: 'Supplier updated without cost access',
+      vendorContactPerson: null,
+      vendorPhone: null,
+      vendorEmail: null,
+      vendorAddress: null,
+      invoiceNo: null,
+      declaredTotal: null,
+      extraCharge: null,
+      note: null,
+    });
+    const after = await prisma.purchase.findUniqueOrThrow({ where: { id } });
+    expect(after.declaredTotal?.toFixed(2)).toBe('10000.00');
+    expect(after.extraCharge?.toFixed(2)).toBe('250.00');
+  });
+
+  it('clears optional vendor fields when they are emptied', async () => {
+    const { id } = await createPurchase(admin, basePurchase());
+    const before = await prisma.purchase.findUniqueOrThrow({ where: { id } });
+    await updatePurchase(admin, {
+      purchaseId: id,
+      expectedVersion: before.version,
+      purchaseDate: before.purchaseDate.toISOString().slice(0, 10),
+      vendorId: null,
+      vendorName: null,
+      vendorContactPerson: null,
+      vendorPhone: null,
+      vendorEmail: null,
+      vendorAddress: null,
+      invoiceNo: null,
+      declaredTotal: null,
+      extraCharge: null,
+      note: null,
+    });
+    const after = await prisma.purchase.findUniqueOrThrow({ where: { id } });
+    expect(after.vendorName).toBeNull();
+    expect(after.invoiceNo).toBeNull();
+  });
+
+  it('refuses to edit a completed purchase', async () => {
+    const { id } = await createPurchase(admin, basePurchase());
+    await completePurchase(admin, { purchaseId: id, reason: 'supplier never shipped', idempotencyKey: unique('complete') });
+    const row = await prisma.purchase.findUniqueOrThrow({ where: { id } });
+    await expect(
+      updatePurchase(admin, {
+        purchaseId: id,
+        expectedVersion: row.version,
+        purchaseDate: row.purchaseDate.toISOString().slice(0, 10),
+        vendorId: null,
+        vendorName: null,
+        vendorContactPerson: null,
+        vendorPhone: null,
+        vendorEmail: null,
+        vendorAddress: null,
+        invoiceNo: null,
+        declaredTotal: null,
+        extraCharge: null,
         note: null,
-        overReceiptReason: null,
-        lines: [{ purchaseLineId: line.id, quantity: 2, actualUnitCost: '100.00' }],
       }),
-    ).rejects.toThrow(/exceed/i);
+    ).rejects.toMatchObject({ code: 'INVALID_STATUS' });
+  });
+});
+
+describe('receiving', () => {
+  it('receives stock from In air to On hand and records the receipt cost without touching catalogue cost', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const receipt = await receive(purchase.id, 10, { unitCost: '520.00' });
+    expect(receipt.code).toMatch(/^RCV-\d{6}$/);
+    expect(receipt.overReceived).toBe(false);
+
+    expect(await bucket('ON_HAND')).toBe(10);
+    expect(await bucket('IN_AIR', null)).toBe(0);
+    const updated = await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } });
+    expect(updated.status).toBe('COMPLETE');
+
+    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
+    expect(receiptLine.unitCost.toString()).toBe('520');
+    expect(receiptLine.lineTotal.toString()).toBe('5200');
+    // Catalogue cost is manual only.
+    const variant = await prisma.productVariant.findFirstOrThrow({ where: { stockItem: { id: stockItemId } }, select: { cost: true } });
+    expect(variant.cost?.toString()).toBe('500');
+
+    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { stockItemId, movementType: 'PURCHASE_RECEIPT' } });
+    expect(movement.referenceNumber).toBe(purchase.code);
+    expect(movement.sourceBucket).toBe('IN_AIR');
+    expect(movement.destinationBucket).toBe('ON_HAND');
+  });
+
+  it('supports partial receipts and keeps the purchase PARTIALLY_RECEIVED', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    await receive(purchase.id, 4);
+    expect((await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } })).status).toBe('PARTIALLY_RECEIVED');
+    expect(await bucket('ON_HAND')).toBe(4);
+    expect(await bucket('IN_AIR', null)).toBe(6);
+
+    await receive(purchase.id, 6);
+    expect((await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } })).status).toBe('COMPLETE');
+    expect(await bucket('ON_HAND')).toBe(10);
+    expect(await prisma.purchaseReceipt.count({ where: { purchaseId: purchase.id } })).toBe(2);
+  });
+
+  it('receives at any store, not only the one recorded at creation', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const otherStore = await createStore(prisma);
+    const multi = await createUserContext(prisma, {
+      permissions: ['purchases.receive'],
+      storeIds: [storeId, otherStore.id],
+    });
+    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
+    const receipt = await receivePurchase(false, multi, {
+      purchaseId: purchase.id,
+      storeId: otherStore.id,
+      receivedAt: '',
+      note: 'Delivered to the branch',
+      lines: [{ purchaseLineId: line.id, quantity: 10, unitCost: '500.00' }],
+      overReceiptReason: null,
+      idempotencyKey: unique('rcv'),
+    });
+    expect(receipt.overReceived).toBe(false);
+    const balance = await prisma.inventoryBalance.findFirstOrThrow({
+      where: { stockItemId, storeId: otherStore.id, bucket: 'ON_HAND' },
+      select: { quantity: true },
+    });
+    expect(balance.quantity).toBe(10);
+  });
+
+  it('blocks over-receipt without permission and requires a reason with it', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    await expect(receive(purchase.id, 12, { overReceiptReason: 'supplier sent extra' })).rejects.toThrow(/receive_over/);
+    await expect(
+      receive(purchase.id, 12, { receiveOver: true, overReceiptReason: null }),
+    ).rejects.toThrow(/reason is required/i);
+
+    const receipt = await receive(purchase.id, 12, { receiveOver: true, overReceiptReason: 'Supplier shipped two extra pairs' });
+    expect(receipt.overReceived).toBe(true);
+    // The extra units never existed In air, so they come in from Null instead.
+    expect(await bucket('ON_HAND')).toBe(12);
+    expect(await bucket('IN_AIR', null)).toBe(0);
+    const over = await prisma.inventoryMovement.findFirstOrThrow({ where: { stockItemId, sourceBucket: 'NULL', destinationBucket: 'ON_HAND' } });
+    expect(over.quantity).toBe(2);
+    expect(over.reason).toContain('extra');
+    const activity = await prisma.activityLog.findFirstOrThrow({ where: { action: 'PURCHASE_RECEIVED_OVER' } });
+    expect(activity.reason).toContain('extra');
+  });
+
+  it('rejects receiving more than ordered even when the line already has receipts', async () => {
+    const purchase = await createPurchase(admin, { ...basePurchase(), lines: [{ stockItemId, quantity: 3, unitCost: '100.00' }] });
+    await receive(purchase.id, 2, { unitCost: '100.00' });
+    await expect(receive(purchase.id, 2, { unitCost: '100.00' })).rejects.toThrow(/exceed/i);
+  });
+});
+
+describe('completing a purchase', () => {
+  it('writes the remaining quantity off as Lost in air, exactly once', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    await receive(purchase.id, 4);
+    const result = await completePurchase(admin, { purchaseId: purchase.id, reason: 'Two pairs went missing with the vendor', idempotencyKey: unique('complete') });
+    expect(result).toMatchObject({ lost: 6, alreadyComplete: false });
+
+    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
+    expect(pendingOf(line)).toBe(0);
+    expect(line.lostQuantity).toBe(6);
+    expect(await bucket('LOST_IN_AIR', null)).toBe(6);
+    expect(await bucket('IN_AIR', null)).toBe(0);
+    expect(await bucket('ON_HAND')).toBe(4);
+    const row = await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true, completedByName: true } });
+    expect(row.status).toBe('COMPLETE');
+    expect(row.completedByName).toBe(admin.name);
+
+    // A second completion is a harmless no-op.
+    const again = await completePurchase(admin, { purchaseId: purchase.id, reason: 'again', idempotencyKey: unique('complete') });
+    expect(again).toMatchObject({ lost: 0, alreadyComplete: true });
+    expect(await bucket('LOST_IN_AIR', null)).toBe(6);
+  });
+
+  it('requires the purchases.complete permission', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const viewer = await createUserContext(prisma, { permissions: ['purchases.view'], storeIds: [storeId] });
+    await expect(completePurchase(viewer, { purchaseId: purchase.id, reason: 'no permission' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('refuses to receive against a completed purchase', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    await completePurchase(admin, { purchaseId: purchase.id, reason: 'Vendor cancellation accepted', idempotencyKey: unique('complete') });
+    await expect(receive(purchase.id, 1)).rejects.toMatchObject({ code: 'INVALID_STATUS' });
+  });
+});
+
+describe('purchase lists and detail', () => {
+  it('filters by vendor and status and reports line counts', async () => {
+    const vendor = await prisma.supplier.create({ data: { code: unique('SUP').toUpperCase(), name: unique('Vendor') } });
+    const vendorPurchase = await createPurchase(admin, { ...basePurchase(), vendorId: vendor.id, vendorName: vendor.name });
+    await createPurchase(admin, basePurchase());
+    await completePurchase(admin, { purchaseId: vendorPurchase.id, reason: 'Vendor never shipped', idempotencyKey: unique('complete') });
+
+    const byVendor = await listPurchases({ vendorId: vendor.id, page: 1, pageSize: 10 });
+    expect(byVendor.total).toBe(1);
+    expect(byVendor.rows[0]?.code).toBe(vendorPurchase.code);
+    expect(byVendor.rows[0]?._count.lines).toBe(1);
+
+    const complete = await listPurchases({ status: 'COMPLETE', page: 1, pageSize: 10 });
+    expect(complete.rows.map((row) => row.code)).toEqual([vendorPurchase.code]);
+  });
+
+  it('returns vendor snapshot, opaque line counts and receipts in the detail', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    await receive(purchase.id, 4);
+    const detail = await getPurchaseDetail(purchase.id);
+    expect(detail.vendorName).toBe('Acme Supply');
+    expect(detail.invoiceNo).toBe('INV-1');
+    expect(detail.declaredTotal?.toFixed(2)).toBe('10000.00');
+    expect(detail.lines[0]).toMatchObject({ orderedQuantity: 10, receivedQuantity: 4, lostQuantity: 0 });
+    expect(detail.lines[0]!.unitCost?.toFixed(2)).toBe('500.00');
+    expect(detail.receipts).toHaveLength(1);
+    expect(detail.receipts[0]!.lines[0]!.quantity).toBe(4);
   });
 });
 
@@ -393,7 +428,6 @@ describe('variant purchases', () => {
       description: null,
       sellingPrice: '1500.00',
       discountPrice: null,
-      purchaseCost: null,
       lowStockThreshold: null,
       isFeatured: false,
       primaryImage: null,
@@ -402,28 +436,31 @@ describe('variant purchases', () => {
       seoDescription: null,
       attributeIds: [colour.id],
       variants: [
-        { sku: unique('VPB').toUpperCase(), attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '1500.00', purchaseCost: '900.00', isActive: true },
-        { sku: unique('VPN').toUpperCase(), attributeValueIds: { [colour.id]: colour.values[1]!.id }, sellingPrice: '1500.00', purchaseCost: '900.00', isActive: true },
+        { sku: unique('VPB').toUpperCase(), label: null, attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '1500.00', cost: '900.00', isActive: true },
+        { sku: unique('VPN').toUpperCase(), label: null, attributeValueIds: { [colour.id]: colour.values[1]!.id }, sellingPrice: '1500.00', cost: '900.00', isActive: true },
       ],
     });
     const items = await prisma.stockItem.findMany({ where: { productId: id }, orderBy: { createdAt: 'asc' } });
     const navy = items.find((item) => item.variantLabel === 'Navy')!;
     const purchase = await createPurchase(admin, {
       ...basePurchase(),
-      lines: [{ stockItemId: navy.id, quantity: 5, plannedUnitCost: '880.00' }],
+      lines: [{ stockItemId: navy.id, quantity: 5, unitCost: '880.00' }],
     });
     const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
     await receivePurchase(false, receiver, {
       purchaseId: purchase.id,
+      storeId,
       receivedAt: '',
       note: null,
+      lines: [{ purchaseLineId: line.id, quantity: 5, unitCost: '880.00' }],
       overReceiptReason: null,
-      lines: [{ purchaseLineId: line.id, quantity: 5, actualUnitCost: '880.00' }],
+      idempotencyKey: unique('rcv'),
     });
-    const balances = await prisma.inventoryStockBalance.findMany({ where: { storeId }, select: { stockItemId: true, onHand: true } });
+
+    const balances = await prisma.inventoryBalance.findMany({ where: { storeId, bucket: 'ON_HAND' }, select: { stockItemId: true, quantity: true } });
     expect(balances).toHaveLength(1);
     expect(balances[0]?.stockItemId).toBe(navy.id);
-    expect(balances[0]?.onHand).toBe(5);
+    expect(balances[0]?.quantity).toBe(5);
   });
 });
 
@@ -440,7 +477,6 @@ describe('purchase detail images', () => {
       description: null,
       sellingPrice: '800.00',
       discountPrice: null,
-      purchaseCost: null,
       lowStockThreshold: null,
       isFeatured: false,
       primaryImage: null,
@@ -450,9 +486,10 @@ describe('purchase detail images', () => {
       attributeIds: [colour.id],
       variants: [{
         sku: unique('PIMGB').toUpperCase(),
+        label: null,
         attributeValueIds: { [colour.id]: colour.values[0]!.id },
         sellingPrice: '800.00',
-        purchaseCost: null,
+        cost: null,
         isActive: true,
         imageUrl: null,
       }],
@@ -462,7 +499,7 @@ describe('purchase detail images', () => {
     await prisma.stockItem.update({ where: { id: item.id }, data: { imageUrl: legacyImage } });
     const purchase = await createPurchase(admin, {
       ...basePurchase(),
-      lines: [{ stockItemId: item.id, quantity: 1, plannedUnitCost: '100.00' }],
+      lines: [{ stockItemId: item.id, quantity: 1, unitCost: '100.00' }],
     });
 
     const detail = await getPurchaseDetail(purchase.id);
@@ -479,50 +516,5 @@ describe('purchase detail images', () => {
       productImage: line.stockItem.product.primaryImage,
     });
     expect(imageUrl).toBe(legacyImage);
-  });
-});
-
-describe('purchase product list (spec 5)', () => {
-  it('drops variants left at zero instead of saving empty lines', async () => {
-    const second = await makeProduct(unique('Zero variant'));
-    const purchase = await createPurchase(admin, {
-      ...basePurchase(),
-      lines: [
-        { stockItemId, quantity: 3, plannedUnitCost: '500.00' },
-        { stockItemId: second, quantity: 0, plannedUnitCost: '400.00' },
-      ],
-    });
-    const lines = await prisma.purchaseLine.findMany({ where: { purchaseId: purchase.id } });
-    expect(lines).toHaveLength(1);
-    expect(lines[0]?.quantity).toBe(3);
-  });
-
-  it('rejects a purchase where every variant sits at zero', async () => {
-    await expect(
-      createPurchase(admin, {
-        ...basePurchase(),
-        lines: [{ stockItemId, quantity: 0, plannedUnitCost: null }],
-      }),
-    ).rejects.toMatchObject({ code: 'VALIDATION' });
-  });
-
-  it('falls back to the variant then product purchase cost when none is typed', async () => {
-    // The factory product carries a purchase cost, so a blank line inherits it.
-    const purchase = await createPurchase(admin, {
-      ...basePurchase(),
-      lines: [{ stockItemId, quantity: 2, plannedUnitCost: null }],
-    });
-    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
-    expect(line.plannedUnitCost?.toFixed(2)).toBe('500.00');
-  });
-
-  it('never rewrites the product master when a base cost is typed', async () => {
-    const before = await prisma.product.findFirstOrThrow({ where: { stockItems: { some: { id: stockItemId } } } });
-    await createPurchase(admin, {
-      ...basePurchase(),
-      lines: [{ stockItemId, quantity: 1, plannedUnitCost: '999.00' }],
-    });
-    const after = await prisma.product.findUniqueOrThrow({ where: { id: before.id } });
-    expect(after.purchaseCost?.toFixed(2)).toBe(before.purchaseCost?.toFixed(2));
   });
 });

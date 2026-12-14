@@ -42,7 +42,6 @@ async function makeProduct(title: string, price = '1000.00'): Promise<string> {
     description: null,
     sellingPrice: price,
     discountPrice: null,
-    purchaseCost: '600.00',
     lowStockThreshold: null,
     isFeatured: false,
     primaryImage: null,
@@ -115,8 +114,18 @@ beforeEach(async () => {
   storeId = (await createStore(prisma)).id;
   stockItemId = await makeProduct(unique('Payment item'));
   await withTransaction(async (tx) => {
-    const { applyStockMovements } = await import('@/features/inventory/service');
-    await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 20, type: 'PURCHASE_RECEIPT' }], {});
+    const { applyMovements } = await import('@/features/inventory/service');
+    await applyMovements(tx, [{
+      stockItemId,
+      sourceBucket: 'NULL',
+      destinationBucket: 'ON_HAND',
+      destinationStoreId: storeId,
+      quantity: 20,
+      type: 'PURCHASE_RECEIPT',
+      referenceType: 'Test',
+      referenceId: unique('opening'),
+      reason: 'Opening stock for a test',
+    }], {});
   });
 });
 
@@ -152,7 +161,8 @@ describe('allocatePayment', () => {
     let current = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
     expect(current.settlementStatus).toBe('IN_PAYMENT');
     expect(current.courierStatus).toBe('DELIVERED');
-    expect(current.internalStatus).toBe('PENDING');
+    // The header status is derived from the lines; the courier dimension is separate.
+    expect(current.status).toBe('PENDING');
 
     const remainder = (Number(order.collectable) - 500).toFixed(2);
     await allocatePayment(admin, { paymentId, orderId: order.id, amount: remainder });

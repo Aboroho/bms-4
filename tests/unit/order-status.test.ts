@@ -1,84 +1,121 @@
 import { describe, expect, it } from 'vitest';
 import {
   INTERNAL_STATUS_LABELS,
-  allowedInternalTransitions,
+  LINE_STATUS_LABELS,
+  allowedLineTransitions,
   canTransitionCourier,
-  canTransitionInternal,
+  canTransitionLine,
   deriveOrderStatusFromLines,
+  lineStatusHoldsReservation,
   settlementApplicable,
-  statusHoldsReservation,
 } from '@/features/orders/status';
 import { RETURN_DELIVERY_TRANSITIONS, canTransitionReturnDelivery } from '@/features/orders/status-rules';
 
-describe('order internal status matrix', () => {
+/*
+ * Supply-chain policy §7–§8: the order status is *derived* from line statuses,
+ * a line row holds exactly one status, and the line matrix is the only
+ * transition matrix. There is no independent order-status edit path.
+ */
+describe('line status matrix', () => {
   it('follows the happy path forward', () => {
-    expect(canTransitionInternal('PENDING', 'CONFIRMED')).toBe(true);
-    expect(canTransitionInternal('CONFIRMED', 'READY_TO_DISPATCH')).toBe(true);
-    expect(canTransitionInternal('READY_TO_DISPATCH', 'DISPATCHED')).toBe(true);
-    expect(canTransitionInternal('DISPATCHED', 'DELIVERED')).toBe(true);
+    expect(canTransitionLine('PENDING', 'CONFIRMED')).toBe(true);
+    expect(canTransitionLine('CONFIRMED', 'READY_TO_DISPATCH')).toBe(true);
+    expect(canTransitionLine('READY_TO_DISPATCH', 'DISPATCHED')).toBe(true);
+    expect(canTransitionLine('DISPATCHED', 'DELIVERED')).toBe(true);
+    expect(canTransitionLine('DELIVERED', 'RETURN_PROCESSING')).toBe(true);
+    expect(canTransitionLine('RETURN_PROCESSING', 'RETURNED')).toBe(true);
   });
 
   it('blocks skipping dispatch', () => {
-    expect(canTransitionInternal('PENDING', 'DISPATCHED')).toBe(false);
-    expect(canTransitionInternal('PENDING', 'DELIVERED')).toBe(false);
+    expect(canTransitionLine('PENDING', 'DISPATCHED')).toBe(false);
+    expect(canTransitionLine('PENDING', 'DELIVERED')).toBe(false);
+    expect(canTransitionLine('READY_TO_DISPATCH', 'DELIVERED')).toBe(false);
   });
 
-  it('lets a cancelled order be reinstated as pending', () => {
-    // A mis-clicked cancel must be undoable before anything has shipped. It can
-    // only come back as Pending, so the normal confirmation checks re-run.
-    expect(canTransitionInternal('CANCELLED', 'PENDING')).toBe(true);
-    expect(allowedInternalTransitions('CANCELLED')).toEqual(['PENDING']);
-    expect(canTransitionInternal('CANCELLED', 'CONFIRMED')).toBe(false);
-    expect(canTransitionInternal('CANCELLED', 'DISPATCHED')).toBe(false);
-  });
-
-  it('keeps terminal delivery states from re-entering pre-dispatch states', () => {
-    expect(canTransitionInternal('DELIVERED', 'CONFIRMED')).toBe(false);
-    expect(canTransitionInternal('DELIVERED', 'RETURN_PROCESSING')).toBe(true);
-    expect(canTransitionInternal('RETURNED', 'EXCHANGE_PROCESSING')).toBe(false);
-    expect(canTransitionInternal('EXCHANGED', 'RETURN_PROCESSING')).toBe(false);
-  });
-
-  it('does not reserve stock for pre-orders', () => {
-    for (const status of ['PENDING', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'] as const) {
-      expect(statusHoldsReservation(status)).toBe(true);
+  it('never starts an exchange by hand', () => {
+    // Exchange processing is only reachable through a linked exchange order.
+    for (const from of ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'DISPATCHED'] as const) {
+      expect(allowedLineTransitions(from)).not.toContain('EXCHANGE_PROCESSING');
     }
-    expect(statusHoldsReservation('PRE_ORDER')).toBe(false);
-    for (const status of ['DISPATCHED', 'DELIVERED', 'CANCELLED', 'RETURNED'] as const) {
-      expect(statusHoldsReservation(status)).toBe(false);
+    expect(canTransitionLine('DELIVERED', 'EXCHANGE_PROCESSING')).toBe(true);
+    expect(canTransitionLine('EXCHANGE_PROCESSING', 'EXCHANGED')).toBe(true);
+  });
+
+  it('lets a cancelled line be reinstated as pending', () => {
+    expect(canTransitionLine('CANCELLED', 'PENDING')).toBe(true);
+    expect(allowedLineTransitions('CANCELLED')).toEqual(['PENDING']);
+    expect(canTransitionLine('CANCELLED', 'CONFIRMED')).toBe(false);
+    expect(canTransitionLine('CANCELLED', 'DISPATCHED')).toBe(false);
+  });
+
+  it('keeps terminal outcomes correctable only back to delivered', () => {
+    for (const status of ['RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST'] as const) {
+      expect(allowedLineTransitions(status)).toEqual(['DELIVERED']);
+    }
+    expect(allowedLineTransitions('DELIVERED')).toEqual(['RETURN_PROCESSING', 'EXCHANGE_PROCESSING']);
+  });
+
+  it('books only Pending, Confirmed and Ready to dispatch', () => {
+    for (const status of ['PENDING', 'CONFIRMED', 'READY_TO_DISPATCH'] as const) {
+      expect(lineStatusHoldsReservation(status)).toBe(true);
+    }
+    expect(lineStatusHoldsReservation('PRE_ORDER')).toBe(false);
+    expect(lineStatusHoldsReservation('ON_HOLD')).toBe(false);
+    for (const status of ['DISPATCHED', 'DELIVERED', 'CANCELLED', 'RETURNED', 'DAMAGED', 'LOST'] as const) {
+      expect(lineStatusHoldsReservation(status)).toBe(false);
     }
   });
 });
 
 describe('quantity-derived order status', () => {
   it('derives known partial outcomes and marks other heterogeneous outcomes as Mixed', () => {
-    expect(deriveOrderStatusFromLines(['DELIVERED', 'DISPATCHED'])).toBe('PARTIALLY_DELIVERED');
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'DISPATCHED'])).toBe('MIXED');
     expect(deriveOrderStatusFromLines(['DELIVERED', 'EXCHANGED'])).toBe('PARTIALLY_EXCHANGED');
-    expect(deriveOrderStatusFromLines(['DELIVERED', 'RETURN_PROCESSING'])).toBe('MIXED');
-    expect(deriveOrderStatusFromLines(['PENDING', 'PENDING'])).toBeNull();
-    expect(deriveOrderStatusFromLines(['CANCELLED', 'DELIVERED'])).toBe('DELIVERED');
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'RETURN_PROCESSING'])).toBe('PD_PROCESSING');
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'RETURNED'])).toBe('PARTIALLY_DELIVERED');
+    expect(deriveOrderStatusFromLines(['PENDING', 'PENDING'])).toBe('PENDING');
+    // Cancelled units are no longer operational quantity, but a mix with a
+    // delivered tail is not one of the named partials, so it reads as Mixed.
+    expect(deriveOrderStatusFromLines(['CANCELLED', 'DELIVERED'])).toBe('MIXED');
     expect(deriveOrderStatusFromLines(['CANCELLED', 'CANCELLED'])).toBe('CANCELLED');
+    expect(deriveOrderStatusFromLines([])).toBeNull();
+  });
+
+  it('weighs quantities, not rows', () => {
+    // The line table can hold several rows; the status follows unit counts.
+    expect(deriveOrderStatusFromLines(['DELIVERED'])).toBe('DELIVERED');
+    expect(deriveOrderStatusFromLines(['DAMAGED', 'DELIVERED'])).toBe('MIXED');
+    expect(deriveOrderStatusFromLines(['RETURNED', 'EXCHANGED'])).toBe('MIXED');
   });
 });
 
 describe('Return & Delivery quantity status matrix', () => {
-  it('enforces the requested transitions without reopening dispatch or manually starting exchanges', () => {
+  it('mirrors the line matrix and never reopens dispatch or starts an exchange', () => {
     expect(RETURN_DELIVERY_TRANSITIONS).toEqual({
-      DISPATCHED: ['DELIVERED', 'RETURNED', 'RETURN_PROCESSING', 'DAMAGED'],
-      DELIVERED: ['RETURNED', 'RETURN_PROCESSING', 'DAMAGED'],
-      RETURN_PROCESSING: ['RETURNED', 'DAMAGED', 'DELIVERED'],
-      EXCHANGE_PROCESSING: ['EXCHANGED', 'DAMAGED', 'DELIVERED'],
+      PENDING: ['CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'CANCELLED'],
+      CONFIRMED: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'CANCELLED'],
+      PRE_ORDER: ['PENDING', 'CONFIRMED', 'ON_HOLD', 'CANCELLED', 'READY_TO_DISPATCH'],
+      ON_HOLD: ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'CANCELLED', 'READY_TO_DISPATCH'],
+      READY_TO_DISPATCH: ['DISPATCHED', 'ON_HOLD', 'PRE_ORDER', 'CANCELLED'],
+      DISPATCHED: ['DELIVERED', 'RETURN_PROCESSING'],
+      DELIVERED: ['RETURN_PROCESSING', 'EXCHANGE_PROCESSING'],
+      RETURN_PROCESSING: ['RETURNED', 'DAMAGED', 'LOST', 'DELIVERED'],
+      EXCHANGE_PROCESSING: ['EXCHANGED', 'DELIVERED'],
       RETURNED: ['DELIVERED'],
       EXCHANGED: ['DELIVERED'],
-      DAMAGED: [],
+      DAMAGED: ['DELIVERED'],
+      LOST: ['DELIVERED'],
+      CANCELLED: ['PENDING'],
     });
-    for (const targets of Object.values(RETURN_DELIVERY_TRANSITIONS)) {
-      expect(targets).not.toContain('DISPATCHED');
-      expect(targets).not.toContain('EXCHANGE_PROCESSING');
+    for (const [from, targets] of Object.entries(RETURN_DELIVERY_TRANSITIONS)) {
+      // Dispatch is only reachable from Ready to dispatch, and the workflow
+      // layer additionally requires a successful courier booking (§7.2).
+      if (from !== 'READY_TO_DISPATCH') expect(targets, from).not.toContain('DISPATCHED');
+      if (from !== 'DELIVERED') expect(targets, from).not.toContain('EXCHANGE_PROCESSING');
     }
     expect(canTransitionReturnDelivery('EXCHANGE_PROCESSING', 'EXCHANGED')).toBe(true);
     expect(canTransitionReturnDelivery('DISPATCHED', 'EXCHANGE_PROCESSING')).toBe(false);
-    expect(canTransitionReturnDelivery('DAMAGED', 'DELIVERED')).toBe(false);
+    expect(canTransitionReturnDelivery('DAMAGED', 'DELIVERED')).toBe(true);
   });
 });
 
@@ -97,14 +134,16 @@ describe('courier status matrix', () => {
 });
 
 describe('settlement dimension', () => {
-  it('is independent of internal status', () => {
+  it('is independent of order status', () => {
     expect(settlementApplicable('NOT_BOOKED')).toBe(false);
     expect(settlementApplicable('BOOKED')).toBe(true);
     expect(settlementApplicable('DELIVERED')).toBe(true);
   });
 
   it('labels every status (no colour-only communication)', () => {
-    expect(Object.keys(INTERNAL_STATUS_LABELS)).toHaveLength(16);
+    expect(Object.keys(INTERNAL_STATUS_LABELS)).toHaveLength(19);
     for (const label of Object.values(INTERNAL_STATUS_LABELS)) expect(label.length).toBeGreaterThan(2);
+    expect(Object.keys(LINE_STATUS_LABELS)).toHaveLength(14);
+    for (const label of Object.values(LINE_STATUS_LABELS)) expect(label.length).toBeGreaterThan(2);
   });
 });

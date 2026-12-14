@@ -119,7 +119,8 @@ export default async function OrderProfitPage({ params }: { params: Promise<{ id
                   </TableCell>
                   <TableCell>
                     <Badge variant={line.delivered ? 'success' : 'outline'}>{line.status.replaceAll('_', ' ').toLowerCase()}</Badge>
-                    {line.damagedQuantity > 0 ? <Badge variant="destructive" className="ml-1">damaged {line.damagedQuantity}</Badge> : null}
+                    {line.status === 'DAMAGED' ? <Badge variant="destructive" className="ml-1">write-off</Badge> : null}
+                    {line.status === 'RETURNED' ? <Badge variant="warning" className="ml-1">restocked</Badge> : null}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">{line.quantity}</TableCell>
                   <TableCell className="text-right tabular-nums">{line.soldUnits}</TableCell>

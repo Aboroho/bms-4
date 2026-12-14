@@ -91,7 +91,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
     { key: 'stock', header: 'Stock', align: 'right', cell: (row) => <span className="tabular-nums">{row.stockOnHand}</span>, hideOnMobile: true },
     { key: 'price', header: 'Price', align: 'right', cell: (row) => <span className="tabular-nums">{formatMoney(row.sellingPrice)}</span> },
     ...(showCosts
-      ? [{ key: 'cost', header: 'Cost', align: 'right' as const, cell: (row: (typeof rows)[number]) => <span className="tabular-nums">{formatMoney(row.purchaseCost)}</span>, hideOnMobile: true }]
+      ? [{ key: 'cost', header: 'Cost from', align: 'right' as const, cell: (row: (typeof rows)[number]) => <span className="tabular-nums">{row.cost ? formatMoney(row.cost) : '—'}</span>, hideOnMobile: true }]
       : []),
   ];
 

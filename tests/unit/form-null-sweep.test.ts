@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { createProductSchema, updateProductSchema } from '@/features/catalogue/schemas';
 import { customerSchema } from '@/features/customers/schemas';
 import { createAdjustmentSchema } from '@/features/inventory/schemas';
-import { createTransferSchema, sendTransferSchema, receiveTransferSchema } from '@/features/inventory/transfer-schemas';
-import { purchaseSchema, purchaseHeaderSchema, receivePurchaseSchema } from '@/features/purchases/schemas';
+import { createTransferSchema, reverseTransferSchema } from '@/features/inventory/transfer-schemas';
+import { completePurchaseSchema, purchaseSchema, purchaseHeaderSchema, receivePurchaseSchema } from '@/features/purchases/schemas';
 import { attributeValueSchema, brandSchema, categorySchema } from '@/features/settings/schemas';
 
 /**
@@ -32,7 +32,6 @@ describe('cleared optional fields are accepted with null in every form', () => {
       description: null,
       sellingPrice: '1200.00',
       discountPrice: null,
-      purchaseCost: null,
       lowStockThreshold: null,
       isFeatured: false,
       primaryImage: null,
@@ -59,7 +58,6 @@ describe('cleared optional fields are accepted with null in every form', () => {
       description: null,
       sellingPrice: '500.00',
       discountPrice: null,
-      purchaseCost: null,
       lowStockThreshold: null,
       isFeatured: false,
       primaryImage: null,
@@ -68,7 +66,7 @@ describe('cleared optional fields are accepted with null in every form', () => {
       seoDescription: null,
       attributeIds: ['attr-1'],
       variants: [
-        { id: null, sku: 'TP-1-M', label: null, attributeValueIds: { 'attr-1': 'val-1' }, sellingPrice: '500.00', purchaseCost: '300.00', isActive: true },
+        { id: null, sku: 'TP-1-M', label: null, attributeValueIds: { 'attr-1': 'val-1' }, sellingPrice: '500.00', cost: '300.00', isActive: true },
       ],
     });
     expect(rejections(parsed)).toEqual([]);
@@ -88,46 +86,44 @@ describe('cleared optional fields are accepted with null in every form', () => {
     expect(rejections(parsed)).toEqual([]);
   });
 
-  it('creates an inventory adjustment with a null note', () => {
+  it('creates a posted inventory adjustment with a null note', () => {
+    // Adjustments move quantity between ledger buckets (policy §9); there is no
+    // direction flag any more, the bucket pair is the direction.
     const parsed = createAdjustmentSchema.safeParse({
       storeId: 'store-1',
-      stockItemId: 'item-1',
-      bucket: 'SELLABLE',
-      direction: -1,
-      quantity: 2,
       reasonKind: 'WRITE_OFF',
       reason: 'Damaged in transit',
       note: null,
-      allowNegative: false,
+      lines: [{ stockItemId: 'item-1', sourceBucket: 'DAMAGED', destinationBucket: 'LOST', quantity: 2, reason: null }],
+      post: true,
     });
     expect(rejections(parsed)).toEqual([]);
   });
 
-  it('creates, sends and receives a transfer with null notes', () => {
+  it('creates and reverses a transfer with null notes', () => {
     expect(
       rejections(
         createTransferSchema.safeParse({
           fromStoreId: 'store-1',
           toStoreId: 'store-2',
+          transferDate: null,
           note: null,
           lines: [{ stockItemId: 'item-1', quantity: 2 }],
         }),
       ),
     ).toEqual([]);
-    expect(rejections(sendTransferSchema.safeParse({ transferId: 't1', expectedVersion: 0, sendNote: null }))).toEqual([]);
-    expect(
-      rejections(receiveTransferSchema.safeParse({ transferId: 't1', expectedVersion: 0, receiveNote: null, lines: null })),
-    ).toEqual([]);
+    expect(rejections(reverseTransferSchema.safeParse({ transferId: 't1', reason: 'Wrong store selected' }))).toEqual([]);
   });
 
-  it('creates and edits a purchase with null supplier details', () => {
+  it('creates, edits, receives and completes a purchase with null vendor details', () => {
     const header = {
-      supplierName: null,
-      supplierContactPerson: null,
-      supplierPhone: null,
-      supplierEmail: null,
-      supplierAddress: null,
-      supplierInvoiceNo: null,
+      vendorId: null,
+      vendorName: null,
+      vendorContactPerson: null,
+      vendorPhone: null,
+      vendorEmail: null,
+      vendorAddress: null,
+      invoiceNo: null,
       declaredTotal: null,
       extraCharge: null,
       note: null,
@@ -138,7 +134,7 @@ describe('cleared optional fields are accepted with null in every form', () => {
           ...header,
           storeId: 'store-1',
           purchaseDate: '',
-          lines: [{ stockItemId: 'item-1', quantity: 3, plannedUnitCost: null }],
+          lines: [{ stockItemId: 'item-1', quantity: 3, unitCost: null }],
         }),
       ),
     ).toEqual([]);
@@ -147,13 +143,16 @@ describe('cleared optional fields are accepted with null in every form', () => {
       rejections(
         receivePurchaseSchema.safeParse({
           purchaseId: 'p1',
+          storeId: 'store-1',
           receivedAt: '',
           note: null,
           overReceiptReason: null,
-          lines: [{ purchaseLineId: 'l1', quantity: 3, actualUnitCost: '250.00' }],
+          lines: [{ purchaseLineId: 'l1', quantity: 3, unitCost: '250.00' }],
         }),
       ),
     ).toEqual([]);
+    // Completing a purchase writes off the unreceived quantity; the reason is optional.
+    expect(rejections(completePurchaseSchema.safeParse({ purchaseId: 'p1', reason: null }))).toEqual([]);
   });
 
   it('creates settings entries with null parent, description and attribute values', () => {

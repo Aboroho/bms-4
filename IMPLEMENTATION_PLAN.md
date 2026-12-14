@@ -10,9 +10,9 @@ Prisma + MySQL/MariaDB, with feature-first modules under `src/features`.
 |---|-----------|--------|
 | 0 | Foundation: scaffold, env, Prisma schema + migrations, DB tooling | ✅ |
 | 1 | Access control: auth, RBAC permissions, store scoping, app shell, themes, activity log, seed | ✅ |
-| 2 | Catalogue: Regular/Variant products, categories, brands, attributes, images, purchase-cost history | ✅ |
-| 3 | Inventory: stock items, balances, ledger, adjustments, transfers | ✅ |
-| 4 | Purchasing: optional supplier snapshot, partial receiving, receipt costs | ✅ |
+| 2 | Catalogue: Regular/Variant products, categories, brands, attributes, images, variant cost | ✅ |
+| 3 | Inventory: stock items, nine-bucket ledger, adjustments, store transfers | ✅ |
+| 4 | Purchasing: optional vendor snapshot, partial/over receiving, receipt costs, completion | ✅ |
 | 5 | Customers & orders: matching, picker, pricing, lifecycle, reservation | ✅ |
 | 6 | Courier: provider interface, Steadfast adapter, webhooks, dispatch | ✅ |
 | 7 | Returns, inspections, exchanges, refunds | ✅ |
@@ -26,15 +26,28 @@ Prisma + MySQL/MariaDB, with feature-first modules under `src/features`.
   Regular products own exactly one (`StockItem.variantId = NULL`); variant
   products own one per `ProductVariant`. Orders, purchases, transfers and the
   inventory ledger reference `stockItemId` only.
+- **Nine-bucket ledger**: `InventoryBalance` holds one row per
+  (variant, bucket, store) over `NULL`, `IN_AIR`, `LOST_IN_AIR`, `ON_HAND`,
+  `BOOKED`, `INCOMING_TRANSIT`, `OUTGOING_TRANSIT`, `DAMAGED`, `COMPLETE` and
+  `LOST`. `applyMovements` takes a source and a destination bucket per movement,
+  refuses any source that does not hold the quantity, and writes the balances and
+  the immutable `InventoryMovement` rows in the caller's transaction. Every
+  document (order outcome, purchase receipt, transfer, adjustment, exchange,
+  reversal) is explained by its movements, and `available = onHand − booked`.
+  Business-wide buckets (`NULL`, `IN_AIR`, `LOST_IN_AIR`) never carry a store.
+- **Documents are irreversible**: purchases, transfers and adjustments are posted
+  once and corrected by a reversal that writes compensating movements and keeps
+  the original rows. There is no draft transfer, no transfer shortfall recording
+  and no purchase cancellation.
 - **Money**: MySQL `DECIMAL(14,2)` + `Prisma.Decimal`; all arithmetic in
   `src/lib/money.ts` (half-up rounding, proportional allocation with remainder
   assigned to the retained line).
 - **Dates**: stored UTC, rendered and filtered in `Asia/Dhaka`
   (`src/lib/dates.ts`).
 - **Concurrency**: stock-changing work runs in short interactive transactions
-  that lock `InventoryStockBalance` rows in a stable sorted order
-  (`lockStockBalances`), re-validate availability inside the transaction and
-  write ledger + balance together. Editable aggregates carry a `version` for
+  that insert and lock `InventoryBalance` rows in a stable sorted order (inside
+  `applyMovements`), re-validate availability inside the transaction and write
+  ledger + balance together. Editable aggregates carry a `version` for
   optimistic concurrency. Mutations accept idempotency keys.
 - **Courier**: `src/integrations/courier` exposes a `CourierProvider` interface;
   business services never contain Steadfast payloads. Resolution order is
@@ -83,4 +96,6 @@ host is unreachable:
 - Delivery charge is the only extra customer charge; no order/product expenses.
 - Purchase `extraCharge` stays at purchase-header level and never affects
   product costs or order profit.
-- Purchase Cost is manual only; receiving never rewrites catalogue costs.
+- The current unit cost lives on the variant (`ProductVariant.cost`) and is
+  edited by hand with a reason; receiving records the receipt's own unit cost and
+  never rewrites the variant cost.

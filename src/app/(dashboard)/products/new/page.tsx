@@ -28,7 +28,6 @@ export default async function NewProductPage({ searchParams }: { searchParams: P
           description: '',
           sellingPrice: '',
           discountPrice: '',
-          purchaseCost: '',
           lowStockThreshold: '',
           isFeatured: false,
           seoTitle: '',

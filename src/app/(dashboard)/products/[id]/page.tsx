@@ -16,6 +16,9 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { ProductStatusActions } from '@/features/catalogue/components/product-status-actions';
 import { CostEditor } from '@/features/catalogue/components/cost-editor';
 import { getProductDetail, costVisible } from '@/features/catalogue/service';
+import { getAvailability } from '@/features/inventory/service';
+import { BUCKET_LABELS } from '@/features/inventory/types';
+import { Prisma } from '@prisma/client';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
 import { formatMoney } from '@/lib/money';
 import { formatDateTime } from '@/lib/dates';
@@ -57,36 +60,42 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
       productImage: product.primaryImage,
     });
   };
-  const storedBalances = await prisma.inventoryStockBalance.findMany({
-    where: {
-      stockItemId: { in: product.stockItems.map((item) => item.id) },
-      storeId: { in: context.stores.map((store) => store.id) },
-    },
-    select: { stockItemId: true, storeId: true, onHand: true, reserved: true, damaged: true, pendingInspection: true },
-  });
-  const storedBalanceByKey = new Map(storedBalances.map((balance) => [`${balance.stockItemId}:${balance.storeId}`, balance]));
+  // Availability is a nine-bucket ledger now, so it is read per store through
+  // the one service that owns the arithmetic (on hand − booked = available).
+  const stockItemIds = product.stockItems.map((item) => item.id);
+  const availabilityByStore = await Promise.all(
+    context.stores.map(async (store) => ({ store, availability: await getAvailability(store.id, stockItemIds) })),
+  );
   const balances = product.stockItems.flatMap((item) => {
-    const storeRows = context.stores.map((store) => {
-      const balance = storedBalanceByKey.get(`${item.id}:${store.id}`);
+    const storeRows = availabilityByStore.map(({ store, availability }) => {
+      const balance = availability.get(item.id);
       return {
         stockItemId: item.id,
         storeId: store.id,
         storeName: store.name,
         onHand: balance?.onHand ?? 0,
-        reserved: balance?.reserved ?? 0,
+        booked: balance?.booked ?? 0,
+        available: balance?.available ?? 0,
         damaged: balance?.damaged ?? 0,
-        pendingInspection: balance?.pendingInspection ?? 0,
+        incomingTransit: balance?.incomingTransit ?? 0,
+        outgoingTransit: balance?.outgoingTransit ?? 0,
+        complete: balance?.complete ?? 0,
+        lost: balance?.lost ?? 0,
         isBusinessWideTotal: false,
       };
     });
     const total = storeRows.reduce(
       (sum, balance) => ({
         onHand: sum.onHand + balance.onHand,
-        reserved: sum.reserved + balance.reserved,
+        booked: sum.booked + balance.booked,
+        available: sum.available + balance.available,
         damaged: sum.damaged + balance.damaged,
-        pendingInspection: sum.pendingInspection + balance.pendingInspection,
+        incomingTransit: sum.incomingTransit + balance.incomingTransit,
+        outgoingTransit: sum.outgoingTransit + balance.outgoingTransit,
+        complete: sum.complete + balance.complete,
+        lost: sum.lost + balance.lost,
       }),
-      { onHand: 0, reserved: 0, damaged: 0, pendingInspection: 0 },
+      { onHand: 0, booked: 0, available: 0, damaged: 0, incomingTransit: 0, outgoingTransit: 0, complete: 0, lost: 0 },
     );
     return [
       ...storeRows,
@@ -102,14 +111,38 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
   const scopedBalances = balances.filter((balance) => !balance.isBusinessWideTotal && (!storeId || balance.storeId === storeId));
   const movements = await prisma.inventoryMovement.findMany({
     where: {
-      stockItemId: { in: product.stockItems.map((item) => item.id) },
-      storeId: { in: context.stores.map((store) => store.id) },
+      stockItemId: { in: stockItemIds },
+      OR: [
+        { sourceStoreId: { in: context.stores.map((store) => store.id) } },
+        { destinationStoreId: { in: context.stores.map((store) => store.id) } },
+      ],
     },
     orderBy: { createdAt: 'desc' },
     take: 30,
-    select: { id: true, movementType: true, quantity: true, balanceAfter: true, reason: true, createdAt: true, store: { select: { name: true } }, stockItem: { select: { sku: true } }, actorName: true },
+    select: {
+      id: true,
+      movementType: true,
+      quantity: true,
+      sourceBucket: true,
+      destinationBucket: true,
+      reason: true,
+      referenceNumber: true,
+      createdAt: true,
+      sourceStore: { select: { name: true } },
+      destinationStore: { select: { name: true } },
+      stockItem: { select: { sku: true } },
+      actorName: true,
+    },
   });
   const totalStock = scopedBalances.reduce((sum, balance) => sum + balance.onHand, 0);
+  // Latest variant cost × on-hand units, per stock item (estimate only, §6).
+  const costByStockItem = new Map(
+    product.variants.flatMap((variant) => (variant.stockItem ? [[variant.stockItem.id, variant.cost] as const] : [])),
+  );
+  const estimatedValue = scopedBalances.reduce((sum, balance) => {
+    const cost = costByStockItem.get(balance.stockItemId);
+    return cost ? sum.plus(cost.mul(balance.onHand)) : sum;
+  }, new Prisma.Decimal(0));
   const canEdit = user.isAdministrator || user.permissions.has('products.edit');
 
   return (
@@ -254,13 +287,15 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
                           {showCosts ? (
                             <TableCell className="text-right">
                               <span className="inline-flex items-center gap-1 tabular-nums">
-                                {formatMoney(variant?.purchaseCost ?? product.purchaseCost)}
-                                <CostEditor
-                                  productId={product.id}
-                                  stockItemId={item.id}
-                                  label={variant?.label ?? product.title}
-                                  currentCost={(variant?.purchaseCost ?? product.purchaseCost)?.toString() ?? null}
-                                />
+                                {formatMoney(variant?.cost)}
+                                {variant ? (
+                                  <CostEditor
+                                    productId={product.id}
+                                    variantId={variant.id}
+                                    label={variant.label}
+                                    currentCost={variant.cost?.toString() ?? null}
+                                  />
+                                ) : null}
                               </span>
                             </TableCell>
                           ) : null}
@@ -294,16 +329,17 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
                         </div>
                         <dl className="mt-2 grid grid-cols-2 gap-x-2 gap-y-2 text-xs sm:grid-cols-3">
                           <StockBalanceFigure label="On hand" value={balance.onHand} />
-                          <StockBalanceFigure label="Reserved" value={balance.reserved} />
-                          <StockBalanceFigure label="Available" value={balance.onHand - balance.reserved} />
-                          <StockBalanceFigure label="Inspection" value={balance.pendingInspection} />
+                          <StockBalanceFigure label="Booked" value={balance.booked} />
+                          <StockBalanceFigure label="Available" value={balance.available} />
+                          <StockBalanceFigure label="Incoming" value={balance.incomingTransit} />
+                          <StockBalanceFigure label="Outgoing" value={balance.outgoingTransit} />
                           <StockBalanceFigure label="Damaged" value={balance.damaged} />
                         </dl>
                       </div>
                     ))}
                   </div>
                   <div className="hidden overflow-x-auto rounded-xl border bg-card md:block">
-                    <Table className="min-w-[680px]">
+                    <Table className="min-w-[820px]">
                       <TableHeader>
                         <TableRow className="bg-muted/40 hover:bg-muted/40">
                           <TableHead>Store</TableHead>
@@ -321,10 +357,12 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
                             <TableCell>{balance.storeName}</TableCell>
                             <TableCell className="font-mono text-xs">{product.stockItems.find((item) => item.id === balance.stockItemId)?.sku}</TableCell>
                             <TableCell className="text-right tabular-nums">{balance.onHand}</TableCell>
-                            <TableCell className="text-right tabular-nums">{balance.reserved}</TableCell>
-                            <TableCell className="text-right tabular-nums">{balance.onHand - balance.reserved}</TableCell>
-                            <TableCell className="text-right tabular-nums">{balance.pendingInspection}</TableCell>
+                            <TableCell className="text-right tabular-nums">{balance.booked}</TableCell>
+                            <TableCell className="text-right tabular-nums">{balance.available}</TableCell>
+                            <TableCell className="text-right tabular-nums">{balance.incomingTransit}</TableCell>
+                            <TableCell className="text-right tabular-nums">{balance.outgoingTransit}</TableCell>
                             <TableCell className="text-right tabular-nums">{balance.damaged}</TableCell>
+                            <TableCell className="text-right tabular-nums">{balance.lost}</TableCell>
                           </TableRow>
                         ))}
                       </TableBody>
@@ -345,8 +383,8 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
                         <TableHead>Type</TableHead>
                         <TableHead>SKU</TableHead>
                         <TableHead>Store</TableHead>
+                        <TableHead>Bucket</TableHead>
                         <TableHead className="text-right">Qty</TableHead>
-                        <TableHead className="text-right">Balance</TableHead>
                         <TableHead>Reference</TableHead>
                       </TableRow>
                     </TableHeader>
@@ -356,12 +394,14 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
                           <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{formatDateTime(movement.createdAt)}</TableCell>
                           <TableCell className="text-xs">{movement.movementType.replaceAll('_', ' ')}</TableCell>
                           <TableCell className="font-mono text-xs">{movement.stockItem.sku}</TableCell>
-                          <TableCell className="text-xs">{movement.store.name}</TableCell>
-                          <TableCell className={`text-right tabular-nums ${movement.quantity < 0 ? 'text-destructive' : 'text-success'}`}>
-                            {movement.quantity > 0 ? `+${movement.quantity}` : movement.quantity}
+                          <TableCell className="text-xs">{movement.sourceStore?.name ?? movement.destinationStore?.name ?? '—'}</TableCell>
+                          <TableCell className="text-xs">
+                            {bucketLabel(movement.sourceBucket)} → {bucketLabel(movement.destinationBucket)}
                           </TableCell>
-                          <TableCell className="text-right tabular-nums">{movement.balanceAfter}</TableCell>
-                          <TableCell className="max-w-[220px] break-words text-xs text-muted-foreground">{movement.reason ?? '—'}</TableCell>
+                          <TableCell className="text-right tabular-nums">{movement.quantity}</TableCell>
+                          <TableCell className="max-w-[220px] break-words text-xs text-muted-foreground">
+                            {movement.referenceNumber ?? movement.reason ?? '—'}
+                          </TableCell>
                         </TableRow>
                       ))}
                     </TableBody>
@@ -371,24 +411,34 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
             </TabsContent>
             {showCosts ? (
               <TabsContent value="costs" className="mt-3">
-                {product.costHistory.length === 0 ? (
-                  <EmptyState icon={Package} title="No cost history" description="Set a purchase cost to start tracking cost changes." />
-                ) : (
-                  <div className="space-y-2">
-                    {product.costHistory.map((entry) => (
-                      <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-3 text-sm">
-                        <div>
+                <div className="space-y-2">
+                  <p className="text-xs text-muted-foreground">
+                    Unit cost lives on each variant and is snapshotted onto order lines. Purchase receipts keep the cost they were received at, so
+                    changing it here never rewrites past receipts or profit.
+                  </p>
+                  {product.variants.map((variant) => {
+                    const stockItem = product.stockItems.find((item) => item.variantId === variant.id);
+                    return (
+                      <div key={variant.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-3 text-sm">
+                        <div className="min-w-0">
                           <p className="font-medium">
-                            {entry.previousCost ? formatMoney(entry.previousCost) : '—'} → {entry.newCost ? formatMoney(entry.newCost) : 'not set'}
+                            {formatMoney(variant.cost)}
+                            {stockItem ? <span className="ml-2 font-mono text-xs text-muted-foreground">{stockItem.sku}</span> : null}
                           </p>
-                          <p className="text-xs text-muted-foreground">
-                            {entry.reason ?? 'No reason recorded'} · {entry.source.toLowerCase()} · {formatDateTime(entry.changedAt)}
-                          </p>
+                          <p className="text-xs text-muted-foreground">{variant.label}</p>
                         </div>
+                        {stockItem ? (
+                          <CostEditor
+                            productId={product.id}
+                            variantId={variant.id}
+                            label={variant.label}
+                            currentCost={variant.cost?.toString() ?? null}
+                          />
+                        ) : null}
                       </div>
-                    ))}
-                  </div>
-                )}
+                    );
+                  })}
+                </div>
               </TabsContent>
             ) : null}
           </Tabs>
@@ -426,21 +476,16 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
               </CardHeader>
               <CardContent className="space-y-2 text-sm">
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Catalogue cost</span>
-                  <span className="font-medium tabular-nums">{formatMoney(product.purchaseCost)}</span>
-                </div>
-                <div className="flex justify-between">
                   <span className="text-muted-foreground">Units on hand</span>
                   <span className="font-medium tabular-nums">{totalStock}</span>
                 </div>
                 <div className="flex justify-between border-t pt-2">
                   <span className="text-muted-foreground">Estimated value</span>
-                  <span className="font-semibold tabular-nums">
-                    {product.purchaseCost ? formatMoney(product.purchaseCost.mul(totalStock)) : '—'}
-                  </span>
+                  <span className="font-semibold tabular-nums">{formatMoney(estimatedValue)}</span>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Estimated from catalogue cost × on-hand units. Purchases keep their own recorded receipt costs; no average costing is applied.
+                  Latest variant cost × on-hand units. Receipts keep their own recorded costs and no average costing is applied, so this is an
+                  estimate only.
                 </p>
               </CardContent>
             </Card>
@@ -449,6 +494,10 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
       </div>
     </div>
   );
+}
+
+function bucketLabel(bucket: string | null): string {
+  return bucket ? BUCKET_LABELS[bucket as keyof typeof BUCKET_LABELS] ?? bucket.replaceAll('_', ' ') : '—';
 }
 
 function StockBalanceFigure({ label, value }: { label: string; value: number }) {
