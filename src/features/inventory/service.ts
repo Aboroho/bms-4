@@ -155,14 +155,21 @@ export function lineReferenceFor(
   }
 }
 
-export async function applyMovements(
-  tx: Tx,
-  movements: MovementInput[],
-  context: MovementContext = {},
-): Promise<AppliedMovement[]> {
-  if (movements.length === 0) return [];
+type NormalizedMovement = {
+  movement: MovementInput;
+  source: BucketRef;
+  destination: BucketRef;
+};
 
-  const normalized = movements.map((movement) => {
+type MovementSimulation = {
+  balances: Map<string, { id: string; quantity: number }>;
+  running: Map<string, number>;
+  movementSnapshots: Array<{ sourceAfter: number; destinationAfter: number }>;
+};
+
+/** Validate and normalize the movement shape before touching balances. */
+function normalizeMovements(movements: MovementInput[]): NormalizedMovement[] {
+  return movements.map((movement) => {
     if (!Number.isInteger(movement.quantity) || movement.quantity <= 0) {
       throw new ValidationError('Inventory movement quantities must be whole positive numbers.');
     }
@@ -189,6 +196,8 @@ export async function applyMovements(
     if (movement.sourceBucket === 'NULL' && movement.destinationBucket === 'NULL') {
       throw new ValidationError('A movement needs at least one real bucket.');
     }
+    // Validate the typed document-line FK before any balance or document writes.
+    lineRefs(movement);
     const source = normalizeRef(
       { stockItemId: movement.stockItemId, bucket: movement.sourceBucket, storeId: movement.sourceStoreId ?? null },
       'source',
@@ -199,7 +208,17 @@ export async function applyMovements(
     );
     return { movement, source, destination };
   });
+}
 
+/**
+ * Locks every balance in stable order and simulates all legs as one batch.
+ * Both the dry-run and the write path use this so their stock checks agree.
+ */
+async function simulateMovements(
+  tx: Tx,
+  normalized: NormalizedMovement[],
+  context: MovementContext,
+): Promise<MovementSimulation> {
   /*
    * Null is a black hole: it holds no quantity and has no balance row, so a
    * movement touching it only locks the real side (policy §1). Every other
@@ -226,8 +245,7 @@ export async function applyMovements(
 
   // Apply movements in their declared order. This lets a later leg consume a
   // quantity credited by an earlier leg in the same atomic batch, while still
-  // checking every source before it can be overdrawn and recording the actual
-  // after-quantity for each ledger row.
+  // checking every source before it can be overdrawn and recording each result.
   for (const { movement, source, destination } of normalized) {
     const sourceBefore = current(source);
     const destinationBefore = current(destination);
@@ -251,6 +269,37 @@ export async function applyMovements(
       destinationAfter: destination.bucket === 'NULL' ? 0 : destinationAfter,
     });
   }
+
+  return { balances, running, movementSnapshots };
+}
+
+/**
+ * Checks stock and locks its balances without posting movements. Workflow
+ * services use this before changing document rows, so an insufficient-stock
+ * rejection cannot leave partial statuses on storage engines without rollback.
+ */
+export async function validateMovements(
+  tx: Tx,
+  movements: MovementInput[],
+  context: MovementContext = {},
+): Promise<void> {
+  if (movements.length === 0) return;
+  await simulateMovements(tx, normalizeMovements(movements), context);
+}
+
+/**
+ * Applies a set of movements atomically inside the caller's transaction.
+ * Rejects any movement whose source bucket does not hold the quantity.
+ */
+export async function applyMovements(
+  tx: Tx,
+  movements: MovementInput[],
+  context: MovementContext = {},
+): Promise<AppliedMovement[]> {
+  if (movements.length === 0) return [];
+
+  const normalized = normalizeMovements(movements);
+  const { balances, running, movementSnapshots } = await simulateMovements(tx, normalized, context);
 
   for (const [key, quantity] of running) {
     const row = balances.get(key);

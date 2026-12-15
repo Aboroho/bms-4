@@ -99,6 +99,17 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   ]);
   const returnStores = [{ id: order.store.id, name: order.store.name }];
 
+  // Exchange goods can be routed to a different receiving store than the
+  // original order's store, so show the name for each link's actual transit store.
+  const pendingExchangeLinks = returns.order.exchangeLinks.filter((link) => link.status === 'PROCESSING');
+  const pendingReceiptStoreIds = [...new Set(
+    pendingExchangeLinks.map((link) => link.transitStoreId ?? order.store.id),
+  )];
+  const pendingReceiptStores = pendingReceiptStoreIds.length > 0
+    ? await prisma.store.findMany({ where: { id: { in: pendingReceiptStoreIds } }, select: { id: true, name: true } })
+    : [];
+  const pendingReceiptStoreNames = new Map(pendingReceiptStores.map((store) => [store.id, store.name]));
+
   // Under the current policy a link's status alone says whether the goods landed:
   // PROCESSING means the units are still owed, EXCHANGED means they were received.
   const exchangeReceiptLinks = [...returns.order.exchangeLinks, ...returns.order.exchangeLinksAsNew];
@@ -108,6 +119,19 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const exchangeGoodsAlreadyReceived = returns.order.exchangeLinksAsNew.some(
     (link) => link.status === 'EXCHANGED',
   );
+  const pendingExchangeReceipts = pendingExchangeLinks.map((link) => {
+    const storeId = link.transitStoreId ?? order.store.id;
+    return {
+      id: link.id,
+      exchangeOrderCode: link.exchangeOrder?.code ?? 'Replacement order',
+      productTitle: link.originalLine?.productTitle ?? 'Original item',
+      variantLabel: link.originalLine?.variantLabel ?? null,
+      sku: link.originalLine?.sku ?? 'SKU unavailable',
+      quantity: link.quantity,
+      storeId,
+      storeName: pendingReceiptStoreNames.get(storeId) ?? order.store.name,
+    };
+  });
   const internalStatusDisplay = order.status === 'PRE_ORDER' && preOrderAvailable
     ? 'Pre-order (Available)'
     : ['EXCHANGED', 'PARTIALLY_EXCHANGED'].includes(order.status) && outstandingExchangeGoods > 0
@@ -950,6 +974,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             orderCode={order.code}
             lines={exchangeEligibleLines}
             canStartExchange={returns.canExchange && can('exchanges.manage') && can('orders.create')}
+            pendingReceipts={pendingExchangeReceipts}
+            canReceiveExchange={can('exchanges.manage')}
           />
         </TabsContent>
 

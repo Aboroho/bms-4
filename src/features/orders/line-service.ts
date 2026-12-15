@@ -4,7 +4,7 @@ import type { OrderLineStatus, Prisma } from '@prisma/client';
 import type { Tx } from '@/lib/db';
 import { ConflictError, DomainError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { dec, money } from '@/lib/money';
-import { applyMovements } from '@/features/inventory/service';
+import { applyMovements, validateMovements } from '@/features/inventory/service';
 import type { MovementInput } from '@/features/inventory/types';
 import { canTransitionLine, deriveOrderStatus, RESERVING_LINE_STATUSES } from '@/features/orders/status-rules';
 
@@ -311,6 +311,46 @@ export async function applyLineTransitions(
     orderLevelMove?: boolean;
   },
 ): Promise<Array<{ lineId: string; from: OrderLineStatus; to: OrderLineStatus; quantity: number }>> {
+  /*
+   * Validate the whole batch, including every stock source, before splitting or
+   * updating any order line. The caller still owns a transaction for true
+   * atomicity, but this preflight also keeps a rejected shortage from leaving
+   * partial line states on engines that do not implement rollback.
+   */
+  const stockMovements: MovementInput[] = [];
+  for (const { line, request, correction } of input.transitions) {
+    if (!Number.isInteger(request.quantity) || request.quantity <= 0) {
+      throw new ValidationError('Enter a quantity greater than zero.');
+    }
+    if (request.quantity > line.quantity) {
+      throw new DomainError(`Only ${line.quantity} unit(s) are available on that line.`, 'QUANTITY_EXCEEDS_LINE');
+    }
+    if (!input.orderLevelMove && !correction && !canTransitionLine(line.status, request.targetStatus)) {
+      throw new DomainError(
+        `A ${line.status.replaceAll('_', ' ').toLowerCase()} line cannot become ${request.targetStatus.replaceAll('_', ' ').toLowerCase()}.`,
+        'INVALID_LINE_TRANSITION',
+      );
+    }
+    const transitStoreId = request.transitStoreId ?? input.orderStoreId;
+    const plan = movementForLineTransition({
+      stockItemId: line.stockItemId,
+      from: line.status,
+      to: request.targetStatus,
+      quantity: request.quantity,
+      transitStoreId,
+      orderStoreId: input.orderStoreId,
+      reference: {
+        id: input.orderId,
+        number: input.orderCode,
+        lineId: line.id,
+        reason: request.reason ?? input.reason,
+        operationId: input.operationId ?? null,
+      },
+    });
+    if (plan) stockMovements.push(plan);
+  }
+  await validateMovements(tx, stockMovements, { referenceLabel: input.orderCode });
+
   const results: Array<{ lineId: string; from: OrderLineStatus; to: OrderLineStatus; quantity: number }> = [];
 
   for (const entry of input.transitions) {

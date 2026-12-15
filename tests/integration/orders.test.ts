@@ -943,6 +943,8 @@ describe('pre-order status progression', () => {
     await expect(changeOrderStatus(admin, { orderId: order.id, status: 'CONFIRMED' })).rejects.toMatchObject({
       code: 'INSUFFICIENT_STOCK',
     });
+    const unchanged = await prisma.orderLine.findMany({ where: { orderId: order.id }, select: { status: true } });
+    expect(unchanged.map((entry) => entry.status)).toEqual(['PRE_ORDER', 'PRE_ORDER']);
 
     // Receiving the missing units only changes inventory; no status is promoted.
     await stockIn(40, stockItemId);
