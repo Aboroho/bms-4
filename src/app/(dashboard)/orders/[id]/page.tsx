@@ -1012,7 +1012,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             orderId={order.id}
             orderCode={order.code}
             lines={exchangeEligibleLines}
-            canStartExchange={returns.canExchange && can('exchanges.manage') && can('orders.create')}
+            canStartExchange={can('exchanges.manage') && can('orders.create')}
             pendingReceipts={pendingExchangeReceipts}
           />
         </TabsContent>

@@ -676,6 +676,31 @@ describe('atomic exchange replacement workflow', () => {
     expect(await balanceOf(replacementItemId)).toMatchObject({ onHand: 9, booked: 1 });
   });
 
+  it('keeps the exchange flow available for delivered units while another quantity is returning', async () => {
+    const order = await makeOrder(3);
+    await deliver(order.id);
+    await createReturn(admin, {
+      orderId: order.id,
+      lines: [{ orderLineId: order.lineId, quantity: 1 }],
+      reasonKind: 'DEFECTIVE',
+      note: 'One unit is returning while the rest remain delivered.',
+    });
+
+    const context = await getReturnContext(order.id, admin);
+    expect(context.order.status).toBe('PD_PROCESSING');
+    expect(context.canExchange).toBe(true);
+    const eligibleLine = context.lines.find((line) => line.status === 'DELIVERED' && line.returnable > 0);
+    expect(eligibleLine).toBeDefined();
+    const selection = [{ orderLineId: eligibleLine!.id, quantity: 1 }];
+
+    expect(await getExchangeDraft(admin, order.id, selection)).not.toBeNull();
+    const created = await createExchangeOrder(admin, exchangeOrderInput(order.id, selection));
+    const link = await prisma.exchangeLink.findFirstOrThrow({
+      where: { originalOrderId: order.id, exchangeOrderId: created.orderId },
+    });
+    expect(link).toMatchObject({ originalLineId: expect.any(String), quantity: 1, status: 'PROCESSING' });
+  });
+
   it('rolls back all exchange changes when replacement-order creation fails', async () => {
     const order = await makeOrder(1);
     await deliver(order.id);

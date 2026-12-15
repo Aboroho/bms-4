@@ -39,7 +39,6 @@ import type {
  */
 
 const RETURN_HOME_STATUSES: OrderStatus[] = POST_DISPATCH_ORDER_STATUSES;
-const EXCHANGEABLE_ORDER_STATUSES: OrderStatus[] = ['DELIVERED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'MIXED'];
 const REFUNDABLE_ORDER_STATUSES: OrderStatus[] = POST_DISPATCH_ORDER_STATUSES;
 
 function requireExchangePermissions(user: SessionUser, ...permissions: PermissionKey[]): void {
@@ -463,7 +462,6 @@ export async function createExchangeOrder(
         code: true,
         storeId: true,
         version: true,
-        status: true,
         lines: {
           select: { id: true, stockItemId: true, quantity: true, status: true, returnedQuantity: true, exchangedQuantity: true, productTitle: true, variantLabel: true, sku: true },
         },
@@ -475,17 +473,17 @@ export async function createExchangeOrder(
     for (const selection of input.selections) {
       const line = original.lines.find((candidate) => candidate.id === selection.orderLineId);
       if (!line) throw new ValidationError('That line is not part of the original order.');
+      // Order status is a summary and can be mixed (for example, one quantity
+      // is still returning while another is Delivered). Exchange eligibility is
+      // therefore checked on each selected quantity, not the header status.
+      if (line.status !== 'DELIVERED') {
+        throw new DomainError(`${line.productTitle} is not currently Delivered.`, 'ORDER_NOT_DELIVERED');
+      }
       const available = line.quantity - line.returnedQuantity - line.exchangedQuantity;
       if (selection.quantity > available) {
         throw new DomainError(`${line.productTitle}: only ${Math.max(available, 0)} unit(s) can still be exchanged.`, 'EXCHANGE_EXCEEDS_QUANTITY');
       }
       selectedLines.push({ selection, line });
-    }
-    if (!EXCHANGEABLE_ORDER_STATUSES.includes(original.status)) {
-      throw new DomainError('An exchange can only start from a delivered order.', 'ORDER_NOT_DELIVERED');
-    }
-    for (const { line } of selectedLines) {
-      if (line.status !== 'DELIVERED') throw new DomainError(`${line.productTitle} is not currently Delivered.`, 'LINE_NOT_DELIVERED');
     }
 
     const claimed = await tx.order.updateMany({ where: { id: original.id, version: original.version }, data: { version: { increment: 1 } } });
@@ -1071,7 +1069,9 @@ export async function getReturnContext(orderId: string, user: SessionUser) {
     inTransit,
     canStartReturn: RETURN_HOME_STATUSES.includes(order.status) && units.some((line) => line.returnable > 0),
     canRefund: REFUNDABLE_ORDER_STATUSES.includes(order.status),
-    canExchange: EXCHANGEABLE_ORDER_STATUSES.includes(order.status),
+    // The order header can be a mixed summary such as PD_PROCESSING while
+    // independently Delivered quantities remain available for exchange.
+    canExchange: units.some((line) => line.status === 'DELIVERED' && line.returnable > 0),
   };
 }
 
@@ -1091,7 +1091,6 @@ export async function getExchangeDraft(
       id: true,
       code: true,
       storeId: true,
-      status: true,
       channel: true,
       customerId: true,
       customerName: true,
@@ -1109,7 +1108,7 @@ export async function getExchangeDraft(
   });
   if (!order) throw new NotFoundError('Order');
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to the original order.');
-  if (!EXCHANGEABLE_ORDER_STATUSES.includes(order.status) || order.lines.length !== selections.length) return null;
+  if (order.lines.length !== selections.length) return null;
 
   const lines = selections.map((selection) => {
     const line = order.lines.find((candidate) => candidate.id === selection.orderLineId);

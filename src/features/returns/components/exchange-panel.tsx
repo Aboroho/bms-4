@@ -62,6 +62,11 @@ export function ExchangePanel({
             <Badge variant="secondary">{line.eligible} eligible unit(s)</Badge>
           </div>
         ))}
+        {eligible.length > 0 && !canStartExchange ? (
+          <p className="rounded-md border border-warning/40 bg-warning/10 p-3 text-xs text-muted-foreground">
+            Starting an exchange requires both Create orders and Manage exchange workflow permissions.
+          </p>
+        ) : null}
         {pendingReceipts.length > 0 ? (
           <div className="space-y-2 border-t pt-3">
             <div>
