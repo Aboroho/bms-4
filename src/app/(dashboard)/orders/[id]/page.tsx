@@ -430,8 +430,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     channel: order.channel,
     collectedAmount: order.collectedAmount,
     amountPaid: order.amountPaid,
+    deliveryCharge: order.deliveryCharge,
     courierDeductionDelivery: order.courierDeductionDelivery,
     courierDeductionCod: order.courierDeductionCod,
+    courierDeductionOther: order.courierDeductionOther,
+    courierDeductionReturn: order.courierDeductionReturn,
     refundedAmount: order.refundedAmount,
     lines: order.lines.map((l) => ({ quantity: l.quantity, status: l.status, productCostSnapshot: l.productCostSnapshot })),
   });
@@ -1150,9 +1153,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   )}
                   <div className="space-y-1.5 rounded-md bg-muted/30 p-3 text-xs text-muted-foreground">
                     <p className="font-medium text-foreground/80">Calculation</p>
-                    <p>Courier collected + Paid so far − Courier delivery charge − Courier COD charge − Resolved line-item cost − Refunded amount</p>
+                    <p>Courier collected + Paid so far − customer delivery charge (when delivered) − courier delivery, COD, other, and return deductions − Resolved line-item cost − Refunded amount</p>
                     <p className="tabular-nums text-foreground/80">
-                      {formatMoney(profitSnapshot.courierCollected)} + {formatMoney(profitSnapshot.paidSoFar)} − {formatMoney(order.courierDeductionDelivery ?? 0)} − {formatMoney(order.courierDeductionCod ?? 0)} − {formatMoney(profitSnapshot.resolvedLineItemCost)} − {formatMoney(order.refundedAmount ?? 0)}
+                      {formatMoney(profitSnapshot.courierCollected)} + {formatMoney(profitSnapshot.paidSoFar)} − {formatMoney(profitSnapshot.customerDeliveryCharge)} − {formatMoney(order.courierDeductionDelivery ?? 0)} − {formatMoney(order.courierDeductionCod ?? 0)} − {formatMoney(order.courierDeductionOther ?? 0)} − {formatMoney(order.courierDeductionReturn ?? 0)} − {formatMoney(profitSnapshot.resolvedLineItemCost)} − {formatMoney(order.refundedAmount ?? 0)}
                     </p>
                   </div>
                 </CardContent>

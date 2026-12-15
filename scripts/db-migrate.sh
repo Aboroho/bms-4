@@ -12,3 +12,4 @@ node scripts/migrations/remove-legacy-order-dispatch-permission.mjs
 bash scripts/with-engines.sh npx prisma db push --skip-generate
 node scripts/migrations/add-movement-line-check.mjs
 node scripts/migrations/backfill-purchase-receipt-lifecycle.mjs
+node scripts/migrations/reconcile-courier-payments.mjs

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { idempotencyKey, optionalMoney, optionalText, requiredMoney } from '@/lib/validation/primitives';
+import { idempotencyKey, optionalMoney, optionalText, reasonField, requiredMoney } from '@/lib/validation/primitives';
 
 const paymentBase = z.object({
   provider: z.string().trim().min(2, 'Enter the courier name').max(40),
@@ -16,16 +16,38 @@ const paymentBase = z.object({
 
 export const recordCourierPaymentSchema = paymentBase;
 
-export const allocatePaymentSchema = z.object({
+export const unallocatePaymentSchema = z.object({
   paymentId: z.string().min(1),
-  orderId: z.string().min(1),
-  amount: requiredMoney,
-  note: optionalText(500),
+  associationId: z.string().min(1),
+  reason: reasonField,
+  confirmed: z.literal(true),
 });
 
-export const unallocatePaymentSchema = z.object({
-  associationId: z.string().min(1),
-  reason: z.string().trim().min(5, 'Give a reason (5+ characters)').max(500),
+export const addOrderToPaymentSchema = z.object({
+  paymentId: z.string().min(1),
+  orderId: z.string().min(1),
+  unmatchedReference: z.string().trim().max(80).nullish().transform((value) => value || null),
+  collectedAmount: requiredMoney,
+  deliveryCharge: optionalMoney,
+  codCharge: optionalMoney,
+  otherCharge: optionalMoney,
+  returnCharge: optionalMoney,
+  reason: reasonField,
+  confirmed: z.literal(true),
+  replaceAssociation: z.boolean().optional(),
+  expectedCurrentAssociationId: z.string().min(1).optional(),
+});
+
+export const updatePaymentTotalsSchema = z.object({
+  paymentId: z.string().min(1),
+  totalCollectedOverride: optionalMoney,
+  totalReceivedOverride: optionalMoney,
+  reason: reasonField,
+  confirmed: z.literal(true),
+});
+
+export const resyncPaymentSchema = z.object({
+  paymentId: z.string().min(1),
 });
 
 export type CourierPaymentInput = z.infer<typeof recordCourierPaymentSchema>;
@@ -41,14 +63,6 @@ export const importPaymentSchema = z.object({
 
 export const verifyPaymentSchema = z.object({
   paymentId: z.string().min(1),
-});
-
-export const matchOrderSchema = z.object({
-  paymentId: z.string().min(1),
-  orderId: z.string().min(1),
-  unmatchedReference: z.string().trim().max(80).nullish(),
-  replaceAssociation: z.boolean().optional(),
-  reason: z.string().trim().max(500).nullish(),
 });
 
 export const allocateDeductionSchema = z.object({

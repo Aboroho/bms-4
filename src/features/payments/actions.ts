@@ -5,24 +5,26 @@ import { guardedAction } from '@/lib/action-guard';
 import { requirePermission } from '@/lib/auth/session';
 import { ok, toActionResult, type ActionResult } from '@/lib/errors';
 import {
+  addOrderToPaymentSchema,
   allocateDeductionSchema,
-  allocatePaymentSchema,
   importPaymentSchema,
-  matchOrderSchema,
   recordCourierPaymentSchema,
+  resyncPaymentSchema,
   syncPaymentsSchema,
   unallocatePaymentSchema,
+  updatePaymentTotalsSchema,
   verifyPaymentSchema,
 } from '@/features/payments/schemas';
 import {
+  addOrderToPayment,
   allocateDeduction,
-  allocatePayment,
   importCourierPayment,
-  matchOrderToPayment,
   matchableOrders,
   recordCourierPayment,
+  resyncCourierPayment,
   syncCourierPayments,
   unallocatePayment,
+  updateCourierPaymentTotals,
   verifyCourierPayment,
 } from '@/features/payments/service';
 
@@ -43,22 +45,13 @@ export const recordCourierPaymentAction = guardedAction(
   },
 );
 
-export const allocatePaymentAction = guardedAction(
-  { permissions: ['payments.match'], schema: allocatePaymentSchema, module: 'payments', action: 'MATCH', entityType: 'Order' },
-  async ({ input, user }) => {
-    await allocatePayment(user, input);
-    refresh(input.paymentId);
-    revalidatePath(`/orders/${input.orderId}`);
-    return { paymentId: input.paymentId };
-  },
-);
-
 export const unallocatePaymentAction = guardedAction(
-  { permissions: ['payments.match'], schema: unallocatePaymentSchema, module: 'payments', action: 'UNMATCH', entityType: 'OrderPaymentAssociation' },
+  { permissions: ['payments.match'], schema: unallocatePaymentSchema, module: 'payments', action: 'REMOVE_ORDER', entityType: 'OrderPaymentAssociation' },
   async ({ input, user }) => {
-    await unallocatePayment(user, input);
-    refresh();
-    return { id: input.associationId };
+    const result = await unallocatePayment(user, input);
+    refresh(result.paymentId);
+    revalidatePath(`/orders/${result.orderId}`);
+    return result;
   },
 );
 
@@ -89,10 +82,28 @@ export const verifyCourierPaymentAction = guardedAction(
   },
 );
 
-export const matchOrderToPaymentAction = guardedAction(
-  { permissions: ['payments.match'], schema: matchOrderSchema, module: 'payments', action: 'MATCH_ORDER', entityType: 'Order' },
+export const resyncCourierPaymentAction = guardedAction(
+  { permissions: ['payments.sync'], schema: resyncPaymentSchema, module: 'payments', action: 'RESYNC', entityType: 'CourierPayment' },
   async ({ input, user }) => {
-    const result = await matchOrderToPayment(user, input);
+    const result = await resyncCourierPayment(user, input.paymentId);
+    refresh(input.paymentId);
+    return result;
+  },
+);
+
+export const updateCourierPaymentTotalsAction = guardedAction(
+  { permissions: ['payments.create'], schema: updatePaymentTotalsSchema, module: 'payments', action: 'OVERRIDE_TOTALS', entityType: 'CourierPayment' },
+  async ({ input, user }) => {
+    await updateCourierPaymentTotals(user, input);
+    refresh(input.paymentId);
+    return { paymentId: input.paymentId };
+  },
+);
+
+export const addOrderToPaymentAction = guardedAction(
+  { permissions: ['payments.match'], schema: addOrderToPaymentSchema, module: 'payments', action: 'ADD_ORDER', entityType: 'Order' },
+  async ({ input, user }) => {
+    const result = await addOrderToPayment(user, input);
     refresh(input.paymentId);
     revalidatePath(`/orders/${input.orderId}`);
     return result;
@@ -116,12 +127,30 @@ export const allocateDeductionAction = guardedAction(
  */
 export async function searchOrdersForPaymentAction(
   input: unknown,
-): Promise<ActionResult<{ orders: Array<{ id: string; code: string; customerName: string; customerPhone: string | null; customerCollectable: string; settlementStatus: string }> }>> {
+): Promise<ActionResult<{
+  orders: Array<{
+    id: string;
+    code: string;
+    customerName: string;
+    customerPhone: string | null;
+    customerCollectable: string;
+    amountPaid: string;
+    matchedAmount: string;
+    openAmount: string;
+    courierStatus: string;
+    settlementStatus: string;
+    consignmentId: string | null;
+    activePaymentId: string | null;
+    activePaymentRef: string | null;
+    activeAssociationId: string | null;
+  }>;
+}>> {
   try {
     await requirePermission('payments.view', 'orders.view');
-    const payload = (input ?? {}) as { q?: unknown };
+    const payload = (input ?? {}) as { q?: unknown; includeAssociated?: unknown };
     const q = typeof payload.q === 'string' ? payload.q.trim().slice(0, 60) : '';
-    const orders = await matchableOrders(q || undefined, 25);
+    const includeAssociated = payload.includeAssociated === true;
+    const orders = await matchableOrders(q || undefined, 25, includeAssociated);
     return ok({
       orders: orders.map((order) => ({
         id: order.id,
@@ -129,7 +158,15 @@ export async function searchOrdersForPaymentAction(
         customerName: order.customerName,
         customerPhone: order.customerPhone,
         customerCollectable: order.customerCollectable.toFixed(2),
+        amountPaid: order.amountPaid?.toFixed(2) ?? '0.00',
+        matchedAmount: order.matchedAmount.toFixed(2),
+        openAmount: order.openAmount.toFixed(2),
+        courierStatus: order.courierStatus,
         settlementStatus: order.settlementStatus,
+        consignmentId: order.consignment?.consignmentId ?? null,
+        activePaymentId: order.activePaymentId,
+        activePaymentRef: order.activePaymentRef,
+        activeAssociationId: order.activeAssociationId,
       })),
     });
   } catch (error) {

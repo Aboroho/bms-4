@@ -165,12 +165,15 @@ export const API_ACTIONS: Record<string, ApiActionHandler> = {
   'returns/receive-exchange-goods': Returns.receiveExchangeGoodsAction,
 
   'payments/record-courier-payment': Payments.recordCourierPaymentAction,
-  'payments/allocate-to-order': Payments.allocatePaymentAction,
+  // These legacy route names now use the guarded, confirmed manual-add/replace flow.
+  'payments/allocate-to-order': Payments.addOrderToPaymentAction,
+  'payments/match-order': Payments.addOrderToPaymentAction,
   'payments/unallocate': Payments.unallocatePaymentAction,
   'payments/sync-provider': Payments.syncCourierPaymentsAction,
   'payments/import-provider-payment': Payments.importCourierPaymentAction,
   'payments/verify-provider-payment': Payments.verifyCourierPaymentAction,
-  'payments/match-order': Payments.matchOrderToPaymentAction,
+  'payments/resync-provider-payment': Payments.resyncCourierPaymentAction,
+  'payments/override-totals': Payments.updateCourierPaymentTotalsAction,
   'payments/allocate-deduction': Payments.allocateDeductionAction,
   'payments/search-matchable-orders': Payments.searchOrdersForPaymentAction,
 

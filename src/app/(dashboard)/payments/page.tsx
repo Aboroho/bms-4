@@ -32,6 +32,18 @@ const QUICK_FILTERS: Array<{ key: string; label: string }> = [
 
 const METHODS = ['Bank transfer', 'Cash', 'Cheque', 'Adjustment'];
 
+function receivedTotalSource(row: PaymentRow): string {
+  if (row.apiTotalReceived === null) {
+    return row.totalReceivedOverride !== null || row.amount.greaterThan(0) ? 'Manual entry' : 'Not reported';
+  }
+  return row.totalReceivedOverride !== null ? 'Staff override' : 'Courier API';
+}
+
+function collectedTotalSource(row: PaymentRow): string {
+  if (row.totalCollectedOverride !== null) return 'Staff override';
+  return row.apiTotalCollected !== null ? 'Courier API' : 'Not reported';
+}
+
 export default async function CourierPaymentsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requirePermission('payments.view');
   const params = await searchParams;
@@ -97,7 +109,36 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
         </div>
       ),
     },
-    { key: 'amount', header: 'Amount', align: 'right', cell: (row) => <span className="font-medium tabular-nums">{formatMoney(row.amount)}</span> },
+    {
+      key: 'collected',
+      header: 'Total collected',
+      align: 'right',
+      hideOnMobile: true,
+      cell: (row) => {
+        const value = row.totalCollectedOverride ?? row.apiTotalCollected;
+        const source = collectedTotalSource(row);
+        return (
+          <div className="text-right tabular-nums">
+            <span className="font-medium">{value === null ? '—' : formatMoney(value)}</span>
+            <span className="block text-[10px] text-muted-foreground">{source}</span>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'received',
+      header: 'Total received',
+      align: 'right',
+      cell: (row) => {
+        const source = receivedTotalSource(row);
+        return (
+          <div className="text-right tabular-nums">
+            <span className="font-medium">{formatMoney(row.amount)}</span>
+            <span className="block text-[10px] text-muted-foreground">{source}</span>
+          </div>
+        );
+      },
+    },
     { key: 'method', header: 'Payment method', hideOnMobile: true, cell: (row) => <span className="text-sm">{row.method ?? '—'}</span> },
     { key: 'due', header: 'Due bills', align: 'right', hideOnMobile: true, cell: (row) => <span className="tabular-nums">{row.dueBills ?? '—'}</span> },
     { key: 'paidBills', header: 'Paid bills', align: 'right', hideOnMobile: true, cell: (row) => <span className="tabular-nums">{row.paidBills ?? '—'}</span> },
@@ -277,6 +318,9 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
         getRowKey={(row) => row.id}
         mobileCard={(row) => {
           const warnings = paymentWarnings(row);
+          const totalCollected = row.totalCollectedOverride ?? row.apiTotalCollected;
+          const collectedSource = collectedTotalSource(row);
+          const receivedSource = receivedTotalSource(row);
           return (
             <div className="space-y-2">
               <div className="flex items-start justify-between gap-3">
@@ -287,7 +331,10 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
                   <p className="mt-0.5 text-xs text-muted-foreground">{row.provider}</p>
                 </div>
                 <div className="shrink-0 text-right">
-                  <p className="text-sm font-semibold tabular-nums">{formatMoney(row.amount)}</p>
+                  <p className="text-sm font-semibold tabular-nums">Received {formatMoney(row.amount)}</p>
+                  <p className="text-[10px] text-muted-foreground">{receivedSource}</p>
+                  <p className="mt-1 text-xs tabular-nums text-muted-foreground">Collected {totalCollected === null ? '—' : formatMoney(totalCollected)}</p>
+                  <p className="text-[10px] text-muted-foreground">{collectedSource}</p>
                   <div className="mt-1"><StatusBadge status={row.status} /></div>
                 </div>
               </div>

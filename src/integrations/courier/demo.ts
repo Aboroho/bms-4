@@ -222,6 +222,8 @@ export const demoProvider: CourierProvider = {
         status: index === 2 ? 'processing' : 'completed',
         paidAt: new Date(now - (index + 1) * cycle * 24 * 60 * 60_000).toISOString(),
         amount: demoPaymentFigure(paymentId, 'amount'),
+        totalReceived: demoPaymentFigure(paymentId, 'amount'),
+        totalOrderCount: Number(demoPaymentFigure(paymentId, 'bills')),
       };
     });
   },
@@ -251,6 +253,7 @@ export function demoPaymentSnapshot(paymentId: string): CourierPaymentSnapshot {
   const consignments = Array.from({ length: bills }, (_, index) => {
     const invoice = `ORD-${String(900000 + ((hashOf(paymentId) + index * 7) % 9000)).slice(0, 6)}`;
     return {
+      consignmentId: null,
       reference: index === bills - 1 && hasStray ? `DEMO-UNMATCHED-${index + 1}` : invoice,
       invoice: index === bills - 1 && hasStray ? null : invoice,
       trackingCode: `DEMO-${String(hashOf(`${paymentId}:${index}`)).padStart(8, '0').slice(0, 8)}`,
@@ -266,6 +269,9 @@ export function demoPaymentSnapshot(paymentId: string): CourierPaymentSnapshot {
     status: 'completed',
     paidAt: new Date().toISOString(),
     amount: demoPaymentFigure(paymentId, 'amount'),
+    totalReceived: demoPaymentFigure(paymentId, 'amount'),
+    totalCollected: (consignments.reduce((total, consignment) => total + Math.round(Number(consignment.collectedAmount ?? 0) * 100), 0) / 100).toFixed(2),
+    totalOrderCount: consignments.length,
     deliveryCharge: (bills * 60).toFixed(2),
     codCharge: (bills * 15).toFixed(2),
     otherCharge: '10.00',

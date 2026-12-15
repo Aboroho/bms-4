@@ -194,8 +194,29 @@ describe('Steadfast payment adapter', () => {
     vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: { payment_id: '123', status: 'paid', consignments: [] } }));
     await expect(steadfastProvider.fetchPayment(credentials, 'SFC-123')).rejects.toMatchObject({
       name: 'CourierIntegrationError',
-      message: expect.stringContaining('did not include a documented amount'),
+      message: expect.stringContaining('did not include a documented total received'),
     });
+  });
+
+  it('requires associated-order rows and does not use a generic total as received money', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: { payment_id: '101', status: 'paid', total_received: '120.00' } }));
+    await expect(steadfastProvider.fetchPayment(credentials, '101')).rejects.toMatchObject({
+      name: 'CourierIntegrationError',
+      message: expect.stringContaining('did not include its associated order rows'),
+    });
+
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: { payment_id: '101', status: 'paid', total: '120.00', consignments: [] } }));
+    await expect(steadfastProvider.fetchPayment(credentials, '101')).rejects.toMatchObject({
+      name: 'CourierIntegrationError',
+      message: expect.stringContaining('did not include a documented total received'),
+    });
+  });
+
+  it('preserves a payment-list row without an ID so the sync can fail atomically', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: [{ status: 'paid', amount: '100.00' }] }));
+    const result = await steadfastProvider.listPayments(credentials);
+    expect(result).toHaveLength(1);
+    expect(result[0].paymentId).toBe('');
   });
 
   it('sends API credentials only to HTTPS hosts explicitly trusted in production', async () => {

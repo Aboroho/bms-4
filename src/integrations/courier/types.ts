@@ -113,6 +113,8 @@ export type CourierWebhookEvent = {
 
 /** One parcel's slice of a courier payout. Invoice is the primary matching key. */
 export type CourierPaymentConsignment = {
+  /** Stable courier consignment ID; this is the only key eligible for automatic matching. */
+  consignmentId: string | null;
   reference: string;
   invoice: string | null;
   trackingCode: string | null;
@@ -132,8 +134,12 @@ export type CourierPaymentSnapshot = {
   createdAt?: string | null;
   readyAt?: string | null;
   paidAt: string | null;
+  /** Legacy provider amount field, normalized as total received. */
   amount: string;
   total?: string | null;
+  totalCollected?: string | null;
+  totalReceived?: string | null;
+  totalOrderCount?: number | null;
   dueBills?: number | null;
   paidBills: number | null;
   deliveryCharge: string | null;
@@ -154,6 +160,9 @@ export type CourierPaymentSummary = {
   paidAt: string | null;
   amount: string | null;
   total?: string | null;
+  totalCollected?: string | null;
+  totalReceived?: string | null;
+  totalOrderCount?: number | null;
   dueBills?: number | null;
   paidBills?: number | null;
   responsePayload?: unknown;

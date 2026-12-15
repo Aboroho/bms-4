@@ -168,6 +168,16 @@ model automatically), so check the configured target database and the planned DD
 before running it. `npm run db:reset` remains a destructive development/test
 utility and must not be used as a production schema migration.
 
+The courier-payment reconciliation migration has an explicit SQL equivalent in
+`prisma/migrations/20261215130000_courier_payment_reconciliation`. The supported
+repository rollout is `npm run db:migrate`: Prisma `db push` applies the additive
+schema and unique index, then the idempotent
+`scripts/migrations/reconcile-courier-payments.mjs` backfills verified received
+totals, resolves legacy duplicate active associations, recomputes payment
+allocation/unallocated balances, and populates the unique active-order key. Do not
+execute the SQL migration after `db push` has already created those schema
+objects.
+
 **Courier setup.** Settings → Courier stores credentials per provider. The
 effective courier is shown at the top of the screen; with nothing configured, a
 development build uses the demo simulator automatically. In production nothing is

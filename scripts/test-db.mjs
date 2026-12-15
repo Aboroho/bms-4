@@ -44,4 +44,8 @@ execSync('node scripts/migrations/add-movement-line-check.mjs', {
   stdio: 'inherit',
   env: { ...process.env, DATABASE_URL: testUrl },
 });
+execSync('node scripts/migrations/reconcile-courier-payments.mjs', {
+  stdio: 'inherit',
+  env: { ...process.env, DATABASE_URL: testUrl },
+});
 console.log(`Test database ready: ${testUrl}`);

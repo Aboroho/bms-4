@@ -1352,7 +1352,18 @@ model CourierPayment {
   /// Set when a manual entry could not be verified with the courier (spec 12.3).
   verificationError   String?                   @db.VarChar(500)
   paidAt              DateTime?
+  /// Effective total received used by reconciliation; mirrors the latest API total or manual override.
   amount              Decimal                   @db.Decimal(14, 2)
+  /// Original total collected reported by the courier (or derived only from its complete order rows).
+  apiTotalCollected   Decimal?                  @db.Decimal(14, 2)
+  /// Staff override; the API value above remains unchanged for audit.
+  totalCollectedOverride Decimal?               @db.Decimal(14, 2)
+  /// Original total received reported by the courier.
+  apiTotalReceived    Decimal?                  @db.Decimal(14, 2)
+  /// Staff override; the API value above remains unchanged for audit.
+  totalReceivedOverride Decimal?                @db.Decimal(14, 2)
+  /// Total order rows reported in the latest complete payment detail response.
+  totalOrderCount     Int?
   deliveryCharge      Decimal?                  @db.Decimal(14, 2)
   codCharge           Decimal?                  @db.Decimal(14, 2)
   otherCharge         Decimal?                  @db.Decimal(14, 2)
@@ -1379,7 +1390,9 @@ model CourierPaymentUnmatched {
   courierPayment    CourierPayment @relation(fields: [courierPaymentId], references: [id], onDelete: Cascade)
   reference         String         @db.VarChar(80)
   invoice           String?        @db.VarChar(80)
+  consignmentId     String?        @db.VarChar(80)
   trackingCode      String?        @db.VarChar(80)
+  unmatchedReason   String?        @db.VarChar(160)
   collectedAmount   Decimal?       @db.Decimal(14, 2)
   deliveryCharge    Decimal?       @db.Decimal(14, 2)
   codCharge         Decimal?       @db.Decimal(14, 2)
@@ -1403,6 +1416,8 @@ model OrderPaymentAssociation {
   order              Order          @relation(fields: [orderId], references: [id])
   courierPaymentId   String
   courierPayment     CourierPayment @relation(fields: [courierPaymentId], references: [id])
+  /// Nullable uniqueness key: populated iff active, enforcing at most one live payment per order in MySQL.
+  activeOrderId      String?        @unique @db.VarChar(191)
   amount             Decimal        @db.Decimal(14, 2)
   allocatedDelivery  Decimal?       @db.Decimal(14, 2)
   allocatedCod       Decimal?       @db.Decimal(14, 2)
@@ -1410,10 +1425,14 @@ model OrderPaymentAssociation {
   allocatedReturn    Decimal?       @db.Decimal(14, 2)
   /// Amount of the payment's aggregate deductions allocated to this order (spec 12.4).
   allocatedDeduction Decimal        @default(0) @db.Decimal(14, 2)
-  /// Matching provenance: AUTOMATIC from courier references, MANUAL by staff.
+  /// Matching provenance: AUTOMATIC from a valid consignment ID, MANUAL by staff.
   matchedBy          String         @default("MANUAL") @db.VarChar(20)
+  /// Courier reference used by staff to reconcile a manual association, if any.
+  courierReference   String?        @db.VarChar(80)
   allocationNote     String?        @db.VarChar(500)
   isActive           Boolean        @default(true)
+  /// Explicit manual removals/replacements must not be recreated by the next API resync.
+  suppressAutomaticMatch Boolean    @default(false)
   replacedAt         DateTime?
   replacedReason     String?        @db.VarChar(500)
   actorId            String?

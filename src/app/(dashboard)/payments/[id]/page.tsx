@@ -8,10 +8,10 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EmptyState } from '@/components/ui/empty-state';
-import { AllocateDialog, UnmatchButton } from '@/features/payments/components/allocate-dialog';
+import { RemovePaymentOrderButton } from '@/features/payments/components/allocate-dialog';
 import { AllocateDeductionDialog, MatchOrderDialog } from '@/features/payments/components/payment-match-dialogs';
-import { PaymentWarningChips, VerifyPaymentButton } from '@/features/payments/components/payment-sync-dialogs';
-import { getCourierPayment, matchableOrders, paymentWarnings } from '@/features/payments/service';
+import { EditCourierPaymentTotalsDialog, PaymentWarningChips, ResyncCourierPaymentButton, VerifyPaymentButton } from '@/features/payments/components/payment-sync-dialogs';
+import { getCourierPayment, paymentWarnings } from '@/features/payments/service';
 import { formatMoney } from '@/lib/money';
 import { formatDate, formatDateTime } from '@/lib/dates';
 import { loadOr404 } from '@/lib/not-found';
@@ -28,18 +28,23 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
   const payment = await loadOr404(() => getCourierPayment(id));
   const canMatch = user.isAdministrator || user.permissions.has('payments.match');
   const canVerify = user.isAdministrator || user.permissions.has('payments.create');
-  const open = payment.unallocatedAmount ?? payment.amount;
-  const candidates = canMatch ? await matchableOrders(undefined, 60) : [];
+  const canResync = user.isAdministrator || user.permissions.has('payments.sync');
+  const canEditTotals = user.isAdministrator || user.permissions.has('payments.create');
 
   const deductions =
     Number(payment.deliveryCharge ?? 0) + Number(payment.codCharge ?? 0) + Number(payment.otherCharge ?? 0) + Number(payment.returnCharge ?? 0);
   const allocatedDeductions = Number(payment.allocatedDeductions ?? 0);
   const unallocatedDeductions = Math.max(0, deductions - allocatedDeductions);
   const warnings = paymentWarnings(payment);
-  // Spec 12.4: what the orders in this batch should have collected versus what
-  // the courier actually paid. They differ whenever the courier keeps a charge.
-  const expectedTotal = payment.associations.reduce((total, association) => total + Number(association.order.customerCollectable), 0);
-  const discrepancy = expectedTotal - Number(payment.amount);
+  const expectedTotal = payment.associations.reduce(
+    (total, association) => total + Math.max(0, Number(association.order.customerCollectable) - Number(association.order.amountPaid ?? 0)),
+    0,
+  );
+  const matchedCollected = payment.associations.reduce((total, association) => total + Number(association.amount), 0);
+  const discrepancy = expectedTotal - matchedCollected;
+  const effectiveTotalCollected = payment.totalCollectedOverride ?? payment.apiTotalCollected;
+  const effectiveTotalReceived = payment.totalReceivedOverride ?? payment.apiTotalReceived ?? payment.amount;
+  const totalOrderCount = payment.totalOrderCount ?? payment.associations.length + payment.unmatchedRecords.length;
 
   return (
     <div className="space-y-5">
@@ -51,15 +56,23 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
             <StatusBadge status={payment.status} />
             <Badge variant="outline">{payment.method ?? 'Method not reported'}</Badge>
             {payment.paidAt ? <span className="text-muted-foreground">Paid {formatDate(payment.paidAt)}</span> : null}
-            <span className="text-muted-foreground">{payment.associations.length} order(s) matched</span>
+            <span className="text-muted-foreground">{payment.associations.length} of {totalOrderCount} order(s) matched</span>
           </span>
         }
         breadcrumbs={[{ label: 'Courier Payment', href: '/payments' }, { label: payment.paymentId }]}
         actions={
           <div className="flex flex-wrap gap-2">
             {canVerify && (!payment.isVerified || payment.status === 'UNVERIFIED') ? <VerifyPaymentButton paymentId={payment.id} /> : null}
-            {canMatch ? (
-              <AllocateDialog paymentId={payment.id} paymentOpen={open.toString()} orders={candidates.map((order) => ({ ...order, openAmount: order.openAmount.toString() }))} />
+            {canResync ? <ResyncCourierPaymentButton paymentId={payment.id} /> : null}
+            {canEditTotals ? (
+              <EditCourierPaymentTotalsDialog
+                paymentId={payment.id}
+                apiTotalCollected={payment.apiTotalCollected?.toFixed(2) ?? null}
+                totalCollectedOverride={payment.totalCollectedOverride?.toFixed(2) ?? null}
+                apiTotalReceived={payment.apiTotalReceived?.toFixed(2) ?? null}
+                totalReceivedOverride={payment.totalReceivedOverride?.toFixed(2) ?? null}
+                effectiveTotalReceived={effectiveTotalReceived.toFixed(2)}
+              />
             ) : null}
           </div>
         }
@@ -77,19 +90,29 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
         </div>
       ) : null}
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
         <Card>
-          <CardHeader className="pb-1">
-            <CardTitle className="text-xs font-medium uppercase text-muted-foreground">Payment amount</CardTitle>
-          </CardHeader>
+          <CardHeader className="pb-1"><CardTitle className="text-xs font-medium uppercase text-muted-foreground">Total collected</CardTitle></CardHeader>
           <CardContent>
-            <p className="text-xl font-semibold tabular-nums">{formatMoney(payment.amount)}</p>
+            <p className="text-xl font-semibold tabular-nums">{effectiveTotalCollected === null ? '—' : formatMoney(effectiveTotalCollected)}</p>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              API: {payment.apiTotalCollected === null ? 'Not reported' : formatMoney(payment.apiTotalCollected)}
+              {payment.totalCollectedOverride !== null ? ' · manual override' : ''}
+            </p>
           </CardContent>
         </Card>
         <Card>
-          <CardHeader className="pb-1">
-            <CardTitle className="text-xs font-medium uppercase text-muted-foreground">Courier charges</CardTitle>
-          </CardHeader>
+          <CardHeader className="pb-1"><CardTitle className="text-xs font-medium uppercase text-muted-foreground">Total received</CardTitle></CardHeader>
+          <CardContent>
+            <p className="text-xl font-semibold tabular-nums">{formatMoney(effectiveTotalReceived)}</p>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              API: {payment.apiTotalReceived === null ? 'Not reported' : formatMoney(payment.apiTotalReceived)}
+              {payment.totalReceivedOverride !== null ? ' · manual override' : ''}
+            </p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="pb-1"><CardTitle className="text-xs font-medium uppercase text-muted-foreground">Courier charges</CardTitle></CardHeader>
           <CardContent className="space-y-0.5 text-xs">
             {[
               ['Delivery', payment.deliveryCharge],
@@ -102,36 +125,28 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
                 <span className="tabular-nums">{formatMoney((value ?? 0) as number)}</span>
               </p>
             ))}
-            <p className="flex justify-between border-t pt-0.5 font-medium">
-              <span>Total</span>
-              <span className="tabular-nums">{formatMoney(deductions)}</span>
-            </p>
+            <p className="flex justify-between border-t pt-0.5 font-medium"><span>Total</span><span className="tabular-nums">{formatMoney(deductions)}</span></p>
           </CardContent>
         </Card>
         <Card>
-          <CardHeader className="pb-1">
-            <CardTitle className="text-xs font-medium uppercase text-muted-foreground">Bills</CardTitle>
-          </CardHeader>
+          <CardHeader className="pb-1"><CardTitle className="text-xs font-medium uppercase text-muted-foreground">Orders</CardTitle></CardHeader>
+          <CardContent>
+            <p className="text-xl font-semibold tabular-nums">{payment.associations.length} / {totalOrderCount}</p>
+            <p className="mt-1 text-[11px] text-muted-foreground">Matched / total reported · {payment.unmatchedRecords.length} unmatched references</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="pb-1"><CardTitle className="text-xs font-medium uppercase text-muted-foreground">Bills</CardTitle></CardHeader>
           <CardContent className="space-y-0.5 text-sm">
-            <p className="flex justify-between">
-              <span className="text-muted-foreground">Due bills</span>
-              <span className="tabular-nums">{payment.dueBills ?? '—'}</span>
-            </p>
-            <p className="flex justify-between">
-              <span className="text-muted-foreground">Paid bills</span>
-              <span className="tabular-nums">{payment.paidBills ?? '—'}</span>
-            </p>
+            <p className="flex justify-between"><span className="text-muted-foreground">Due bills</span><span className="tabular-nums">{payment.dueBills ?? '—'}</span></p>
+            <p className="flex justify-between"><span className="text-muted-foreground">Paid bills</span><span className="tabular-nums">{payment.paidBills ?? '—'}</span></p>
           </CardContent>
         </Card>
         <Card className={discrepancy !== 0 ? 'border-destructive/40' : undefined}>
-          <CardHeader className="pb-1">
-            <CardTitle className="text-xs font-medium uppercase text-muted-foreground">Discrepancy</CardTitle>
-          </CardHeader>
+          <CardHeader className="pb-1"><CardTitle className="text-xs font-medium uppercase text-muted-foreground">Matched-order difference</CardTitle></CardHeader>
           <CardContent>
             <p className={`text-xl font-semibold tabular-nums ${discrepancy !== 0 ? 'text-destructive' : ''}`}>{formatMoney(discrepancy)}</p>
-            <p className="text-[11px] text-muted-foreground">
-              Orders should collect {formatMoney(expectedTotal)}. Differences never block matching.
-            </p>
+            <p className="text-[11px] text-muted-foreground">Due {formatMoney(expectedTotal)} vs collected {formatMoney(matchedCollected)}.</p>
           </CardContent>
         </Card>
       </div>
@@ -145,7 +160,7 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
               paymentId={payment.id}
               trigger={
                 <button type="button" className="text-xs underline">
-                  Match an order
+                  Add order manually
                 </button>
               }
             />
@@ -156,7 +171,7 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
             <EmptyState
               icon={Wallet}
               title="Nothing matched yet"
-              description="Match delivered orders to this batch. Until an order is matched, its settlement stays UNSETTLED no matter what the courier says."
+              description="Add eligible delivered orders manually. Automatic matching uses only an exact stable consignment ID from this courier provider."
             />
           ) : (
             <div className="overflow-x-auto">
@@ -165,10 +180,11 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
                   <TableRow className="bg-muted/40 hover:bg-muted/40">
                     <TableHead className="pl-6">Order number</TableHead>
                     <TableHead>Customer</TableHead>
-                    <TableHead className="text-right">Collectable</TableHead>
-                    <TableHead className="text-right">Collected</TableHead>
+                    <TableHead>Order status</TableHead>
+                    <TableHead className="text-right">Due to courier</TableHead>
+                    <TableHead className="text-right">Courier collected</TableHead>
                     <TableHead className="text-right">Difference</TableHead>
-                    <TableHead>Charges (line)</TableHead>
+                    <TableHead>Courier charges</TableHead>
                     <TableHead>Matched by</TableHead>
                     {canMatch ? <TableHead className="pr-6 text-right">Action</TableHead> : null}
                   </TableRow>
@@ -176,8 +192,10 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
                 <TableBody>
                   {payment.associations.map((association) => {
                     const collectable = Number(association.order.customerCollectable);
+                    const advance = Number(association.order.amountPaid ?? 0);
+                    const due = Math.max(0, collectable - advance);
                     const collected = Number(association.amount);
-                    const difference = collectable - collected;
+                    const difference = due - collected;
                     const lineCharges =
                       Number(association.allocatedDelivery ?? 0) + Number(association.allocatedCod ?? 0) + Number(association.allocatedOther ?? 0) + Number(association.allocatedReturn ?? 0);
                     return (
@@ -191,7 +209,11 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
                           </p>
                         </TableCell>
                         <TableCell className="text-sm">{association.order.customerName}</TableCell>
-                        <TableCell className="text-right tabular-nums">{formatMoney(collectable)}</TableCell>
+                        <TableCell className="text-sm">
+                          <span className="block">{association.order.courierStatus.toLowerCase().replaceAll('_', ' ')}</span>
+                          <span className="block text-[11px] text-muted-foreground">Advance {formatMoney(advance)} · collectable {formatMoney(collectable)}</span>
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">{formatMoney(due)}</TableCell>
                         <TableCell className="text-right tabular-nums">{formatMoney(collected)}</TableCell>
                         <TableCell className={`text-right tabular-nums ${difference !== 0 ? 'font-medium text-destructive' : 'text-muted-foreground'}`}>
                           {difference === 0 ? '—' : formatMoney(difference)}
@@ -210,15 +232,11 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
                         {canMatch ? (
                           <TableCell className="pr-6 text-right">
                             <div className="flex justify-end gap-1">
-                              <MatchOrderDialog
+                              <RemovePaymentOrderButton
                                 paymentId={payment.id}
-                                trigger={
-                                  <button type="button" className="text-xs underline">
-                                    Replace
-                                  </button>
-                                }
+                                associationId={association.id}
+                                orderCode={association.order.code}
                               />
-                              <UnmatchButton associationId={association.id} orderCode={association.order.code} />
                             </div>
                           </TableCell>
                         ) : null}

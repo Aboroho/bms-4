@@ -4,6 +4,8 @@ import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { changeOrderStatus, createOrder, recordCollectedAmount, recordLineStatusChanges, markOrderDispatched } from '@/features/orders/service';
+import { recalculateOrderProfitLoss } from '@/features/orders/line-service';
+import { withTransaction } from '@/lib/db-utils';
 import { bookConsignment } from '@/features/courier/service';
 import { createReturn, markReturned } from '@/features/returns/service';
 import { runReport, type ReportFilters } from '@/features/reports/engine';
@@ -155,6 +157,31 @@ describe('profit and loss rules', () => {
     expect(detail.totals.courierCharge.toFixed(2)).toBe('0.00');
     // 1060 − 600 − 60 = 400
     expect(detail.totals.profit.toFixed(2)).toBe('400.00');
+  });
+
+  it('subtracts delivery, COD, other and return charges from order profit snapshots', async () => {
+    const order = await makeOrder({ quantity: 1, unitPrice: '1000.00', delivery: '60.00' });
+    await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
+    await recordCollectedAmount(admin, order.id, '1060.00');
+
+    await withTransaction(async (tx) => {
+      await tx.order.update({
+        where: { id: order.id },
+        data: {
+          courierDeductionDelivery: '10.00',
+          courierDeductionCod: '20.00',
+          courierDeductionOther: '30.00',
+          courierDeductionReturn: '40.00',
+        },
+      });
+      await recalculateOrderProfitLoss(tx, order.id);
+    });
+
+    const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { profitLossAmount: true } });
+    const detail = await orderProfitDetail(order.id);
+    expect(stored.profitLossAmount?.toFixed(2)).toBe('300.00');
+    expect(detail.totals.courierCharge.toFixed(2)).toBe('100.00');
+    expect(detail.totals.profit.toFixed(2)).toBe('300.00');
   });
 
   it('in store: collected − cost, with no delivery or courier charge', async () => {

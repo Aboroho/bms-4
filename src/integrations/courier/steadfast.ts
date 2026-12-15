@@ -123,6 +123,15 @@ function responseRows(body: SteadfastBody | null, keys: string[] = ['data', 'pay
   return [];
 }
 
+function hasRowsContainer(body: SteadfastBody | null, keys: string[]): boolean {
+  if (!body) return false;
+  return keys.some((key) => {
+    if (Array.isArray(body[key])) return true;
+    const nested = asObject(body[key]);
+    return Boolean(nested && ['data', 'items', 'results'].some((nestedKey) => Array.isArray(nested[nestedKey])));
+  });
+}
+
 function unwrapObject(body: SteadfastBody | null): SteadfastBody | null {
   if (!body) return null;
   const data = asObject(body.data);
@@ -626,17 +635,21 @@ export const steadfastProvider: SteadfastProvider = {
       const rows = responseRows(response, ['data', 'payments', 'results']);
       for (const row of rows) {
         const rawPaymentId = asString(row.payment_id) ?? asString(row.id);
-        if (!rawPaymentId) continue;
+        // Preserve malformed list entries so the payment service can reject the
+        // entire sync atomically instead of silently importing only some batches.
         payments.push({
-          paymentId: normalizeSteadfastPaymentId(rawPaymentId),
+          paymentId: rawPaymentId ? normalizeSteadfastPaymentId(rawPaymentId) : '',
           status: asString(row.status) ?? asString(row.status_label) ?? 'unknown',
           statusLabel: asString(row.status_label),
           method: asString(row.method),
           createdAt: asString(row.created_at),
           readyAt: asString(row.ready_at),
           paidAt: asString(row.paid_at),
-          amount: moneyString(row.amount) ?? moneyString(row.total),
+          amount: moneyString(row.total_received) ?? moneyString(row.amount) ?? moneyString(row.total),
           total: moneyString(row.total),
+          totalCollected: moneyString(row.total_collected) ?? moneyString(row.total_amount),
+          totalReceived: moneyString(row.total_received) ?? moneyString(row.amount) ?? moneyString(row.total),
+          totalOrderCount: asFiniteNumber(row.total_order_count ?? row.total_orders),
           dueBills: asFiniteNumber(row.due_bills),
           paidBills: asFiniteNumber(row.paid_bills),
           responsePayload: row,
@@ -654,28 +667,39 @@ export const steadfastProvider: SteadfastProvider = {
     const response = await callJson(credentials, `/payments/${encodeURIComponent(canonicalId)}`, 'GET');
     const body = unwrapObject(response);
     if (!body) throw new CourierIntegrationError('steadfast', 'Steadfast returned an empty payment response.');
-    const parcelRows = responseRows(body, ['consignments', 'parcels', 'orders', 'data']);
+    const rowKeys = ['consignments', 'parcels', 'orders', 'data'];
+    if (!hasRowsContainer(body, rowKeys)) {
+      throw new CourierIntegrationError('steadfast', 'Steadfast payment detail did not include its associated order rows.');
+    }
+    const parcelRows = responseRows(body, rowKeys);
     const consignments: CourierPaymentConsignment[] = parcelRows.map((row) => {
-      // Invoice is the documented merchant-order matching key. Other identifiers
-      // are retained only as a fallback reference for manual reconciliation.
+      const consignmentId = asString(row.consignment_id) ?? asString(row.consignmentId);
       const invoice = asString(row.invoice);
-      const reference = invoice ?? asString(row.consignment_id) ?? asString(row.tracking_code) ?? '';
+      const trackingCode = asString(row.tracking_code) ?? asString(row.trackingCode);
+      const reference = invoice ?? consignmentId ?? trackingCode ?? asString(row.reference) ?? '';
       return {
+        consignmentId,
         reference,
         invoice,
-        trackingCode: asString(row.tracking_code),
-        collectedAmount: moneyString(row.collected_amount),
+        trackingCode,
+        collectedAmount: moneyString(row.collected_amount) ?? moneyString(row.total_collected),
         deliveryCharge: moneyString(row.delivery_charge),
         codCharge: moneyString(row.cod_charge),
         otherCharge: moneyString(row.other_charge),
         returnCharge: moneyString(row.return_charge),
         responsePayload: row,
       };
-    }).filter((row) => row.reference.length > 0);
+    });
+    if (consignments.some((row) => !row.reference)) {
+      throw new CourierIntegrationError('steadfast', 'Steadfast payment detail contains an order row without any usable reference.');
+    }
 
     const resolvedPaymentId = asString(body.payment_id) ?? canonicalId;
-    const amount = moneyString(body.amount) ?? moneyString(body.total);
-    if (amount === null) throw new CourierIntegrationError('steadfast', 'Steadfast payment detail did not include a documented amount.');
+    const totalReceived =
+      moneyString(body.total_received) ??
+      moneyString(body.received_amount) ??
+      moneyString(body.amount);
+    if (totalReceived === null) throw new CourierIntegrationError('steadfast', 'Steadfast payment detail did not include a documented total received.');
     return {
       paymentId: normalizeSteadfastPaymentId(resolvedPaymentId),
       status: asString(body.status) ?? asString(body.status_label) ?? 'unknown',
@@ -684,10 +708,13 @@ export const steadfastProvider: SteadfastProvider = {
       createdAt: asString(body.created_at),
       readyAt: asString(body.ready_at),
       paidAt: asString(body.paid_at),
-      amount,
+      amount: totalReceived,
       total: moneyString(body.total),
+      totalCollected: moneyString(body.total_collected) ?? moneyString(body.total_amount),
+      totalReceived,
+      totalOrderCount: asFiniteNumber(body.total_order_count ?? body.total_orders) ?? parcelRows.length,
       dueBills: asFiniteNumber(body.due_bills),
-      paidBills: asFiniteNumber(body.paid_bills) ?? (parcelRows.length > 0 ? parcelRows.length : null),
+      paidBills: asFiniteNumber(body.paid_bills),
       deliveryCharge: moneyString(body.delivery_charge),
       codCharge: moneyString(body.cod_charge),
       otherCharge: moneyString(body.other_charge),
