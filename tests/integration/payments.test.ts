@@ -360,6 +360,42 @@ describe('payment queries', () => {
   });
 });
 
+describe('manual matching eligibility', () => {
+  it('allows an unlinked order with a consignment ID regardless of courier status or remaining due', async () => {
+    const order = await deliveredOrder(1, '1060.00');
+    const consignmentId = unique('CID').toUpperCase();
+    await prisma.courierConsignment.create({
+      data: {
+        orderId: order.id,
+        provider: 'demo',
+        consignmentId,
+        trackingCode: unique('TRACK'),
+        status: 'IN_TRANSIT',
+        recipientName: 'Test recipient',
+        recipientPhone: '01712345678',
+        recipientAddress: '12 Test Road',
+        codAmount: order.collectable,
+      },
+    });
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { courierStatus: 'IN_TRANSIT', settlementStatus: 'NOT_APPLICABLE' },
+    });
+
+    const candidates = await matchableOrders(consignmentId);
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]).toMatchObject({ id: order.id, courierStatus: 'IN_TRANSIT', activePaymentId: null });
+    expect(candidates[0].openAmount.toFixed(2)).toBe('0.00');
+
+    const { id: paymentId } = await recordCourierPayment(admin, paymentInput('3000.00'));
+    await addManualPaymentOrder(paymentId, order.id, '0.00');
+    expect(await matchableOrders(consignmentId)).toHaveLength(0);
+    const linked = await matchableOrders(consignmentId, 25, true);
+    expect(linked).toHaveLength(1);
+    expect(linked[0].activePaymentId).toBe(paymentId);
+  });
+});
+
 describe('payment sync (spec 12.2)', () => {
   beforeEach(async () => {
     await prisma.courierAccount.create({

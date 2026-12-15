@@ -408,26 +408,35 @@ export async function getCourierPayment(id: string) {
   return { ...payment, allocatedDeductions, replaced };
 }
 
-/** Eligible delivered courier orders, optionally including active links for explicit replacement. */
+/** Eligible courier orders: delivered/returned orders, plus any order with a consignment ID. */
 export async function matchableOrders(q?: string, limit = 25, includeAssociated = false) {
-  const orders = await prisma.order.findMany({
-    where: {
-      channel: { not: 'IN_STORE' },
-      courierStatus: { in: ['DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED'] },
-      settlementStatus: includeAssociated ? { not: 'NOT_APPLICABLE' } : { in: ['UNSETTLED', 'IN_PAYMENT'] },
-      ...(!includeAssociated ? { paymentAssociations: { none: { isActive: true } } } : {}),
-      ...(q
-        ? {
-            OR: [
-              { code: { contains: q } },
-              { customerName: { contains: q } },
-              { customerPhone: { contains: q } },
-              { consignment: { is: { consignmentId: { contains: q } } } },
-              { consignment: { is: { trackingCode: { contains: q } } } },
-            ],
-          }
-        : {}),
+  const conditions: Prisma.OrderWhereInput[] = [
+    { channel: { not: 'IN_STORE' } },
+    {
+      OR: [
+        {
+          courierStatus: { in: ['DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED'] },
+          settlementStatus: includeAssociated ? { not: 'NOT_APPLICABLE' } : { in: ['UNSETTLED', 'IN_PAYMENT'] },
+        },
+        { consignment: { is: { consignmentId: { not: null } } } },
+      ],
     },
+    ...(!includeAssociated ? [{ paymentAssociations: { none: { isActive: true } } }] : []),
+  ];
+  if (q) {
+    conditions.push({
+      OR: [
+        { code: { contains: q } },
+        { customerName: { contains: q } },
+        { customerPhone: { contains: q } },
+        { consignment: { is: { consignmentId: { contains: q } } } },
+        { consignment: { is: { trackingCode: { contains: q } } } },
+      ],
+    });
+  }
+
+  const orders = await prisma.order.findMany({
+    where: { AND: conditions },
     orderBy: { deliveredAt: 'desc' },
     take: limit,
     select: {
@@ -461,7 +470,11 @@ export async function matchableOrders(q?: string, limit = 25, includeAssociated 
         openAmount,
       };
     })
-    .filter((order) => (includeAssociated && order.activePaymentId !== null) || order.openAmount.greaterThan(0));
+    .filter((order) =>
+      (includeAssociated && order.activePaymentId !== null) ||
+      order.openAmount.greaterThan(0) ||
+      Boolean(order.consignment?.consignmentId?.trim()),
+    );
 }
 
 export async function paymentProviders(): Promise<string[]> {
@@ -1348,11 +1361,13 @@ export async function addOrderToPayment(
         },
       });
       if (!order) throw new NotFoundError('Order');
-      if (order.channel === 'IN_STORE' || order.settlementStatus === 'NOT_APPLICABLE') {
+      if (order.channel === 'IN_STORE') {
         throw new DomainError('In-store orders are settled at the counter and cannot be added to courier payments.', 'NOT_APPLICABLE');
       }
-      if (!['DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED'].includes(order.courierStatus)) {
-        throw new DomainError('Only delivered, partially delivered, or returned courier orders can be added.', 'ORDER_NOT_ELIGIBLE');
+      const hasConsignmentId = Boolean(order.consignment?.consignmentId?.trim());
+      const courierStatusEligible = ['DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED'].includes(order.courierStatus);
+      if (!hasConsignmentId && (order.settlementStatus === 'NOT_APPLICABLE' || !courierStatusEligible)) {
+        throw new DomainError('A courier consignment ID is required unless the order is delivered, partially delivered, or returned.', 'ORDER_NOT_ELIGIBLE');
       }
 
       const current = await tx.orderPaymentAssociation.findFirst({

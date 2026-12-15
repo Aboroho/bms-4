@@ -138,7 +138,7 @@ export function MatchOrderDialog({
         description={
           unmatchedReference
             ? `Assign reference ${unmatchedReference} to an eligible order. Enter the payment figures shown on the courier statement.`
-            : 'Search eligible courier orders. Orders are unlinked by default; turn on the replacement toggle to see existing associations. Enter figures from the courier statement.'
+            : 'Search unlinked courier orders. Any non-store order with a consignment ID is eligible regardless of delivery stage; delivered/returned orders without an ID remain eligible. Turn on the replacement toggle to see existing associations.'
         }
         maxWidth="sm:max-w-xl"
         contentClassName="space-y-3"
@@ -179,7 +179,9 @@ export function MatchOrderDialog({
             {searching ? (
               <p className="flex items-center gap-2 p-2 text-xs text-muted-foreground"><Loader2 className="size-3.5 animate-spin" /> Searching…</p>
             ) : results.length === 0 ? (
-              <p className="p-2 text-xs text-muted-foreground">No eligible unlinked orders match that search.</p>
+              <p className="p-2 text-xs text-muted-foreground">
+                {includeAssociated ? 'No eligible orders match that search.' : 'No eligible unlinked orders match that search.'}
+              </p>
             ) : (
               results.map((order) => (
                 <button
