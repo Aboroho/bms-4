@@ -20,15 +20,20 @@ import { formatDate, formatDateTime } from '@/lib/dates';
 import { loadOr404 } from '@/lib/not-found';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
+  const user = await requirePermission('purchases.view');
   const { id } = await params;
-  const purchase = await prisma.purchase.findUnique({ where: { id }, select: { code: true } });
-  return { title: purchase?.code ?? 'Purchase' };
+  try {
+    const purchase = await getPurchaseDetail(id, user);
+    return { title: purchase.code };
+  } catch {
+    return { title: 'Purchase' };
+  }
 }
 
 export default async function PurchaseDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('purchases.view');
   const { id } = await params;
-  const purchase = await loadOr404(() => getPurchaseDetail(id));
+  const purchase = await loadOr404(() => getPurchaseDetail(id, user));
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
   const isClosed = purchase.status === 'COMPLETE' || purchase.status === 'CANCELLED';
   const canReceive = (user.isAdministrator || user.permissions.has('purchases.receive')) && !isClosed;

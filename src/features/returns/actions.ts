@@ -63,7 +63,7 @@ export const cancelExchangeAction = guardedAction(
 
 /** Return receipt and disposition are saved together before this action succeeds. */
 export const markReturnedAction = guardedAction(
-  { permissions: ['returns.process'], schema: markReturnedSchema, module: 'returns', action: 'RETURN_OUTCOME', entityType: 'Order' },
+  { permissions: ['returns.outcome'], schema: markReturnedSchema, module: 'returns', action: 'RETURN_OUTCOME', entityType: 'Order' },
   async ({ input, user }) => {
     const result = await markReturned(user, input);
     orderRefresh(result.orderId);

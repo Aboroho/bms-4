@@ -366,10 +366,19 @@ export async function applyLineTransitions(
     if (request.targetStatus === 'EXCHANGE_PROCESSING') {
       await tx.orderLine.update({ where: { id: targetLineId }, data: { exchangedQuantity: line.exchangedQuantity + request.quantity } });
     }
-    if (request.targetStatus === 'RETURNED' || request.targetStatus === 'DAMAGED' || request.targetStatus === 'LOST') {
+    if (
+      request.targetStatus === 'RETURNED' || request.targetStatus === 'DAMAGED' || request.targetStatus === 'LOST' ||
+      (request.targetStatus === 'DELIVERED' && line.status === 'RETURN_PROCESSING')
+    ) {
       await tx.orderLine.update({
         where: { id: targetLineId },
         data: { returnedQuantity: Math.max(0, line.returnedQuantity - request.quantity) },
+      });
+    }
+    if (request.targetStatus === 'DELIVERED' && line.status === 'EXCHANGE_PROCESSING') {
+      await tx.orderLine.update({
+        where: { id: targetLineId },
+        data: { exchangedQuantity: Math.max(0, line.exchangedQuantity - request.quantity) },
       });
     }
 

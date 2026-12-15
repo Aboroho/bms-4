@@ -522,7 +522,19 @@ describe('editing an open purchase (§3.7)', () => {
       expectedVersion: await versionOf(purchase.id),
       lines: [{ id: lineId, stockItemId, quantity: 10, unitCost: '500.00' }],
     });
-    expect(await prisma.purchaseLine.count({ where: { purchaseId: purchase.id } })).toBe(1);
+    const retainedLines = await prisma.purchaseLine.findMany({
+      where: { purchaseId: purchase.id },
+      select: { id: true, stockItemId: true, orderedQuantity: true, receivedQuantity: true, lostQuantity: true },
+    });
+    expect(retainedLines).toHaveLength(2);
+    expect(retainedLines.find((line) => line.id === lineId)).toMatchObject({ orderedQuantity: 10, receivedQuantity: 0, lostQuantity: 0 });
+    const removedLine = retainedLines.find((line) => line.stockItemId === extraItem);
+    expect(removedLine).toMatchObject({ orderedQuantity: 0, receivedQuantity: 0, lostQuantity: 0 });
+    const release = await prisma.inventoryMovement.findFirstOrThrow({
+      where: { purchaseLineId: removedLine!.id, reason: 'Purchase line removed; pending units released' },
+      select: { sourceBucket: true, destinationBucket: true, quantity: true },
+    });
+    expect(release).toEqual({ sourceBucket: 'IN_AIR', destinationBucket: 'NULL', quantity: 5 });
   });
 
   it('refuses to remove a line that already has history, or to edit a closed purchase', async () => {

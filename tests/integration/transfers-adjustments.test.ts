@@ -1,12 +1,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
-import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { getAvailability } from '@/features/inventory/service';
 import { createAdjustment, deleteAdjustmentDraft, getAdjustment, listAdjustments, reverseAdjustment, updateAdjustmentDraft } from '@/features/inventory/adjustments';
 import { createTransfer, getTransferDetail, listTransfers, reverseTransfer } from '@/features/inventory/transfers';
-import { withTransaction } from '@/lib/db-utils';
 
 /*
  * Store transfers (§4) and inventory adjustments (§5).
@@ -48,20 +47,7 @@ async function makeProduct(title: string, price = '1000.00'): Promise<string> {
 }
 
 async function stockIn(storeId: string, quantity: number, itemId = stockItemId): Promise<void> {
-  await withTransaction(async (tx) => {
-    const { applyMovements } = await import('@/features/inventory/service');
-    await applyMovements(tx, [{
-      stockItemId: itemId,
-      sourceBucket: 'NULL',
-      destinationBucket: 'ON_HAND',
-      destinationStoreId: storeId,
-      quantity,
-      type: 'PURCHASE_RECEIPT',
-      referenceType: 'PURCHASE',
-      referenceId: unique('opening'),
-      reason: 'Opening stock for a transfer test',
-    }], { actorId: admin.id, actorName: admin.name });
-  });
+  await seedStockIn(prisma, { storeId, stockItemId: itemId, quantity, actorName: admin.name });
 }
 
 async function balance(storeId: string, itemId = stockItemId) {

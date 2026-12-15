@@ -3,7 +3,6 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
-import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
@@ -14,9 +13,14 @@ import { toDateInputValue } from '@/lib/dates';
 import { loadOr404 } from '@/lib/not-found';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
+  const user = await requirePermission('purchases.receive');
   const { id } = await params;
-  const purchase = await prisma.purchase.findUnique({ where: { id }, select: { code: true } });
-  return { title: purchase ? `Receive ${purchase.code}` : 'Receive purchase' };
+  try {
+    const purchase = await getPurchaseDetail(id, user);
+    return { title: `Receive ${purchase.code}` };
+  } catch {
+    return { title: 'Receive purchase' };
+  }
 }
 
 /**
@@ -28,7 +32,7 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 export default async function ReceivePurchasePage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('purchases.receive');
   const { id } = await params;
-  const purchase = await loadOr404(() => getPurchaseDetail(id));
+  const purchase = await loadOr404(() => getPurchaseDetail(id, user));
 
   // Nothing left to receive, or a closed purchase: send people back to the
   // record instead of showing a form that cannot be submitted.

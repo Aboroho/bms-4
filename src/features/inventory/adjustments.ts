@@ -525,20 +525,35 @@ export async function reverseAdjustment(
      * untouched.
      */
     const reversalLines = await tx.inventoryAdjustmentLine.findMany({ where: { adjustmentId: reversal.id }, orderBy: { position: 'asc' }, select: { id: true } });
-    const applied = await reverseMovements(
-      tx,
-      movementRows,
-      {
-        reason: `Adjustment ${adjustment.code} reversed: ${input.reason}`,
-        adjustmentLineId: null,
-      },
-      { actorId: user.id, actorName: user.name, referenceLabel: reversal.code },
+    const reversalLineByOriginal = new Map(
+      adjustment.lines.map((line, index) => [line.id, reversalLines[index]?.id]),
     );
+    const movementIdsByReversalLine = new Map<string, string[]>();
+    for (const movement of movementRows) {
+      const reversalLineId = reversalLineByOriginal.get(movement.adjustmentLineId ?? '');
+      if (!reversalLineId) throw new ConflictError('An original adjustment movement is missing its line reference.');
+      const applied = await reverseMovements(
+        tx,
+        [movement],
+        {
+          reason: `Adjustment ${adjustment.code} reversed: ${input.reason}`,
+          adjustmentLineId: reversalLineId,
+          operationId: reversal.id,
+        },
+        { actorId: user.id, actorName: user.name, referenceLabel: reversal.code },
+      );
+      const movementId = applied[0]?.movementId;
+      if (!movementId) throw new ConflictError('An adjustment reversal movement was not posted.');
+      const movementIds = movementIdsByReversalLine.get(reversalLineId) ?? [];
+      movementIds.push(movementId);
+      movementIdsByReversalLine.set(reversalLineId, movementIds);
+    }
 
-    for (const [index, line] of reversalLines.entries()) {
-      const movement = applied[index];
-      if (!movement) continue;
-      await tx.inventoryAdjustmentLine.update({ where: { id: line.id }, data: { movementIds: [movement.movementId] } });
+    for (const line of reversalLines) {
+      await tx.inventoryAdjustmentLine.update({
+        where: { id: line.id },
+        data: { movementIds: movementIdsByReversalLine.get(line.id) ?? [] },
+      });
     }
 
     await tx.inventoryAdjustment.update({

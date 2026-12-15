@@ -211,10 +211,7 @@ export async function getInventoryOverview(params: {
   const stockItemIds = products.flatMap((product) => product.stockItems.map((item) => item.id));
   const balances = stockItemIds.length
     ? await prisma.inventoryBalance.findMany({
-        where: {
-          stockItemId: { in: stockItemIds },
-          OR: [{ storeId: { in: storeIds } }, { storeId: null }],
-        },
+        where: { stockItemId: { in: stockItemIds }, storeId: { in: storeIds } },
         select: { stockItemId: true, storeId: true, bucket: true, quantity: true },
       })
     : [];

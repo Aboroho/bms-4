@@ -744,7 +744,8 @@ async function syncVariants(
       // but StockItem references the variant), then the variant itself.
       await tx.productVariantAttribute.deleteMany({ where: { variantId: variant.id } });
       if (stock) {
-        await tx.inventoryMovement.deleteMany({ where: { stockItemId: stock.id } });
+        // This branch is reserved for variants with no ledger history. Movement
+        // rows are immutable; never delete one as part of catalogue cleanup.
         await tx.inventoryBalance.deleteMany({ where: { stockItemId: stock.id } });
         await tx.stockItem.delete({ where: { id: stock.id } });
       }

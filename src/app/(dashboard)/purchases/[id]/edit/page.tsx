@@ -62,7 +62,7 @@ function groupLinesByProduct(lines: PurchaseLine[], showCosts: boolean): Purchas
 export default async function EditPurchasePage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const user = await requirePermission('purchases.edit');
-  const purchase = await getPurchaseDetail(id);
+  const purchase = await getPurchaseDetail(id, user);
 
   // A closed purchase is history; the service enforces the same rule on save.
   if (purchase.status === 'COMPLETE' || purchase.status === 'CANCELLED') notFound();

@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
-import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { createOrder, setCourierStatusFromProvider } from '@/features/orders/service';
 import {
@@ -113,20 +113,7 @@ beforeEach(async () => {
   admin = await createUserContext(prisma, { isAdministrator: true });
   storeId = (await createStore(prisma)).id;
   stockItemId = await makeProduct(unique('Payment item'));
-  await withTransaction(async (tx) => {
-    const { applyMovements } = await import('@/features/inventory/service');
-    await applyMovements(tx, [{
-      stockItemId,
-      sourceBucket: 'NULL',
-      destinationBucket: 'ON_HAND',
-      destinationStoreId: storeId,
-      quantity: 20,
-      type: 'PURCHASE_RECEIPT',
-      referenceType: 'PURCHASE',
-      referenceId: unique('opening'),
-      reason: 'Opening stock for a test',
-    }], {});
-  });
+  await seedStockIn(prisma, { storeId, stockItemId, quantity: 20 });
 });
 
 describe('recordCourierPayment', () => {

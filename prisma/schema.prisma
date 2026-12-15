@@ -595,8 +595,8 @@ model StockItem {
 // Inventory (policy §5): balances are projections of an append-only ledger
 // ---------------------------------------------------------------------------
 
-/// Current quantity of one variant in one bucket. Store-specific buckets carry a
-/// store; the business-wide buckets (Null, In air, Lost in air) never do.
+/// Current quantity of one variant in one bucket. Every named bucket except
+/// Null is store-scoped; Null is a black hole and has no balance row.
 /// Unique keys are split per scope because MySQL treats NULLs as distinct.
 model InventoryBalance {
   id          String          @id @default(cuid())
@@ -635,8 +635,8 @@ model InventoryMovement {
   referenceNumber    String?               @db.VarChar(40)
   /**
    * The document line this movement belongs to. One typed column per line
-   * type, so a line is a real foreign key instead of a loose id; exactly one is
-   * filled (enforced by a database check constraint, policy §2.2).
+   * type, so a line is a real foreign key instead of a loose id; exactly one
+   * matching reference-type column is filled (database check, policy §2.2).
    */
   /**
    * The four line foreign keys deliberately have no referential actions: a
@@ -730,7 +730,7 @@ model InventoryAdjustmentLine {
   stockItem         StockItem           @relation(fields: [stockItemId], references: [id])
   sourceBucket      InventoryBucket
   destinationBucket InventoryBucket
-  /// Null only when both buckets are business-wide.
+  /// Store whose balance is changed; every valid movement touches a store-scoped bucket.
   storeId           String?
   quantity          Int
   reason            String?             @db.VarChar(500)

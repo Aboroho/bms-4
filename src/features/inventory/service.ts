@@ -68,9 +68,15 @@ function lineRefs(input: MovementInput): {
     adjustmentLineId: input.adjustmentLineId ?? null,
     transferLineId: input.transferLineId ?? null,
   };
-  const filled = Object.values(refs).filter(Boolean).length;
-  if (filled > 1) {
-    throw new ValidationError('A movement can point at exactly one document line.');
+  const expected = {
+    ORDER: 'orderLineId',
+    PURCHASE: 'purchaseLineId',
+    ADJUSTMENT: 'adjustmentLineId',
+    TRANSFER: 'transferLineId',
+  }[input.referenceType];
+  const filled = Object.entries(refs).filter(([, id]) => Boolean(id));
+  if (filled.length !== 1 || filled[0]?.[0] !== expected) {
+    throw new ValidationError(`A ${input.referenceType.toLowerCase()} movement must reference exactly one matching document line.`);
   }
   return refs;
 }
@@ -194,8 +200,6 @@ export async function applyMovements(
     return { movement, source, destination };
   });
 
-  // Debit every source before crediting any destination so a reversal of the
-  // same bucket pair in one batch nets out correctly.
   /*
    * Null is a black hole: it holds no quantity and has no balance row, so a
    * movement touching it only locks the real side (policy §1). Every other
@@ -218,22 +222,34 @@ export async function applyMovements(
     running.set(key, row.quantity);
     return row.quantity;
   };
+  const movementSnapshots: Array<{ sourceAfter: number; destinationAfter: number }> = [];
 
-  for (const { movement, source } of normalized) {
-    const next = current(source) - movement.quantity;
+  // Apply movements in their declared order. This lets a later leg consume a
+  // quantity credited by an earlier leg in the same atomic batch, while still
+  // checking every source before it can be overdrawn and recording the actual
+  // after-quantity for each ledger row.
+  for (const { movement, source, destination } of normalized) {
+    const sourceBefore = current(source);
+    const destinationBefore = current(destination);
+    const sourceAfter = sourceBefore - movement.quantity;
+    const destinationAfter = destinationBefore + movement.quantity;
+
     // Null is the balancing bucket: it absorbs whatever the business declares
     // into or removes from stock, so it is allowed to go negative. Every other
     // bucket holds real units and must not be overdrawn.
-    if (next < 0 && !isBalancingBucket(source.bucket)) {
+    if (sourceAfter < 0 && !isBalancingBucket(source.bucket)) {
       throw new DomainError(
-        `Not enough stock in ${BUCKET_LABELS[source.bucket]}${source.storeId ? '' : ' (business-wide)'} for this item${context.referenceLabel ? ` on ${context.referenceLabel}` : ''}. Available: ${Math.max(0, current(source))}, required: ${movement.quantity}.`,
+        `Not enough stock in ${BUCKET_LABELS[source.bucket]} for this item${context.referenceLabel ? ` on ${context.referenceLabel}` : ''}. Available: ${Math.max(0, sourceBefore)}, required: ${movement.quantity}.`,
         'INSUFFICIENT_STOCK',
       );
     }
-    running.set(balanceKey(source), next);
-  }
-  for (const { movement, destination } of normalized) {
-    running.set(balanceKey(destination), current(destination) + movement.quantity);
+
+    if (source.bucket !== 'NULL') running.set(balanceKey(source), sourceAfter);
+    if (destination.bucket !== 'NULL') running.set(balanceKey(destination), destinationAfter);
+    movementSnapshots.push({
+      sourceAfter: source.bucket === 'NULL' ? 0 : sourceAfter,
+      destinationAfter: destination.bucket === 'NULL' ? 0 : destinationAfter,
+    });
   }
 
   for (const [key, quantity] of running) {
@@ -251,9 +267,8 @@ export async function applyMovements(
    */
   const operationId = normalized[0]?.movement.operationId ?? randomUUID();
   const applied: AppliedMovement[] = [];
-  for (const { movement, source, destination } of normalized) {
-    const sourceAfter = current(source);
-    const destinationAfter = current(destination);
+  for (const [index, { movement, source, destination }] of normalized.entries()) {
+    const { sourceAfter, destinationAfter } = movementSnapshots[index]!;
     const refs = lineRefs(movement);
     const created = await tx.inventoryMovement.create({
       data: {
@@ -439,8 +454,9 @@ export async function getPurchasingAvailability(
 }
 
 /**
- * In air / Lost in air summed across every store, for screens that show the
- * business as a whole. Null is excluded because it holds no quantity.
+ * In air / Lost in air are store-owned buckets. With `storeId`, this returns
+ * one store's totals; without it, it sums the stores represented by the caller's
+ * query scope. It does not enforce access control itself. Null has no balance.
  */
 export async function getInAirTotals(
   stockItemIds: string[],

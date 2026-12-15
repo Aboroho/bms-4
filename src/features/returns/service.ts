@@ -2,8 +2,8 @@ import 'server-only';
 
 import { randomUUID } from 'node:crypto';
 
-import type { OrderStatus, Prisma } from '@prisma/client';
-import { prisma } from '@/lib/db';
+import type { OrderLineStatus, OrderStatus, Prisma, ReturnReasonKind } from '@prisma/client';
+import { prisma, type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
 import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
@@ -12,10 +12,11 @@ import { nextDocumentNumber } from '@/lib/documents';
 import { dec, money } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
-import { recordLineStatusChanges, recalculateOrderTotals } from '@/features/orders/service';
+import { recordLineStatusChangesTx, recalculateOrderTotals, type LineStatusChange } from '@/features/orders/service';
 import { rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/line-service';
 import { applyLineTransitions } from '@/features/orders/line-service';
 import { canTransitionLine, LINE_STATUS_LABELS } from '@/features/orders/status';
+import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/status-rules';
 import type {
   CreateExchangeOrderInput,
   CreateReturnInput,
@@ -35,10 +36,186 @@ import type {
  * moves stock.
  */
 
-const RETURN_HOME_STATUSES: OrderStatus[] = ['DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'MIXED'];
+const RETURN_HOME_STATUSES: OrderStatus[] = POST_DISPATCH_ORDER_STATUSES;
 const EXCHANGEABLE_ORDER_STATUSES: OrderStatus[] = ['DELIVERED', 'EXCHANGE_PROCESSING', 'PARTIALLY_EXCHANGED', 'MIXED'];
-const REFUNDABLE_ORDER_STATUSES: OrderStatus[] = ['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGED', 'PARTIALLY_EXCHANGED', 'MIXED'];
+const REFUNDABLE_ORDER_STATUSES: OrderStatus[] = POST_DISPATCH_ORDER_STATUSES;
 
+type ReturnAwareLineChangesInput = {
+  orderId: string;
+  expectedVersion?: number;
+  idempotencyKey?: string | null;
+  storeId?: string | null;
+  reason: string;
+  reasonKind?: ReturnReasonKind;
+  note?: string | null;
+  changes: LineStatusChange[];
+};
+
+type ReturnAwareLineChangesResult = {
+  orderId: string;
+  orderStatus: OrderStatus;
+  lines: Array<{ lineId: string; from: OrderLineStatus; to: OrderLineStatus; quantity: number }>;
+};
+
+type ReturnEntrySummary = { id: string; code: string; orderLineId: string; quantity: number };
+
+/**
+ * Persist return entries in the same transaction as their line transition.
+ * Return stock is always associated with the store that owns the initiating order.
+ */
+async function recordReturnAwareLineChangesTx(
+  tx: Tx,
+  user: SessionUser,
+  input: ReturnAwareLineChangesInput,
+): Promise<{ result: ReturnAwareLineChangesResult; createdReturns: ReturnEntrySummary[] }> {
+  if (new Set(input.changes.map((change) => change.lineId)).size !== input.changes.length) {
+    throw new ValidationError('The same order line appears more than once.');
+  }
+  const order = await tx.order.findUnique({
+    where: { id: input.orderId },
+    select: { id: true, storeId: true, lines: { select: { id: true, status: true } } },
+  });
+  if (!order) throw new NotFoundError('Order');
+  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to this order.');
+  if (input.storeId && input.storeId !== order.storeId) {
+    throw new ForbiddenError('Returns must remain at the initiating order\'s store.');
+  }
+
+  const linesById = new Map(order.lines.map((line) => [line.id, line]));
+  const changes = input.changes.map((change) => {
+    const line = linesById.get(change.lineId);
+    if (!line) throw new ValidationError('One of the selected lines no longer belongs to this order.');
+    const storeBound =
+      change.targetStatus === 'RETURN_PROCESSING' ||
+      change.targetStatus === 'RETURNED' ||
+      change.targetStatus === 'DAMAGED' ||
+      change.targetStatus === 'LOST' ||
+      (change.targetStatus === 'DELIVERED' && line.status === 'RETURN_PROCESSING');
+    if (storeBound && change.transitStoreId && change.transitStoreId !== order.storeId) {
+      throw new ForbiddenError('Returns must remain at the initiating order\'s store.');
+    }
+    return {
+      ...change,
+      transitStoreId: storeBound ? order.storeId : change.transitStoreId ?? order.storeId,
+    };
+  });
+
+  const result = await recordLineStatusChangesTx(tx, user, {
+    orderId: order.id,
+    expectedVersion: input.expectedVersion,
+    idempotencyKey: input.idempotencyKey,
+    reason: input.reason,
+    changes,
+  });
+  const createdReturns: ReturnEntrySummary[] = [];
+  const reasonKind = input.reasonKind ?? 'OTHER';
+
+  for (const [index, change] of changes.entries()) {
+    const transitioned = result.lines[index];
+    if (!transitioned || transitioned.quantity !== change.quantity || transitioned.to !== change.targetStatus) {
+      throw new ConflictError('The requested return quantity did not transition as requested.');
+    }
+
+    if (change.targetStatus === 'RETURN_PROCESSING') {
+      const code = await nextDocumentNumber(tx, 'RETURN');
+      const entry = await tx.returnEntry.create({
+        data: {
+          code,
+          orderId: order.id,
+          orderLineId: transitioned.lineId,
+          quantity: transitioned.quantity,
+          reasonKind,
+          note: input.note ?? (reasonKind === 'OTHER' ? (change.reason ?? input.reason).slice(0, 500) : null),
+          status: 'RETURN_PROCESSING',
+          transitStoreId: order.storeId,
+          actorId: user.id,
+          actorName: user.name,
+        },
+        select: { id: true, code: true, orderLineId: true, quantity: true },
+      });
+      createdReturns.push(entry);
+      continue;
+    }
+
+    const isReturnReceipt = ['RETURNED', 'DAMAGED', 'LOST'].includes(change.targetStatus);
+    const isReturnCancellation = change.targetStatus === 'DELIVERED' && transitioned.from === 'RETURN_PROCESSING';
+    if (!isReturnReceipt && !isReturnCancellation) continue;
+    if (transitioned.from !== 'RETURN_PROCESSING') {
+      throw new DomainError('Only quantities already in return processing can be received or cancelled.', 'RETURN_OUTCOME_MISMATCH');
+    }
+
+    const entries = await tx.returnEntry.findMany({
+      where: { orderId: order.id, orderLineId: change.lineId, status: 'RETURN_PROCESSING' },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, quantity: true, reasonKind: true, note: true },
+    });
+    const openQuantity = entries.reduce((total, entry) => total + entry.quantity, 0);
+    if (openQuantity < change.quantity) {
+      throw new DomainError(
+        `Only ${openQuantity} unit(s) have an open return record for this line.`,
+        'RETURN_ENTRY_QUANTITY_MISMATCH',
+      );
+    }
+
+    let remaining = change.quantity;
+    const entryStatus = isReturnCancellation ? 'CANCELLED' : change.targetStatus;
+    for (const entry of entries) {
+      if (remaining <= 0) break;
+      const processed = Math.min(entry.quantity, remaining);
+      if (processed === entry.quantity) {
+        await tx.returnEntry.update({
+          where: { id: entry.id },
+          data: { status: entryStatus, orderLineId: transitioned.lineId, transitStoreId: order.storeId },
+        });
+      } else {
+        await tx.returnEntry.update({ where: { id: entry.id }, data: { quantity: entry.quantity - processed } });
+        const code = await nextDocumentNumber(tx, 'RETURN');
+        await tx.returnEntry.create({
+          data: {
+            code,
+            orderId: order.id,
+            orderLineId: transitioned.lineId,
+            quantity: processed,
+            reasonKind: entry.reasonKind,
+            note: entry.note,
+            status: entryStatus,
+            transitStoreId: order.storeId,
+            actorId: user.id,
+            actorName: user.name,
+            metadata: { splitFromReturnEntryId: entry.id },
+          },
+        });
+      }
+      remaining -= processed;
+    }
+    if (remaining !== 0) throw new ConflictError('The return entry allocation changed while it was being received.');
+  }
+
+  if (changes.some((change) => change.targetStatus === 'RETURN_PROCESSING' || ['RETURNED', 'DAMAGED', 'LOST'].includes(change.targetStatus))) {
+    await recordActivity(tx, user, {
+      module: 'returns',
+      action: changes.some((change) => change.targetStatus === 'RETURN_PROCESSING') ? 'RETURN_QUANTITY_CHANGED' : 'RETURN_OUTCOME_RECORDED',
+      entityType: 'Order',
+      entityId: order.id,
+      storeId: order.storeId,
+      reason: input.reason,
+      afterData: { changes: result.lines.map((line) => ({ lineId: line.lineId, quantity: line.quantity, from: line.from, to: line.to })) },
+    });
+  }
+
+  return { result, createdReturns };
+}
+
+/** Route external order-line changes through the return audit and store rules. */
+export async function recordReturnAwareLineChanges(
+  user: SessionUser,
+  input: ReturnAwareLineChangesInput,
+): Promise<ReturnAwareLineChangesResult> {
+  return withTransaction(async (tx) => {
+    const { result } = await recordReturnAwareLineChangesTx(tx, user, input);
+    return result;
+  });
+}
 
 /**
  * Compatibility entry point used by API clients and the integration tests: it
@@ -54,7 +231,6 @@ export async function createReturn(
     throw new ValidationError('The same order line appears more than once.');
   }
   return withTransaction(async (tx) => {
-    await reserveIdempotencyKey(tx, input.idempotencyKey, 'return.create');
     const order = await tx.order.findUnique({
       where: { id: input.orderId },
       select: {
@@ -71,48 +247,35 @@ export async function createReturn(
       throw new DomainError('A return can only start once the order has been dispatched.', 'ORDER_NOT_DISPATCHABLE');
     }
 
-    const codes: string[] = [];
-    const entryIds: string[] = [];
     for (const line of input.lines) {
       const target = order.lines.find((candidate) => candidate.id === line.orderLineId);
       if (!target) throw new ValidationError('One of those lines is not part of this order.');
-      if (!canTransitionLine(target.status, 'RETURN_PROCESSING')) {
-        throw new DomainError(`${target.productTitle} is ${LINE_STATUS_LABELS[target.status].toLowerCase()} and cannot enter return processing.`, 'INVALID_LINE_TRANSITION');
-      }
       const available = target.quantity - target.returnedQuantity - target.exchangedQuantity;
       if (line.quantity > available) {
         throw new DomainError(`${target.productTitle}: only ${Math.max(0, available)} unit(s) can still be returned.`, 'RETURN_EXCEEDS_QUANTITY');
       }
-      const code = await nextDocumentNumber(tx, 'RETURN');
-      codes.push(code);
+      if (!canTransitionLine(target.status, 'RETURN_PROCESSING')) {
+        throw new DomainError(`${target.productTitle} is ${LINE_STATUS_LABELS[target.status].toLowerCase()} and cannot enter return processing.`, 'INVALID_LINE_TRANSITION');
+      }
     }
 
-    await recordLineStatusChanges(user, {
+    const { result, createdReturns } = await recordReturnAwareLineChangesTx(tx, user, {
       orderId: order.id,
+      idempotencyKey: input.idempotencyKey,
       reason: input.note ?? `Return started (${input.reasonKind.replaceAll('_', ' ').toLowerCase()})`,
-      changes: input.lines.map((line) => ({ lineId: line.orderLineId, quantity: line.quantity, targetStatus: 'RETURN_PROCESSING' as const })),
+      reasonKind: input.reasonKind,
+      note: input.note,
+      changes: input.lines.map((line) => ({
+        lineId: line.orderLineId,
+        quantity: line.quantity,
+        targetStatus: 'RETURN_PROCESSING',
+        transitStoreId: order.storeId,
+      })),
     });
-
-    for (const [index, line] of input.lines.entries()) {
-      const entry = await tx.returnEntry.create({
-        data: {
-          code: codes[index]!,
-          orderId: order.id,
-          orderLineId: line.orderLineId,
-          quantity: line.quantity,
-          reasonKind: input.reasonKind,
-          note: input.note ?? null,
-          status: 'RETURN_PROCESSING',
-          transitStoreId: order.storeId,
-          actorId: user.id,
-          actorName: user.name,
-        },
-        select: { id: true },
-      });
-      entryIds.push(entry.id);
-    }
-    if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey, scope: 'return.create' }, data: { resultRef: order.id } });
-    return { id: order.id, code: order.code, returnCode: codes[0] ?? '', entryIds, returnCodes: codes };
+    const entryIds = createdReturns.map((entry) => entry.id);
+    const returnCodes = createdReturns.map((entry) => entry.code);
+    if (createdReturns.length !== input.lines.length) throw new ConflictError('The return entries did not match the requested lines.');
+    return { id: result.orderId, code: order.code, returnCode: returnCodes[0] ?? '', entryIds, returnCodes };
   });
 }
 
@@ -125,45 +288,29 @@ export async function createReturn(
  *   Return processing → Lost     : Incoming transit → Lost
  *   Exchange processing → Exchanged : Incoming transit → On hand
  */
-export async function markReturned(user: SessionUser, input: { orderId: string; changes: Array<{ lineId: string; quantity: number; targetStatus: 'RETURNED' | 'DAMAGED' | 'LOST' | 'EXCHANGED' | 'DELIVERED'; storeId?: string | null }>; reason: string; idempotencyKey?: string | null }): Promise<{ orderId: string; entries: number }> {
-  const result = await recordLineStatusChanges(user, {
+export async function markReturned(
+  user: SessionUser,
+  input: {
+    orderId: string;
+    storeId?: string | null;
+    changes: Array<{ lineId: string; quantity: number; targetStatus: 'RETURNED' | 'DAMAGED' | 'LOST'; storeId?: string | null }>;
+    reason: string;
+    idempotencyKey?: string | null;
+  },
+): Promise<{ orderId: string; entries: number }> {
+  const result = await recordReturnAwareLineChanges(user, {
     orderId: input.orderId,
+    storeId: input.storeId,
     reason: input.reason,
     idempotencyKey: input.idempotencyKey,
     changes: input.changes.map((change) => ({
       lineId: change.lineId,
       quantity: change.quantity,
       targetStatus: change.targetStatus,
-      transitStoreId: change.storeId ?? null,
+      transitStoreId: change.storeId ?? input.storeId ?? null,
     })),
   });
-  const moved = result.lines.reduce((total, line) => total + line.quantity, 0);
-  await withTransaction(async (tx) => {
-    const entries = await tx.returnEntry.findMany({
-      where: { orderId: input.orderId, status: 'RETURN_PROCESSING' },
-      select: { id: true, quantity: true, orderLineId: true },
-    });
-    for (const entry of entries) {
-      const change = input.changes.find((candidate) => candidate.lineId === entry.orderLineId);
-      if (!change) continue;
-      await tx.returnEntry.update({
-        where: { id: entry.id },
-        data: {
-          status: change.targetStatus,
-          ...(change.targetStatus === 'EXCHANGED' ? {} : {}),
-        },
-      });
-    }
-    await recordActivity(tx, user, {
-      module: 'returns',
-      action: 'RETURN_OUTCOME_RECORDED',
-      entityType: 'Order',
-      entityId: input.orderId,
-      reason: input.reason,
-      afterData: { moved },
-    });
-  });
-  return { orderId: input.orderId, entries: input.changes.length };
+  return { orderId: result.orderId, entries: input.changes.length };
 }
 
 /**
@@ -283,20 +430,21 @@ export async function createExchangeOrder(
     });
     if (!original) throw new NotFoundError('Original order');
     if (!canAccessStore(user, original.storeId)) throw new ForbiddenError('You do not have access to the original order.');
-    if (!EXCHANGEABLE_ORDER_STATUSES.includes(original.status)) {
-      throw new DomainError('An exchange can only start from a delivered order.', 'ORDER_NOT_DELIVERED');
-    }
-
     const selectedLines: Array<{ selection: CreateExchangeOrderInput['selections'][number]; line: (typeof original.lines)[number] }> = [];
     for (const selection of input.selections) {
       const line = original.lines.find((candidate) => candidate.id === selection.orderLineId);
       if (!line) throw new ValidationError('That line is not part of the original order.');
-      if (line.status !== 'DELIVERED') throw new DomainError(`${line.productTitle} is not currently Delivered.`, 'LINE_NOT_DELIVERED');
       const available = line.quantity - line.returnedQuantity - line.exchangedQuantity;
       if (selection.quantity > available) {
         throw new DomainError(`${line.productTitle}: only ${Math.max(available, 0)} unit(s) can still be exchanged.`, 'EXCHANGE_EXCEEDS_QUANTITY');
       }
       selectedLines.push({ selection, line });
+    }
+    if (!EXCHANGEABLE_ORDER_STATUSES.includes(original.status)) {
+      throw new DomainError('An exchange can only start from a delivered order.', 'ORDER_NOT_DELIVERED');
+    }
+    for (const { line } of selectedLines) {
+      if (line.status !== 'DELIVERED') throw new DomainError(`${line.productTitle} is not currently Delivered.`, 'LINE_NOT_DELIVERED');
     }
 
     const claimed = await tx.order.updateMany({ where: { id: original.id, version: original.version }, data: { version: { increment: 1 } } });
@@ -571,7 +719,7 @@ export async function cancelExchange(user: SessionUser, exchangeLinkId: string, 
   });
 }
 
-export async function getReturnContext(orderId: string) {
+export async function getReturnContext(orderId: string, user: SessionUser) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     select: {
@@ -652,6 +800,7 @@ export async function getReturnContext(orderId: string) {
     },
   });
   if (!order) throw new NotFoundError('Order');
+  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
 
   const paid = order.collectedAmount ?? order.amountPaid ?? dec(0);
   const refundable = money(dec(paid).minus(order.refundedAmount));
@@ -786,10 +935,14 @@ export function exchangeCoverage(context: ReturnContext) {
 }
 
 /** Compact list for the returns index page. */
-export async function listReturns(params: { status?: string; q?: string } = {}) {
-  const where: Prisma.ReturnEntryWhereInput = {};
-  if (params.status && params.status !== 'ALL') where.status = params.status;
-  if (params.q) where.OR = [{ code: { contains: params.q } }, { order: { code: { contains: params.q } } }];
+export async function listReturns(user: SessionUser, params: { status?: string; q?: string } = {}) {
+  const conditions: Prisma.ReturnEntryWhereInput[] = [];
+  if (!user.isAdministrator) {
+    conditions.push({ order: { is: { storeId: { in: user.storeIds.length ? user.storeIds : ['__none__'] } } } });
+  }
+  if (params.status && params.status !== 'ALL') conditions.push({ status: params.status });
+  if (params.q) conditions.push({ OR: [{ code: { contains: params.q } }, { order: { is: { code: { contains: params.q } } } }] });
+  const where: Prisma.ReturnEntryWhereInput = conditions.length > 0 ? { AND: conditions } : {};
   return prisma.returnEntry.findMany({
     where,
     orderBy: { createdAt: 'desc' },

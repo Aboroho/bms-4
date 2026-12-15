@@ -1,10 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
-import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { applyMovements } from '@/features/inventory/service';
-import { withTransaction } from '@/lib/db-utils';
 import { createOrder } from '@/features/orders/service';
 import { pendingOrdersForPhone } from '@/features/customers/service';
 
@@ -28,19 +26,7 @@ beforeEach(async () => {
     attributeIds: [], variants: [],
   });
   stockItemId = (await prisma.stockItem.findFirstOrThrow({ where: { productId: id } })).id;
-  await withTransaction(async (tx) => {
-    await applyMovements(tx, [{
-      stockItemId,
-      sourceBucket: 'NULL',
-      destinationBucket: 'ON_HAND',
-      destinationStoreId: storeId,
-      quantity: 10,
-      type: 'PURCHASE_RECEIPT',
-      referenceType: 'PURCHASE',
-      referenceId: unique('opening'),
-      reason: 'Opening stock for a test',
-    }], { actorId: admin.id, actorName: admin.name });
-  });
+  await seedStockIn(prisma, { storeId, stockItemId, quantity: 10, actorName: admin.name });
 });
 
 const baseOrder = () => ({

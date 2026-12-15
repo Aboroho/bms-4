@@ -24,6 +24,10 @@ await pool.end();
 
 const testUrl = `mysql://${parsed.username}:${parsed.password}@${parsed.hostname}:${parsed.port ?? 3306}/${testDatabase}`;
 console.log(`Preparing test database ${testDatabase}`);
+execSync('node scripts/migrations/drop-derived-line-resolution.mjs', {
+  stdio: 'inherit',
+  env: { ...process.env, DATABASE_URL: testUrl },
+});
 execSync('node scripts/migrations/add-order-line-audit-fields.mjs', {
   stdio: 'inherit',
   env: { ...process.env, DATABASE_URL: testUrl },
@@ -32,11 +36,11 @@ execSync('node scripts/migrations/add-return-delivery-allocation-fields.mjs', {
   stdio: 'inherit',
   env: { ...process.env, DATABASE_URL: testUrl },
 });
-execSync('node scripts/migrations/add-movement-line-check.mjs', {
+execSync('bash scripts/with-engines.sh npx prisma db push --skip-generate --accept-data-loss', {
   stdio: 'inherit',
   env: { ...process.env, DATABASE_URL: testUrl },
 });
-execSync('bash scripts/with-engines.sh npx prisma db push --skip-generate', {
+execSync('node scripts/migrations/add-movement-line-check.mjs', {
   stdio: 'inherit',
   env: { ...process.env, DATABASE_URL: testUrl },
 });

@@ -48,9 +48,10 @@ export function pendingOf(line: { orderedQuantity: number; receivedQuantity: num
 export function derivePurchaseStatus(
   lines: Array<{ orderedQuantity: number; receivedQuantity: number; lostQuantity: number }>,
 ): Exclude<PurchaseStatus, 'COMPLETE' | 'CANCELLED'> {
-  if (lines.length === 0) return 'PENDING';
-  if (lines.every((line) => pendingOf(line) === 0)) return 'PARTIALLY_RECEIVED';
-  if (lines.every((line) => line.receivedQuantity + line.lostQuantity === 0)) return 'PENDING';
+  const orderedLines = lines.filter((line) => line.orderedQuantity > 0);
+  if (orderedLines.length === 0) return 'PENDING';
+  if (orderedLines.every((line) => pendingOf(line) === 0)) return 'PARTIALLY_RECEIVED';
+  if (orderedLines.every((line) => line.receivedQuantity + line.lostQuantity === 0)) return 'PENDING';
   return 'PARTIALLY_RECEIVED';
 }
 
@@ -88,6 +89,7 @@ export async function createPurchase(user: SessionUser, input: PurchaseInput): P
   }
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.create');
+    if (!canAccessStore(user, input.storeId)) throw new ForbiddenError('You do not have access to this purchase store.');
     const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true } });
     if (!store || !store.isActive) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
 
@@ -199,9 +201,10 @@ export async function updatePurchase(user: SessionUser, input: PurchaseHeaderInp
 async function updatePurchaseHeaderTx(tx: Tx, user: SessionUser, input: PurchaseHeaderInput, showCosts: boolean): Promise<void> {
   const purchase = await tx.purchase.findUnique({
     where: { id: input.purchaseId },
-    select: { id: true, version: true, status: true, code: true },
+    select: { id: true, version: true, status: true, code: true, storeId: true },
   });
   if (!purchase) throw new NotFoundError('Purchase');
+  if (!canAccessStore(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
   if (purchase.version !== input.expectedVersion) throw new VersionConflictError('purchase');
   if (purchase.status === 'COMPLETE' || purchase.status === 'CANCELLED') {
     throw new DomainError('A closed purchase cannot be edited.', 'INVALID_STATUS');
@@ -287,6 +290,7 @@ async function editPurchaseLinesTx(tx: Tx, user: SessionUser, input: PurchaseEdi
       },
     });
     if (!purchase) throw new NotFoundError('Purchase');
+    if (!canAccessStore(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
     if (purchase.version !== input.expectedVersion) throw new VersionConflictError('purchase');
     if (purchase.status === 'CANCELLED') throw new DomainError('A cancelled purchase cannot be edited.', 'INVALID_STATUS');
     /*
@@ -414,7 +418,29 @@ async function editPurchaseLinesTx(tx: Tx, user: SessionUser, input: PurchaseEdi
     }
 
     for (const line of removed) {
-      await tx.purchaseLine.delete({ where: { id: line.id } });
+      const pending = pendingOf(line);
+      if (pending > 0) {
+        movements.push({
+          stockItemId: line.stockItemId,
+          sourceBucket: 'IN_AIR',
+          destinationBucket: 'NULL',
+          sourceStoreId: purchase.storeId,
+          destinationStoreId: null,
+          quantity: pending,
+          type: 'PURCHASE_ORDER',
+          referenceType: 'PURCHASE',
+          referenceId: purchase.id,
+          referenceNumber: purchase.code,
+          purchaseLineId: line.id,
+          reason: 'Purchase line removed; pending units released',
+        });
+      }
+      // Keep the document line because the original Null → In air movement
+      // references it. The zero-quantity row remains in the audit trail.
+      await tx.purchaseLine.update({
+        where: { id: line.id },
+        data: { orderedQuantity: line.receivedQuantity + line.lostQuantity, position: position++ },
+      });
     }
     if (movements.length > 0) {
       await applyMovements(tx, movements, { actorId: user.id, actorName: user.name, referenceLabel: purchase.code });
@@ -841,6 +867,7 @@ export async function completePurchase(user: SessionUser, input: { purchaseId: s
       },
     });
     if (!purchase) throw new NotFoundError('Purchase');
+    if (!canAccessStore(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
     if (purchase.status === 'CANCELLED') throw new DomainError('A cancelled purchase cannot be completed.', 'INVALID_STATUS');
     if (purchase.status === 'COMPLETE') {
       if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: purchase.id } });
@@ -927,6 +954,7 @@ export async function cancelPurchase(user: SessionUser, input: { purchaseId: str
     });
     if (!purchase) throw new NotFoundError('Purchase');
     if (!canAccessStore(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
+    if (purchase.status === 'COMPLETE') throw new DomainError('Only an open purchase can be cancelled.', 'INVALID_STATUS');
     if (purchase.status === 'CANCELLED') {
       if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: purchase.id } });
       return { reversed: 0 };
@@ -1076,7 +1104,10 @@ export async function cancelPurchase(user: SessionUser, input: { purchaseId: str
   });
 }
 
-export async function getPurchaseDetail(id: string) {
+export async function getPurchaseDetail(id: string, user?: SessionUser) {
+  const scope = await prisma.purchase.findUnique({ where: { id }, select: { id: true, storeId: true } });
+  if (!scope) throw new NotFoundError('Purchase');
+  if (user && !canAccessStore(user, scope.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
   const purchase = await prisma.purchase.findUnique({
     where: { id },
     select: {

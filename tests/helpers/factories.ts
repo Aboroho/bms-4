@@ -98,6 +98,67 @@ export function decimal(value: string | number): Prisma.Decimal {
 }
 
 /**
+ * Creates a real purchase-line FK for ledger-focused tests that write movements
+ * directly rather than exercising the purchase workflow. These documents are
+ * fixtures only; lifecycle tests should use the purchase service.
+ */
+export async function createPurchaseMovementReference(
+  db: PrismaClient | Prisma.TransactionClient,
+  options: { storeId: string; stockItemId: string; quantity: number; received?: boolean },
+): Promise<{ purchaseId: string; purchaseCode: string; purchaseLineId: string }> {
+  const stockItem = await db.stockItem.findUniqueOrThrow({
+    where: { id: options.stockItemId },
+    select: { title: true, sku: true, variantLabel: true },
+  });
+  const received = options.received ?? false;
+  const purchase = await db.purchase.create({
+    data: {
+      code: unique('TEST-PUR').toUpperCase(),
+      status: received ? 'COMPLETE' : 'PENDING',
+      storeId: options.storeId,
+      purchaseDate: new Date(),
+      lines: {
+        create: {
+          stockItemId: options.stockItemId,
+          orderedQuantity: options.quantity,
+          receivedQuantity: received ? options.quantity : 0,
+          snapshotTitle: stockItem.title,
+          snapshotSku: stockItem.sku,
+          snapshotVariantLabel: stockItem.variantLabel,
+        },
+      },
+    },
+    select: { id: true, code: true, lines: { select: { id: true } } },
+  });
+  const line = purchase.lines[0];
+  if (!line) throw new Error('Test purchase fixture did not create a line.');
+
+  if (received) {
+    await db.purchaseReceipt.create({
+      data: {
+        code: unique('TEST-RCPT').toUpperCase(),
+        purchaseId: purchase.id,
+        storeId: options.storeId,
+        receivedAt: new Date(),
+        lines: {
+          create: {
+            purchaseLineId: line.id,
+            stockItemId: options.stockItemId,
+            quantity: options.quantity,
+            unitCost: '0.00',
+            lineTotal: '0.00',
+            snapshotTitle: stockItem.title,
+            snapshotSku: stockItem.sku,
+          },
+        },
+      },
+    });
+  }
+
+  return { purchaseId: purchase.id, purchaseCode: purchase.code, purchaseLineId: line.id };
+}
+
+/**
  * Puts stock in the On-hand bucket, the way a purchase receipt does.
  *
  * The nine-bucket ledger (policy §9) replaced the fixed stock columns, so a test
@@ -109,6 +170,12 @@ export async function stockIn(
   options: { storeId: string; stockItemId: string; quantity: number; actorName?: string },
 ): Promise<void> {
   await prisma.$transaction(async (tx) => {
+    const reference = await createPurchaseMovementReference(tx, {
+      storeId: options.storeId,
+      stockItemId: options.stockItemId,
+      quantity: options.quantity,
+      received: true,
+    });
     await applyMovements(
       tx,
       [{
@@ -119,7 +186,9 @@ export async function stockIn(
         quantity: options.quantity,
         type: 'PURCHASE_RECEIPT',
         referenceType: 'PURCHASE',
-        referenceId: unique('test-receipt'),
+        referenceId: reference.purchaseId,
+        referenceNumber: reference.purchaseCode,
+        purchaseLineId: reference.purchaseLineId,
         reason: 'Opening stock for a test',
       }],
       { actorName: options.actorName ?? 'Test User', isSystem: true },

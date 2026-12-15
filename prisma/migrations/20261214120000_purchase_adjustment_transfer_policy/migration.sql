@@ -5,18 +5,18 @@
 -- a movement can be opened from the purchase / adjustment / transfer / order
 -- line that caused it.
 --
--- This migration is additive except for two deliberate changes:
---   * `InventoryMovement.referenceLineId` (a loose string) is replaced by four
---     real foreign keys. Existing rows are backfilled from the old value.
---   * A Null balance row has no meaning any more (policy §1: Null holds no
---     quantity). Any stored Null row is dropped, and In air / Lost in air move
---     from business-wide to per-store. Existing business-wide rows are deleted
---     because they cannot be attributed to a store.
+-- This policy schema is reset-only: do not infer typed line references or
+-- rewrite historical movement rows. The previous loose `referenceLineId` is
+-- replaced by four real foreign keys, and the strict check below requires every
+-- row to already have one matching line. Existing ledgers must not be backfilled;
+-- use a deliberate database reset before applying this migration.
 --
--- Run with a development reset when historical data does not matter:
+-- Null has no balance row. In air / Lost in air are now store-scoped. Old
+-- unscoped balance projections are discarded because they cannot be attributed
+-- to a store; movement history itself remains immutable.
+--
+-- Run only with an intentional development/test reset when history can be lost:
 --   npm run db:reset -- --yes
---
--- Apply to an existing database when the ledger history should survive.
 
 -- --- Movement: typed line references, operation id, idempotency -------------
 ALTER TABLE `InventoryMovement`
@@ -24,28 +24,14 @@ ALTER TABLE `InventoryMovement`
   ADD COLUMN `purchaseLineId` VARCHAR(191) NULL,
   ADD COLUMN `adjustmentLineId` VARCHAR(191) NULL,
   ADD COLUMN `transferLineId` VARCHAR(191) NULL,
-  ADD COLUMN `operationId` VARCHAR(60) NOT NULL DEFAULT '',
+  ADD COLUMN `operationId` VARCHAR(60) NOT NULL,
   ADD COLUMN `idempotencyKey` VARCHAR(120) NULL,
   MODIFY COLUMN `referenceType` VARCHAR(20) NOT NULL,
   MODIFY COLUMN `referenceId` VARCHAR(60) NOT NULL;
 
--- Backfill the typed column from the old loose reference, by document kind.
-UPDATE `InventoryMovement` SET `orderLineId` = `referenceLineId`
-  WHERE `referenceLineId` IS NOT NULL AND `referenceType` IN ('Order', 'ORDER');
-UPDATE `InventoryMovement` SET `purchaseLineId` = `referenceLineId`
-  WHERE `referenceLineId` IS NOT NULL AND `referenceType` IN ('Purchase', 'PURCHASE');
-UPDATE `InventoryMovement` SET `transferLineId` = `referenceLineId`
-  WHERE `referenceLineId` IS NOT NULL AND `referenceType` IN ('Transfer', 'TRANSFER');
-
--- Normalise the reference type to the four values of policy §2.2.
-UPDATE `InventoryMovement` SET `referenceType` = 'ORDER' WHERE `referenceType` = 'Order';
-UPDATE `InventoryMovement` SET `referenceType` = 'PURCHASE' WHERE `referenceType` = 'Purchase';
-UPDATE `InventoryMovement` SET `referenceType` = 'TRANSFER' WHERE `referenceType` = 'Transfer';
-UPDATE `InventoryMovement` SET `referenceType` = 'ADJUSTMENT' WHERE `referenceType` = 'InventoryAdjustment';
--- Rows written by tests or by the old exchange workflow have no document line;
--- they keep their reference id and are grouped under their own operation.
-UPDATE `InventoryMovement` SET `operationId` = `id` WHERE `operationId` = '';
-
+-- Historical movement rows are not mapped, normalized or otherwise rewritten.
+-- On a non-empty ledger, the exact typed-line CHECK below must fail rather than
+-- inventing a relationship that was not recorded when the movement was posted.
 ALTER TABLE `InventoryMovement` DROP COLUMN `referenceLineId`;
 
 ALTER TABLE `InventoryMovement`
@@ -60,12 +46,14 @@ ALTER TABLE `InventoryMovement`
   ADD CONSTRAINT `InventoryMovement_adjustmentLineId_fkey` FOREIGN KEY (`adjustmentLineId`) REFERENCES `InventoryAdjustmentLine`(`id`) ON DELETE NO ACTION ON UPDATE NO ACTION,
   ADD CONSTRAINT `InventoryMovement_transferLineId_fkey` FOREIGN KEY (`transferLineId`) REFERENCES `TransferLine`(`id`) ON DELETE NO ACTION ON UPDATE NO ACTION;
 
--- Policy §2.2: exactly one line reference per movement. The FKs above use
--- NO ACTION because MariaDB forbids a column in both a CHECK and a cascading FK.
+-- Policy §2.2: exactly one typed line reference, matching referenceType. The
+-- FKs above use NO ACTION because these line references are immutable history.
 ALTER TABLE `InventoryMovement`
-  ADD CONSTRAINT `InventoryMovement_one_line_ref` CHECK (
-    (`orderLineId` IS NOT NULL) + (`purchaseLineId` IS NOT NULL)
-    + (`adjustmentLineId` IS NOT NULL) + (`transferLineId` IS NOT NULL) <= 1
+  ADD CONSTRAINT `InventoryMovement_exact_typed_line_ref` CHECK (
+    (`referenceType` = 'ORDER' AND `orderLineId` IS NOT NULL AND `purchaseLineId` IS NULL AND `adjustmentLineId` IS NULL AND `transferLineId` IS NULL)
+    OR (`referenceType` = 'PURCHASE' AND `orderLineId` IS NULL AND `purchaseLineId` IS NOT NULL AND `adjustmentLineId` IS NULL AND `transferLineId` IS NULL)
+    OR (`referenceType` = 'ADJUSTMENT' AND `orderLineId` IS NULL AND `purchaseLineId` IS NULL AND `adjustmentLineId` IS NOT NULL AND `transferLineId` IS NULL)
+    OR (`referenceType` = 'TRANSFER' AND `orderLineId` IS NULL AND `purchaseLineId` IS NULL AND `adjustmentLineId` IS NULL AND `transferLineId` IS NOT NULL)
   );
 
 -- --- Purchases: extra received, cancellation, CANCELLED status -------------
@@ -86,7 +74,7 @@ ALTER TABLE `InventoryAdjustment`
   ADD COLUMN `approvedByName` VARCHAR(150) NULL;
 
 -- --- Null is a black hole: it holds no balance (policy §1) -----------------
-DELETE FROM `InventoryMovement` WHERE `sourceBucket` = 'NULL' OR `destinationBucket` = 'NULL';
+-- Null-side movement history is retained; only an invalid Null balance row is removed.
 DELETE FROM `InventoryBalance` WHERE `bucket` = 'NULL';
 -- In air / Lost in air used to be business-wide; their old rows cannot be
 -- attributed to one store, so they are dropped instead of guessed.

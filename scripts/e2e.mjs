@@ -3,11 +3,11 @@
  * End-to-end smoke test against a running server (production build preferred).
  *
  * Playwright's browser binaries are not available in this environment, so this
- * drives the app the way a browser would at the HTTP level: real sign-in
- * cookies, real form posts to server actions' backing pages, and assertions on
- * the rendered HTML. It covers the paths that would break a shop's day:
- * signing in, listing, filtering, creating an order, receiving a purchase,
- * adjusting stock, exporting a report, and every rail page rendering.
+ * is an HTTP-level UI smoke test: real sign-in cookies, rendered pages and
+ * permission-checked exports. It checks the order and purchase form surfaces,
+ * lists and filters, navigation, access guards and error states. It does not
+ * submit business mutations; full order, exchange and purchase lifecycles are
+ * exercised by the integration tests in tests/integration.
  *
  *   node scripts/e2e.mjs [--base http://127.0.0.1:3000]
  */

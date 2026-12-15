@@ -94,7 +94,7 @@ export const REPORTS: ReportDefinition[] = [
     slug: 'current-stock',
     title: 'Current stock',
     category: 'Inventory',
-    description: 'On hand, booked, available, incoming and outgoing transit, damaged and lost for every variant, right now.',
+    description: 'On hand, booked, current stock (on hand plus booked), sellable availability, transit, damaged and lost for every variant.',
     drilldown: 'inventory',
     filters: ['category', 'stockStatus'],
   },

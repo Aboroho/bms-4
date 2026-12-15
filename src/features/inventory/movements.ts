@@ -193,9 +193,12 @@ export async function movementStoreOptions() {
 }
 
 /** Per-variant history used by the inventory drill-down. */
-export async function recentMovements(stockItemId: string, take = 15) {
+export async function recentMovements(stockItemId: string, take = 15, storeId?: string | null) {
   return prisma.inventoryMovement.findMany({
-    where: { stockItemId },
+    where: {
+      stockItemId,
+      ...(storeId ? { OR: [{ sourceStoreId: storeId }, { destinationStoreId: storeId }] } : {}),
+    },
     orderBy: { createdAt: 'desc' },
     take,
     select: {
@@ -244,7 +247,7 @@ export async function reconcileInventory(options: { storeId?: string | null; lim
     prisma.inventoryBalance.findMany({
       where: {
         bucket: { not: 'NULL' },
-        ...(options.storeId ? { OR: [{ storeId: options.storeId }, { storeId: null }] } : {}),
+        ...(options.storeId ? { storeId: options.storeId } : {}),
       },
       select: {
         stockItemId: true,
@@ -258,12 +261,18 @@ export async function reconcileInventory(options: { storeId?: string | null; lim
     }),
     prisma.inventoryMovement.groupBy({
       by: ['stockItemId', 'destinationBucket', 'destinationStoreId'],
-      where: { destinationBucket: { not: 'NULL' } },
+      where: {
+        destinationBucket: { not: 'NULL' },
+        ...(options.storeId ? { destinationStoreId: options.storeId } : {}),
+      },
       _sum: { quantity: true },
     }),
     prisma.inventoryMovement.groupBy({
       by: ['stockItemId', 'sourceBucket', 'sourceStoreId'],
-      where: { sourceBucket: { not: 'NULL' } },
+      where: {
+        sourceBucket: { not: 'NULL' },
+        ...(options.storeId ? { sourceStoreId: options.storeId } : {}),
+      },
       _sum: { quantity: true },
     }),
   ]);
@@ -312,5 +321,6 @@ export async function reconcileInventory(options: { storeId?: string | null; lim
       difference: -ledger,
     });
   }
-  return { checked: balances.length, mismatches: rows };
+  const limit = Math.max(0, options.limit ?? 5000);
+  return { checked: balances.length, mismatchCount: rows.length, mismatches: rows.slice(0, limit), truncated: rows.length > limit };
 }

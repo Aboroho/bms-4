@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
-import { createAttribute, createCategory, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createAttribute, createCategory, createPurchaseMovementReference, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct, getProductDetail, updateProduct } from '@/features/catalogue/service';
 import { withTransaction } from '@/lib/db-utils';
 import { applyMovements } from '@/features/inventory/service';
@@ -479,6 +479,12 @@ describe('variant products', () => {
     // Give the black variant trade history so it must be deactivated, not deleted.
     const blackStock = before.stockItems.find((item) => item.variantId === black.id)!;
     const store = await prisma.store.create({ data: { name: 'History store', code: unique('HS') } });
+    const movementReference = await createPurchaseMovementReference(prisma, {
+      storeId: store.id,
+      stockItemId: blackStock.id,
+      quantity: 5,
+      received: true,
+    });
     await withTransaction(async (tx) => {
       await applyMovements(tx, [{
         stockItemId: blackStock.id,
@@ -488,7 +494,9 @@ describe('variant products', () => {
         quantity: 5,
         type: 'PURCHASE_RECEIPT',
         referenceType: 'PURCHASE',
-        referenceId: unique('history'),
+        referenceId: movementReference.purchaseId,
+        referenceNumber: movementReference.purchaseCode,
+        purchaseLineId: movementReference.purchaseLineId,
         reason: 'Trade history for the variant',
       }], { actorName: 'Test User', isSystem: true });
     });

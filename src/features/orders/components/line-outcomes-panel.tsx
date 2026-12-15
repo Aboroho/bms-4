@@ -47,7 +47,7 @@ type Allocation = {
 type Draft = { targetStatus: ReturnDeliveryStatus | ''; quantity: string };
 
 const STATUS_SET = new Set<string>(Object.keys(RETURN_DELIVERY_STATUS_LABELS));
-const RECEIPT_STATUSES = new Set<ReturnDeliveryStatus>(['RETURNED', 'EXCHANGED', 'DAMAGED']);
+const RECEIPT_STATUSES = new Set<ReturnDeliveryStatus>(['RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST']);
 
 function labelFor(status: string): string {
   return Object.prototype.hasOwnProperty.call(RETURN_DELIVERY_STATUS_LABELS, status)
@@ -68,7 +68,10 @@ function inventoryEffect(from: string, to: ReturnDeliveryStatus, quantity: numbe
   }
   if (to === 'DELIVERED') return 'No inventory adjustment.';
   if (to === 'DAMAGED') {
-    return `Add ${quantity} unit(s) to damaged inventory at ${storeName || 'the selected receiving store'}.`;
+    return `Move ${quantity} unit(s) from Incoming transit to damaged inventory at ${storeName || 'the selected receiving store'}.`;
+  }
+  if (to === 'LOST') {
+    return `Write off ${quantity} unit(s) from Incoming transit to Lost at ${storeName || 'the selected receiving store'}.`;
   }
   return `Move ${quantity} unit(s) from Incoming transit to On hand at ${storeName || 'the selected receiving store'}, where they become sellable again.`;
 }
@@ -80,14 +83,17 @@ function availableForTarget(allocation: Allocation, target: ReturnDeliveryStatus
 function visibleTargets(
   allocation: Allocation,
   canRecordDelivery: boolean,
-  canManageReturns: boolean,
+  canStartReturn: boolean,
+  canReceiveReturn: boolean,
   canManageExchanges: boolean,
 ): ReturnDeliveryStatus[] {
   return allowedReturnDeliveryTransitions(allocation.status).filter((target) => {
-    if (availableForTarget(allocation, target) <= 0) return false;
-    if (allocation.status === 'DISPATCHED' && target === 'DELIVERED') return canRecordDelivery;
-    if (allocation.status === 'EXCHANGE_PROCESSING' || allocation.status === 'EXCHANGED') return canManageExchanges;
-    return canManageReturns;
+    if (availableForTarget(allocation, target) <= 0 || target === 'EXCHANGED') return false;
+    if (target === 'RETURN_PROCESSING') return canStartReturn;
+    if (allocation.status === 'RETURN_PROCESSING' && ['RETURNED', 'DAMAGED', 'LOST'].includes(target)) return canReceiveReturn;
+    if (allocation.status === 'EXCHANGE_PROCESSING' && target === 'DELIVERED') return canManageExchanges;
+    if (target === 'DELIVERED') return canRecordDelivery;
+    return false;
   });
 }
 
@@ -97,7 +103,8 @@ export function LineOutcomesPanel({
   version,
   allocations,
   canRecordDelivery,
-  canManageReturns,
+  canStartReturn,
+  canReceiveReturn,
   canManageExchanges,
   stores,
   defaultStoreId,
@@ -106,7 +113,8 @@ export function LineOutcomesPanel({
   version: number;
   allocations: Allocation[];
   canRecordDelivery: boolean;
-  canManageReturns: boolean;
+  canStartReturn: boolean;
+  canReceiveReturn: boolean;
   canManageExchanges: boolean;
   stores: Array<{ id: string; name: string }>;
   defaultStoreId: string;
@@ -197,7 +205,7 @@ export function LineOutcomesPanel({
               No dispatched quantity allocations yet. Product delivery history appears after the order is dispatched.
             </p>
           ) : allocations.map((allocation) => {
-            const targets = visibleTargets(allocation, canRecordDelivery, canManageReturns, canManageExchanges);
+            const targets = visibleTargets(allocation, canRecordDelivery, canStartReturn, canReceiveReturn, canManageExchanges);
             const draft = drafts[allocation.id] ?? { targetStatus: '', quantity: String(allocation.availableQuantity) };
             const quantity = Number(draft.quantity);
             const targetAvailable = draft.targetStatus

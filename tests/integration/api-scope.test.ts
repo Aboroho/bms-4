@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { PrismaClient } from '@prisma/client';
 import { serializeSignedCookie } from 'better-call';
 import { createTestClient } from './setup';
-import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createCategory, createPurchaseMovementReference, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { handleApiV1Request } from '@/lib/api/v1/router';
 
@@ -62,7 +62,7 @@ async function makeProduct(admin: Awaited<ReturnType<typeof createUserContext>>)
   const { id } = await createProduct(admin, {
     title: unique('API product'),
     baseSku: unique('API-SKU').toUpperCase(),
-    productType: 'REGULAR',
+    productType: 'VARIANT',
     categoryId: category.id,
     brandId: null,
     description: null,
@@ -75,7 +75,7 @@ async function makeProduct(admin: Awaited<ReturnType<typeof createUserContext>>)
     seoTitle: null,
     seoDescription: null,
     attributeIds: [],
-    variants: [],
+    variants: [{ sku: unique('API-VARIANT').toUpperCase(), label: null, attributeValueIds: {}, sellingPrice: '100.00', cost: '40.00', isActive: true }],
   });
   const stockItem = await prisma.stockItem.findFirstOrThrow({ where: { productId: id } });
   return { id, stockItem };
@@ -120,6 +120,16 @@ describe('v1 query store and financial visibility', () => {
     const storeB = await createStore(prisma, 'API Store B');
     const admin = await createUserContext(prisma, { isAdministrator: true });
     const product = await makeProduct(admin);
+    const purchaseA = await createPurchaseMovementReference(prisma, {
+      storeId: storeA.id,
+      stockItemId: product.stockItem.id,
+      quantity: 2,
+    });
+    const purchaseB = await createPurchaseMovementReference(prisma, {
+      storeId: storeB.id,
+      stockItemId: product.stockItem.id,
+      quantity: 7,
+    });
 
     // Ledger rows are per (item, bucket, store) now; stock-in writes the pair so
     // the movement history and the balance agree, exactly as production does.
@@ -140,7 +150,8 @@ describe('v1 query store and financial visibility', () => {
           destinationAfter: 2,
           movementType: 'INVENTORY_ADJUSTMENT',
           referenceType: 'PURCHASE',
-          referenceId: unique('adj-a'),
+          referenceId: purchaseA.purchaseId,
+          purchaseLineId: purchaseA.purchaseLineId,
           operationId: unique('op'),
           reason: 'A movement',
         },
@@ -153,7 +164,8 @@ describe('v1 query store and financial visibility', () => {
           destinationAfter: 7,
           movementType: 'INVENTORY_ADJUSTMENT',
           referenceType: 'PURCHASE',
-          referenceId: unique('adj-b'),
+          referenceId: purchaseB.purchaseId,
+          purchaseLineId: purchaseB.purchaseLineId,
           operationId: unique('op'),
           reason: 'B movement',
         },

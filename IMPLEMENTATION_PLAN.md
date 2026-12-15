@@ -11,7 +11,7 @@ Prisma + MySQL/MariaDB, with feature-first modules under `src/features`.
 | 0 | Foundation: scaffold, env, Prisma schema + migrations, DB tooling | ✅ |
 | 1 | Access control: auth, RBAC permissions, store scoping, app shell, themes, activity log, seed | ✅ |
 | 2 | Catalogue: Regular/Variant products, categories, brands, attributes, images, variant cost | ✅ |
-| 3 | Inventory: stock items, nine-bucket ledger, adjustments, store transfers | ✅ |
+| 3 | Inventory: stock items, Null plus nine store-scoped buckets, adjustments, store transfers | ✅ |
 | 4 | Purchasing: optional vendor snapshot, partial/over receiving, receipt costs, completion | ✅ |
 | 5 | Customers & orders: matching, picker, pricing, lifecycle, reservation | ✅ |
 | 6 | Courier: provider interface, Steadfast adapter, webhooks, dispatch | ✅ |
@@ -26,19 +26,22 @@ Prisma + MySQL/MariaDB, with feature-first modules under `src/features`.
   Regular products own exactly one (`StockItem.variantId = NULL`); variant
   products own one per `ProductVariant`. Orders, purchases, transfers and the
   inventory ledger reference `stockItemId` only.
-- **Nine-bucket ledger**: `InventoryBalance` holds one row per
-  (variant, bucket, store) over `NULL`, `IN_AIR`, `LOST_IN_AIR`, `ON_HAND`,
-  `BOOKED`, `INCOMING_TRANSIT`, `OUTGOING_TRANSIT`, `DAMAGED`, `COMPLETE` and
-  `LOST`. `applyMovements` takes a source and a destination bucket per movement,
-  refuses any source that does not hold the quantity, and writes the balances and
-  the immutable `InventoryMovement` rows in the caller's transaction. Every
-  document (order outcome, purchase receipt, transfer, adjustment, exchange,
-  reversal) is explained by its movements, and `available = onHand − booked`.
-  Business-wide buckets (`NULL`, `IN_AIR`, `LOST_IN_AIR`) never carry a store.
-- **Documents are irreversible**: purchases, transfers and adjustments are posted
-  once and corrected by a reversal that writes compensating movements and keeps
-  the original rows. There is no draft transfer, no transfer shortfall recording
-  and no purchase cancellation.
+- **Ten-value ledger**: `InventoryBalance` holds one row per
+  (variant, bucket, store) for the nine store-scoped buckets (`IN_AIR`,
+  `LOST_IN_AIR`, `ON_HAND`, `BOOKED`, `INCOMING_TRANSIT`, `OUTGOING_TRANSIT`,
+  `DAMAGED`, `COMPLETE`, `LOST`). `NULL` is the balancing side, has no balance
+  row, and carries no store. `applyMovements` takes a source and destination
+  bucket per movement, refuses any source that does not hold the quantity, and
+  writes balances and immutable `InventoryMovement` rows in the caller's
+  transaction. Every movement points at exactly one typed line matching its
+  document type. Every document (order outcome, purchase receipt, transfer,
+  adjustment, exchange, reversal) is explained by its movements, and
+  `available = onHand − booked`.
+- **Movement history is irreversible**: posted movements are never edited or
+  deleted. Open purchases may be edited or cancelled under their quantity rules;
+  posted transfers and adjustments are corrected only by compensating movements
+  that retain the original rows. There is no draft transfer or transfer shortfall
+  recording.
 - **Money**: MySQL `DECIMAL(14,2)` + `Prisma.Decimal`; all arithmetic in
   `src/lib/money.ts` (half-up rounding, proportional allocation with remainder
   assigned to the retained line).

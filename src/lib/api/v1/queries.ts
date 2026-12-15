@@ -453,8 +453,7 @@ async function inventoryMovementsQuery(url: URL, user: SessionUser) {
   const stockItemId = requiredText(url, 'stockItemId');
   await requireActiveStore(storeId, user);
   const take = z.coerce.number().int().min(1).max(100).default(10).parse(url.searchParams.get('take') ?? undefined);
-  void storeId;
-  return recentMovements(stockItemId, take);
+  return recentMovements(stockItemId, take, storeId);
 }
 
 /** Transfer counts per status across the stores the caller can see. */
@@ -501,8 +500,7 @@ async function purchasesQuery(url: URL, user: SessionUser) {
   requireApiPermission(user, 'purchases.view');
   const id = text(url, 'id');
   if (id) {
-    const purchase = await getPurchaseDetail(id);
-    await requireStoreAccess(purchase.storeId, user);
+    const purchase = await getPurchaseDetail(id, user);
     return canViewCosts(user) ? purchase : redactPurchaseCosts(purchase);
   }
   const context = await scopedStoreContext(user, url);
@@ -839,8 +837,7 @@ export async function runApiQuery(operation: string, request: Request, user: Ses
       return ordersQuery(url, user);
     case 'orders/returns-context': {
       requireApiPermission(user, 'orders.view');
-      const context = await getReturnContext(requiredText(url, 'orderId'));
-      await requireStoreAccess(context.order.storeId, user);
+      const context = await getReturnContext(requiredText(url, 'orderId'), user);
       return context;
     }
     case 'orders/exchange-draft': {
@@ -860,10 +857,9 @@ export async function runApiQuery(operation: string, request: Request, user: Ses
     case 'returns': {
       requireApiPermission(user, 'returns.manage');
       const status = enumText(url, 'status', [
-        'ALL', 'RETURN_PROCESSING', 'PARTIALLY_RECEIVED', 'RECEIVED', 'RESTOCKED', 'DAMAGED',
-        'PENDING_INSPECTION', 'PARTIALLY_INSPECTED', 'INSPECTED',
+        'ALL', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'LOST', 'CANCELLED',
       ] as const);
-      return listReturns({ status, q: text(url, 'q') });
+      return listReturns(user, { status, q: text(url, 'q') });
     }
     case 'payments':
       return paymentsQuery(url, user);

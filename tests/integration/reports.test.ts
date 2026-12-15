@@ -1,10 +1,8 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
-import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { withTransaction } from '@/lib/db-utils';
-import { applyMovements } from '@/features/inventory/service';
 import { changeOrderStatus, createOrder, recordCollectedAmount, recordLineStatusChanges, markOrderDispatched } from '@/features/orders/service';
 import { bookConsignment } from '@/features/courier/service';
 import { createReturn, markReturned } from '@/features/returns/service';
@@ -139,22 +137,7 @@ beforeEach(async () => {
     variants: [{ sku: unique('RPTV').toUpperCase(), label: null, attributeValueIds: {}, sellingPrice: '1000.00', cost: '600.00', isActive: true }],
   });
   stockItemId = (await prisma.stockItem.findFirstOrThrow({ where: { productId: id } })).id;
-  await withTransaction(async (tx) => {
-    await applyMovements(tx, [{
-      stockItemId,
-      sourceBucket: 'NULL',
-      destinationBucket: 'ON_HAND',
-      destinationStoreId: storeId,
-      quantity: 50,
-      type: 'PURCHASE_RECEIPT',
-      referenceType: 'PURCHASE',
-      referenceId: unique('report-opening'),
-      reason: 'Opening stock for report tests',
-    }], {
-      actorId: admin.id,
-      actorName: admin.name,
-    });
-  });
+  await seedStockIn(prisma, { storeId, stockItemId, quantity: 50, actorName: admin.name });
 });
 
 describe('profit and loss rules', () => {
@@ -292,7 +275,7 @@ describe('sales reports', () => {
 });
 
 describe('stock reports', () => {
-  it('reports on hand, booked and available per variant', async () => {
+  it('reports physical stock as on hand plus booked and keeps sellable availability separate', async () => {
     await makeOrder({ quantity: 3 });
     const result = await runReport(admin, 'current-stock', filters(), RANGE());
     const row = result!.table.rows.find((entry) => String(entry.sku).startsWith('RPT'));
@@ -300,8 +283,9 @@ describe('stock reports', () => {
     // An order books its units: they leave On hand and wait in Booked.
     expect(row!.onHand).toBe(47);
     expect(row!.booked).toBe(3);
+    expect(row!.currentStock).toBe(50);
     expect(row!.available).toBe(44);
-    expect(result!.table.totals).toMatchObject({ onHand: 47, booked: 3, available: 44 });
+    expect(result!.table.totals).toMatchObject({ onHand: 47, booked: 3, currentStock: 50, available: 44 });
   });
 
   it('shows the ledger movement for the period', async () => {

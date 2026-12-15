@@ -518,7 +518,11 @@ async function currentStock(filters: ReportFilters): Promise<ReportResult> {
     if (balance.bucket === 'LOST') entry.lost += balance.quantity;
     map.set(item.id, entry);
   }
-  const all = [...map.values()].map((entry) => ({ ...entry, available: entry.onHand - entry.booked }));
+  const all = [...map.values()].map((entry) => ({
+    ...entry,
+    currentStock: entry.onHand + entry.booked,
+    available: entry.onHand - entry.booked,
+  }));
   const filtered =
     filters.stockStatus === 'LOW'
       ? all.filter((entry) => entry.threshold !== null && entry.available <= entry.threshold)
@@ -540,6 +544,7 @@ async function currentStock(filters: ReportFilters): Promise<ReportResult> {
       category: entry.category,
       onHand: entry.onHand,
       booked: entry.booked,
+      currentStock: entry.currentStock,
       available: entry.available,
       incoming: entry.incoming,
       outgoing: entry.outgoing,
@@ -550,13 +555,14 @@ async function currentStock(filters: ReportFilters): Promise<ReportResult> {
     (acc, row) => ({
       onHand: acc.onHand + Number(row.onHand),
       booked: acc.booked + Number(row.booked),
+      currentStock: acc.currentStock + Number(row.currentStock),
       available: acc.available + Number(row.available),
       incoming: acc.incoming + Number(row.incoming),
       outgoing: acc.outgoing + Number(row.outgoing),
       damaged: acc.damaged + Number(row.damaged),
       lost: acc.lost + Number(row.lost),
     }),
-    { onHand: 0, booked: 0, available: 0, incoming: 0, outgoing: 0, damaged: 0, lost: 0 },
+    { onHand: 0, booked: 0, currentStock: 0, available: 0, incoming: 0, outgoing: 0, damaged: 0, lost: 0 },
   );
   return {
     definition: reportBySlug('current-stock')!,
@@ -568,6 +574,7 @@ async function currentStock(filters: ReportFilters): Promise<ReportResult> {
         { key: 'category', label: 'Category' },
         { key: 'onHand', label: 'On hand', numeric: true },
         { key: 'booked', label: 'Booked', numeric: true },
+        { key: 'currentStock', label: 'Current stock', numeric: true },
         { key: 'available', label: 'Available', numeric: true },
         { key: 'incoming', label: 'Incoming', numeric: true },
         { key: 'outgoing', label: 'Outgoing', numeric: true },
@@ -576,10 +583,11 @@ async function currentStock(filters: ReportFilters): Promise<ReportResult> {
       ],
       rows,
       totals: { sku: 'Total', product: null, variant: null, category: null, ...totals },
-      note: 'Available = on hand − booked. Booked units are still physically in the store but promised to an order; damaged and lost units are never sellable.',
+      note: 'Current stock = on hand + booked because booked units are still physically in the store. Available = on hand − booked; booked units are promised to an order, while damaged and lost units are not sellable.',
     },
     headline: [
       { label: 'Variants', value: String(rows.length) },
+      { label: 'Current stock units', value: String(totals.currentStock) },
       { label: 'Available units', value: String(totals.available) },
       { label: 'Booked', value: String(totals.booked) },
       { label: 'Damaged', value: String(totals.damaged) },
@@ -1688,7 +1696,7 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
   }
   const stockMap = new Map<string, number>();
   for (const id of new Set([...onHandMap.keys(), ...bucketBookedMap.keys()])) {
-    stockMap.set(id, (onHandMap.get(id) ?? 0) - (bucketBookedMap.get(id) ?? 0));
+    stockMap.set(id, (onHandMap.get(id) ?? 0) + (bucketBookedMap.get(id) ?? 0));
   }
   const rows = [...new Set([...dispatchMap.keys(), ...bookedMap.keys()])]
     .map((id) => {

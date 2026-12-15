@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { CourierStatus, OrderLineStatus, OrderStatus } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
@@ -13,7 +14,8 @@ import { dec, money } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 import { normalizePhone } from '@/lib/validation/phone';
 import { canonicalDistrict } from '@/lib/geo/bd-locations';
-import { getAvailability } from '@/features/inventory/service';
+import { applyMovements, getAvailability } from '@/features/inventory/service';
+import type { MovementInput } from '@/features/inventory/types';
 import { priceOrder } from '@/features/orders/pricing';
 import {
   canTransitionOrder,
@@ -22,6 +24,7 @@ import {
   MANUAL_ORDER_STATUSES,
   POST_DISPATCH_ORDER_STATUSES,
   lineStatusForOrderTarget,
+  lineStatusHoldsReservation,
   ORDER_STATUS_LABELS,
   permissionForLineTransition,
 } from '@/features/orders/status';
@@ -333,12 +336,12 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput,
           }),
         },
       },
-      select: { id: true, code: true },
+      select: { id: true, code: true, lines: { select: { id: true, stockItemId: true, quantity: true } } },
     });
 
     // Opening movements for quantities that exist at creation time.
     const openingMovements = inStore
-      ? input.lines.map((line) => ({
+      ? order.lines.map((line) => ({
           stockItemId: line.stockItemId,
           sourceBucket: 'ON_HAND' as const,
           destinationBucket: 'COMPLETE' as const,
@@ -349,10 +352,11 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput,
           referenceType: 'ORDER' as const,
           referenceId: order.id,
           referenceNumber: order.code,
+          orderLineId: line.id,
           reason: 'In-store sale handed to the customer',
         }))
       : lineStatus === 'PENDING'
-        ? input.lines.map((line) => ({
+        ? order.lines.map((line) => ({
             stockItemId: line.stockItemId,
             sourceBucket: 'ON_HAND' as const,
             destinationBucket: 'BOOKED' as const,
@@ -363,6 +367,7 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput,
             referenceType: 'ORDER' as const,
             referenceId: order.id,
             referenceNumber: order.code,
+            orderLineId: line.id,
             reason: 'Order reserved stock',
           }))
         : [];
@@ -518,53 +523,26 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
       }
     }
 
-    // Reconcile the reservation for quantity changes on reserving lines.
-    const reservingByStock = new Map<string, number>();
+    // Preserve the line identity for every reservation delta. New lines are
+    // created below before their movement is posted, so they also get a real FK.
+    const reservationLinesByStock = new Map<string, (typeof order.lines)[number][]>();
     for (const line of order.lines) {
-      if (line.status === 'PENDING' || line.status === 'CONFIRMED') {
-        reservingByStock.set(line.stockItemId, (reservingByStock.get(line.stockItemId) ?? 0) + line.quantity);
-      }
+      if (!lineStatusHoldsReservation(line.status)) continue;
+      const reservingLines = reservationLinesByStock.get(line.stockItemId) ?? [];
+      reservingLines.push(line);
+      reservationLinesByStock.set(line.stockItemId, reservingLines);
     }
-    const { applyMovements } = await import('@/features/inventory/service');
-    for (const [stockItemId, reserved] of reservingByStock) {
-      const next = requestedByStock.get(stockItemId)?.quantity ?? 0;
-      const delta = next - reserved;
-      /*
-       * Policy §2.2: a movement names the line that moved. A quantity delta is
-       * per item and can span several lines, so it names a line only when exactly
-       * one of them holds the reservation.
-       */
-      const reservingLines = order.lines.filter(
-        (candidate) => candidate.stockItemId === stockItemId && (candidate.status === 'PENDING' || candidate.status === 'CONFIRMED'),
-      );
-      const lineId = reservingLines.length === 1 ? reservingLines[0].id : null;
-      if (delta === 0) continue;
-      await applyMovements(
-        tx,
-        [{
-          stockItemId,
-          sourceBucket: delta > 0 ? 'ON_HAND' : 'BOOKED',
-          destinationBucket: delta > 0 ? 'BOOKED' : 'ON_HAND',
-          sourceStoreId: order.storeId,
-          destinationStoreId: order.storeId,
-          quantity: Math.abs(delta),
-          type: 'ORDER_STATUS',
-          referenceType: 'ORDER',
-          referenceId: order.id,
-          referenceNumber: order.code,
-          orderLineId: lineId,
-          reason: `Order edited: reservation ${delta > 0 ? 'increased' : 'released'}`,
-        }],
-        { actorId: user.id, actorName: user.name, referenceLabel: order.code },
-      );
-    }
-
+    const defaultLineStatus = order.lines.find((line) => PRE_DISPATCH_LINE.includes(line.status))?.status ?? 'PENDING';
+    const retainedLineIdByStock = new Map<string, string>();
+    const targetLineStatusByStock = new Map<string, OrderLineStatus>();
     const keepLineIds: string[] = [];
     for (const [index, lineInput] of input.lines.entries()) {
       const item = items.find((candidate) => candidate.id === lineInput.stockItemId)!;
       const referencePrice = item.discountPrice ?? item.sellingPrice;
       const priced = totals.lines[index];
       const existing = order.lines.find((line) => line.stockItemId === lineInput.stockItemId && PRE_DISPATCH_LINE.includes(line.status));
+      const targetLineStatus = existing?.status ?? defaultLineStatus;
+      targetLineStatusByStock.set(lineInput.stockItemId, targetLineStatus);
       const data = {
         quantity: lineInput.quantity,
         unitPrice: dec(lineInput.unitPrice),
@@ -586,6 +564,7 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
       if (existing) {
         await tx.orderLine.update({ where: { id: existing.id }, data: { ...data, position: index } });
         keepLineIds.push(existing.id);
+        retainedLineIdByStock.set(lineInput.stockItemId, existing.id);
       } else {
         const created = await tx.orderLine.create({
           data: {
@@ -593,19 +572,114 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
             orderId: order.id,
             stockItemId: item.id,
             position: index,
-            status: order.lines.find((line) => PRE_DISPATCH_LINE.includes(line.status))?.status ?? 'PENDING',
+            status: targetLineStatus,
           },
           select: { id: true },
         });
         keepLineIds.push(created.id);
+        retainedLineIdByStock.set(lineInput.stockItemId, created.id);
       }
     }
+
+    const releases: MovementInput[] = [];
+    const reservations: MovementInput[] = [];
+    const operationId = randomUUID();
+    const stockIds = new Set([...reservationLinesByStock.keys(), ...requestedByStock.keys()]);
+    for (const stockItemId of stockIds) {
+      const priorLines = reservationLinesByStock.get(stockItemId) ?? [];
+      const requested = requestedByStock.get(stockItemId);
+      const targetStatus = targetLineStatusByStock.get(stockItemId);
+      const targetReserved = requested && targetStatus && lineStatusHoldsReservation(targetStatus) ? requested.quantity : 0;
+      const retainedLineId = retainedLineIdByStock.get(stockItemId);
+      const retainedReservation = priorLines.find((line) => line.id === retainedLineId);
+      const retainedBefore = retainedReservation?.quantity ?? 0;
+
+      // A document edit consolidates active quantities onto its retained line.
+      // Release every other line to that line's own FK before reserving any
+      // increase, keeping the full action atomic under the caller's transaction.
+      for (const line of priorLines) {
+        if (line.id === retainedLineId) continue;
+        releases.push({
+          stockItemId,
+          sourceBucket: 'BOOKED',
+          destinationBucket: 'ON_HAND',
+          sourceStoreId: order.storeId,
+          destinationStoreId: order.storeId,
+          quantity: line.quantity,
+          type: 'ORDER_STATUS',
+          referenceType: 'ORDER',
+          referenceId: order.id,
+          referenceNumber: order.code,
+          orderLineId: line.id,
+          operationId,
+          reason: 'Order edited: reservation moved off a retired line',
+        });
+      }
+
+      const retainedDelta = targetReserved - retainedBefore;
+      if (retainedDelta > 0) {
+        if (!retainedLineId) throw new ConflictError('Could not find the order line for a reservation increase.');
+        reservations.push({
+          stockItemId,
+          sourceBucket: 'ON_HAND',
+          destinationBucket: 'BOOKED',
+          sourceStoreId: order.storeId,
+          destinationStoreId: order.storeId,
+          quantity: retainedDelta,
+          type: 'ORDER_STATUS',
+          referenceType: 'ORDER',
+          referenceId: order.id,
+          referenceNumber: order.code,
+          orderLineId: retainedLineId,
+          operationId,
+          reason: 'Order edited: reservation increased',
+        });
+      } else if (retainedDelta < 0) {
+        releases.push({
+          stockItemId,
+          sourceBucket: 'BOOKED',
+          destinationBucket: 'ON_HAND',
+          sourceStoreId: order.storeId,
+          destinationStoreId: order.storeId,
+          quantity: -retainedDelta,
+          type: 'ORDER_STATUS',
+          referenceType: 'ORDER',
+          referenceId: order.id,
+          referenceNumber: order.code,
+          orderLineId: retainedLineId!,
+          operationId,
+          reason: 'Order edited: reservation released',
+        });
+      }
+    }
+    if (releases.length > 0) {
+      await applyMovements(tx, releases, { actorId: user.id, actorName: user.name, referenceLabel: order.code });
+    }
+    if (reservations.length > 0) {
+      await applyMovements(tx, reservations, { actorId: user.id, actorName: user.name, referenceLabel: order.code });
+    }
+
     for (const line of order.lines) {
       if (keepLineIds.includes(line.id)) continue;
       if (!PRE_DISPATCH_LINE.includes(line.status) || line.returnEntries.length > 0 || line.exchangeLinks.length > 0 || line.refunds.length > 0) {
         throw new DomainError('An order line with dispatch, return, exchange or refund history cannot be removed.', 'LINE_LOCKED');
       }
-      await tx.orderLine.delete({ where: { id: line.id } });
+      // Retain the row: posted movements are foreign-keyed to their document
+      // line and neither the line nor its ledger history may be deleted.
+      await tx.orderLine.update({ where: { id: line.id }, data: { status: 'CANCELLED' } });
+      await tx.orderStatusHistory.create({
+        data: {
+          orderId: order.id,
+          fromStatus: line.status,
+          toStatus: 'CANCELLED',
+          scope: 'LINE',
+          orderLineId: line.id,
+          quantity: line.quantity,
+          reason: 'Line removed during order edit',
+          actorId: user.id,
+          actorName: user.name,
+        },
+      });
     }
 
     if (order.customerId) await syncCustomerAddress(tx, order.customerId, input);
@@ -998,109 +1072,118 @@ export type LineStatusChange = {
  * dispatch. Validates every change against the matrix, splits partial
  * quantities into their own rows and posts the matching movement.
  */
+export type LineStatusChangeInput = {
+  orderId: string;
+  expectedVersion?: number;
+  idempotencyKey?: string | null;
+  reason: string;
+  changes: LineStatusChange[];
+};
+
 export async function recordLineStatusChanges(
   user: SessionUser,
-  input: {
-    orderId: string;
-    expectedVersion?: number;
-    idempotencyKey?: string | null;
-    reason: string;
-    changes: LineStatusChange[];
-  },
+  input: LineStatusChangeInput,
+): Promise<{ orderId: string; orderStatus: OrderStatus; lines: Array<{ lineId: string; from: OrderLineStatus; to: OrderLineStatus; quantity: number }> }> {
+  return withTransaction((tx) => recordLineStatusChangesTx(tx, user, input));
+}
+
+/** Applies line transitions using a transaction already owned by the caller. */
+export async function recordLineStatusChangesTx(
+  tx: Tx,
+  user: SessionUser,
+  input: LineStatusChangeInput,
 ): Promise<{ orderId: string; orderStatus: OrderStatus; lines: Array<{ lineId: string; from: OrderLineStatus; to: OrderLineStatus; quantity: number }> }> {
   if (input.changes.length === 0) throw new ValidationError('Select at least one quantity to move.');
   if (input.reason.trim().length < 3) throw new ValidationError('Describe the reason for this change.', { reason: ['Required'] });
-  return withTransaction(async (tx) => {
-    await reserveIdempotencyKey(tx, input.idempotencyKey, 'order.line-status');
-    const order = await loadOrderForTransition(tx, input.orderId);
-    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
-    if (input.expectedVersion !== undefined && input.expectedVersion !== order.version) throw new VersionConflictError('order');
+  await reserveIdempotencyKey(tx, input.idempotencyKey, 'order.line-status');
+  const order = await loadOrderForTransition(tx, input.orderId);
+  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  if (input.expectedVersion !== undefined && input.expectedVersion !== order.version) throw new VersionConflictError('order');
 
-    const linesById = new Map(order.lines.map((line) => [line.id, line]));
-    const transitions = input.changes.map((change) => {
-      const line = linesById.get(change.lineId);
-      if (!line) throw new ValidationError('One of the selected lines no longer belongs to this order.');
-      const permission = permissionForLineTransition(change.targetStatus);
-      requirePermission(user, permission);
-      /*
-       * Order-level statuses move only with their workflow (booking, dispatch)
-       * or with the order itself; a single line is never edited into one (§4.1).
-       * Return processing → Delivered is the one documented correction for a
-       * return commitment that was never received (policy §4, §7); it is paired
-       * with its Return entry below, never taken as a plain outcome.
-       */
-      if (change.targetStatus === 'DELIVERED' && line.status === 'RETURN_PROCESSING') {
-        /* allowed: reversed with its Return entry below */
-      } else if (['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'DISPATCHED', 'CANCELLED'].includes(change.targetStatus)) {
-        if (change.targetStatus === 'READY_TO_DISPATCH' || change.targetStatus === 'DISPATCHED') {
-          throw new DomainError('Courier booking and dispatch have their own workflow action.', 'WORKFLOW_ONLY');
-        }
-        throw new DomainError('That status moves with the whole order, not one line.', 'ORDER_LEVEL_STATUS');
-      }
-      if (change.targetStatus === 'EXCHANGE_PROCESSING' || change.targetStatus === 'EXCHANGED') {
-        throw new DomainError('Exchange processing is started by the linked exchange order.', 'EXCHANGE_MANAGED');
-      }
-      /*
-       * Delivery outcomes are the courier's report about a parcel that has left
-       * the store. A line of a not-yet-dispatched order may reach the outcome
-       * transitions through the matrix, but recording one would mark goods as
-       * delivered while they are still on the shelf, so the order has to be out
-       * first. Dispatch is order-level; the line status only carries the outcome.
-       */
-      if (
-        ['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'LOST'].includes(change.targetStatus) &&
-        !POST_DISPATCH_ORDER_STATUSES.includes(order.status)
-      ) {
-        throw new DomainError(
-          'Record delivery outcomes after the order is dispatched.',
-          'ORDER_NOT_DISPATCHED',
-        );
-      }
-      return {
-        line,
-        request: {
-          lineId: line.id,
-          quantity: change.quantity,
-          targetStatus: change.targetStatus,
-          transitStoreId: change.transitStoreId ?? order.storeId,
-          reason: change.reason ?? input.reason,
-        },
-      };
-    });
-
+  const linesById = new Map(order.lines.map((line) => [line.id, line]));
+  const transitions = input.changes.map((change) => {
+    const line = linesById.get(change.lineId);
+    if (!line) throw new ValidationError('One of the selected lines no longer belongs to this order.');
+    const permission = permissionForLineTransition(change.targetStatus);
+    requirePermission(user, permission);
     /*
-     * Return processing → Delivered is the one authorized correction here: an
-     * unreceived return commitment is reversed back to Delivered (policy §4,
-     * §7). It restores the previous status and reverses the movement, and it is
-     * the only exception to the matrix this engine is allowed to apply.
+     * Order-level statuses move only with their workflow (booking, dispatch)
+     * or with the order itself; a single line is never edited into one (§4.1).
+     * Return processing → Delivered is the one documented correction for a
+     * return commitment that was never received (policy §4, §7); it is paired
+     * with its Return entry below, never taken as a plain outcome.
      */
-    const applied = await applyLineTransitions(tx, { userId: user.id, userName: user.name }, {
-      orderId: order.id,
-      orderCode: order.code,
-      orderStoreId: order.storeId,
-      transitions: transitions.map((entry) => (
-        entry.line.status === 'RETURN_PROCESSING' && entry.request.targetStatus === 'DELIVERED'
-          ? { ...entry, correction: true as const }
-          : entry
-      )),
-      reason: input.reason,
-    });
-    const derived = await rederiveOrderStatusTx(tx, order.id, { user, reason: `Line outcome recorded: ${input.reason}` });
-    await recalculateOrderProfitLoss(tx, order.id);
-    if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: order.id } });
-    await recordActivity(tx, user, {
-      module: 'orders',
-      action: 'LINE_STATUS_CHANGED',
-      entityType: 'Order',
-      entityId: order.id,
-      entityRef: order.code,
-      storeId: order.storeId,
-      reason: input.reason,
-      beforeData: { status: order.status },
-      afterData: { status: derived?.to ?? order.status, changes: applied },
-    });
-    return { orderId: order.id, orderStatus: (derived?.to ?? order.status) as OrderStatus, lines: applied };
+    if (change.targetStatus === 'DELIVERED' && line.status === 'RETURN_PROCESSING') {
+      /* allowed: reversed with its Return entry below */
+    } else if (['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'DISPATCHED', 'CANCELLED'].includes(change.targetStatus)) {
+      if (change.targetStatus === 'READY_TO_DISPATCH' || change.targetStatus === 'DISPATCHED') {
+        throw new DomainError('Courier booking and dispatch have their own workflow action.', 'WORKFLOW_ONLY');
+      }
+      throw new DomainError('That status moves with the whole order, not one line.', 'ORDER_LEVEL_STATUS');
+    }
+    if (change.targetStatus === 'EXCHANGE_PROCESSING' || change.targetStatus === 'EXCHANGED') {
+      throw new DomainError('Exchange processing is started by the linked exchange order.', 'EXCHANGE_MANAGED');
+    }
+    /*
+     * Delivery outcomes are the courier's report about a parcel that has left
+     * the store. A line of a not-yet-dispatched order may reach the outcome
+     * transitions through the matrix, but recording one would mark goods as
+     * delivered while they are still on the shelf, so the order has to be out
+     * first. Dispatch is order-level; the line status only carries the outcome.
+     */
+    if (
+      ['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'LOST'].includes(change.targetStatus) &&
+      !POST_DISPATCH_ORDER_STATUSES.includes(order.status)
+    ) {
+      throw new DomainError(
+        'Record delivery outcomes after the order is dispatched.',
+        'ORDER_NOT_DISPATCHED',
+      );
+    }
+    return {
+      line,
+      request: {
+        lineId: line.id,
+        quantity: change.quantity,
+        targetStatus: change.targetStatus,
+        transitStoreId: change.transitStoreId ?? order.storeId,
+        reason: change.reason ?? input.reason,
+      },
+    };
   });
+
+  /*
+   * Return processing → Delivered is the one authorized correction here: an
+   * unreceived return commitment is reversed back to Delivered (policy §4,
+   * §7). It restores the previous status and reverses the movement, and it is
+   * the only exception to the matrix this engine is allowed to apply.
+   */
+  const applied = await applyLineTransitions(tx, { userId: user.id, userName: user.name }, {
+    orderId: order.id,
+    orderCode: order.code,
+    orderStoreId: order.storeId,
+    transitions: transitions.map((entry) => (
+      entry.line.status === 'RETURN_PROCESSING' && entry.request.targetStatus === 'DELIVERED'
+        ? { ...entry, correction: true as const }
+        : entry
+    )),
+    reason: input.reason,
+  });
+  const derived = await rederiveOrderStatusTx(tx, order.id, { user, reason: `Line outcome recorded: ${input.reason}` });
+  await recalculateOrderProfitLoss(tx, order.id);
+  if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: order.id } });
+  await recordActivity(tx, user, {
+    module: 'orders',
+    action: 'LINE_STATUS_CHANGED',
+    entityType: 'Order',
+    entityId: order.id,
+    entityRef: order.code,
+    storeId: order.storeId,
+    reason: input.reason,
+    beforeData: { status: order.status },
+    afterData: { status: derived?.to ?? order.status, changes: applied },
+  });
+  return { orderId: order.id, orderStatus: (derived?.to ?? order.status) as OrderStatus, lines: applied };
 }
 
 /* -------------------------------------------------------------------------- */

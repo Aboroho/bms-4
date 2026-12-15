@@ -6,4 +6,5 @@ cd "$(dirname "$0")/.."
 node scripts/db-reset.mjs
 bash scripts/db-generate.sh
 bash scripts/with-engines.sh npx prisma db push --skip-generate --accept-data-loss
+node scripts/migrations/add-movement-line-check.mjs
 npx tsx prisma/seed.ts

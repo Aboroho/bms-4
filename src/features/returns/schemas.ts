@@ -59,7 +59,7 @@ export const markReturnedSchema = z
       .array(z.object({
         lineId: z.string().min(1),
         quantity: positiveInt,
-        targetStatus: z.enum(['RETURNED', 'DAMAGED', 'LOST', 'DELIVERED']),
+        targetStatus: z.enum(['RETURNED', 'DAMAGED', 'LOST']),
       }))
       .min(1, 'Pick at least one quantity')
       .max(100),

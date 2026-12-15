@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
-import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createCategory, createPurchaseMovementReference, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { applyMovements, getAvailability } from '@/features/inventory/service';
 import { bookConsignment } from '@/features/courier/service';
@@ -79,19 +79,7 @@ async function makeProduct(title: string, price = '1000.00', cost: string | null
 }
 
 async function stockIn(quantity: number, itemId = stockItemId): Promise<void> {
-  await withTransaction(async (tx) => {
-    await applyMovements(tx, [{
-      stockItemId: itemId,
-      sourceBucket: 'NULL',
-      destinationBucket: 'ON_HAND',
-      destinationStoreId: storeId,
-      quantity,
-      type: 'PURCHASE_RECEIPT',
-      referenceType: 'PURCHASE',
-      referenceId: unique('opening'),
-      reason: 'Opening stock for a test',
-    }], { actorId: admin.id, actorName: admin.name });
-  });
+  await seedStockIn(prisma, { storeId, stockItemId: itemId, quantity, actorName: admin.name });
 }
 
 async function balanceOf(itemId = stockItemId) {
@@ -892,6 +880,7 @@ describe('stock shortage on confirm (spec 7.6)', () => {
   it('reports required, available and short-by per line after stock is consumed elsewhere', async () => {
     const order = await createOrder(clerk, baseOrder());
     // 8 on hand, 2 booked for this order — then sell 7 elsewhere, leaving 1.
+    const saleReference = await createPurchaseMovementReference(prisma, { storeId, stockItemId, quantity: 7 });
     await withTransaction(async (tx) => {
       await applyMovements(tx, [{
         stockItemId,
@@ -902,7 +891,8 @@ describe('stock shortage on confirm (spec 7.6)', () => {
         quantity: 7,
         type: 'ORDER_STATUS',
         referenceType: 'PURCHASE',
-        referenceId: unique('fire-sale'),
+        referenceId: saleReference.purchaseId,
+        purchaseLineId: saleReference.purchaseLineId,
         reason: 'Exceptional counter sale',
       }], { actorId: admin.id, actorName: admin.name });
     });

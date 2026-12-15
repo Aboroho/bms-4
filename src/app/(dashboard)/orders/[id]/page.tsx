@@ -90,18 +90,14 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const showFullOrderEdit = canEditOrder && !hasDispatchedHistory;
 
   // Independent reads: run together to cut order-detail latency without changing behavior.
-  const [preOrderAvailable, catalogueOptions, returns, returnStores] = await Promise.all([
+  const [preOrderAvailable, catalogueOptions, returns] = await Promise.all([
     order.status === 'PRE_ORDER'
       ? stockShortagesFor(order.id, user).then((shortages) => shortages.length === 0)
       : Promise.resolve(false),
     canEditLineItems ? getCatalogueOptions() : Promise.resolve({ categories: [], brands: [] }),
-    getReturnContext(order.id),
-    prisma.store.findMany({
-      where: { isActive: true, ...(user.isAdministrator ? {} : { id: { in: user.storeIds } }) },
-      select: { id: true, name: true },
-      orderBy: { name: 'asc' },
-    }),
+    getReturnContext(order.id, user),
   ]);
+  const returnStores = [{ id: order.store.id, name: order.store.name }];
 
   // Under the current policy a link's status alone says whether the goods landed:
   // PROCESSING means the units are still owed, EXCHANGED means they were received.
@@ -117,9 +113,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     : ['EXCHANGED', 'PARTIALLY_EXCHANGED'].includes(order.status) && outstandingExchangeGoods > 0
       ? 'Exchanged — Good Not Received'
       : undefined;
-  const defaultReturnStoreId = returnStores.some((store) => store.id === order.store.id)
-    ? order.store.id
-    : returnStores[0]?.id ?? '';
+  const defaultReturnStoreId = order.store.id;
   // The tabs below keep quantity outcome history, receipt, refunds, and direct exchange links in one place each.
   const returnsView = returnsAndExchanges(returns);
   const coverage = exchangeCoverage(returns);
@@ -237,18 +231,15 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         case 'DISPATCHED':
           availableByTarget.DELIVERED = quantity;
           availableByTarget.RETURN_PROCESSING = quantity;
-          availableByTarget.RETURNED = quantity;
-          availableByTarget.DAMAGED = quantity;
           break;
         case 'DELIVERED':
           availableByTarget.RETURN_PROCESSING = quantity;
-          availableByTarget.RETURNED = quantity;
-          availableByTarget.DAMAGED = quantity;
           break;
         case 'RETURN_PROCESSING':
           if (activeReturns.length > 0) {
             availableByTarget.RETURNED = receiveAvailable;
             availableByTarget.DAMAGED = receiveAvailable;
+            availableByTarget.LOST = receiveAvailable;
             if (unreceivedForReversal === quantity) availableByTarget.DELIVERED = quantity;
           }
           break;
@@ -945,7 +936,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             version={order.version}
             allocations={lineOutcomeAllocations}
             canRecordDelivery={canRecordDelivery}
-            canManageReturns={can('returns.manage')}
+            canStartReturn={can('returns.process')}
+            canReceiveReturn={can('returns.outcome')}
             canManageExchanges={can('exchanges.manage')}
             stores={returnStores}
             defaultStoreId={defaultReturnStoreId}

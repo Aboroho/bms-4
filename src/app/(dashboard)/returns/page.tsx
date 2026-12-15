@@ -37,12 +37,12 @@ const REASON_LABELS: Record<string, string> = {
 };
 
 export default async function ReturnsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  await requirePermission('returns.manage');
+  const user = await requirePermission('returns.manage');
   const params = await searchParams;
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
   const status = first('status') || 'ALL';
   const q = first('q');
-  const rows = await listReturns({ status, q });
+  const rows = await listReturns(user, { status, q });
 
   const columns: Column<(typeof rows)[number]>[] = [
     {

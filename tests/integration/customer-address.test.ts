@@ -1,10 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
-import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { applyMovements } from '@/features/inventory/service';
-import { withTransaction } from '@/lib/db-utils';
 import { createOrder, updateOrder } from '@/features/orders/service';
 
 /**
@@ -44,19 +42,7 @@ async function makeProduct(title: string): Promise<string> {
 
 /** Opening stock is an On-hand ledger row (policy §9), never a fixed column. */
 async function stockIn(quantity: number) {
-  await withTransaction(async (tx) => {
-    await applyMovements(tx, [{
-      stockItemId,
-      sourceBucket: 'NULL',
-      destinationBucket: 'ON_HAND',
-      destinationStoreId: storeId,
-      quantity,
-      type: 'PURCHASE_RECEIPT',
-      referenceType: 'PURCHASE',
-      referenceId: unique('opening'),
-      reason: 'Opening stock for a test',
-    }], { actorId: admin.id, actorName: admin.name });
-  });
+  await seedStockIn(prisma, { storeId, stockItemId, quantity, actorName: admin.name });
 }
 
 const baseOrder = () => ({

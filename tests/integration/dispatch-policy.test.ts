@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
-import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createCategory, createPurchaseMovementReference, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { applyMovements, getAvailability } from '@/features/inventory/service';
 import { bookConsignment, resumeBookedOrder } from '@/features/courier/service';
@@ -94,19 +94,7 @@ async function makeProduct(title: string, price = '1000.00', cost: string | null
 }
 
 async function stockIn(quantity: number, itemId = stockItemId): Promise<void> {
-  await withTransaction(async (tx) => {
-    await applyMovements(tx, [{
-      stockItemId: itemId,
-      sourceBucket: 'NULL',
-      destinationBucket: 'ON_HAND',
-      destinationStoreId: storeId,
-      quantity,
-      type: 'PURCHASE_RECEIPT',
-      referenceType: 'PURCHASE',
-      referenceId: unique('opening'),
-      reason: 'Opening stock for a test',
-    }], { actorId: admin.id, actorName: admin.name });
-  });
+  await seedStockIn(prisma, { storeId, stockItemId: itemId, quantity, actorName: admin.name });
 }
 
 const balanceOf = async (itemId = stockItemId) => (await getAvailability(storeId, [itemId])).get(itemId)!;
@@ -416,12 +404,12 @@ describe('returns, exchanges and money on a dispatched order', () => {
   it('starts a return only once dispatched, and moves the units into incoming transit', async () => {
     const created = await createOrder(clerk, baseOrder());
     const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: created.id } });
-    const before = await getReturnContext(created.id);
+    const before = await getReturnContext(created.id, admin);
     expect(before.canStartReturn).toBe(false);
 
     await confirmAndBook(created.id);
     await markOrderDispatched(admin, { orderId: created.id });
-    expect((await getReturnContext(created.id)).canStartReturn).toBe(true);
+    expect((await getReturnContext(created.id, admin)).canStartReturn).toBe(true);
 
     // Record what the courier says actually arrived, then take one unit back.
     await recordLineStatusChanges(clerk, {
@@ -564,10 +552,12 @@ describe('policy matrices', () => {
     const created = await createOrder(clerk, baseOrder());
     await changeOrderStatus(admin, { orderId: created.id, status: 'CANCELLED', reason: 'Customer paused' });
     // Sell the stock to someone else while the order sits cancelled.
+    const saleReference = await createPurchaseMovementReference(prisma, { storeId, stockItemId, quantity: 9 });
     await withTransaction(async (tx) => applyMovements(tx, [{
       stockItemId, quantity: 9, sourceBucket: 'ON_HAND', destinationBucket: 'COMPLETE',
       sourceStoreId: storeId, destinationStoreId: storeId,
-      type: 'ORDER_STATUS', referenceType: 'PURCHASE', referenceId: unique('other-sale'), reason: 'Sold elsewhere',
+      type: 'ORDER_STATUS', referenceType: 'PURCHASE', referenceId: saleReference.purchaseId,
+      purchaseLineId: saleReference.purchaseLineId, reason: 'Sold elsewhere',
     }], { actorId: admin.id, actorName: admin.name }));
 
     await expect(changeOrderStatus(admin, { orderId: created.id, status: 'CONFIRMED' }))
@@ -608,10 +598,12 @@ describe('policy matrices', () => {
     const created = await createOrder(clerk, baseOrder());
     await confirmAndBook(created.id);
     await changeOrderStatus(admin, { orderId: created.id, status: 'ON_HOLD' });
+    const saleReference = await createPurchaseMovementReference(prisma, { storeId, stockItemId, quantity: 9 });
     await withTransaction(async (tx) => applyMovements(tx, [{
       stockItemId, quantity: 9, sourceBucket: 'ON_HAND', destinationBucket: 'COMPLETE',
       sourceStoreId: storeId, destinationStoreId: storeId,
-      type: 'ORDER_STATUS', referenceType: 'PURCHASE', referenceId: unique('other-sale'), reason: 'Sold elsewhere',
+      type: 'ORDER_STATUS', referenceType: 'PURCHASE', referenceId: saleReference.purchaseId,
+      purchaseLineId: saleReference.purchaseLineId, reason: 'Sold elsewhere',
     }], { actorId: admin.id, actorName: admin.name }));
 
     await expect(resumeBookedOrder(admin, { orderId: created.id })).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });

@@ -22,12 +22,12 @@ import {
   markOrderDispatched,
   deleteCancelledOrder,
   recordCollectedAmount,
-  recordLineStatusChanges,
   resolveDeliveryAttention,
   stockShortagesFor,
   updateOrder,
 } from '@/features/orders/service';
 import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, overridePreview, previewBulkStatus } from '@/features/orders/bulk';
+import { recordReturnAwareLineChanges } from '@/features/returns/service';
 import { permissionForTransition } from '@/features/orders/status';
 import { hasOrderStatusOverride } from '@/lib/permissions';
 import { reasonField } from '@/lib/validation/primitives';
@@ -130,11 +130,13 @@ export const changeOrderLineAllocationAction = guardedAction(
     }
     const reason = input.reason?.trim() || input.note?.trim() || `Quantity marked ${input.targetStatus.replaceAll('_', ' ').toLowerCase()}`;
     if (reason.length < 5) throw new ValidationError('Describe the reason for this change.', { reason: ['Required'] });
-    const result = await recordLineStatusChanges(user, {
+    const result = await recordReturnAwareLineChanges(user, {
       orderId: input.orderId,
       expectedVersion: input.expectedVersion,
       idempotencyKey: input.idempotencyKey,
       reason,
+      reasonKind: 'OTHER',
+      note: input.note ?? null,
       changes: [{
         lineId: input.orderLineId,
         quantity: input.quantity,
@@ -160,11 +162,12 @@ export const stockShortagesAction = guardedAction(
 export const recordLineStatusChangesAction = guardedAction(
   { permissions: ['orders.view'], schema: recordLineStatusChangesSchema, module: 'orders', action: 'LINE_STATUS_CHANGE', entityType: 'Order' },
   async ({ input, user }) => {
-    const result = await recordLineStatusChanges(user, {
+    const result = await recordReturnAwareLineChanges(user, {
       orderId: input.orderId,
       expectedVersion: input.expectedVersion,
       idempotencyKey: input.idempotencyKey,
       reason: input.reason,
+      reasonKind: input.reasonKind,
       changes: input.changes.map((change) => ({
         lineId: change.orderLineId,
         quantity: change.quantity,

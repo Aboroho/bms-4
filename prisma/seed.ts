@@ -3,12 +3,13 @@
  * catalogue (Regular and Variant products) and stock. Safe to re-run — all
  * writes are upserts keyed by natural identifiers.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 
 import { PrismaMariaDb } from '@prisma/adapter-mariadb';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { hashPassword } from 'better-auth/crypto';
 import { PERMISSIONS } from '../src/lib/permissions';
+import { applyMovements } from '../src/features/inventory/service';
 
 const url = process.env.DATABASE_URL!;
 const parsed = new URL(url);
@@ -268,73 +269,113 @@ async function main() {
   });
 
   /*
-   * Opening stock (policy §9).
-   *
-   * Quantities live only in the nine-bucket ledger, and every balance is the net
-   * of the movements that produced it, so the seed writes the same movement a
-   * purchase receipt would: `Null` → `On hand`. Writing a balance row on its own
-   * (what this seed used to do) leaves a quantity with no ledger behind it, and
-   * the first real movement on that item then disagrees with the balance.
-   *
-   * Creating stock is expressed as the balancing bucket going negative: Null is
-   * the counterparty of stock entering or leaving the business, not a shelf with
-   * a finite quantity.
-   *
-   * For each store and item the seed posts exactly the *unexplained* quantity:
-   * the On-hand balance minus what the ledger already accounts for in that
-   * bucket. On a fresh database that is the whole opening quantity; on a database
-   * seeded before the ledger existed it repairs the missing receipt without
-   * disturbing the balance staff already have; on a database that is already
-   * consistent it posts nothing, so re-running never doubles stock.
+   * Opening stock is an explicit, completed purchase receipt. The movement points
+   * to that purchase's typed line FK and `applyMovements` is the only writer of
+   * both the balance and its immutable ledger row. Seed quantities are created
+   * once; this seed deliberately never infers or backfills missing history from
+   * pre-existing balances or movements.
    */
   console.log('• stock');
-  const allItems = await prisma.stockItem.findMany({ select: { id: true, sku: true } });
+  const allItems = await prisma.stockItem.findMany({
+    select: { id: true, sku: true, title: true, variant: { select: { cost: true } } },
+  });
   for (const store of stores) {
     const qty = store.id === mainStore.id ? 25 : store.id === outletStore.id ? 10 : 40;
     for (const item of allItems) {
-      const balance = await prisma.inventoryBalance.findUnique({
-        where: { stockItemId_bucket_storeId: { stockItemId: item.id, bucket: 'ON_HAND', storeId: store.id } },
-        select: { quantity: true },
+      const digest = createHash('sha256').update(`${store.id}:${item.id}`).digest('hex').slice(0, 20);
+      const purchaseCode = `SEED-${digest}`;
+      const existing = await prisma.purchase.findUnique({
+        where: { code: purchaseCode },
+        select: { id: true, lines: { where: { stockItemId: item.id }, select: { id: true } } },
       });
-      const inbound = await prisma.inventoryMovement.aggregate({
-        where: { stockItemId: item.id, destinationBucket: 'ON_HAND', destinationStoreId: store.id },
-        _sum: { quantity: true },
-      });
-      const outbound = await prisma.inventoryMovement.aggregate({
-        where: { stockItemId: item.id, sourceBucket: 'ON_HAND', sourceStoreId: store.id },
-        _sum: { quantity: true },
-      });
-      const ledgerNet = (inbound._sum.quantity ?? 0) - (outbound._sum.quantity ?? 0);
-      const wants = balance ? balance.quantity : qty;
-      const missing = wants - ledgerNet;
-      if (missing <= 0) continue;
+      if (existing) {
+        const line = existing.lines[0];
+        if (!line) throw new Error(`Seed purchase ${purchaseCode} is missing its item line.`);
+        const movement = await prisma.inventoryMovement.findFirst({
+          where: { referenceType: 'PURCHASE', referenceId: existing.id, purchaseLineId: line.id },
+          select: { id: true },
+        });
+        if (!movement) {
+          throw new Error(`Seed purchase ${purchaseCode} has no ledger movement. Refusing to backfill history; reset the development database deliberately.`);
+        }
+        continue;
+      }
+
+      const [balanceCount, movementCount] = await Promise.all([
+        prisma.inventoryBalance.count({ where: { stockItemId: item.id, storeId: store.id } }),
+        prisma.inventoryMovement.count({
+          where: { stockItemId: item.id, OR: [{ sourceStoreId: store.id }, { destinationStoreId: store.id }] },
+        }),
+      ]);
+      if (balanceCount > 0 || movementCount > 0) {
+        throw new Error(`Existing stock for ${item.sku} at ${store.name} has no seed opening document. Refusing to backfill history; reset the development database deliberately.`);
+      }
 
       await prisma.$transaction(async (tx) => {
-        await tx.inventoryMovement.create({
+        const now = new Date();
+        const unitCost = item.variant?.cost ?? new Prisma.Decimal(0);
+        const purchase = await tx.purchase.create({
           data: {
-            stockItemId: item.id,
-            sourceBucket: 'NULL',
-            destinationBucket: 'ON_HAND',
-            sourceStoreId: null,
-            destinationStoreId: store.id,
-            quantity: missing,
-            movementType: 'PURCHASE_RECEIPT',
-            referenceType: 'PURCHASE',
-            referenceId: 'SEED-OPENING',
-            referenceNumber: 'SEED-OPENING',
-            operationId: randomUUID(),
-            reason: balance ? 'Opening stock backfilled to the ledger (seed)' : 'Opening stock (seed)',
-            isSystem: true,
-            destinationAfter: ledgerNet + missing,
-            // Null holds no quantity, so neither side writes a Null balance (policy §1).
-            sourceAfter: null,
+            code: purchaseCode,
+            status: 'COMPLETE',
+            storeId: store.id,
+            purchaseDate: now,
+            vendorName: 'Opening stock',
+            note: 'Development seed opening stock',
+            createdByName: 'System seed',
+            completedAt: now,
+            completedByName: 'System seed',
+            lines: {
+              create: {
+                stockItemId: item.id,
+                orderedQuantity: qty,
+                receivedQuantity: qty,
+                unitCost,
+                snapshotTitle: item.title,
+                snapshotSku: item.sku,
+                position: 0,
+              },
+            },
+          },
+          select: { id: true, code: true, lines: { select: { id: true } } },
+        });
+        const line = purchase.lines[0]!;
+        await tx.purchaseReceipt.create({
+          data: {
+            code: `SEEDR-${digest}`,
+            purchaseId: purchase.id,
+            storeId: store.id,
+            receivedAt: now,
+            note: 'Opening stock',
+            receivedByName: 'System seed',
+            lines: {
+              create: {
+                purchaseLineId: line.id,
+                stockItemId: item.id,
+                quantity: qty,
+                unitCost,
+                lineTotal: unitCost.mul(qty),
+                snapshotTitle: item.title,
+                snapshotSku: item.sku,
+              },
+            },
           },
         });
-        if (!balance) {
-          await tx.inventoryBalance.create({
-            data: { stockItemId: item.id, bucket: 'ON_HAND', storeId: store.id, quantity: missing },
-          });
-        }
+        await applyMovements(tx, [{
+          stockItemId: item.id,
+          sourceBucket: 'NULL',
+          destinationBucket: 'ON_HAND',
+          sourceStoreId: null,
+          destinationStoreId: store.id,
+          quantity: qty,
+          type: 'PURCHASE_RECEIPT',
+          referenceType: 'PURCHASE',
+          referenceId: purchase.id,
+          referenceNumber: purchase.code,
+          purchaseLineId: line.id,
+          idempotencyKey: `seed-opening-${digest}`,
+          reason: 'Opening stock receipt (seed)',
+        }], { isSystem: true, actorName: 'System seed', referenceLabel: purchase.code });
       });
     }
   }
