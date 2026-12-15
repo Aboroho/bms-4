@@ -21,7 +21,7 @@ export function ReceiptCorrectionForm({
   lines,
 }: {
   purchaseId: string;
-  lines: Array<{ id: string; sku: string; title: string; receivedQuantity: number; onHand: number }>;
+  lines: Array<{ id: string; receiptCode: string; sku: string; title: string; remainingQuantity: number; onHand: number }>;
 }) {
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
@@ -29,9 +29,9 @@ export function ReceiptCorrectionForm({
   const [values, setValues] = React.useState<Record<string, string>>({});
   const [pending, startTransition] = React.useTransition();
 
-  const correctable = lines.filter((line) => line.receivedQuantity > 0);
+  const correctable = lines.filter((line) => line.remainingQuantity > 0);
   const changes = correctable
-    .map((line) => ({ purchaseLineId: line.id, quantity: Number(values[line.id] ?? 0) }))
+    .map((line) => ({ receiptLineId: line.id, quantity: Number(values[line.id] ?? 0) }))
     .filter((line) => Number.isFinite(line.quantity) && line.quantity > 0);
 
   if (correctable.length === 0) return null;
@@ -46,9 +46,9 @@ export function ReceiptCorrectionForm({
   return (
     <div className="w-full space-y-3 rounded-lg border bg-muted/20 p-4">
       <div>
-        <p className="text-sm font-medium">Correct a receipt</p>
+        <p className="text-sm font-medium">Reverse a receipt line</p>
         <p className="text-xs text-muted-foreground">
-          Move received units back to In air so they are pending again. They must still be On hand at this store.
+          Select the specific receipt line. The correction is appended to its movement history and is refused if On hand no longer holds the units.
         </p>
       </div>
       <div className="space-y-2">
@@ -57,14 +57,14 @@ export function ReceiptCorrectionForm({
             <div className="min-w-0">
               <p className="truncate text-sm">{line.title}</p>
               <p className="text-xs text-muted-foreground">
-                {line.sku} · received {line.receivedQuantity} · on hand {line.onHand}
+                Receipt {line.receiptCode} · {line.sku} · remaining {line.remainingQuantity} · on hand {line.onHand}
               </p>
             </div>
             <Input
               type="number"
               inputMode="numeric"
               min={0}
-              max={Math.min(line.receivedQuantity, line.onHand)}
+              max={Math.min(line.remainingQuantity, line.onHand)}
               className="w-24"
               placeholder="0"
               value={values[line.id] ?? ''}

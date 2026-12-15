@@ -117,7 +117,8 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
 
   const [options, recent] = await Promise.all([filterOptions(storeIds), recentExports(user.id)]);
 
-  const canExport = user.isAdministrator || user.permissions.has('reports.export');
+  const canExport =
+    result !== null && (user.isAdministrator || user.permissions.has('reports.export'));
   const exportQuery = reportExportQuery({ from: range.from, to: range.to, preset: range.preset, store: storeFilterValue, filters });
 
   return (
@@ -149,6 +150,8 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
               <h2 className="text-lg font-semibold tracking-tight">{requested.title}</h2>
               <Badge variant="outline">{requested.category}</Badge>
               {requested.needsProfit ? <Badge variant="warning">reports.profit</Badge> : null}
+              {requested.needsCosts ? <Badge variant="warning">costs.view</Badge> : null}
+              {requested.needsMovements ? <Badge variant="warning">inventory.movements.view</Badge> : null}
             </div>
             <p className="text-sm text-muted-foreground">{requested.description}</p>
           </div>
@@ -163,7 +166,11 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
                 <p className="max-w-md text-xs text-muted-foreground">
                   {requested.needsProfit
                     ? 'Profit and loss needs the reports.profit permission. Ask an administrator to grant it if you need this figure.'
-                    : 'Your role does not allow running this report.'}
+                    : requested.needsCosts
+                      ? 'This report contains purchase-cost information and needs the costs.view permission. Ask an administrator to grant it if you need these figures.'
+                      : requested.needsMovements
+                        ? 'This report uses the stock movement ledger and needs the inventory.movements.view permission. Ask an administrator to grant it if you need this report.'
+                        : 'Your role does not allow running this report.'}
                 </p>
               </CardContent>
             </Card>

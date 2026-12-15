@@ -631,7 +631,7 @@ describe('policy matrices', () => {
   });
 
   it('offers a Dispatched line only delivery outcomes', () => {
-    expect(allowedLineTransitions('DISPATCHED')).toEqual(['DELIVERED', 'RETURN_PROCESSING']);
+    expect(allowedLineTransitions('DISPATCHED')).toEqual(['DELIVERED', 'RETURN_PROCESSING', 'RETURNED']);
     // Pre-dispatch lines are moved by their order, never one by one.
     for (const status of ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'CANCELLED'] as const) {
       expect(allowedLineTransitions(status)).toEqual([]);

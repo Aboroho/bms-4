@@ -142,6 +142,7 @@ export const changeOrderLineAllocationAction = guardedAction(
         quantity: input.quantity,
         targetStatus: input.targetStatus,
         transitStoreId: input.storeId ?? null,
+        physicallyReceivedAndInspected: input.physicallyReceivedAndInspected,
       }],
     });
     revalidatePath(`/orders/${input.orderId}`);
@@ -172,6 +173,7 @@ export const recordLineStatusChangesAction = guardedAction(
         lineId: change.orderLineId,
         quantity: change.quantity,
         targetStatus: change.status,
+        physicallyReceivedAndInspected: change.physicallyReceivedAndInspected,
       })),
     });
     revalidatePath(`/orders/${input.orderId}`);

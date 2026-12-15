@@ -172,7 +172,10 @@ describe('v1 query store and financial visibility', () => {
       ],
     });
 
-    const actor = await createUserContext(prisma, { permissions: ['products.view'], storeIds: [storeA.id, storeB.id] });
+    const actor = await createUserContext(prisma, {
+      permissions: ['products.view', 'inventory.movements.view'],
+      storeIds: [storeA.id, storeB.id],
+    });
     const bearer = await bearerFor(actor);
     const params = new URLSearchParams({ id: product.id, store: storeA.id });
     const response = await queryApi('products', bearer, `?${params}`, storeA.id);
@@ -193,6 +196,31 @@ describe('v1 query store and financial visibility', () => {
     expect(data.scopedBalances.map((row) => row.storeId)).toEqual([storeA.id]);
     expect(data.totalStock).toBe(2);
     expect(data.movements.map((movement) => movement.reason)).toEqual(['A movement']);
+
+    const catalogueOnly = await createUserContext(prisma, {
+      permissions: ['products.view'],
+      storeIds: [storeA.id],
+    });
+    const catalogueOnlyBearer = await bearerFor(catalogueOnly);
+    const redactedResponse = await queryApi('products', catalogueOnlyBearer, `?id=${product.id}&store=${storeA.id}`, storeA.id);
+    expect(redactedResponse.status).toBe(200);
+    expect((await redactedResponse.json()).data.movements).toEqual([]);
+
+    const movementDenied = await queryApi(
+      'inventory/movements',
+      catalogueOnlyBearer,
+      `?storeId=${storeA.id}&stockItemId=${product.stockItem.id}`,
+      storeA.id,
+    );
+    expect(movementDenied.status).toBe(403);
+
+    const movementAllowed = await queryApi(
+      'inventory/movements',
+      bearer,
+      `?storeId=${storeA.id}&stockItemId=${product.stockItem.id}`,
+      storeA.id,
+    );
+    expect(movementAllowed.status).toBe(200);
 
     const adminBearer = await bearerFor(admin);
     const allStoresResponse = await queryApi('products', adminBearer, `?id=${product.id}&store=all`);

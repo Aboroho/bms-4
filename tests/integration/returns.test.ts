@@ -288,6 +288,51 @@ describe('createReturn', () => {
     });
   });
 
+  it('records a direct courier return only after physical receipt and inspection', async () => {
+    const order = await makeOrder(2);
+    await expect(recordReturnAwareLineChanges(admin, {
+      orderId: order.id,
+      reason: 'Courier parcel came back',
+      reasonKind: 'COURIER_RETURN',
+      changes: [{ lineId: order.lineId, quantity: 1, targetStatus: 'RETURNED' }],
+    })).rejects.toMatchObject({ code: 'RETURN_NOT_RECEIVED_OR_INSPECTED' });
+
+    expect(await balanceOf()).toMatchObject({ onHand: 8, outgoingTransit: 2 });
+    expect(await prisma.returnEntry.count({ where: { orderId: order.id } })).toBe(0);
+
+    await recordReturnAwareLineChanges(admin, {
+      orderId: order.id,
+      reason: 'Courier return physically received and inspected',
+      reasonKind: 'COURIER_RETURN',
+      note: 'Packaging checked; item is sellable.',
+      changes: [{
+        lineId: order.lineId,
+        quantity: 1,
+        targetStatus: 'RETURNED',
+        physicallyReceivedAndInspected: true,
+      }],
+    });
+
+    const returnedLine = await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id, status: 'RETURNED' } });
+    const returnedLineOpen = await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id, status: 'DISPATCHED' } });
+    const entry = await prisma.returnEntry.findFirstOrThrow({ where: { orderId: order.id } });
+    expect(returnedLine).toMatchObject({ quantity: 1, status: 'RETURNED' });
+    expect(returnedLineOpen).toMatchObject({ quantity: 1, status: 'DISPATCHED' });
+    expect(entry).toMatchObject({
+      orderLineId: returnedLine.id,
+      quantity: 1,
+      reasonKind: 'COURIER_RETURN',
+      status: 'RETURNED',
+      note: 'Packaging checked; item is sellable.',
+      transitStoreId: storeId,
+    });
+    expect(entry.metadata).toMatchObject({ directFromDispatch: true, physicallyReceivedAndInspected: true });
+    expect(await balanceOf()).toMatchObject({ onHand: 9, outgoingTransit: 1 });
+
+    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { orderLineId: returnedLine.id, destinationBucket: 'ON_HAND' } });
+    expect(movement).toMatchObject({ sourceBucket: 'OUTGOING_TRANSIT', destinationBucket: 'ON_HAND', quantity: 1 });
+  });
+
   it('moves the expected quantity into Return processing without receiving it yet', async () => {
     const order = await makeOrder(2);
     await deliver(order.id);

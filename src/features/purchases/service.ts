@@ -11,7 +11,7 @@ import { recordActivity } from '@/lib/activity';
 import { lineAmount, dec } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 import { applyMovements, reverseMovements } from '@/features/inventory/service';
-import type { MovementInput } from '@/features/inventory/types';
+import type { BucketName, MovementInput } from '@/features/inventory/types';
 import { PRODUCT_ATTRIBUTE_IMAGE_SELECT } from '@/features/catalogue/image-inheritance';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import type { PurchaseEditInput, PurchaseHeaderInput, PurchaseInput, ReceivePurchaseInput } from '@/features/purchases/schemas';
@@ -39,6 +39,14 @@ function canViewCosts(user: SessionUser): boolean {
   return user.isAdministrator || user.permissions.has('costs.view') || user.permissions.has('inventory.cost.view');
 }
 
+/** Serialize purchase stock actions before reading status, quantities or receipt history. */
+async function lockPurchaseRow(tx: Tx, purchaseId: string): Promise<void> {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT id FROM Purchase WHERE id = ${purchaseId} FOR UPDATE
+  `;
+  if (rows.length === 0) throw new NotFoundError('Purchase');
+}
+
 /** Ordered = received + pending + lost. Pending is the remainder. */
 export function pendingOf(line: { orderedQuantity: number; receivedQuantity: number; lostQuantity: number }): number {
   return line.orderedQuantity - line.receivedQuantity - line.lostQuantity;
@@ -64,6 +72,8 @@ const PURCHASE_MOVEMENT_SELECT = {
   destinationStoreId: true,
   quantity: true,
   purchaseLineId: true,
+  receiptLineId: true,
+  reversesMovementId: true,
   referenceType: true,
   referenceId: true,
   referenceNumber: true,
@@ -72,12 +82,14 @@ const PURCHASE_MOVEMENT_SELECT = {
 type PurchaseMovement = {
   id: string;
   stockItemId: string;
-  sourceBucket: 'IN_AIR' | 'LOST_IN_AIR' | 'ON_HAND' | 'NULL' | 'DAMAGED';
-  destinationBucket: 'IN_AIR' | 'LOST_IN_AIR' | 'ON_HAND' | 'NULL' | 'DAMAGED';
+  sourceBucket: BucketName;
+  destinationBucket: BucketName;
   sourceStoreId: string | null;
   destinationStoreId: string | null;
   quantity: number;
   purchaseLineId: string | null;
+  receiptLineId: string | null;
+  reversesMovementId: string | null;
   referenceType: 'PURCHASE';
   referenceId: string;
   referenceNumber: string | null;
@@ -473,17 +485,35 @@ async function ensurePurchaseInAir(tx: Tx, purchase: {
   storeId: string;
   lines: Array<{ id: string; stockItemId: string; orderedQuantity: number; receivedQuantity: number; lostQuantity: number }>;
 }): Promise<number> {
+  const purchaseLineIds = purchase.lines.map((line) => line.id);
   const movements = await tx.inventoryMovement.findMany({
-    where: { referenceType: 'PURCHASE', referenceId: purchase.id, purchaseLineId: { in: purchase.lines.map((line) => line.id) } },
-    select: { stockItemId: true, purchaseLineId: true, sourceBucket: true, destinationBucket: true, sourceStoreId: true, destinationStoreId: true, quantity: true },
+    where: {
+      referenceType: 'PURCHASE',
+      referenceId: purchase.id,
+      OR: [
+        { purchaseLineId: { in: purchaseLineIds } },
+        { receiptLine: { is: { purchaseLineId: { in: purchaseLineIds } } } },
+      ],
+    },
+    select: {
+      stockItemId: true,
+      purchaseLineId: true,
+      receiptLine: { select: { purchaseLineId: true } },
+      sourceBucket: true,
+      destinationBucket: true,
+      sourceStoreId: true,
+      destinationStoreId: true,
+      quantity: true,
+    },
   });
   const inAirByLine = new Map<string, number>();
   for (const movement of movements) {
+    const purchaseLineId = movement.purchaseLineId ?? movement.receiptLine?.purchaseLineId ?? '';
     if (movement.destinationBucket === 'IN_AIR' && movement.destinationStoreId === purchase.storeId) {
-      inAirByLine.set(movement.purchaseLineId ?? '', (inAirByLine.get(movement.purchaseLineId ?? '') ?? 0) + movement.quantity);
+      inAirByLine.set(purchaseLineId, (inAirByLine.get(purchaseLineId) ?? 0) + movement.quantity);
     }
     if (movement.sourceBucket === 'IN_AIR' && movement.sourceStoreId === purchase.storeId) {
-      inAirByLine.set(movement.purchaseLineId ?? '', (inAirByLine.get(movement.purchaseLineId ?? '') ?? 0) - movement.quantity);
+      inAirByLine.set(purchaseLineId, (inAirByLine.get(purchaseLineId) ?? 0) - movement.quantity);
     }
   }
 
@@ -527,6 +557,7 @@ export async function receivePurchase(user: SessionUser, input: ReceivePurchaseI
   }
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.receive');
+    await lockPurchaseRow(tx, input.purchaseId);
     const purchase = await tx.purchase.findUnique({
       where: { id: input.purchaseId },
       select: {
@@ -549,7 +580,9 @@ export async function receivePurchase(user: SessionUser, input: ReceivePurchaseI
     const requested = input.lines.filter((line) => line.quantity > 0);
     if (requested.length === 0) throw new ValidationError('Enter at least one received quantity.');
 
-    const movements: MovementInput[] = [];
+    if (new Set(requested.map((line) => line.purchaseLineId)).size !== requested.length) {
+      throw new ValidationError('The same purchase line may only appear once in a receipt.');
+    }
     const receiptLines: Array<{ purchaseLineId: string; stockItemId: string; quantity: number; unitCost: Prisma.Decimal; lineTotal: Prisma.Decimal; snapshotTitle: string; snapshotSku: string }> = [];
 
     for (const line of requested) {
@@ -564,20 +597,6 @@ export async function receivePurchase(user: SessionUser, input: ReceivePurchaseI
       }
       const unitCost = dec(line.unitCost ?? purchaseLine.unitCost ?? 0);
       if (unitCost.lessThan(0)) throw new ValidationError('Unit cost cannot be negative.');
-      movements.push({
-        stockItemId: purchaseLine.stockItemId,
-        sourceBucket: 'IN_AIR',
-        destinationBucket: 'ON_HAND',
-        sourceStoreId: purchase.storeId,
-        destinationStoreId: purchase.storeId,
-        quantity: line.quantity,
-        type: 'PURCHASE_RECEIPT',
-        referenceType: 'PURCHASE',
-        referenceId: purchase.id,
-        referenceNumber: purchase.code,
-        purchaseLineId: purchaseLine.id,
-        reason: `Received at ${purchase.store.name}`,
-      });
       receiptLines.push({
         purchaseLineId: purchaseLine.id,
         stockItemId: purchaseLine.stockItemId,
@@ -605,6 +624,7 @@ export async function receivePurchase(user: SessionUser, input: ReceivePurchaseI
             purchaseLineId: line.purchaseLineId,
             stockItemId: line.stockItemId,
             quantity: line.quantity,
+            isExtraReceived: false,
             unitCost: line.unitCost,
             lineTotal: line.lineTotal,
             snapshotTitle: line.snapshotTitle,
@@ -612,7 +632,27 @@ export async function receivePurchase(user: SessionUser, input: ReceivePurchaseI
           })),
         },
       },
-      select: { id: true, code: true },
+      select: { id: true, code: true, lines: { select: { id: true, purchaseLineId: true } } },
+    });
+
+    const receiptLineIdByPurchaseLine = new Map(receipt.lines.map((line) => [line.purchaseLineId, line.id]));
+    const movements: MovementInput[] = receiptLines.map((line) => {
+      const receiptLineId = receiptLineIdByPurchaseLine.get(line.purchaseLineId);
+      if (!receiptLineId) throw new DomainError('A receipt line was not created for a received quantity.', 'RECEIPT_LINE_MISSING');
+      return {
+        stockItemId: line.stockItemId,
+        sourceBucket: 'IN_AIR',
+        destinationBucket: 'ON_HAND',
+        sourceStoreId: purchase.storeId,
+        destinationStoreId: purchase.storeId,
+        quantity: line.quantity,
+        type: 'PURCHASE_RECEIPT',
+        referenceType: 'PURCHASE',
+        referenceId: purchase.id,
+        referenceNumber: purchase.code,
+        receiptLineId,
+        reason: `Received at ${purchase.store.name}`,
+      };
     });
 
     await applyMovements(tx, movements, { actorId: user.id, actorName: user.name, referenceLabel: purchase.code });
@@ -651,8 +691,12 @@ export async function recordExtraReceived(
     throw new ForbiddenError('You need the "purchases.extra_received" permission.');
   }
   if (input.reason.trim().length < 5) throw new ValidationError('Describe the reason (at least 5 characters).', { reason: ['Too short'] });
+  if (new Set(input.lines.map((line) => line.purchaseLineId)).size !== input.lines.length) {
+    throw new ValidationError('The same purchase line may only appear once.');
+  }
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.extra_received');
+    await lockPurchaseRow(tx, input.purchaseId);
     const purchase = await tx.purchase.findUnique({
       where: { id: input.purchaseId },
       select: {
@@ -660,23 +704,27 @@ export async function recordExtraReceived(
         code: true,
         status: true,
         storeId: true,
-        lines: { select: { id: true, stockItemId: true, orderedQuantity: true, receivedQuantity: true, lostQuantity: true, extraReceivedQuantity: true, snapshotSku: true } },
+        lines: { select: { id: true, stockItemId: true, orderedQuantity: true, receivedQuantity: true, lostQuantity: true, extraReceivedQuantity: true, unitCost: true, snapshotSku: true, snapshotTitle: true } },
       },
     });
     if (!purchase) throw new NotFoundError('Purchase');
     if (!canAccessStore(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
     if (purchase.status === 'CANCELLED') throw new DomainError('This purchase was cancelled.', 'INVALID_STATUS');
 
-    const movements: MovementInput[] = [];
+    const requested = input.lines.filter((line) => line.quantity !== 0);
+    if (requested.length === 0) throw new ValidationError('Enter at least one extra received quantity.');
+    const purchaseLines = new Map(purchase.lines.map((line) => [line.id, line]));
+    const positiveLines: Array<{ purchaseLineId: string; stockItemId: string; quantity: number; unitCost: Prisma.Decimal; snapshotTitle: string; snapshotSku: string }> = [];
+    const negativeLines: Array<{ purchaseLineId: string; quantity: number }> = [];
     let total = 0;
-    for (const line of input.lines) {
-      if (line.quantity === 0) continue;
-      const purchaseLine = purchase.lines.find((candidate) => candidate.id === line.purchaseLineId);
+
+    for (const line of requested) {
+      if (!Number.isInteger(line.quantity)) throw new ValidationError('Extra received quantities must be whole numbers.');
+      const purchaseLine = purchaseLines.get(line.purchaseLineId);
       if (!purchaseLine) throw new ValidationError('One of the lines no longer belongs to this purchase.');
       /*
-       * §3.3.2: extra received only opens after every ordered unit is accounted
-       * for. A Negative extra quantity on a still-open purchase would otherwise
-       * hide a shortfall as if it were stock the vendor never sent.
+       * Extra received opens only after every ordered unit is accounted for.
+       * It sits outside Ordered = Received + Pending + Lost.
        */
       const pending = pendingOf(purchaseLine);
       if (pending > 0 || purchaseLine.lostQuantity > 0) {
@@ -689,8 +737,54 @@ export async function recordExtraReceived(
         throw new DomainError(`Extra received cannot go below zero on ${purchaseLine.snapshotSku}.`, 'INVALID_QUANTITY');
       }
       if (line.quantity > 0) {
-        movements.push({
+        positiveLines.push({
+          purchaseLineId: purchaseLine.id,
           stockItemId: purchaseLine.stockItemId,
+          quantity: line.quantity,
+          unitCost: purchaseLine.unitCost ?? dec(0),
+          snapshotTitle: purchaseLine.snapshotTitle,
+          snapshotSku: purchaseLine.snapshotSku,
+        });
+      } else {
+        negativeLines.push({ purchaseLineId: purchaseLine.id, quantity: -line.quantity });
+      }
+      total += line.quantity;
+    }
+
+    let receipt: { id: string; code: string; lines: Array<{ id: string; purchaseLineId: string }> } | null = null;
+    if (positiveLines.length > 0) {
+      const code = await nextDocumentNumber(tx, 'RECEIPT');
+      receipt = await tx.purchaseReceipt.create({
+        data: {
+          code,
+          purchaseId: purchase.id,
+          storeId: purchase.storeId,
+          receivedAt: new Date(),
+          note: `Extra received: ${input.reason}`.slice(0, 500),
+          receivedById: user.id,
+          receivedByName: user.name,
+          idempotencyKey: input.idempotencyKey ?? null,
+          lines: {
+            create: positiveLines.map((line) => ({
+              purchaseLineId: line.purchaseLineId,
+              stockItemId: line.stockItemId,
+              quantity: line.quantity,
+              isExtraReceived: true,
+              unitCost: line.unitCost,
+              lineTotal: lineAmount(line.quantity, line.unitCost),
+              snapshotTitle: line.snapshotTitle,
+              snapshotSku: line.snapshotSku,
+            })),
+          },
+        },
+        select: { id: true, code: true, lines: { select: { id: true, purchaseLineId: true } } },
+      });
+      const receiptLineIdByPurchaseLine = new Map(receipt.lines.map((line) => [line.purchaseLineId, line.id]));
+      const receiptMovements: MovementInput[] = positiveLines.map((line) => {
+        const receiptLineId = receiptLineIdByPurchaseLine.get(line.purchaseLineId);
+        if (!receiptLineId) throw new DomainError('An extra-received receipt line was not created.', 'RECEIPT_LINE_MISSING');
+        return {
+          stockItemId: line.stockItemId,
           sourceBucket: 'NULL',
           destinationBucket: 'ON_HAND',
           sourceStoreId: null,
@@ -700,36 +794,116 @@ export async function recordExtraReceived(
           referenceType: 'PURCHASE',
           referenceId: purchase.id,
           referenceNumber: purchase.code,
-          purchaseLineId: purchaseLine.id,
+          receiptLineId,
           reason: `Extra received: ${input.reason}`.slice(0, 500),
-        });
-      } else {
-        movements.push({
-          stockItemId: purchaseLine.stockItemId,
-          sourceBucket: 'ON_HAND',
-          destinationBucket: 'NULL',
-          sourceStoreId: purchase.storeId,
-          destinationStoreId: null,
-          quantity: -line.quantity,
-          type: 'PURCHASE_RECEIPT',
-          referenceType: 'PURCHASE',
-          referenceId: purchase.id,
-          referenceNumber: purchase.code,
-          purchaseLineId: purchaseLine.id,
-          reason: `Extra received corrected: ${input.reason}`.slice(0, 500),
-        });
-      }
-      total += line.quantity;
+        };
+      });
+      await applyMovements(tx, receiptMovements, { actorId: user.id, actorName: user.name, referenceLabel: purchase.code });
     }
-    if (movements.length === 0) throw new ValidationError('Enter at least one extra received quantity.');
 
-    await applyMovements(tx, movements, { actorId: user.id, actorName: user.name, referenceLabel: purchase.code });
-    for (const line of input.lines) {
-      if (line.quantity === 0) continue;
+    if (negativeLines.length > 0) {
+      const extraReceiptLines = await tx.purchaseReceiptLine.findMany({
+        where: {
+          purchaseLineId: { in: negativeLines.map((line) => line.purchaseLineId) },
+          isExtraReceived: true,
+          receipt: { is: { purchaseId: purchase.id } },
+        },
+        select: {
+          id: true,
+          purchaseLineId: true,
+          quantity: true,
+          receipt: { select: { receivedAt: true } },
+          inventoryMovements: {
+            select: {
+              id: true,
+              quantity: true,
+              sourceBucket: true,
+              destinationBucket: true,
+              sourceStoreId: true,
+              destinationStoreId: true,
+              purchaseLineId: true,
+              receiptLineId: true,
+              referenceType: true,
+              referenceId: true,
+              referenceNumber: true,
+              reversesMovementId: true,
+            },
+          },
+        },
+      });
+      const toReverse: Array<{
+        id: string;
+        stockItemId: string;
+        sourceBucket: PurchaseMovement['sourceBucket'];
+        destinationBucket: PurchaseMovement['destinationBucket'];
+        sourceStoreId: string | null;
+        destinationStoreId: string | null;
+        quantity: number;
+        referenceType: string;
+        referenceId: string;
+        referenceNumber: string | null;
+        purchaseLineId: string | null;
+        receiptLineId: string | null;
+      }> = [];
+
+      for (const requestedLine of negativeLines) {
+        let remaining = requestedLine.quantity;
+        const candidates = extraReceiptLines
+          .filter((line) => line.purchaseLineId === requestedLine.purchaseLineId)
+          .sort((a, b) => a.receipt.receivedAt.getTime() - b.receipt.receivedAt.getTime() || a.id.localeCompare(b.id));
+        for (const receiptLine of candidates) {
+          const originals = receiptLine.inventoryMovements.filter((movement) =>
+            movement.reversesMovementId === null &&
+            movement.sourceBucket === 'NULL' &&
+            movement.destinationBucket === 'ON_HAND',
+          );
+          for (const original of originals) {
+            if (remaining === 0) break;
+            const alreadyReversed = receiptLine.inventoryMovements
+              .filter((movement) => movement.reversesMovementId === original.id)
+              .reduce((sum, movement) => sum + movement.quantity, 0);
+            const available = original.quantity - alreadyReversed;
+            if (available < 0) throw new DomainError('The extra-received receipt has inconsistent reversal history.', 'RECEIPT_REVERSAL_CONFLICT');
+            const quantity = Math.min(remaining, available);
+            if (quantity <= 0) continue;
+            toReverse.push({
+              id: original.id,
+              stockItemId: purchaseLines.get(requestedLine.purchaseLineId)!.stockItemId,
+              sourceBucket: original.sourceBucket,
+              destinationBucket: original.destinationBucket,
+              sourceStoreId: original.sourceStoreId,
+              destinationStoreId: original.destinationStoreId,
+              quantity,
+              referenceType: 'PURCHASE',
+              referenceId: purchase.id,
+              referenceNumber: purchase.code,
+              purchaseLineId: original.purchaseLineId,
+              receiptLineId: receiptLine.id,
+            });
+            remaining -= quantity;
+          }
+          if (remaining === 0) break;
+        }
+        if (remaining > 0) {
+          throw new DomainError(
+            `There are only ${requestedLine.quantity - remaining} extra-received unit(s) with receipt history to correct.`,
+            'EXTRA_RECEIPT_MOVEMENT_MISSING',
+          );
+        }
+      }
+      await reverseMovements(
+        tx,
+        toReverse,
+        { reason: `Extra received corrected: ${input.reason}`, type: 'REVERSAL' },
+        { actorId: user.id, actorName: user.name, referenceLabel: purchase.code },
+      );
+    }
+
+    for (const line of requested) {
       await tx.purchaseLine.update({ where: { id: line.purchaseLineId }, data: { extraReceivedQuantity: { increment: line.quantity } } });
     }
     await tx.purchase.update({ where: { id: purchase.id }, data: { version: { increment: 1 } } });
-    if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: purchase.id } });
+    if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: receipt?.id ?? purchase.id } });
     await recordActivity(tx, user, {
       module: 'purchases',
       action: 'PURCHASE_EXTRA_RECEIVED',
@@ -738,7 +912,7 @@ export async function recordExtraReceived(
       entityRef: purchase.code,
       storeId: purchase.storeId,
       reason: input.reason,
-      afterData: { total },
+      afterData: { total, receipt: receipt?.code ?? null },
     });
     return { total };
   });
@@ -755,14 +929,18 @@ export async function recordExtraReceived(
  */
 export async function correctPurchaseReceipt(
   user: SessionUser,
-  input: { purchaseId: string; lines: Array<{ purchaseLineId: string; quantity: number }>; reason: string; idempotencyKey?: string | null },
+  input: { purchaseId: string; lines: Array<{ receiptLineId: string; quantity: number }>; reason: string; idempotencyKey?: string | null },
 ): Promise<{ total: number }> {
   if (!user.isAdministrator && !user.permissions.has('purchases.receive')) {
     throw new ForbiddenError('You need the "purchases.receive" permission.');
   }
   if (input.reason.trim().length < 5) throw new ValidationError('Describe the reason (at least 5 characters).', { reason: ['Too short'] });
+  if (new Set(input.lines.map((line) => line.receiptLineId)).size !== input.lines.length) {
+    throw new ValidationError('The same receipt line may only appear once.');
+  }
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.receipt_correct');
+    await lockPurchaseRow(tx, input.purchaseId);
     const purchase = await tx.purchase.findUnique({
       where: { id: input.purchaseId },
       select: {
@@ -770,7 +948,7 @@ export async function correctPurchaseReceipt(
         code: true,
         status: true,
         storeId: true,
-        lines: { select: { id: true, stockItemId: true, orderedQuantity: true, receivedQuantity: true, lostQuantity: true, snapshotSku: true } },
+        lines: { select: { id: true, stockItemId: true, receivedQuantity: true, snapshotSku: true } },
       },
     });
     if (!purchase) throw new NotFoundError('Purchase');
@@ -780,39 +958,130 @@ export async function correctPurchaseReceipt(
 
     const requested = input.lines.filter((line) => line.quantity > 0);
     if (requested.length === 0) throw new ValidationError('Enter at least one quantity.');
-
-    const movements: MovementInput[] = [];
     for (const line of requested) {
-      if (!Number.isInteger(line.quantity) || line.quantity <= 0) {
-        throw new ValidationError('Correction quantities must be whole numbers greater than zero.');
-      }
-      const purchaseLine = purchase.lines.find((candidate) => candidate.id === line.purchaseLineId);
-      if (!purchaseLine) throw new ValidationError('One of the lines no longer belongs to this purchase.');
-      if (line.quantity > purchaseLine.receivedQuantity) {
-        throw new DomainError(
-          `${purchaseLine.snapshotSku}: only ${purchaseLine.receivedQuantity} unit(s) were received, so no more can be corrected.`,
-          'INVALID_QUANTITY',
-        );
-      }
-      movements.push({
-        stockItemId: purchaseLine.stockItemId,
-        sourceBucket: 'ON_HAND',
-        destinationBucket: 'IN_AIR',
-        sourceStoreId: purchase.storeId,
-        destinationStoreId: purchase.storeId,
-        quantity: line.quantity,
-        type: 'PURCHASE_RECEIPT',
-        referenceType: 'PURCHASE',
-        referenceId: purchase.id,
-        referenceNumber: purchase.code,
-        purchaseLineId: purchaseLine.id,
-        reason: `Receipt corrected: ${input.reason}`.slice(0, 500),
-      });
+      if (!Number.isInteger(line.quantity)) throw new ValidationError('Correction quantities must be whole numbers greater than zero.');
+    }
+    const receiptLines = await tx.purchaseReceiptLine.findMany({
+      where: {
+        id: { in: requested.map((line) => line.receiptLineId) },
+        receipt: { is: { purchaseId: purchase.id } },
+      },
+      select: {
+        id: true,
+        quantity: true,
+        isExtraReceived: true,
+        purchaseLineId: true,
+        stockItemId: true,
+        snapshotSku: true,
+        receipt: { select: { code: true } },
+        purchaseLine: { select: { id: true, receivedQuantity: true, snapshotSku: true } },
+        inventoryMovements: {
+          select: {
+            id: true,
+            quantity: true,
+            sourceBucket: true,
+            destinationBucket: true,
+            sourceStoreId: true,
+            destinationStoreId: true,
+            purchaseLineId: true,
+            receiptLineId: true,
+            referenceType: true,
+            referenceId: true,
+            referenceNumber: true,
+            reversesMovementId: true,
+          },
+        },
+      },
+    });
+    const receiptLinesById = new Map(receiptLines.map((line) => [line.id, line]));
+    if (receiptLinesById.size !== requested.length) {
+      throw new ValidationError('A receipt line no longer belongs to this purchase.');
     }
 
-    await applyMovements(tx, movements, { actorId: user.id, actorName: user.name, referenceLabel: purchase.code });
-    for (const line of requested) {
-      await tx.purchaseLine.update({ where: { id: line.purchaseLineId }, data: { receivedQuantity: { decrement: line.quantity } } });
+    const correctionsByPurchaseLine = new Map<string, number>();
+    const toReverse: Array<{
+      id: string;
+      stockItemId: string;
+      sourceBucket: PurchaseMovement['sourceBucket'];
+      destinationBucket: PurchaseMovement['destinationBucket'];
+      sourceStoreId: string | null;
+      destinationStoreId: string | null;
+      quantity: number;
+      referenceType: string;
+      referenceId: string;
+      referenceNumber: string | null;
+      purchaseLineId: string | null;
+      receiptLineId: string | null;
+    }> = [];
+
+    for (const request of requested) {
+      const receiptLine = receiptLinesById.get(request.receiptLineId)!;
+      if (receiptLine.isExtraReceived) {
+        throw new DomainError('Extra-received quantities are corrected from the Extra received action.', 'EXTRA_RECEIPT_CORRECTION');
+      }
+      if (request.quantity > receiptLine.quantity) {
+        throw new DomainError('The correction exceeds the quantity recorded on this receipt line.', 'INVALID_QUANTITY');
+      }
+      correctionsByPurchaseLine.set(
+        receiptLine.purchaseLineId,
+        (correctionsByPurchaseLine.get(receiptLine.purchaseLineId) ?? 0) + request.quantity,
+      );
+
+      const originals = receiptLine.inventoryMovements.filter((movement) =>
+        movement.reversesMovementId === null &&
+        movement.sourceBucket === 'IN_AIR' &&
+        movement.destinationBucket === 'ON_HAND',
+      );
+      let remaining = request.quantity;
+      for (const original of originals) {
+        if (remaining === 0) break;
+        const alreadyReversed = receiptLine.inventoryMovements
+          .filter((movement) => movement.reversesMovementId === original.id)
+          .reduce((sum, movement) => sum + movement.quantity, 0);
+        const available = original.quantity - alreadyReversed;
+        if (available < 0) throw new DomainError('The receipt has inconsistent reversal history.', 'RECEIPT_REVERSAL_CONFLICT');
+        const quantity = Math.min(remaining, available);
+        if (quantity <= 0) continue;
+        toReverse.push({
+          id: original.id,
+          stockItemId: receiptLine.stockItemId,
+          sourceBucket: original.sourceBucket,
+          destinationBucket: original.destinationBucket,
+          sourceStoreId: original.sourceStoreId,
+          destinationStoreId: original.destinationStoreId,
+          quantity,
+          referenceType: 'PURCHASE',
+          referenceId: purchase.id,
+          referenceNumber: purchase.code,
+          purchaseLineId: original.purchaseLineId,
+          receiptLineId: receiptLine.id,
+        });
+        remaining -= quantity;
+      }
+      if (remaining > 0) {
+        const available = request.quantity - remaining;
+        throw new DomainError(
+          `${receiptLine.snapshotSku}: only ${available} unit(s) on this receipt remain eligible for correction.`,
+          'RECEIPT_ALREADY_REVERSED',
+        );
+      }
+    }
+
+    for (const [purchaseLineId, quantity] of correctionsByPurchaseLine) {
+      const purchaseLine = purchase.lines.find((line) => line.id === purchaseLineId);
+      if (!purchaseLine || quantity > purchaseLine.receivedQuantity) {
+        throw new DomainError('The correction exceeds the quantity currently recorded as received.', 'INVALID_QUANTITY');
+      }
+    }
+
+    await reverseMovements(
+      tx,
+      toReverse,
+      { reason: `Receipt corrected: ${input.reason}`, type: 'REVERSAL' },
+      { actorId: user.id, actorName: user.name, referenceLabel: purchase.code },
+    );
+    for (const [purchaseLineId, quantity] of correctionsByPurchaseLine) {
+      await tx.purchaseLine.update({ where: { id: purchaseLineId }, data: { receivedQuantity: { decrement: quantity } } });
     }
     await refreshPurchaseStatus(tx, purchase.id);
     if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: purchase.id } });
@@ -824,7 +1093,10 @@ export async function correctPurchaseReceipt(
       entityRef: purchase.code,
       storeId: purchase.storeId,
       reason: input.reason,
-      afterData: { total: requested.reduce((sum, line) => sum + line.quantity, 0) },
+      afterData: {
+        total: requested.reduce((sum, line) => sum + line.quantity, 0),
+        receipts: requested.map((line) => ({ receiptLineId: line.receiptLineId, receipt: receiptLinesById.get(line.receiptLineId)?.receipt.code })),
+      },
     });
     return { total: requested.reduce((sum, line) => sum + line.quantity, 0) };
   });
@@ -856,6 +1128,7 @@ export async function completePurchase(user: SessionUser, input: { purchaseId: s
   }
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.complete');
+    await lockPurchaseRow(tx, input.purchaseId);
     const purchase = await tx.purchase.findUnique({
       where: { id: input.purchaseId },
       select: {
@@ -928,7 +1201,8 @@ export async function completePurchase(user: SessionUser, input: { purchaseId: s
  * Cancels an open purchase (§3.7).
  *
  * Every stock movement the purchase ever wrote is reversed, in the policy's
- * order: extra received, then received, then lost, then the remaining In air.
+ * order: extra received, prior receipt corrections, received and lost units,
+ * then the remaining In air.
  * The document, its receipts and its history stay; nothing is deleted. The
  * cancellation is refused when On hand no longer holds the units the reversal
  * would take back (they were sold), because a source bucket may never go
@@ -941,6 +1215,7 @@ export async function cancelPurchase(user: SessionUser, input: { purchaseId: str
   if (input.reason.trim().length < 5) throw new ValidationError('Describe the reason (at least 5 characters).', { reason: ['Too short'] });
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.cancel');
+    await lockPurchaseRow(tx, input.purchaseId);
     const purchase = await tx.purchase.findUnique({
       where: { id: input.purchaseId },
       select: {
@@ -968,7 +1243,33 @@ export async function cancelPurchase(user: SessionUser, input: { purchaseId: str
       },
       select: PURCHASE_MOVEMENT_SELECT,
     });
-    const purchaseMovements = movements as PurchaseMovement[];
+    const originalPurchaseMovements = movements as PurchaseMovement[];
+    const originalMovementIds = originalPurchaseMovements.map((movement) => movement.id);
+    const reversalRows = originalMovementIds.length > 0
+      ? await tx.inventoryMovement.findMany({
+          where: { reversesMovementId: { in: originalMovementIds } },
+          select: { reversesMovementId: true, quantity: true },
+        })
+      : [];
+    const reversedQuantityByMovement = new Map<string, number>();
+    for (const reversal of reversalRows) {
+      if (!reversal.reversesMovementId) continue;
+      reversedQuantityByMovement.set(
+        reversal.reversesMovementId,
+        (reversedQuantityByMovement.get(reversal.reversesMovementId) ?? 0) + reversal.quantity,
+      );
+    }
+    for (const movement of originalPurchaseMovements) {
+      if ((reversedQuantityByMovement.get(movement.id) ?? 0) > movement.quantity) {
+        throw new DomainError('A purchase movement has been reversed beyond its original quantity.', 'PURCHASE_MOVEMENT_REVERSAL_CONFLICT');
+      }
+    }
+    const purchaseMovements = originalPurchaseMovements
+      .map((movement) => ({
+        ...movement,
+        quantity: movement.quantity - (reversedQuantityByMovement.get(movement.id) ?? 0),
+      }))
+      .filter((movement) => movement.quantity > 0);
 
     /*
      * §3.7 cancellation order. Each group is reversed as a whole so an earlier
@@ -976,6 +1277,10 @@ export async function cancelPurchase(user: SessionUser, input: { purchaseId: str
      */
     const extra = purchaseMovements.filter((movement) => movement.sourceBucket === 'NULL' && movement.destinationBucket === 'ON_HAND');
     const extraCorrection = purchaseMovements.filter((movement) => movement.sourceBucket === 'ON_HAND' && movement.destinationBucket === 'NULL');
+    // Older receipt corrections were direct On hand → In air movements instead
+    // of linked reversal rows. Undo them first to restore the On-hand units that
+    // the original receipt reversal needs to move back out of the purchase.
+    const priorReceiptCorrections = purchaseMovements.filter((movement) => movement.sourceBucket === 'ON_HAND' && movement.destinationBucket === 'IN_AIR');
     const received = purchaseMovements.filter((movement) => movement.sourceBucket === 'IN_AIR' && movement.destinationBucket === 'ON_HAND');
     const lost = purchaseMovements.filter((movement) => movement.sourceBucket === 'IN_AIR' && movement.destinationBucket === 'LOST_IN_AIR');
     const ordered = purchaseMovements.filter((movement) => movement.sourceBucket === 'NULL' && movement.destinationBucket === 'IN_AIR');
@@ -1008,6 +1313,7 @@ export async function cancelPurchase(user: SessionUser, input: { purchaseId: str
      */
     const returns: Array<{ reason: string; rows: PurchaseMovement[] }> = [
       { reason: 'Cancel purchase: extra received returned to Null', rows: [...extra, ...extraCorrection] },
+      { reason: 'Cancel purchase: prior receipt corrections restored', rows: priorReceiptCorrections },
       { reason: 'Cancel purchase: received stock returned to In air', rows: received },
       { reason: 'Cancel purchase: lost in air returned to In air', rows: lost },
     ];
@@ -1027,6 +1333,7 @@ export async function cancelPurchase(user: SessionUser, input: { purchaseId: str
           referenceId: movement.referenceId,
           referenceNumber: movement.referenceNumber,
           purchaseLineId: movement.purchaseLineId,
+          receiptLineId: movement.receiptLineId,
         })),
         { reason: group.reason, type: 'REVERSAL' },
         { actorId: user.id, actorName: user.name, referenceLabel: purchase.code },
@@ -1057,6 +1364,7 @@ export async function cancelPurchase(user: SessionUser, input: { purchaseId: str
           referenceId: movement.referenceId,
           referenceNumber: movement.referenceNumber,
           purchaseLineId: movement.purchaseLineId,
+          receiptLineId: movement.receiptLineId,
         })),
         { reason: 'Cancel purchase: ordered stock cleared from In air', type: 'REVERSAL' },
         { actorId: user.id, actorName: user.name, referenceLabel: purchase.code },
@@ -1186,7 +1494,19 @@ export async function getPurchaseDetail(id: string, user?: SessionUser) {
           note: true,
           receivedByName: true,
           store: { select: { name: true } },
-          lines: { select: { id: true, quantity: true, unitCost: true, lineTotal: true, snapshotSku: true, snapshotTitle: true } },
+          lines: {
+            select: {
+              id: true,
+              quantity: true,
+              isExtraReceived: true,
+              stockItemId: true,
+              unitCost: true,
+              lineTotal: true,
+              snapshotSku: true,
+              snapshotTitle: true,
+              inventoryMovements: { select: { id: true, quantity: true, reversesMovementId: true } },
+            },
+          },
         },
       },
     },

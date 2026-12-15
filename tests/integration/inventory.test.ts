@@ -4,6 +4,7 @@ import { createTestClient } from './setup';
 import { createCategory, createPurchaseMovementReference, createStore, createUserContext, resetDatabase, stockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { applyMovements, getAvailability, getInAirTotals } from '@/features/inventory/service';
+import { listMovements, movementActors } from '@/features/inventory/movements';
 import { createAdjustment, getAdjustment, listAdjustments, postAdjustment, reverseAdjustment } from '@/features/inventory/adjustments';
 import { getInventoryOverview } from '@/features/inventory/stock-list';
 import { withTransaction } from '@/lib/db-utils';
@@ -280,6 +281,49 @@ describe('availability and bucket scope', () => {
     expect(await prisma.inventoryBalance.count({ where: { bucket: 'IN_AIR', storeId: null } })).toBe(0);
     const onHand = await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId, bucket: 'ON_HAND', storeId } });
     expect(onHand.quantity).toBe(4);
+  });
+
+  it('restricts movement history, actor filters, and in-air totals to an explicit store allowlist', async () => {
+    const otherStore = await createStore(prisma, 'Hidden movement store');
+    const allowedReference = await createPurchaseMovementReference(prisma, { storeId, stockItemId, quantity: 2 });
+    const hiddenReference = await createPurchaseMovementReference(prisma, { storeId: otherStore.id, stockItemId, quantity: 3 });
+    await withTransaction(async (tx) => {
+      await applyMovements(tx, [{
+        stockItemId,
+        sourceBucket: 'NULL',
+        destinationBucket: 'IN_AIR',
+        destinationStoreId: storeId,
+        quantity: 2,
+        type: 'PURCHASE_ORDER',
+        referenceType: 'PURCHASE',
+        referenceId: allowedReference.purchaseId,
+        referenceNumber: allowedReference.purchaseCode,
+        purchaseLineId: allowedReference.purchaseLineId,
+        reason: 'Allowed store movement',
+      }], { actorId: 'allowed-actor', actorName: 'Visible staff' });
+      await applyMovements(tx, [{
+        stockItemId,
+        sourceBucket: 'NULL',
+        destinationBucket: 'IN_AIR',
+        destinationStoreId: otherStore.id,
+        quantity: 3,
+        type: 'PURCHASE_ORDER',
+        referenceType: 'PURCHASE',
+        referenceId: hiddenReference.purchaseId,
+        referenceNumber: hiddenReference.purchaseCode,
+        purchaseLineId: hiddenReference.purchaseLineId,
+        reason: 'Hidden store movement',
+      }], { actorId: 'hidden-actor', actorName: 'Hidden staff' });
+    });
+
+    const history = await listMovements({ stockItemId, storeIds: [storeId], page: 1, pageSize: 50 });
+    expect(history.total).toBe(1);
+    expect(history.rows[0]?.reason).toBe('Allowed store movement');
+    expect(await movementActors(stockItemId, null, [storeId])).toEqual([{ id: 'allowed-actor', name: 'Visible staff' }]);
+    expect((await getInAirTotals([stockItemId], null, [storeId])).get(stockItemId)).toEqual({ inAir: 2, lostInAir: 0 });
+    expect((await listMovements({ stockItemId, storeIds: [], page: 1, pageSize: 50 })).total).toBe(0);
+    expect(await movementActors(stockItemId, null, [])).toEqual([]);
+    expect((await getInAirTotals([stockItemId], null, [])).get(stockItemId)).toEqual({ inAir: 0, lostInAir: 0 });
   });
 
   it('treats Null as a black hole with no balance, while every real bucket stays non-negative', async () => {

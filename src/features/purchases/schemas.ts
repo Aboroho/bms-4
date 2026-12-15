@@ -128,12 +128,12 @@ export const purchaseFormEditSchema = z.object({
 
 export type PurchaseFormEditInput = z.infer<typeof purchaseFormEditSchema>;
 
-/** Receipt correction (§3.5): quantity moving back On hand → In air. */
+/** Receipt-specific correction (§3.5): quantity moving back On hand → In air. */
 export const correctReceiptSchema = z.object({
   purchaseId: z.string().min(1),
   reason: z.string().trim().min(5, 'Describe the reason (5+ characters)').max(500),
   lines: z
-    .array(z.object({ purchaseLineId: z.string().min(1), quantity: z.number().int().min(1).max(100000) }))
+    .array(z.object({ receiptLineId: z.string().min(1), quantity: z.number().int().min(1).max(100000) }))
     .min(1, 'Enter at least one quantity'),
   idempotencyKey,
 });

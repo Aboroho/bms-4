@@ -137,6 +137,35 @@ async function recordReturnAwareLineChangesTx(
       continue;
     }
 
+    const isDirectCourierReturn = change.targetStatus === 'RETURNED' && transitioned.from === 'DISPATCHED';
+    if (isDirectCourierReturn) {
+      if (change.physicallyReceivedAndInspected !== true) {
+        throw new DomainError(
+          'Confirm that the courier return has been physically received and inspected before marking it Returned.',
+          'RETURN_NOT_RECEIVED_OR_INSPECTED',
+        );
+      }
+      const code = await nextDocumentNumber(tx, 'RETURN');
+      const entry = await tx.returnEntry.create({
+        data: {
+          code,
+          orderId: order.id,
+          orderLineId: transitioned.lineId,
+          quantity: transitioned.quantity,
+          reasonKind: 'COURIER_RETURN',
+          note: input.note ?? (change.reason ?? input.reason).slice(0, 500),
+          status: 'RETURNED',
+          transitStoreId: order.storeId,
+          actorId: user.id,
+          actorName: user.name,
+          metadata: { directFromDispatch: true, physicallyReceivedAndInspected: true },
+        },
+        select: { id: true, code: true, orderLineId: true, quantity: true },
+      });
+      createdReturns.push(entry);
+      continue;
+    }
+
     const isReturnReceipt = ['RETURNED', 'DAMAGED', 'LOST'].includes(change.targetStatus);
     const isReturnCancellation = change.targetStatus === 'DELIVERED' && transitioned.from === 'RETURN_PROCESSING';
     if (!isReturnReceipt && !isReturnCancellation) continue;

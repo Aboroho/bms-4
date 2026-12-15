@@ -18,6 +18,8 @@ export { BUCKET_LABELS };
 
 export type MovementFilters = {
   storeId?: string | null;
+  /** Optional allowlist when the caller can see several stores at once. */
+  storeIds?: string[];
   stockItemId?: string | null;
   bucket?: string | null;
   movementType?: string | null;
@@ -32,7 +34,7 @@ export type Movement = Awaited<ReturnType<typeof listMovements>>['rows'][number]
 
 /**
  * The document line a movement came from, ready to link (policy §2.2: "from any
- * movement open the document line"). Exactly one of the four ids is set.
+ * movement open the document line"). Exactly one typed line id is set.
  */
 export type MovementLineLink = {
   kind: 'ORDER' | 'PURCHASE' | 'ADJUSTMENT' | 'TRANSFER';
@@ -46,6 +48,8 @@ const MOVEMENT_LINE_SELECT = {
   orderLine: { select: { orderId: true, order: { select: { code: true } } } },
   purchaseLineId: true,
   purchaseLine: { select: { purchaseId: true, snapshotSku: true, purchase: { select: { code: true } } } },
+  receiptLineId: true,
+  receiptLine: { select: { snapshotSku: true, receipt: { select: { id: true, code: true, purchaseId: true, purchase: { select: { code: true } } } } } },
   adjustmentLineId: true,
   adjustmentLine: { select: { adjustmentId: true, adjustment: { select: { code: true } } } },
   transferLineId: true,
@@ -57,6 +61,11 @@ type MovementLineSource = {
   orderLine: { orderId: string; order: { code: string } } | null;
   purchaseLineId: string | null;
   purchaseLine: { purchaseId: string; snapshotSku: string; purchase: { code: string } } | null;
+  receiptLineId: string | null;
+  receiptLine: {
+    snapshotSku: string;
+    receipt: { id: string; code: string; purchaseId: string; purchase: { code: string } };
+  } | null;
   adjustmentLineId: string | null;
   adjustmentLine: { adjustmentId: string; adjustment: { code: string } } | null;
   transferLineId: string | null;
@@ -67,6 +76,14 @@ export function movementLineLink(row: MovementLineSource | null | undefined): Mo
   if (!row) return null;
   if (row.orderLineId && row.orderLine) {
     return { kind: 'ORDER', lineId: row.orderLineId, label: row.orderLine.order.code, href: `/orders/${row.orderLine.orderId}` };
+  }
+  if (row.receiptLineId && row.receiptLine) {
+    return {
+      kind: 'PURCHASE',
+      lineId: row.receiptLineId,
+      label: `${row.receiptLine.receipt.purchase.code} · ${row.receiptLine.receipt.code}`,
+      href: `/purchases/${row.receiptLine.receipt.purchaseId}`,
+    };
   }
   if (row.purchaseLineId && row.purchaseLine) {
     return { kind: 'PURCHASE', lineId: row.purchaseLineId, label: row.purchaseLine.purchase.code, href: `/purchases/${row.purchaseLine.purchaseId}` };
@@ -88,10 +105,13 @@ export type MovementListFilters = MovementFilters & {
 };
 
 export async function listMovements(filters: MovementFilters & { actorId?: string | null }) {
+  if (!filters.storeId && filters.storeIds?.length === 0) return { rows: [], total: 0 };
   const conditions: Record<string, unknown>[] = [];
   if (filters.stockItemId) conditions.push({ stockItemId: filters.stockItemId });
   if (filters.storeId) {
     conditions.push({ OR: [{ sourceStoreId: filters.storeId }, { destinationStoreId: filters.storeId }] });
+  } else if (filters.storeIds) {
+    conditions.push({ OR: [{ sourceStoreId: { in: filters.storeIds } }, { destinationStoreId: { in: filters.storeIds } }] });
   }
   if (filters.bucket) conditions.push({ OR: [{ sourceBucket: filters.bucket }, { destinationBucket: filters.bucket }] });
   if (filters.movementType) conditions.push({ movementType: filters.movementType });
@@ -179,8 +199,21 @@ export async function getMovementContext(stockItemId: string) {
 }
 
 /** Distinct actors that appear in one variant's ledger, for the filter. */
-export async function movementActors(stockItemId: string) {
-  const rows = await prisma.inventoryMovement.groupBy({ by: ['actorId', 'actorName'], where: { stockItemId, actorId: { not: null } } });
+export async function movementActors(stockItemId: string, storeId?: string | null, storeIds?: string[]) {
+  if (!storeId && storeIds?.length === 0) return [];
+  const storeScope = storeId
+    ? { OR: [{ sourceStoreId: storeId }, { destinationStoreId: storeId }] }
+    : storeIds
+      ? { OR: [{ sourceStoreId: { in: storeIds } }, { destinationStoreId: { in: storeIds } }] }
+      : {};
+  const rows = await prisma.inventoryMovement.groupBy({
+    by: ['actorId', 'actorName'],
+    where: {
+      stockItemId,
+      actorId: { not: null },
+      ...storeScope,
+    },
+  });
   return rows
     .filter((row) => row.actorId)
     .map((row) => ({ id: row.actorId!, name: row.actorName ?? 'Staff' }))

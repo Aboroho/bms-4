@@ -224,9 +224,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
 
   /*
    * Dispatch is recorded on the order, not on each line, so the return/delivery
-   * panel treats the lines of a dispatched parcel as shipped-but-unsettled and
-   * offers the delivery outcomes for them (the service still enforces the line
-   * matrix: CONFIRMED → DELIVERED / RETURN_PROCESSING).
+   * panel treats the lines of a dispatched parcel as shipped-but-unsettled. A
+   * directly recorded courier return is final only after receipt and inspection
+   * are confirmed in the action dialog and the service posts the stock movement.
    */
   const undeliveredLineStatuses: OrderLineStatus[] = ['PENDING', 'CONFIRMED', 'READY_TO_DISPATCH'];
   // Any order that has been dispatched still carries at least one parcel fact
@@ -255,6 +255,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         case 'DISPATCHED':
           availableByTarget.DELIVERED = quantity;
           availableByTarget.RETURN_PROCESSING = quantity;
+          availableByTarget.RETURNED = quantity;
           break;
         case 'DELIVERED':
           availableByTarget.RETURN_PROCESSING = quantity;

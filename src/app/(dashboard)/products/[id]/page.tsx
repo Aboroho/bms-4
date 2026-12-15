@@ -35,6 +35,7 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
   const { id } = await params;
   const context = await getStoreContext();
   const showCosts = costVisible(user);
+  const canViewMovements = user.isAdministrator || user.permissions.has('inventory.movements.view');
 
   let product;
   try {
@@ -109,31 +110,33 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
     ];
   });
   const scopedBalances = balances.filter((balance) => !balance.isBusinessWideTotal && (!storeId || balance.storeId === storeId));
-  const movements = await prisma.inventoryMovement.findMany({
-    where: {
-      stockItemId: { in: stockItemIds },
-      OR: [
-        { sourceStoreId: { in: context.stores.map((store) => store.id) } },
-        { destinationStoreId: { in: context.stores.map((store) => store.id) } },
-      ],
-    },
-    orderBy: { createdAt: 'desc' },
-    take: 30,
-    select: {
-      id: true,
-      movementType: true,
-      quantity: true,
-      sourceBucket: true,
-      destinationBucket: true,
-      reason: true,
-      referenceNumber: true,
-      createdAt: true,
-      sourceStore: { select: { name: true } },
-      destinationStore: { select: { name: true } },
-      stockItem: { select: { sku: true } },
-      actorName: true,
-    },
-  });
+  const movements = canViewMovements
+    ? await prisma.inventoryMovement.findMany({
+        where: {
+          stockItemId: { in: stockItemIds },
+          OR: [
+            { sourceStoreId: { in: context.stores.map((store) => store.id) } },
+            { destinationStoreId: { in: context.stores.map((store) => store.id) } },
+          ],
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 30,
+        select: {
+          id: true,
+          movementType: true,
+          quantity: true,
+          sourceBucket: true,
+          destinationBucket: true,
+          reason: true,
+          referenceNumber: true,
+          createdAt: true,
+          sourceStore: { select: { name: true } },
+          destinationStore: { select: { name: true } },
+          stockItem: { select: { sku: true } },
+          actorName: true,
+        },
+      })
+    : [];
   const totalStock = scopedBalances.reduce((sum, balance) => sum + balance.onHand, 0);
   // Latest variant cost × on-hand units, per stock item (estimate only, §6).
   const costByStockItem = new Map(
@@ -229,7 +232,7 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
             <TabsList>
               <TabsTrigger value="variants">Stock items ({product.stockItems.length})</TabsTrigger>
               <TabsTrigger value="stock">Balances</TabsTrigger>
-              <TabsTrigger value="movements">Ledger</TabsTrigger>
+              {canViewMovements ? <TabsTrigger value="movements">Ledger</TabsTrigger> : null}
               {showCosts ? <TabsTrigger value="costs">Cost history</TabsTrigger> : null}
             </TabsList>
             <TabsContent value="variants" className="mt-3">
@@ -373,7 +376,8 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
                 </>
               )}
             </TabsContent>
-            <TabsContent value="movements" className="mt-3">
+            {canViewMovements ? (
+              <TabsContent value="movements" className="mt-3">
               {movements.length === 0 ? (
                 <EmptyState icon={Package} title="No stock movements" description="Every stock change is recorded here with a running balance." />
               ) : (
@@ -410,7 +414,8 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
                   </Table>
                 </div>
               )}
-            </TabsContent>
+              </TabsContent>
+            ) : null}
             {showCosts ? (
               <TabsContent value="costs" className="mt-3">
                 <div className="space-y-2">

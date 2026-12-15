@@ -244,10 +244,39 @@ describe('profit and loss rules', () => {
     expect(detail.totals.profit.toFixed(2)).toBe('-600.00');
   });
 
-  it('refuses the report without reports.profit', async () => {
+  it('refuses report access without reports.view at the engine boundary', async () => {
+    const viewer = await createUserContext(prisma, { isAdministrator: false, permissions: [] });
+    const result = await runReport(viewer, 'sales-by-date', filters(), RANGE());
+    expect(result).toBeNull();
+  });
+
+  it('refuses the profit report without reports.profit', async () => {
     const viewer = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.view'] });
     const result = await runReport(viewer, 'profit-and-loss', filters(), RANGE());
     expect(result).toBeNull();
+  });
+
+  it('protects purchase-cost reports with costs.view at the engine boundary', async () => {
+    const viewer = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.view'] });
+    expect(await runReport(viewer, 'purchase-costs', filters(), RANGE())).toBeNull();
+    expect(await runReport(viewer, 'purchases-by-supplier', filters(), RANGE())).toBeNull();
+
+    const costViewer = await createUserContext(prisma, {
+      isAdministrator: false,
+      permissions: ['reports.view', 'costs.view'],
+    });
+    expect(await runReport(costViewer, 'purchase-costs', filters(), RANGE())).not.toBeNull();
+  });
+
+  it('protects stock-movement reports with inventory.movements.view', async () => {
+    const viewer = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.view'] });
+    expect(await runReport(viewer, 'stock-movement', filters(), RANGE())).toBeNull();
+
+    const movementViewer = await createUserContext(prisma, {
+      isAdministrator: false,
+      permissions: ['reports.view', 'inventory.movements.view'],
+    });
+    expect(await runReport(movementViewer, 'stock-movement', filters(), RANGE())).not.toBeNull();
   });
 });
 
@@ -295,6 +324,21 @@ describe('stock reports', () => {
     expect(row.in).toBe(50);
     expect(row.closing).toBe(50);
   });
+
+  it('pins a non-administrator movement report to permitted stores even if filters are tampered with', async () => {
+    const otherStoreId = (await createStore(prisma)).id;
+    await seedStockIn(prisma, { storeId: otherStoreId, stockItemId, quantity: 7, actorName: admin.name });
+    const limited = await createUserContext(prisma, {
+      isAdministrator: false,
+      permissions: ['reports.view', 'inventory.movements.view'],
+      storeIds: [storeId],
+    });
+
+    const tampered = await runReport(limited, 'stock-movement', { storeIds: [otherStoreId] }, RANGE());
+    expect(tampered?.table.rows).toHaveLength(0);
+    const defaultScoped = await runReport(limited, 'stock-movement', { storeIds: null }, RANGE());
+    expect(defaultScoped?.table.rows[0]).toMatchObject({ in: 50, closing: 50 });
+  });
 });
 
 describe('exports', () => {
@@ -320,6 +364,46 @@ describe('exports', () => {
 });
 
 describe('background exports', () => {
+  it('rejects queue requests the user is not permitted to run', async () => {
+    const exportOnly = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.export'] });
+    await expect(enqueueExport(exportOnly, {
+      slug: 'sales-by-date',
+      format: 'csv',
+      range: RANGE(),
+      filters: filters(),
+    })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const viewOnly = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.view'] });
+    await expect(enqueueExport(viewOnly, {
+      slug: 'sales-by-date',
+      format: 'csv',
+      range: RANGE(),
+      filters: filters(),
+    })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const noCosts = await createUserContext(prisma, {
+      isAdministrator: false,
+      permissions: ['reports.view', 'reports.export'],
+    });
+    await expect(enqueueExport(noCosts, {
+      slug: 'purchase-costs',
+      format: 'csv',
+      range: RANGE(),
+      filters: filters(),
+    })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const noMovements = await createUserContext(prisma, {
+      isAdministrator: false,
+      permissions: ['reports.view', 'reports.export'],
+    });
+    await expect(enqueueExport(noMovements, {
+      slug: 'stock-movement',
+      format: 'csv',
+      range: RANGE(),
+      filters: filters(),
+    })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
   it('queues a large export, builds it, and keeps it private to its owner', async () => {
     const order = await makeOrder({ quantity: 1 });
     await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
@@ -351,5 +435,46 @@ describe('background exports', () => {
     // Someone else cannot download it, even with the token.
     const stranger = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.view', 'reports.export'] });
     await expect(getExportForDownload(stranger, queued.token)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('rechecks export, cost, and movement permissions when a ready file is downloaded', async () => {
+    const profitJob = await enqueueExport(admin, {
+      slug: 'profit-and-loss',
+      format: 'csv',
+      range: RANGE(),
+      filters: filters(),
+    });
+    await processQueue();
+    const noExport = {
+      ...admin,
+      isAdministrator: false,
+      storeIds: [storeId],
+      permissions: new Set(['reports.view', 'reports.profit']) as typeof admin.permissions,
+    };
+    await expect(getExportForDownload(noExport, profitJob.token)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const costJob = await enqueueExport(admin, {
+      slug: 'purchase-costs',
+      format: 'csv',
+      range: RANGE(),
+      filters: filters(),
+    });
+    await processQueue();
+    const noCosts = {
+      ...admin,
+      isAdministrator: false,
+      storeIds: [storeId],
+      permissions: new Set(['reports.view', 'reports.export']) as typeof admin.permissions,
+    };
+    await expect(getExportForDownload(noCosts, costJob.token)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const movementJob = await enqueueExport(admin, {
+      slug: 'stock-movement',
+      format: 'csv',
+      range: RANGE(),
+      filters: filters(),
+    });
+    await processQueue();
+    await expect(getExportForDownload(noCosts, movementJob.token)).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });

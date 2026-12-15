@@ -101,6 +101,8 @@ export type MovementInput = {
    */
   orderLineId?: string | null;
   purchaseLineId?: string | null;
+  /** Purchase movements for a received quantity point at the exact receipt line. */
+  receiptLineId?: string | null;
   adjustmentLineId?: string | null;
   transferLineId?: string | null;
   reason?: string | null;

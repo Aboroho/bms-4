@@ -452,6 +452,7 @@ export async function reverseAdjustment(
         code: true,
         storeId: true,
         status: true,
+        version: true,
         reasonKind: true,
         lines: { orderBy: { position: 'asc' }, select: { id: true, stockItemId: true, sourceBucket: true, destinationBucket: true, quantity: true, reason: true, movementIds: true } },
       },
@@ -556,10 +557,11 @@ export async function reverseAdjustment(
       });
     }
 
-    await tx.inventoryAdjustment.update({
-      where: { id: adjustment.id },
+    const claimed = await tx.inventoryAdjustment.updateMany({
+      where: { id: adjustment.id, status: 'POSTED', version: adjustment.version },
       data: { status: 'REVERSED', reversedAt: new Date(), reversedById: user.id, reversedByName: user.name, reversalReason: input.reason, version: { increment: 1 } },
     });
+    if (claimed.count !== 1) throw new VersionConflictError('adjustment');
     await recordActivity(tx, user, {
       module: 'inventory',
       action: 'ADJUSTMENT_REVERSED',

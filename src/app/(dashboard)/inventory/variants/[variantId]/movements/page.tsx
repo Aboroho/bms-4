@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { ArrowLeft } from 'lucide-react';
 import { notFound } from 'next/navigation';
-import { requirePermission } from '@/lib/auth/session';
+import { getStoreContext, requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
 import { filterInputClass } from '@/components/shared/filters-bar';
@@ -10,7 +10,7 @@ import { Pagination } from '@/components/shared/pagination';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { BUCKET_LABELS, MOVEMENT_LABELS, getMovementContext, listMovements, movementActors, movementLineLink, movementStoreOptions } from '@/features/inventory/movements';
+import { BUCKET_LABELS, MOVEMENT_LABELS, getMovementContext, listMovements, movementActors, movementLineLink } from '@/features/inventory/movements';
 import { getAvailability, getInAirTotals } from '@/features/inventory/service';
 import { formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
@@ -34,31 +34,50 @@ export default async function VariantMovementsPage({
   params: Promise<{ variantId: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const user = await requirePermission('inventory.view');
+  const user = await requirePermission('inventory.movements.view');
   const { variantId } = await params;
   const search = await searchParams;
   const first = (key: string) => (Array.isArray(search[key]) ? search[key]?.[0] : search[key]) ?? '';
 
   const context = await getMovementContext(variantId).catch(() => null);
   if (!context) notFound();
+  const storeContext = await getStoreContext();
+  const availableStores = storeContext.stores;
+  const requestedStoreId = first('store');
+  const requestedStoreIsVisible = availableStores.some((store) => store.id === requestedStoreId);
+  if (requestedStoreId && requestedStoreId !== 'all' && !requestedStoreIsVisible) notFound();
+  if (!storeContext.isAllStores && !storeContext.activeStoreId) notFound();
 
-  const storeId = first('store');
+  const storeId = requestedStoreId && requestedStoreId !== 'all'
+    ? requestedStoreId
+    : storeContext.isAllStores
+      ? ''
+      : storeContext.activeStoreId;
+  const scopedStores = storeId
+    ? availableStores.filter((store) => store.id === storeId)
+    : availableStores;
+  const canViewBalances = user.isAdministrator || user.permissions.has('inventory.view');
   const bucket = first('bucket');
   const movementType = first('type');
   const actorId = first('actor');
   const includeReservations = first('reservations') === '1';
   const page = Math.max(1, Number(first('page') || 1));
 
-  const [{ rows, total }, actors, stores, inAirTotals] = await Promise.all([
-    listMovements({ stockItemId: variantId, storeId: storeId || null, bucket: bucket || null, movementType: movementType || null, actorId: actorId || null, page, pageSize: PAGE_SIZE }),
-    movementActors(variantId),
-    movementStoreOptions(),
-    // Scope In air and Lost in air to the selected store, or sum visible stores.
-    getInAirTotals([variantId], storeId || null),
+  const visibleStoreIds = scopedStores.map((store) => store.id);
+  const allStoreScope = storeId ? undefined : visibleStoreIds;
+  const [{ rows, total }, actors, inAirTotals] = await Promise.all([
+    listMovements({ stockItemId: variantId, storeId: storeId || null, storeIds: allStoreScope, bucket: bucket || null, movementType: movementType || null, actorId: actorId || null, page, pageSize: PAGE_SIZE }),
+    movementActors(variantId, storeId || null, allStoreScope),
+    // With no single store selected, limit these totals to stores visible to this user.
+    canViewBalances
+      ? getInAirTotals([variantId], storeId || null, allStoreScope)
+      : Promise.resolve(new Map<string, { inAir: number; lostInAir: number }>()),
   ]);
-  const perStore = await Promise.all(stores.map(async (store) => ({ store, availability: (await getAvailability(store.id, [variantId])).get(variantId)! })));
+  const perStore = canViewBalances
+    ? await Promise.all(scopedStores.map(async (store) => ({ store, availability: (await getAvailability(store.id, [variantId])).get(variantId)! })))
+    : [];
   const balances = inAirTotals.get(variantId) ?? { inAir: 0, lostInAir: 0 };
-  const visiblePerStore = storeId ? perStore.filter((entry) => entry.store.id === storeId) : perStore;
+  const visiblePerStore = perStore;
   const availabilityTotals = visiblePerStore.reduce(
     (totals, entry) => ({
       onHand: totals.onHand + (entry.availability?.onHand ?? 0),
@@ -74,6 +93,10 @@ export default async function VariantMovementsPage({
   );
   const showCosts = user.isAdministrator || user.permissions.has('costs.view') || user.permissions.has('inventory.cost.view');
   const canExport = user.isAdministrator || user.permissions.has('reports.export');
+  const canViewInventory = user.isAdministrator || user.permissions.has('inventory.view');
+  const canViewProducts = user.isAdministrator || user.permissions.has('products.view');
+  const backHref = canViewInventory ? '/inventory' : canViewProducts ? `/products/${context.productId}` : null;
+  const backLabel = canViewInventory ? 'Inventory' : 'Product';
   const activeFilterCount = [storeId, bucket, movementType, actorId, includeReservations ? '1' : ''].filter(Boolean).length;
 
   const makeHref = (nextPage: number) => {
@@ -86,7 +109,7 @@ export default async function VariantMovementsPage({
     return `/inventory/variants/${variantId}/movements?${query.toString()}`;
   };
 
-  const cards = [
+  const cards = canViewBalances ? [
     { label: 'On hand', value: availabilityTotals.onHand },
     { label: 'Booked', value: availabilityTotals.booked },
     { label: 'Available', value: availabilityTotals.available },
@@ -97,7 +120,7 @@ export default async function VariantMovementsPage({
     { label: 'Lost', value: availabilityTotals.lost },
     { label: 'In air', value: balances.inAir },
     { label: 'Lost in air', value: balances.lostInAir },
-  ];
+  ] : [];
 
   return (
     <div className="space-y-4">
@@ -116,29 +139,35 @@ export default async function VariantMovementsPage({
           </span>
         }
         breadcrumbs={[
-          { label: 'Inventory', href: '/inventory' },
-          { label: context.productTitle, href: `/products/${context.productId}` },
+          ...(canViewInventory ? [{ label: 'Inventory', href: '/inventory' }] : []),
+          canViewProducts
+            ? { label: context.productTitle, href: `/products/${context.productId}` }
+            : { label: context.productTitle },
           { label: 'Movements' },
         ]}
         actions={
-          <Button asChild variant="outline" size="sm">
-            <Link href="/inventory">
-              <ArrowLeft className="size-4" /> Inventory
-            </Link>
-          </Button>
+          backHref ? (
+            <Button asChild variant="outline" size="sm">
+              <Link href={backHref}>
+                <ArrowLeft className="size-4" /> {backLabel}
+              </Link>
+            </Button>
+          ) : undefined
         }
       />
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        {cards.map((card) => (
-          <div key={card.label} className="rounded-xl border bg-card p-3">
-            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{card.label}</p>
-            <p className={cn('mt-1 text-xl font-semibold tabular-nums', card.label === 'Available' && card.value < 0 ? 'text-destructive' : '')}>
-              {card.value}
-            </p>
-          </div>
-        ))}
-      </div>
+      {cards.length > 0 ? (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          {cards.map((card) => (
+            <div key={card.label} className="rounded-xl border bg-card p-3">
+              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{card.label}</p>
+              <p className={cn('mt-1 text-xl font-semibold tabular-nums', card.label === 'Available' && card.value < 0 ? 'text-destructive' : '')}>
+                {card.value}
+              </p>
+            </div>
+          ))}
+        </div>
+      ) : null}
 
       <ResponsiveFilters
         action={`/inventory/variants/${variantId}/movements`}
@@ -149,8 +178,8 @@ export default async function VariantMovementsPage({
       >
         <FilterField label="Store">
           <select id="store" name="store" defaultValue={storeId} className={`${filterInputClass()} w-full`}>
-            <option value="">All stores</option>
-            {stores.map((store) => (
+            {storeContext.isAllStores ? <option value="">All stores</option> : null}
+            {availableStores.map((store) => (
               <option key={store.id} value={store.id}>{store.name}</option>
             ))}
           </select>

@@ -35,6 +35,10 @@ export type ReportDefinition = {
   description: string;
   /** Profit figures are gated (spec 3: reports.profit). */
   needsProfit?: boolean;
+  /** Receipt and purchase valuation figures are gated (costs.view). */
+  needsCosts?: boolean;
+  /** The detailed stock-movement report is gated (inventory.movements.view). */
+  needsMovements?: boolean;
   /** Drill-down target for a row, when one exists. */
   drilldown?: 'orders' | 'purchases' | 'inventory';
   filters: ReportFilterKey[];
@@ -110,6 +114,7 @@ export const REPORTS: ReportDefinition[] = [
     title: 'Stock movement',
     category: 'Inventory',
     description: 'Opening, in, out and closing per variant for the period, built from the movement ledger.',
+    needsMovements: true,
     filters: ['movementType', 'store'],
   },
   {
@@ -132,6 +137,7 @@ export const REPORTS: ReportDefinition[] = [
     title: 'Purchases by supplier',
     category: 'Purchases',
     description: 'What was ordered from each supplier and how much has arrived.',
+    needsCosts: true,
     drilldown: 'purchases',
     filters: ['supplier'],
   },
@@ -148,6 +154,7 @@ export const REPORTS: ReportDefinition[] = [
     title: 'Purchase costs',
     category: 'Purchases',
     description: "Every receipt batch with the unit cost recorded on the receipt and its line value. Receipt costs never rewrite the variant's current cost.",
+    needsCosts: true,
     filters: ['supplier'],
   },
   {

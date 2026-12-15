@@ -47,6 +47,7 @@ export default async function SearchPage({
   const showInTransit = storeScope.storeId === null;
   const canAdjust = user.isAdministrator || user.permissions.has('inventory.adjust');
   const canTransfer = user.isAdministrator || user.permissions.has('transfers.create');
+  const canViewMovements = user.isAdministrator || user.permissions.has('inventory.movements.view');
 
   const hasResults = (result?.orders.length ?? 0) > 0 || (result?.products.length ?? 0) > 0;
 
@@ -170,6 +171,7 @@ export default async function SearchPage({
                     showInTransit={showInTransit}
                     canAdjust={canAdjust}
                     canTransfer={canTransfer}
+                    canViewMovements={canViewMovements}
                     defaultOpen={false}
                     showCatalogueLink={canViewProducts}
                   />

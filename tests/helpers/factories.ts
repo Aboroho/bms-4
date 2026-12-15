@@ -105,7 +105,7 @@ export function decimal(value: string | number): Prisma.Decimal {
 export async function createPurchaseMovementReference(
   db: PrismaClient | Prisma.TransactionClient,
   options: { storeId: string; stockItemId: string; quantity: number; received?: boolean },
-): Promise<{ purchaseId: string; purchaseCode: string; purchaseLineId: string }> {
+): Promise<{ purchaseId: string; purchaseCode: string; purchaseLineId: string; receiptLineId: string | null }> {
   const stockItem = await db.stockItem.findUniqueOrThrow({
     where: { id: options.stockItemId },
     select: { title: true, sku: true, variantLabel: true },
@@ -133,8 +133,9 @@ export async function createPurchaseMovementReference(
   const line = purchase.lines[0];
   if (!line) throw new Error('Test purchase fixture did not create a line.');
 
+  let receiptLineId: string | null = null;
   if (received) {
-    await db.purchaseReceipt.create({
+    const receipt = await db.purchaseReceipt.create({
       data: {
         code: unique('TEST-RCPT').toUpperCase(),
         purchaseId: purchase.id,
@@ -152,10 +153,12 @@ export async function createPurchaseMovementReference(
           },
         },
       },
+      select: { lines: { select: { id: true } } },
     });
+    receiptLineId = receipt.lines[0]?.id ?? null;
   }
 
-  return { purchaseId: purchase.id, purchaseCode: purchase.code, purchaseLineId: line.id };
+  return { purchaseId: purchase.id, purchaseCode: purchase.code, purchaseLineId: line.id, receiptLineId };
 }
 
 /**
@@ -188,7 +191,9 @@ export async function stockIn(
         referenceType: 'PURCHASE',
         referenceId: reference.purchaseId,
         referenceNumber: reference.purchaseCode,
-        purchaseLineId: reference.purchaseLineId,
+        ...(reference.receiptLineId
+          ? { receiptLineId: reference.receiptLineId }
+          : { purchaseLineId: reference.purchaseLineId }),
         reason: 'Opening stock for a test',
       }],
       { actorName: options.actorName ?? 'Test User', isSystem: true },

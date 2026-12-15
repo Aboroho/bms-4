@@ -96,9 +96,10 @@ export const LINE_TRANSITIONS: Record<OrderLineStatus, OrderLineStatus[]> = {
   ON_HOLD: [],
   READY_TO_DISPATCH: [],
   // Dispatch is recorded at order level (only from Ready to dispatch) and stamps
-  // every line with it, so the handover is the one way a line becomes Dispatched.
-  // The services enforce that; there is no line-level action for it (§3.3).
-  DISPATCHED: ['DELIVERED', 'RETURN_PROCESSING'],
+  // every line with it. A physically received and inspected courier return may
+  // be recorded directly as Returned; the service requires an explicit receipt
+  // confirmation and posts the outgoing-transit → On hand movement atomically.
+  DISPATCHED: ['DELIVERED', 'RETURN_PROCESSING', 'RETURNED'],
   // Line-level statuses: the courier's report about quantity already shipped.
   DELIVERED: ['RETURN_PROCESSING', 'EXCHANGE_PROCESSING'],
   RETURN_PROCESSING: ['RETURNED', 'DAMAGED', 'LOST'],

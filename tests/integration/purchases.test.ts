@@ -3,6 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createAttribute, createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
+import { applyMovements } from '@/features/inventory/service';
 import { cancelPurchase, completePurchase, correctPurchaseReceipt, createPurchase, editPurchase, getPurchaseDetail, listPurchases, pendingOf, receivePurchase, recordExtraReceived, updatePurchase } from '@/features/purchases/service';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
 
@@ -281,12 +282,14 @@ describe('receiving', () => {
     const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
     expect(receiptLine.unitCost.toString()).toBe('520');
     expect(receiptLine.lineTotal.toString()).toBe('5200');
+    expect(receiptLine.isExtraReceived).toBe(false);
     // Catalogue cost is manual only.
     const variant = await prisma.productVariant.findFirstOrThrow({ where: { stockItem: { id: stockItemId } }, select: { cost: true } });
     expect(variant.cost?.toString()).toBe('500');
 
-    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { stockItemId, movementType: 'PURCHASE_RECEIPT' } });
+    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { receiptLineId: receiptLine.id, movementType: 'PURCHASE_RECEIPT' } });
     expect(movement.referenceNumber).toBe(purchase.code);
+    expect(movement.purchaseLineId).toBeNull();
     expect(movement.sourceBucket).toBe('IN_AIR');
     expect(movement.destinationBucket).toBe('ON_HAND');
   });
@@ -382,8 +385,11 @@ describe('extra received (§3.3.2)', () => {
     expect(await bucket('ON_HAND')).toBe(12);
 
     // The surplus came from Null, because it was never part of the order.
-    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { purchaseLineId: lineId, sourceBucket: 'NULL', destinationBucket: 'ON_HAND' } });
+    const extraReceiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { purchaseLineId: lineId, isExtraReceived: true } });
+    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { receiptLineId: extraReceiptLine.id, sourceBucket: 'NULL', destinationBucket: 'ON_HAND' } });
+    expect(extraReceiptLine.quantity).toBe(2);
     expect(movement.quantity).toBe(2);
+    expect(movement.purchaseLineId).toBeNull();
     expect(movement.referenceType).toBe('PURCHASE');
     expect(movement.reason).toContain('Extra received');
   });
@@ -398,6 +404,10 @@ describe('extra received (§3.3.2)', () => {
     await recordExtraReceived(admin, { purchaseId: purchase.id, reason: 'counted only one spare', lines: [{ purchaseLineId: lineId, quantity: -2 }] });
     expect(await bucket('ON_HAND')).toBe(11);
     expect((await prisma.purchaseLine.findFirstOrThrow({ where: { id: lineId } })).extraReceivedQuantity).toBe(1);
+    const extraReceiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { purchaseLineId: lineId, isExtraReceived: true } });
+    const originalExtraMovement = await prisma.inventoryMovement.findFirstOrThrow({ where: { receiptLineId: extraReceiptLine.id, reversesMovementId: null } });
+    const extraReversal = await prisma.inventoryMovement.findFirstOrThrow({ where: { reversesMovementId: originalExtraMovement.id } });
+    expect(extraReversal).toMatchObject({ quantity: 2, receiptLineId: extraReceiptLine.id, sourceBucket: 'ON_HAND', destinationBucket: 'NULL' });
 
     /*
      * Once the spare sold, On hand no longer holds it. Reducing extra received
@@ -444,6 +454,63 @@ describe('cancelling a purchase (§3.7)', () => {
     // History stays: the original order movement is still there.
     expect(await prisma.inventoryMovement.count({ where: { referenceType: 'PURCHASE', referenceId: purchase.id, reversesMovementId: null } })).toBe(1);
     expect(await prisma.inventoryMovement.count({ where: { referenceType: 'PURCHASE', referenceId: purchase.id, reversesMovementId: { not: null } } })).toBe(1);
+  });
+
+  it('nets partial receipt corrections before cancellation and keeps each reversal on its receipt line', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const receipt = await receive(purchase.id, 6);
+    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
+    const original = await prisma.inventoryMovement.findFirstOrThrow({
+      where: { receiptLineId: receiptLine.id, sourceBucket: 'IN_AIR', destinationBucket: 'ON_HAND' },
+    });
+
+    await correctPurchaseReceipt(receiver, {
+      purchaseId: purchase.id,
+      reason: 'Two units were returned',
+      lines: [{ receiptLineId: receiptLine.id, quantity: 2 }],
+    });
+    expect(await bucket('ON_HAND')).toBe(4);
+    expect(await bucket('IN_AIR')).toBe(6);
+
+    await cancelPurchase(admin, { purchaseId: purchase.id, reason: 'supplier cancelled order', idempotencyKey: unique('cancel') });
+
+    expect(await bucket('ON_HAND')).toBe(0);
+    expect(await bucket('IN_AIR')).toBe(0);
+    const reversals = await prisma.inventoryMovement.findMany({ where: { reversesMovementId: original.id } });
+    expect(reversals.map((movement) => movement.quantity).sort()).toEqual([2, 4]);
+    expect(reversals.every((movement) => movement.receiptLineId === receiptLine.id && movement.purchaseLineId === null)).toBe(true);
+  });
+
+  it('cancels receipts corrected by the pre-reversal ledger format', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    await receive(purchase.id, 6);
+    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
+
+    // Prior releases recorded a direct On hand → In air correction against the
+    // purchase line. Preserve and net that existing history during cancellation.
+    await prisma.$transaction(async (tx) => {
+      await applyMovements(tx, [{
+        stockItemId,
+        sourceBucket: 'ON_HAND',
+        destinationBucket: 'IN_AIR',
+        sourceStoreId: storeId,
+        destinationStoreId: storeId,
+        quantity: 2,
+        type: 'PURCHASE_RECEIPT',
+        referenceType: 'PURCHASE',
+        referenceId: purchase.id,
+        referenceNumber: purchase.code,
+        purchaseLineId: line.id,
+        reason: 'Legacy receipt correction',
+      }]);
+      await tx.purchaseLine.update({ where: { id: line.id }, data: { receivedQuantity: { decrement: 2 } } });
+    });
+
+    expect(await bucket('ON_HAND')).toBe(4);
+    expect(await bucket('IN_AIR')).toBe(6);
+    await cancelPurchase(admin, { purchaseId: purchase.id, reason: 'supplier cancelled order', idempotencyKey: unique('cancel') });
+    expect(await bucket('ON_HAND')).toBe(0);
+    expect(await bucket('IN_AIR')).toBe(0);
   });
 
   it('reverses receipts only while On hand still covers them', async () => {
@@ -559,13 +626,14 @@ describe('editing an open purchase (§3.7)', () => {
 describe('receipt correction (§3.5)', () => {
   it('moves received units back On hand → In air and makes them pending again', async () => {
     const purchase = await createPurchase(admin, basePurchase());
-    await receive(purchase.id, 6);
+    const receipt = await receive(purchase.id, 6);
     const lineId = (await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).id;
+    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
 
     const result = await correctPurchaseReceipt(receiver, {
       purchaseId: purchase.id,
       reason: 'Two pairs went back to the supplier',
-      lines: [{ purchaseLineId: lineId, quantity: 2 }],
+      lines: [{ receiptLineId: receiptLine.id, quantity: 2 }],
     });
     expect(result.total).toBe(2);
     expect(await bucket('ON_HAND')).toBe(4);
@@ -575,37 +643,77 @@ describe('receipt correction (§3.5)', () => {
     expect(line.receivedQuantity).toBe(4);
     expect(pendingOf(line)).toBe(6);
 
+    const originalMovement = await prisma.inventoryMovement.findFirstOrThrow({
+      where: { receiptLineId: receiptLine.id, sourceBucket: 'IN_AIR', destinationBucket: 'ON_HAND' },
+    });
     const movement = await prisma.inventoryMovement.findFirstOrThrow({
-      where: { purchaseLineId: lineId, sourceBucket: 'ON_HAND', destinationBucket: 'IN_AIR' },
+      where: { receiptLineId: receiptLine.id, sourceBucket: 'ON_HAND', destinationBucket: 'IN_AIR' },
     });
     expect(movement.quantity).toBe(2);
+    expect(movement.reversesMovementId).toBe(originalMovement.id);
     expect(movement.sourceStoreId).toBe(storeId);
     expect(movement.destinationStoreId).toBe(storeId);
   });
 
+  it('allows partial receipt reversals while preserving the original movement and receipt line', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const receipt = await receive(purchase.id, 5);
+    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
+    const original = await prisma.inventoryMovement.findFirstOrThrow({ where: { receiptLineId: receiptLine.id, reversesMovementId: null } });
+
+    await correctPurchaseReceipt(receiver, {
+      purchaseId: purchase.id,
+      reason: 'First partial correction',
+      lines: [{ receiptLineId: receiptLine.id, quantity: 2 }],
+    });
+    await correctPurchaseReceipt(receiver, {
+      purchaseId: purchase.id,
+      reason: 'Second partial correction',
+      lines: [{ receiptLineId: receiptLine.id, quantity: 1 }],
+    });
+
+    const reversals = await prisma.inventoryMovement.findMany({ where: { reversesMovementId: original.id } });
+    expect(reversals.map((movement) => movement.quantity).sort()).toEqual([1, 2]);
+    expect(await prisma.inventoryMovement.findUniqueOrThrow({ where: { id: original.id } })).toMatchObject({
+      quantity: 5,
+      receiptLineId: receiptLine.id,
+      reversesMovementId: null,
+    });
+    expect((await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).receivedQuantity).toBe(2);
+    expect(await bucket('ON_HAND')).toBe(2);
+
+    const movementCount = await prisma.inventoryMovement.count({ where: { receiptLineId: receiptLine.id } });
+    await expect(correctPurchaseReceipt(receiver, {
+      purchaseId: purchase.id,
+      reason: 'Too much correction',
+      lines: [{ receiptLineId: receiptLine.id, quantity: 3 }],
+    })).rejects.toMatchObject({ code: 'RECEIPT_ALREADY_REVERSED' });
+    expect(await prisma.inventoryMovement.count({ where: { receiptLineId: receiptLine.id } })).toBe(movementCount);
+  });
+
   it('refuses to correct more than was received and needs On hand to cover it', async () => {
     const purchase = await createPurchase(admin, basePurchase());
-    await receive(purchase.id, 4);
-    const lineId = (await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).id;
+    const receipt = await receive(purchase.id, 4);
+    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
 
     await expect(
-      correctPurchaseReceipt(receiver, { purchaseId: purchase.id, reason: 'too many', lines: [{ purchaseLineId: lineId, quantity: 5 }] }),
+      correctPurchaseReceipt(receiver, { purchaseId: purchase.id, reason: 'too many', lines: [{ receiptLineId: receiptLine.id, quantity: 5 }] }),
     ).rejects.toMatchObject({ code: 'INVALID_QUANTITY' });
 
     // Sent back after the stock was already sold: there is nothing On hand to take back.
     await prisma.inventoryBalance.updateMany({ where: { stockItemId, storeId, bucket: 'ON_HAND' }, data: { quantity: 1 } });
     await expect(
-      correctPurchaseReceipt(receiver, { purchaseId: purchase.id, reason: 'stock already sold', lines: [{ purchaseLineId: lineId, quantity: 2 }] }),
+      correctPurchaseReceipt(receiver, { purchaseId: purchase.id, reason: 'stock already sold', lines: [{ receiptLineId: receiptLine.id, quantity: 2 }] }),
     ).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });
   });
 
   it('refuses once the purchase is complete', async () => {
     const purchase = await createPurchase(admin, basePurchase());
-    await receive(purchase.id, 4);
+    const receipt = await receive(purchase.id, 4);
     await completePurchase(admin, { purchaseId: purchase.id, reason: 'closing', idempotencyKey: unique('complete') });
-    const lineId = (await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).id;
+    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
     await expect(
-      correctPurchaseReceipt(receiver, { purchaseId: purchase.id, reason: 'too late', lines: [{ purchaseLineId: lineId, quantity: 1 }] }),
+      correctPurchaseReceipt(receiver, { purchaseId: purchase.id, reason: 'too late', lines: [{ receiptLineId: receiptLine.id, quantity: 1 }] }),
     ).rejects.toMatchObject({ code: 'INVALID_STATUS' });
   });
 });

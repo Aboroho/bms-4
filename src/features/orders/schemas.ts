@@ -134,6 +134,7 @@ export const recordLineStatusChangesSchema = z.object({
     orderLineId: z.string().min(1),
     quantity: positiveInt,
     status: z.enum(['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'LOST']),
+    physicallyReceivedAndInspected: z.boolean().default(false),
   })).min(1).max(100).refine(
     (changes) => new Set(changes.map((change) => change.orderLineId)).size === changes.length,
     'The same order line may only appear once.',
@@ -149,6 +150,7 @@ export const transitionOrderLineAllocationSchema = z.object({
   quantity: positiveInt,
   targetStatus: z.enum(['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST']),
   storeId: z.string().trim().min(1).nullish().transform((value) => value || null),
+  physicallyReceivedAndInspected: z.boolean().default(false),
   reason: optionalText(500),
   note: optionalText(500),
 });

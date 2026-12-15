@@ -347,28 +347,31 @@ async function productsQuery(url: URL, user: SessionUser) {
       }];
     });
     const scopedBalances = balances.filter((balance) => !balance.isAggregateTotal);
-    const movements = await prisma.inventoryMovement.findMany({
-      where: {
-        stockItemId: { in: stockItemIds },
-        OR: [{ sourceStoreId: { in: scopedStoreIds } }, { destinationStoreId: { in: scopedStoreIds } }],
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 30,
-      select: {
-        id: true,
-        movementType: true,
-        quantity: true,
-        sourceBucket: true,
-        destinationBucket: true,
-        reason: true,
-        referenceNumber: true,
-        createdAt: true,
-        sourceStore: { select: { name: true } },
-        destinationStore: { select: { name: true } },
-        stockItem: { select: { sku: true } },
-        actorName: true,
-      },
-    });
+    const canViewMovements = user.isAdministrator || user.permissions.has('inventory.movements.view');
+    const movements = canViewMovements
+      ? await prisma.inventoryMovement.findMany({
+          where: {
+            stockItemId: { in: stockItemIds },
+            OR: [{ sourceStoreId: { in: scopedStoreIds } }, { destinationStoreId: { in: scopedStoreIds } }],
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 30,
+          select: {
+            id: true,
+            movementType: true,
+            quantity: true,
+            sourceBucket: true,
+            destinationBucket: true,
+            reason: true,
+            referenceNumber: true,
+            createdAt: true,
+            sourceStore: { select: { name: true } },
+            destinationStore: { select: { name: true } },
+            stockItem: { select: { sku: true } },
+            actorName: true,
+          },
+        })
+      : [];
     return {
       product,
       balances,
@@ -448,7 +451,7 @@ async function inventoryAdjustmentsQuery(url: URL, user: SessionUser) {
 }
 
 async function inventoryMovementsQuery(url: URL, user: SessionUser) {
-  requireApiPermission(user, 'inventory.view');
+  requireApiPermission(user, 'inventory.movements.view');
   const storeId = requiredText(url, 'storeId');
   const stockItemId = requiredText(url, 'stockItemId');
   await requireActiveStore(storeId, user);

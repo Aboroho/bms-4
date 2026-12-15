@@ -119,6 +119,11 @@ export function movementForLineTransition(input: {
       // A delivered unit begins its return from Complete.
       return { ...base, sourceBucket: 'COMPLETE', destinationBucket: 'INCOMING_TRANSIT', sourceStoreId: orderStore, destinationStoreId: transitStore, type: 'ORDER_STATUS' };
     case 'RETURNED':
+      if (from === 'DISPATCHED') {
+        // Direct courier return: only after physical receipt and inspection has
+        // been confirmed by the return-aware service.
+        return { ...base, sourceBucket: 'OUTGOING_TRANSIT', destinationBucket: 'ON_HAND', sourceStoreId: orderStore, destinationStoreId: transitStore, type: 'ORDER_STATUS' };
+      }
       return { ...base, sourceBucket: 'INCOMING_TRANSIT', destinationBucket: 'ON_HAND', sourceStoreId: transitStore, destinationStoreId: transitStore, type: 'ORDER_STATUS' };
     case 'DAMAGED':
       return { ...base, sourceBucket: 'INCOMING_TRANSIT', destinationBucket: 'DAMAGED', sourceStoreId: transitStore, destinationStoreId: transitStore, type: 'ORDER_STATUS' };

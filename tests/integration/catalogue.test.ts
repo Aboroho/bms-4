@@ -496,7 +496,7 @@ describe('variant products', () => {
         referenceType: 'PURCHASE',
         referenceId: movementReference.purchaseId,
         referenceNumber: movementReference.purchaseCode,
-        purchaseLineId: movementReference.purchaseLineId,
+        receiptLineId: movementReference.receiptLineId!,
         reason: 'Trade history for the variant',
       }], { actorName: 'Test User', isSystem: true });
     });

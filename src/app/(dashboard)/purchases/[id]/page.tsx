@@ -59,6 +59,21 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
       })
     : [];
   const onHandByItem = new Map(onHandRows.map((row) => [row.stockItemId, row.quantity]));
+  const correctionLines = purchase.receipts.flatMap((receipt) => receipt.lines
+    .filter((line) => !line.isExtraReceived)
+    .map((line) => {
+      const reversedQuantity = line.inventoryMovements
+        .filter((movement) => movement.reversesMovementId !== null)
+        .reduce((sum, movement) => sum + movement.quantity, 0);
+      return {
+        id: line.id,
+        receiptCode: receipt.code,
+        sku: line.snapshotSku,
+        title: line.snapshotTitle,
+        remainingQuantity: Math.max(0, line.quantity - reversedQuantity),
+        onHand: onHandByItem.get(line.stockItemId) ?? 0,
+      };
+    }));
   const receivedValue = receivedValueOf(purchase.receipts);
   const orderedUnits = purchase.lines.reduce((total, line) => total + line.orderedQuantity, 0);
   const receivedUnits = purchase.lines.reduce((total, line) => total + line.receivedQuantity, 0);
@@ -117,16 +132,7 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                 <CardTitle className="text-base">Lines</CardTitle>
                 <div className="flex flex-wrap items-center gap-2">
                   {canCorrectReceipt ? (
-                    <ReceiptCorrectionForm
-                      purchaseId={purchase.id}
-                      lines={purchase.lines.map((line) => ({
-                        id: line.id,
-                        sku: line.snapshotSku,
-                        title: line.snapshotTitle,
-                        receivedQuantity: line.receivedQuantity,
-                        onHand: onHandByItem.get(line.stockItemId) ?? 0,
-                      }))}
-                    />
+                    <ReceiptCorrectionForm purchaseId={purchase.id} lines={correctionLines} />
                   ) : null}
                   {canAdjustExtra ? (
                     <ExtraReceivedForm
@@ -230,19 +236,33 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                       </div>
                     </div>
                     <div className="divide-y">
-                      {receipt.lines.map((line) => (
-                        <div key={line.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
-                          <span className="min-w-0 flex-1">
-                            <span className="block break-words">{line.snapshotTitle}</span>
-                            <span className="block break-all font-mono text-xs text-muted-foreground">{line.snapshotSku}</span>
-                          </span>
-                          <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                            <span className="tabular-nums">×{line.quantity}</span>
-                            {showCosts ? <span className="tabular-nums">@ {formatMoney(line.unitCost)}</span> : null}
-                            {showCosts ? <span className="font-medium tabular-nums">{formatMoney(line.lineTotal)}</span> : null}
-                          </span>
-                        </div>
-                      ))}
+                      {receipt.lines.map((line) => {
+                        const reversedQuantity = line.inventoryMovements
+                          .filter((movement) => movement.reversesMovementId !== null)
+                          .reduce((sum, movement) => sum + movement.quantity, 0);
+                        const remainingQuantity = Math.max(0, line.quantity - reversedQuantity);
+                        return (
+                          <div key={line.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+                            <span className="min-w-0 flex-1">
+                              <span className="flex flex-wrap items-center gap-2 break-words">
+                                {line.snapshotTitle}
+                                {line.isExtraReceived ? <Badge variant="warning">Extra received</Badge> : null}
+                              </span>
+                              <span className="block break-all font-mono text-xs text-muted-foreground">{line.snapshotSku}</span>
+                              {reversedQuantity > 0 ? (
+                                <span className="block text-xs text-muted-foreground">
+                                  {remainingQuantity} remaining · {reversedQuantity} reversed
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                              <span className="tabular-nums">×{line.quantity}</span>
+                              {showCosts ? <span className="tabular-nums">@ {formatMoney(line.unitCost)}</span> : null}
+                              {showCosts ? <span className="font-medium tabular-nums">{formatMoney(line.lineTotal)}</span> : null}
+                            </span>
+                          </div>
+                        );
+                      })}
                     </div>
                     {receipt.note ? <p className="border-t px-3 py-2 text-xs text-muted-foreground">Note: {receipt.note}</p> : null}
                   </div>

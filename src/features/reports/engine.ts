@@ -828,7 +828,11 @@ async function inventoryValuation(filters: ReportFilters, showCosts: boolean): P
     map.set(key, entry);
   }
   const rows = [...map.values()]
-    .sort((a, b) => Number(b.cost) - Number(a.cost))
+    .sort((a, b) =>
+      showCosts
+        ? Number(b.cost) - Number(a.cost)
+        : Number(b.retail) - Number(a.retail),
+    )
     .map((entry) => ({
       sku: entry.sku,
       product: entry.product,
@@ -1825,12 +1829,33 @@ export function canSeeProfit(user: SessionUser): boolean {
   return user.isAdministrator || user.permissions.has('reports.profit');
 }
 
+export function canSeeCosts(user: SessionUser): boolean {
+  return user.isAdministrator || user.permissions.has('costs.view');
+}
+
+/** Central report gate: callers cannot accidentally bypass report-level data permissions. */
+export function canRunReport(user: SessionUser, definition: ReportDefinition): boolean {
+  return (
+    user.isAdministrator ||
+    (user.permissions.has('reports.view') &&
+      (!definition.needsProfit || canSeeProfit(user)) &&
+      (!definition.needsCosts || canSeeCosts(user)) &&
+      (!definition.needsMovements || user.permissions.has('inventory.movements.view')))
+  );
+}
+
+/** Pin report queries to stores the current user is allowed to see. */
+export function scopeReportFilters(user: SessionUser, filters: ReportFilters): ReportFilters {
+  if (user.isAdministrator) return filters;
+  const allowed = new Set(user.storeIds);
+  const requested = filters.storeIds ?? user.storeIds;
+  return { ...filters, storeIds: requested.filter((storeId) => allowed.has(storeId)) };
+}
+
 export async function runReport(user: SessionUser, slug: string, filters: ReportFilters, range: ReportRange): Promise<ReportResult | null> {
   const definition = reportBySlug(slug);
-  if (!definition) return null;
-  if (definition.needsProfit && !canSeeProfit(user)) return null;
+  if (!definition || !canRunReport(user, definition)) return null;
   const runner = RUNNERS[slug];
   if (!runner) return null;
-  const showCosts = user.isAdministrator || user.permissions.has('costs.view');
-  return runner(user, filters, range, showCosts);
+  return runner(user, scopeReportFilters(user, filters), range, canSeeCosts(user));
 }

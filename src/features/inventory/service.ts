@@ -59,23 +59,30 @@ function normalizeRef(ref: BucketRef, side: 'source' | 'destination'): BucketRef
 function lineRefs(input: MovementInput): {
   orderLineId: string | null;
   purchaseLineId: string | null;
+  receiptLineId: string | null;
   adjustmentLineId: string | null;
   transferLineId: string | null;
 } {
   const refs = {
     orderLineId: input.orderLineId ?? null,
     purchaseLineId: input.purchaseLineId ?? null,
+    receiptLineId: input.receiptLineId ?? null,
     adjustmentLineId: input.adjustmentLineId ?? null,
     transferLineId: input.transferLineId ?? null,
   };
+  const filled = Object.entries(refs).filter(([, id]) => Boolean(id));
+  const matchingPurchaseLine = input.referenceType === 'PURCHASE' &&
+    (filled[0]?.[0] === 'purchaseLineId' || filled[0]?.[0] === 'receiptLineId');
   const expected = {
     ORDER: 'orderLineId',
-    PURCHASE: 'purchaseLineId',
+    PURCHASE: null,
     ADJUSTMENT: 'adjustmentLineId',
     TRANSFER: 'transferLineId',
   }[input.referenceType];
-  const filled = Object.entries(refs).filter(([, id]) => Boolean(id));
-  if (filled.length !== 1 || filled[0]?.[0] !== expected) {
+  if (
+    filled.length !== 1 ||
+    (input.referenceType === 'PURCHASE' ? !matchingPurchaseLine : filled[0]?.[0] !== expected)
+  ) {
     throw new ValidationError(`A ${input.referenceType.toLowerCase()} movement must reference exactly one matching document line.`);
   }
   return refs;
@@ -381,6 +388,7 @@ export async function reverseMovements(
     referenceNumber?: string | null;
     orderLineId?: string | null;
     purchaseLineId?: string | null;
+    receiptLineId?: string | null;
     adjustmentLineId?: string | null;
     transferLineId?: string | null;
   }>,
@@ -414,6 +422,7 @@ export async function reverseMovements(
       referenceNumber: movement.referenceNumber ?? null,
       orderLineId: movement.orderLineId ?? null,
       purchaseLineId: movement.purchaseLineId ?? null,
+      receiptLineId: movement.receiptLineId ?? null,
       adjustmentLineId: input.adjustmentLineId !== undefined ? input.adjustmentLineId : (movement.adjustmentLineId ?? null),
       transferLineId: movement.transferLineId ?? null,
       reason: input.reason,
@@ -510,15 +519,17 @@ export async function getPurchasingAvailability(
 export async function getInAirTotals(
   stockItemIds: string[],
   storeId?: string | null,
+  storeIds?: string[],
 ): Promise<Map<string, { inAir: number; lostInAir: number }>> {
   const result = new Map<string, { inAir: number; lostInAir: number }>();
   if (stockItemIds.length === 0) return result;
   for (const id of stockItemIds) result.set(id, { inAir: 0, lostInAir: 0 });
+  if (!storeId && storeIds?.length === 0) return result;
   const rows = await prisma.inventoryBalance.findMany({
     where: {
       stockItemId: { in: stockItemIds },
       bucket: { in: ['IN_AIR', 'LOST_IN_AIR'] },
-      ...(storeId ? { storeId } : {}),
+      ...(storeId ? { storeId } : storeIds ? { storeId: { in: storeIds } } : {}),
     },
     select: { stockItemId: true, bucket: true, quantity: true },
   });

@@ -28,6 +28,7 @@ function inventory(showCosts: boolean) {
       showInTransit={false}
       canAdjust={false}
       canTransfer={false}
+      canViewMovements={false}
     />
   );
 }
@@ -92,13 +93,14 @@ describe('inventory bucket drill-down', () => {
     };
     const drillDownRow: ProductStockRow = { ...row, variants: [variant] };
 
-    render(
+    const { rerender } = render(
       <MobileProductCard
         row={drillDownRow}
         showCosts={false}
         showInTransit
         canAdjust={false}
         canTransfer={false}
+        canViewMovements
         defaultOpen
       />,
     );
@@ -114,5 +116,19 @@ describe('inventory bucket drill-down', () => {
     expect(hrefs).toContain('/inventory/variants/stock-1/movements?store=store-1&bucket=INCOMING_TRANSIT');
     expect(hrefs).toContain('/inventory/variants/stock-1/movements?store=store-1&bucket=OUTGOING_TRANSIT');
     expect(hrefs).toContain('/inventory/variants/stock-1/movements');
+
+    rerender(
+      <MobileProductCard
+        row={drillDownRow}
+        showCosts={false}
+        showInTransit
+        canAdjust={false}
+        canTransfer={false}
+        canViewMovements={false}
+        defaultOpen
+      />,
+    );
+    const restrictedHrefs = screen.getAllByRole('link').map((link) => link.getAttribute('href'));
+    expect(restrictedHrefs.some((href) => href?.startsWith('/inventory/variants/'))).toBe(false);
   });
 });

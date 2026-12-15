@@ -57,6 +57,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
   const canAdjust = user.isAdministrator || user.permissions.has('inventory.adjust');
   const canTransfer = user.isAdministrator || user.permissions.has('transfers.create');
+  const canViewMovements = user.isAdministrator || user.permissions.has('inventory.movements.view');
 
   const stockStatus = tab === 'ALL' ? filterStatus || 'ALL' : tab;
 
@@ -246,6 +247,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
             showInTransit={!scopedStoreId}
             canAdjust={canAdjust}
             canTransfer={canTransfer}
+            canViewMovements={canViewMovements}
           />
           <Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={makeHref} />
         </>

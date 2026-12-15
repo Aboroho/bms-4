@@ -1065,6 +1065,8 @@ export type LineStatusChange = {
   targetStatus: OrderLineStatus;
   transitStoreId?: string | null;
   reason?: string | null;
+  /** Required for a direct DISPATCHED → RETURNED courier outcome. */
+  physicallyReceivedAndInspected?: boolean;
 };
 
 /**
@@ -1104,6 +1106,16 @@ export async function recordLineStatusChangesTx(
   const transitions = input.changes.map((change) => {
     const line = linesById.get(change.lineId);
     if (!line) throw new ValidationError('One of the selected lines no longer belongs to this order.');
+    if (
+      line.status === 'DISPATCHED' &&
+      change.targetStatus === 'RETURNED' &&
+      change.physicallyReceivedAndInspected !== true
+    ) {
+      throw new DomainError(
+        'Confirm that the courier return has been physically received and inspected before marking it Returned.',
+        'RETURN_NOT_RECEIVED_OR_INSPECTED',
+      );
+    }
     const permission = permissionForLineTransition(change.targetStatus);
     requirePermission(user, permission);
     /*

@@ -135,13 +135,16 @@ function StoreBucketFigures({
   buckets,
   storeId,
   scopeLabel,
+  canViewMovements,
 }: {
   stockItemId: string;
   buckets: StoreBuckets;
   storeId: string | null;
   scopeLabel: string;
+  canViewMovements: boolean;
 }) {
-  const link = (bucket?: string) => movementHref(stockItemId, storeId, bucket);
+  const link = (bucket?: string) =>
+    canViewMovements ? movementHref(stockItemId, storeId, bucket) : undefined;
   const transit = buckets.incomingTransit + buckets.outgoingTransit;
   return (
     <dl className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs sm:grid-cols-4">
@@ -176,21 +179,25 @@ function StoreBucketFigures({
         <dd className="tabular-nums">
           {transit}
           <span className="block text-[10px] font-normal text-muted-foreground">
-            <Link
-              href={link("INCOMING_TRANSIT")}
-              className="underline-offset-2 hover:underline"
-              title={`${scopeLabel} · Incoming transit movements`}
-            >
-              {buckets.incomingTransit} in
-            </Link>
+            {canViewMovements ? (
+              <Link
+                href={movementHref(stockItemId, storeId, "INCOMING_TRANSIT")}
+                className="underline-offset-2 hover:underline"
+                title={`${scopeLabel} · Incoming transit movements`}
+              >
+                {buckets.incomingTransit} in
+              </Link>
+            ) : <span>{buckets.incomingTransit} in</span>}
             {" · "}
-            <Link
-              href={link("OUTGOING_TRANSIT")}
-              className="underline-offset-2 hover:underline"
-              title={`${scopeLabel} · Outgoing transit movements`}
-            >
-              {buckets.outgoingTransit} out
-            </Link>
+            {canViewMovements ? (
+              <Link
+                href={movementHref(stockItemId, storeId, "OUTGOING_TRANSIT")}
+                className="underline-offset-2 hover:underline"
+                title={`${scopeLabel} · Outgoing transit movements`}
+              >
+                {buckets.outgoingTransit} out
+              </Link>
+            ) : <span>{buckets.outgoingTransit} out</span>}
           </span>
         </dd>
       </div>
@@ -228,7 +235,7 @@ function StoreBucketFigures({
  * each figure and store. Shared by the desktop expanded row and the mobile
  * product card so both surfaces tell the same story.
  */
-function StockByStore({ variant }: { variant: VariantStock }) {
+function StockByStore({ variant, canViewMovements }: { variant: VariantStock; canViewMovements: boolean }) {
   if (variant.byStore.length === 0) return null;
   const totals: StoreBuckets = variant.byStore.reduce(
     (sum, store) => ({
@@ -262,12 +269,14 @@ function StockByStore({ variant }: { variant: VariantStock }) {
         <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
           Stock by store
         </p>
-        <Link
-          href={movementHref(variant.stockItemId)}
-          className="shrink-0 text-[11px] font-medium text-primary underline-offset-4 hover:underline"
-        >
-          All movements
-        </Link>
+        {canViewMovements ? (
+          <Link
+            href={movementHref(variant.stockItemId)}
+            className="shrink-0 text-[11px] font-medium text-primary underline-offset-4 hover:underline"
+          >
+            All movements
+          </Link>
+        ) : null}
       </div>
       <div className="space-y-1.5">
         {variant.byStore.map((store) => (
@@ -279,19 +288,22 @@ function StockByStore({ variant }: { variant: VariantStock }) {
               <p className="min-w-0 truncate text-xs font-medium">
                 {store.storeName}
               </p>
-              <Link
-                href={movementHref(variant.stockItemId, store.storeId)}
-                className="shrink-0 text-[11px] font-medium text-primary underline-offset-4 hover:underline"
-                title={`${store.storeName} movements for ${variant.sku}`}
-              >
-                Movements
-              </Link>
+              {canViewMovements ? (
+                <Link
+                  href={movementHref(variant.stockItemId, store.storeId)}
+                  className="shrink-0 text-[11px] font-medium text-primary underline-offset-4 hover:underline"
+                  title={`${store.storeName} movements for ${variant.sku}`}
+                >
+                  Movements
+                </Link>
+              ) : null}
             </div>
             <StoreBucketFigures
               stockItemId={variant.stockItemId}
               buckets={store}
               storeId={store.storeId}
               scopeLabel={store.storeName}
+              canViewMovements={canViewMovements}
             />
           </div>
         ))}
@@ -306,6 +318,7 @@ function StockByStore({ variant }: { variant: VariantStock }) {
             buckets={totals}
             storeId={null}
             scopeLabel={variant.byStoreTotalLabel}
+            canViewMovements={canViewMovements}
           />
         </div>
       </div>
@@ -319,6 +332,7 @@ export function InventoryTable({
   showInTransit,
   canAdjust,
   canTransfer,
+  canViewMovements,
 }: {
   rows: ProductStockRow[];
   showCosts: boolean;
@@ -327,6 +341,7 @@ export function InventoryTable({
   showInTransit: boolean;
   canAdjust: boolean;
   canTransfer: boolean;
+  canViewMovements: boolean;
 }) {
   const [expanded, setExpanded] = React.useState<Set<string>>(new Set());
   const toggle = (productId: string) =>
@@ -356,6 +371,7 @@ export function InventoryTable({
             showInTransit={showInTransit}
             canAdjust={canAdjust}
             canTransfer={canTransfer}
+            canViewMovements={canViewMovements}
           />
         ))}
       </div>
@@ -588,13 +604,15 @@ export function InventoryTable({
                                 </Link>
                               </Button>
                             ) : null}
-                            <Button asChild size="sm" variant="outline">
-                              <Link
-                                href={`/inventory/variants/${variant.stockItemId}/movements`}
-                              >
-                                Movement history
-                              </Link>
-                            </Button>
+                            {canViewMovements ? (
+                              <Button asChild size="sm" variant="outline">
+                                <Link
+                                  href={`/inventory/variants/${variant.stockItemId}/movements`}
+                                >
+                                  Movement history
+                                </Link>
+                              </Button>
+                            ) : null}
                           </div>
                         </TableCell>
                       </TableRow>
@@ -603,7 +621,7 @@ export function InventoryTable({
                           colSpan={8 + (showInTransit ? 1 : 0) + (showCosts ? 1 : 0)}
                           className="px-3 pb-3 pt-0 md:pl-11"
                         >
-                          <StockByStore variant={variant} />
+                          <StockByStore variant={variant} canViewMovements={canViewMovements} />
                         </TableCell>
                       </TableRow>
                       </React.Fragment>
@@ -634,6 +652,7 @@ export function MobileProductCard({
   showInTransit,
   canAdjust,
   canTransfer,
+  canViewMovements,
   defaultOpen = false,
   showCatalogueLink = true,
 }: {
@@ -642,6 +661,7 @@ export function MobileProductCard({
   showInTransit: boolean;
   canAdjust: boolean;
   canTransfer: boolean;
+  canViewMovements: boolean;
   defaultOpen?: boolean;
   /** Show a clear link to the product catalogue page. */
   showCatalogueLink?: boolean;
@@ -754,7 +774,7 @@ export function MobileProductCard({
                       </div>
                     ) : null}
                   </dl>
-                  <StockByStore variant={variant} />
+                  <StockByStore variant={variant} canViewMovements={canViewMovements} />
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {canAdjust ? (
                       <Button asChild size="sm" variant="warning" className="h-8">
@@ -766,9 +786,11 @@ export function MobileProductCard({
                         <Link href={`/transfers/new?variantId=${variant.stockItemId}`}>Transfer</Link>
                       </Button>
                     ) : null}
-                    <Button asChild size="sm" variant="outline" className="h-8">
-                      <Link href={`/inventory/variants/${variant.stockItemId}/movements`}>Movements</Link>
-                    </Button>
+                    {canViewMovements ? (
+                      <Button asChild size="sm" variant="outline" className="h-8">
+                        <Link href={`/inventory/variants/${variant.stockItemId}/movements`}>Movements</Link>
+                      </Button>
+                    ) : null}
                   </div>
                 </div>
               ))}
