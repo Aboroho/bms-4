@@ -143,11 +143,19 @@ describe('cleared optional fields are accepted with null in every form', () => {
       rejections(
         receivePurchaseSchema.safeParse({
           purchaseId: 'p1',
-          storeId: 'store-1',
           receivedAt: '',
           note: null,
-          overReceiptReason: null,
           lines: [{ purchaseLineId: 'l1', quantity: 3, unitCost: '250.00' }],
+        }),
+      ),
+    ).toEqual([]);
+    expect(
+      rejections(
+        receivePurchaseSchema.safeParse({
+          purchaseId: 'p1',
+          receivedAt: '',
+          note: null,
+          lines: [{ purchaseLineId: 'l1', quantity: 3 }],
         }),
       ),
     ).toEqual([]);

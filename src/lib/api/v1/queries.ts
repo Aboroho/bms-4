@@ -150,16 +150,16 @@ function redactPurchaseCosts(purchase: unknown): unknown {
     result.lines = record.lines.map((line: unknown) => {
       if (!line || typeof line !== 'object') return line;
       const lineRecord = line as Record<string, unknown>;
-      const cleanLine = stripFields(lineRecord, ['plannedUnitCost']);
+      const cleanLine = stripFields(lineRecord, ['unitCost', 'plannedUnitCost']);
       const stockItem = lineRecord.stockItem;
       if (stockItem && typeof stockItem === 'object') {
         const stockRecord = stockItem as Record<string, unknown>;
         const cleanStock = { ...stockRecord };
         if (stockRecord.variant && typeof stockRecord.variant === 'object') {
-          cleanStock.variant = stripFields(stockRecord.variant as Record<string, unknown>, ['purchaseCost']);
+          cleanStock.variant = stripFields(stockRecord.variant as Record<string, unknown>, ['cost', 'purchaseCost']);
         }
         if (stockRecord.product && typeof stockRecord.product === 'object') {
-          cleanStock.product = stripFields(stockRecord.product as Record<string, unknown>, ['purchaseCost']);
+          cleanStock.product = stripFields(stockRecord.product as Record<string, unknown>, ['cost', 'purchaseCost']);
         }
         cleanLine.stockItem = cleanStock;
       }
@@ -176,7 +176,7 @@ function redactPurchaseCosts(purchase: unknown): unknown {
           ? {
               lines: receiptRecord.lines.map((line: unknown) =>
                 line && typeof line === 'object'
-                  ? stripFields(line as Record<string, unknown>, ['actualUnitCost', 'lineTotal'])
+                  ? stripFields(line as Record<string, unknown>, ['unitCost', 'actualUnitCost', 'lineTotal'])
                   : line,
               ),
             }

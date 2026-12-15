@@ -116,6 +116,8 @@ export const API_ACTIONS: Record<string, ApiActionHandler> = {
   'purchases/create': Purchases.createPurchaseAction,
   'purchases/update': Purchases.updatePurchaseAction,
   'purchases/receive': Purchases.receivePurchaseAction,
+  'purchases/edit-receipt': Purchases.editPurchaseReceiptAction,
+  'purchases/delete-receipt': Purchases.deletePurchaseReceiptAction,
   'purchases/complete': Purchases.completePurchaseAction,
 
   'orders/create': Orders.createOrderAction,

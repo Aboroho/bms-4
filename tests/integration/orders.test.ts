@@ -776,7 +776,9 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
     expect(canTransitionLine('READY_TO_DISPATCH', 'DISPATCHED')).toBe(false);
     expect(canTransitionLine('DELIVERED', 'RETURN_PROCESSING')).toBe(true);
     expect(canTransitionLine('RETURN_PROCESSING', 'RETURNED')).toBe(true);
-    expect(canTransitionLine('DISPATCHED', 'RETURNED')).toBe(false);
+    // A dispatched line can be recorded Returned directly after physical
+    // receipt and inspection; the returns service requires that confirmation.
+    expect(canTransitionLine('DISPATCHED', 'RETURNED')).toBe(true);
     expect(canTransitionLine('DELIVERED', 'DELIVERED')).toBe(false);
     expect(canTransitionLine('CANCELLED', 'DELIVERED')).toBe(false);
     // Terminal outcomes have no ordinary edge; a correction is a reversal.

@@ -197,7 +197,7 @@ export function ReceiveForm({
           .map((row) => ({
             purchaseLineId: row.id,
             quantity: row.requested,
-            unitCost: row.cost || row.reportedUnitCost || "0",
+            ...(showCosts ? { unitCost: row.cost || row.reportedUnitCost || "0" } : {}),
           })),
       });
       if (result.ok) {

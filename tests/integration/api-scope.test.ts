@@ -340,6 +340,69 @@ describe('v1 query store and financial visibility', () => {
     expect((await reportOptions.json()).data.stockStatuses).toEqual(['LOW', 'OUT', 'BOOKED', 'IN_TRANSIT', 'DAMAGED']);
   });
 
+  it('redacts purchase and receipt costs from detail queries without cost visibility', async () => {
+    const store = await createStore(prisma, 'Purchase Cost Visibility Store');
+    const admin = await createUserContext(prisma, { isAdministrator: true });
+    const product = await makeProduct(admin);
+    const stockItem = await prisma.stockItem.findUniqueOrThrow({
+      where: { id: product.stockItem.id },
+      select: { id: true, title: true, sku: true, variantLabel: true },
+    });
+    const purchase = await prisma.purchase.create({
+      data: {
+        code: unique('CVP').toUpperCase(),
+        status: 'PARTIALLY_RECEIVED',
+        storeId: store.id,
+        purchaseDate: new Date(),
+        declaredTotal: '100.00',
+        extraCharge: '5.00',
+        lines: {
+          create: {
+            stockItemId: stockItem.id,
+            orderedQuantity: 3,
+            receivedQuantity: 2,
+            unitCost: '20.00',
+            snapshotTitle: stockItem.title,
+            snapshotSku: stockItem.sku,
+            snapshotVariantLabel: stockItem.variantLabel,
+          },
+        },
+      },
+      select: { id: true },
+    });
+    const purchaseLine = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id }, select: { id: true } });
+    await prisma.purchaseReceipt.create({
+      data: {
+        code: unique('CVR').toUpperCase(),
+        purchaseId: purchase.id,
+        storeId: store.id,
+        receivedAt: new Date(),
+        lines: {
+          create: {
+            purchaseLineId: purchaseLine.id,
+            stockItemId: stockItem.id,
+            quantity: 2,
+            unitCost: '22.00',
+            lineTotal: '44.00',
+            snapshotTitle: stockItem.title,
+            snapshotSku: stockItem.sku,
+          },
+        },
+      },
+    });
+
+    const viewer = await createUserContext(prisma, { permissions: ['purchases.view'], storeIds: [store.id] });
+    const response = await queryApi('purchases', await bearerFor(viewer), `?id=${purchase.id}`);
+    expect(response.status).toBe(200);
+    const detail = (await response.json()).data;
+    expect(detail.declaredTotal).toBeUndefined();
+    expect(detail.extraCharge).toBeUndefined();
+    expect(detail.lines[0].unitCost).toBeUndefined();
+    expect(detail.lines[0].stockItem.variant.cost).toBeUndefined();
+    expect(detail.receipts[0].lines[0].unitCost).toBeUndefined();
+    expect(detail.receipts[0].lines[0].lineTotal).toBeUndefined();
+  });
+
   it('requires payments.view before returning courier settlement amounts', async () => {
     const store = await createStore(prisma, 'Payment Store');
     const payment = await prisma.courierPayment.create({

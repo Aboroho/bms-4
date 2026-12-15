@@ -635,9 +635,9 @@ model InventoryMovement {
   referenceNumber    String?               @db.VarChar(40)
   /**
    * The document line this movement belongs to. Typed columns point at real
-   * foreign keys instead of loose ids; a Purchase movement may use its purchase
-   * line or its receipt line, while the other reference types each use one
-   * matching column (database check, policy §2.2).
+   * foreign keys instead of loose ids; every Purchase movement references its
+   * purchase line and receipt movements also point to the exact receipt line.
+   * Other reference types use one matching line column (database check, policy §2.2).
    */
   /**
    * The typed line foreign keys deliberately have no referential actions: a
@@ -908,9 +908,14 @@ model PurchaseReceipt {
   lines          PurchaseReceiptLine[]
   idempotencyKey String?               @unique @db.VarChar(80)
   metadata       Json?
+  deletedAt      DateTime?
+  deletedById    String?
+  deletedByName  String?               @db.VarChar(150)
+  deleteReason   String?               @db.VarChar(500)
   createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @default(now()) @updatedAt
 
-  @@index([purchaseId])
+  @@index([purchaseId, deletedAt])
   @@index([storeId, receivedAt])
 }
 
@@ -930,10 +935,15 @@ model PurchaseReceiptLine {
   snapshotTitle  String          @db.VarChar(200)
   snapshotSku    String          @db.VarChar(80)
   metadata       Json?
+  deletedAt      DateTime?
+  deletedById    String?
+  deletedByName  String?         @db.VarChar(150)
+  deleteReason   String?         @db.VarChar(500)
+  updatedAt      DateTime        @default(now()) @updatedAt
   inventoryMovements InventoryMovement[]
 
   @@unique([receiptId, purchaseLineId])
-  @@index([receiptId])
+  @@index([receiptId, deletedAt])
   @@index([purchaseLineId])
 }
 

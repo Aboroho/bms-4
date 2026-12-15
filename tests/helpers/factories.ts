@@ -191,9 +191,8 @@ export async function stockIn(
         referenceType: 'PURCHASE',
         referenceId: reference.purchaseId,
         referenceNumber: reference.purchaseCode,
-        ...(reference.receiptLineId
-          ? { receiptLineId: reference.receiptLineId }
-          : { purchaseLineId: reference.purchaseLineId }),
+        purchaseLineId: reference.purchaseLineId,
+        ...(reference.receiptLineId ? { receiptLineId: reference.receiptLineId } : {}),
         reason: 'Opening stock for a test',
       }],
       { actorName: options.actorName ?? 'Test User', isSystem: true },

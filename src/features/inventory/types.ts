@@ -96,12 +96,13 @@ export type MovementInput = {
   referenceId: string;
   referenceNumber?: string | null;
   /**
-   * The line that caused this movement. Exactly one is set, and it is a real
-   * foreign key rather than a loose id (policy §2.2).
+   * The typed document-line foreign key(s) that caused this movement. Every
+   * purchase movement references its PurchaseLine; receipt-related movements
+   * additionally reference the exact PurchaseReceiptLine (§2.2).
    */
   orderLineId?: string | null;
   purchaseLineId?: string | null;
-  /** Purchase movements for a received quantity point at the exact receipt line. */
+  /** Optional trace to the exact receipt item for a purchase movement. */
   receiptLineId?: string | null;
   adjustmentLineId?: string | null;
   transferLineId?: string | null;

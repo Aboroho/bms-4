@@ -7,6 +7,8 @@ import {
   cancelPurchaseSchema,
   completePurchaseSchema,
   correctReceiptSchema,
+  deletePurchaseReceiptSchema,
+  editPurchaseReceiptSchema,
   extraReceivedSchema,
   purchaseEditSchema,
   purchaseFormEditSchema,
@@ -14,7 +16,7 @@ import {
   purchaseSchema,
   receivePurchaseSchema,
 } from '@/features/purchases/schemas';
-import { cancelPurchase, completePurchase, correctPurchaseReceipt, createPurchase, editPurchase, receivePurchase, recordExtraReceived, updatePurchase, updatePurchaseEdit } from '@/features/purchases/service';
+import { cancelPurchase, completePurchase, correctPurchaseReceipt, createPurchase, deletePurchaseReceipt, editPurchase, editPurchaseReceipt, receivePurchase, recordExtraReceived, updatePurchase, updatePurchaseEdit } from '@/features/purchases/service';
 
 export const createPurchaseAction = guardedAction(
   { permissions: ['purchases.create'], schema: purchaseSchema, module: 'purchases', action: 'CREATE', entityType: 'Purchase' },
@@ -134,6 +136,32 @@ export const correctReceiptAction = guardedAction(
   { permissions: ['purchases.receive'], schema: correctReceiptSchema, module: 'purchases', action: 'RECEIPT_CORRECT', entityType: 'Purchase' },
   async ({ input, user }) => {
     const result = await correctPurchaseReceipt(user, input);
+    revalidatePath('/purchases');
+    revalidatePath(`/purchases/${input.purchaseId}`);
+    revalidatePath('/inventory');
+    revalidatePath('/products');
+    return result;
+  },
+);
+
+/** Item edits preserve receipt costs and append ledger movements/reversals. */
+export const editPurchaseReceiptAction = guardedAction(
+  { permissions: ['purchases.receive'], schema: editPurchaseReceiptSchema, module: 'purchases', action: 'RECEIPT_ITEMS_EDIT', entityType: 'Purchase' },
+  async ({ input, user }) => {
+    const result = await editPurchaseReceipt(user, input);
+    revalidatePath('/purchases');
+    revalidatePath(`/purchases/${input.purchaseId}`);
+    revalidatePath('/inventory');
+    revalidatePath('/products');
+    return result;
+  },
+);
+
+/** Soft-deletes a receipt and compensates its active movements atomically. */
+export const deletePurchaseReceiptAction = guardedAction(
+  { permissions: ['purchases.receive'], schema: deletePurchaseReceiptSchema, module: 'purchases', action: 'RECEIPT_DELETE', entityType: 'Purchase' },
+  async ({ input, user }) => {
+    const result = await deletePurchaseReceipt(user, input);
     revalidatePath('/purchases');
     revalidatePath(`/purchases/${input.purchaseId}`);
     revalidatePath('/inventory');

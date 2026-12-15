@@ -71,8 +71,11 @@ function lineRefs(input: MovementInput): {
     transferLineId: input.transferLineId ?? null,
   };
   const filled = Object.entries(refs).filter(([, id]) => Boolean(id));
-  const matchingPurchaseLine = input.referenceType === 'PURCHASE' &&
-    (filled[0]?.[0] === 'purchaseLineId' || filled[0]?.[0] === 'receiptLineId');
+  const otherPurchaseReferences = [refs.orderLineId, refs.adjustmentLineId, refs.transferLineId].some(Boolean);
+  const validPurchaseReference = input.referenceType === 'PURCHASE' &&
+    !otherPurchaseReferences &&
+    Boolean(refs.purchaseLineId || refs.receiptLineId) &&
+    (!refs.receiptLineId || Boolean(refs.purchaseLineId));
   const expected = {
     ORDER: 'orderLineId',
     PURCHASE: null,
@@ -80,10 +83,15 @@ function lineRefs(input: MovementInput): {
     TRANSFER: 'transferLineId',
   }[input.referenceType];
   if (
-    filled.length !== 1 ||
-    (input.referenceType === 'PURCHASE' ? !matchingPurchaseLine : filled[0]?.[0] !== expected)
+    input.referenceType === 'PURCHASE'
+      ? !validPurchaseReference || filled.length > 2
+      : filled.length !== 1 || filled[0]?.[0] !== expected
   ) {
-    throw new ValidationError(`A ${input.referenceType.toLowerCase()} movement must reference exactly one matching document line.`);
+    throw new ValidationError(
+      input.referenceType === 'PURCHASE'
+        ? 'A purchase movement must reference its purchase line and may also reference the receipt line.'
+        : `A ${input.referenceType.toLowerCase()} movement must reference exactly one matching document line.`,
+    );
   }
   return refs;
 }

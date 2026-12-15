@@ -13,6 +13,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { PurchaseActions } from '@/features/purchases/components/purchase-actions';
 import { ExtraReceivedForm } from '@/features/purchases/components/extra-received-form';
 import { ReceiptCorrectionForm } from '@/features/purchases/components/receipt-correction-form';
+import { DeleteReceiptButton, ReceiptItemEditor } from '@/features/purchases/components/receipt-management';
 import { getPurchaseDetail, pendingOf, receivedValueOf } from '@/features/purchases/service';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
 import { formatMoney } from '@/lib/money';
@@ -59,26 +60,32 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
       })
     : [];
   const onHandByItem = new Map(onHandRows.map((row) => [row.stockItemId, row.quantity]));
-  const correctionLines = purchase.receipts.flatMap((receipt) => receipt.lines
-    .filter((line) => !line.isExtraReceived)
-    .map((line) => {
-      const reversedQuantity = line.inventoryMovements
-        .filter((movement) => movement.reversesMovementId !== null)
-        .reduce((sum, movement) => sum + movement.quantity, 0);
-      return {
+  const correctionLines = purchase.receipts
+    .filter((receipt) => !receipt.deletedAt)
+    .flatMap((receipt) => receipt.lines
+      .filter((line) => !line.deletedAt && !line.isExtraReceived)
+      .map((line) => ({
         id: line.id,
         receiptCode: receipt.code,
         sku: line.snapshotSku,
         title: line.snapshotTitle,
-        remainingQuantity: Math.max(0, line.quantity - reversedQuantity),
+        remainingQuantity: line.quantity,
         onHand: onHandByItem.get(line.stockItemId) ?? 0,
-      };
-    }));
+      })));
   const receivedValue = receivedValueOf(purchase.receipts);
   const orderedUnits = purchase.lines.reduce((total, line) => total + line.orderedQuantity, 0);
   const receivedUnits = purchase.lines.reduce((total, line) => total + line.receivedQuantity, 0);
   const lostUnits = purchase.lines.reduce((total, line) => total + line.lostQuantity, 0);
   const pendingUnits = purchase.lines.reduce((total, line) => total + pendingOf(line), 0);
+  const receiptPurchaseLines = purchase.lines.map((line) => ({
+    id: line.id,
+    sku: line.snapshotSku,
+    title: line.snapshotTitle,
+    orderedQuantity: line.orderedQuantity,
+    receivedQuantity: line.receivedQuantity,
+    lostQuantity: line.lostQuantity,
+    unitCost: showCosts ? (line.unitCost?.toString() ?? null) : null,
+  }));
 
   return (
     <div className="space-y-5">
@@ -229,29 +236,63 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                   <div key={receipt.id} className="rounded-lg border">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-3 py-2">
                       <div>
-                        <p className="font-mono text-sm font-medium">{receipt.code}</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-mono text-sm font-medium">{receipt.code}</p>
+                          {receipt.deletedAt ? <Badge variant="destructive">Removed</Badge> : null}
+                        </div>
                         <p className="text-xs text-muted-foreground">
                           {formatDateTime(receipt.receivedAt)} · {receipt.receivedByName ?? 'Unknown'} · {receipt.store.name}
                         </p>
+                        {receipt.deletedAt ? (
+                          <p className="mt-1 text-xs text-destructive">
+                            Removed {formatDateTime(receipt.deletedAt)} by {receipt.deletedByName ?? 'Unknown'}
+                            {receipt.deleteReason ? ` · ${receipt.deleteReason}` : ''}
+                          </p>
+                        ) : null}
                       </div>
+                      {canReceive && !receipt.deletedAt ? (
+                        <div className="flex flex-wrap items-center gap-1">
+                          <ReceiptItemEditor
+                            purchaseId={purchase.id}
+                            receiptId={receipt.id}
+                            receiptCode={receipt.code}
+                            purchaseLines={receiptPurchaseLines}
+                            receiptItems={receipt.lines.map((line) => ({
+                              purchaseLineId: line.purchaseLineId,
+                              quantity: line.quantity,
+                              unitCost: showCosts ? line.unitCost.toString() : '',
+                              isExtraReceived: line.isExtraReceived,
+                              deletedAt: line.deletedAt,
+                            }))}
+                            showCosts={showCosts}
+                          />
+                          <DeleteReceiptButton purchaseId={purchase.id} receiptId={receipt.id} receiptCode={receipt.code} />
+                        </div>
+                      ) : null}
                     </div>
                     <div className="divide-y">
                       {receipt.lines.map((line) => {
                         const reversedQuantity = line.inventoryMovements
                           .filter((movement) => movement.reversesMovementId !== null)
                           .reduce((sum, movement) => sum + movement.quantity, 0);
-                        const remainingQuantity = Math.max(0, line.quantity - reversedQuantity);
                         return (
                           <div key={line.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
                             <span className="min-w-0 flex-1">
                               <span className="flex flex-wrap items-center gap-2 break-words">
                                 {line.snapshotTitle}
                                 {line.isExtraReceived ? <Badge variant="warning">Extra received</Badge> : null}
+                                {line.deletedAt ? <Badge variant="muted">Item removed</Badge> : null}
                               </span>
                               <span className="block break-all font-mono text-xs text-muted-foreground">{line.snapshotSku}</span>
+                              {line.deletedAt ? (
+                                <span className="block text-xs text-destructive">
+                                  Removed {formatDateTime(line.deletedAt)} by {line.deletedByName ?? 'Unknown'}
+                                  {line.deleteReason ? ` · ${line.deleteReason}` : ''}
+                                </span>
+                              ) : null}
                               {reversedQuantity > 0 ? (
                                 <span className="block text-xs text-muted-foreground">
-                                  {remainingQuantity} remaining · {reversedQuantity} reversed
+                                  {line.quantity} current · {reversedQuantity} reversed in the ledger
                                 </span>
                               ) : null}
                             </span>

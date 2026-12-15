@@ -895,7 +895,10 @@ async function purchasesBySupplier(filters: ReportFilters, range: ReportRange): 
       purchaseDate: true,
       status: true,
       lines: { select: { orderedQuantity: true, receivedQuantity: true, lostQuantity: true, unitCost: true } },
-      receipts: { select: { lines: { select: { quantity: true, lineTotal: true } } } },
+      receipts: {
+        where: { deletedAt: null },
+        select: { lines: { where: { deletedAt: null }, select: { quantity: true, isExtraReceived: true, lineTotal: true } } },
+      },
     },
     orderBy: { purchaseDate: 'desc' },
   });
@@ -907,7 +910,12 @@ async function purchasesBySupplier(filters: ReportFilters, range: ReportRange): 
     const entry = map.get(key) ?? { supplier: key, purchases: new Set<string>(), ordered: 0, received: 0, lost: 0, value: dec(0) };
     entry.purchases.add(purchase.id);
     entry.ordered += purchase.lines.reduce((sum, line) => sum + line.orderedQuantity, 0);
-    entry.received += purchase.receipts.reduce((sum, receipt) => sum + receipt.lines.reduce((inner, line) => inner + line.quantity, 0), 0);
+    entry.received += purchase.receipts.reduce(
+      (sum, receipt) => sum + receipt.lines
+        .filter((line) => !line.isExtraReceived)
+        .reduce((inner, line) => inner + line.quantity, 0),
+      0,
+    );
     entry.lost += purchase.lines.reduce((sum, line) => sum + line.lostQuantity, 0);
     entry.value = entry.value.plus(purchase.receipts.reduce((sum, receipt) => sum + receipt.lines.reduce((inner, line) => inner + dec(line.lineTotal).toNumber(), 0), 0));
     map.set(key, entry);
@@ -1020,6 +1028,7 @@ async function purchaseCosts(filters: ReportFilters, range: ReportRange): Promis
   const receipts = await prisma.purchaseReceipt.findMany({
     where: {
       receivedAt: { gte: start, lte: end },
+      deletedAt: null,
       ...(filters.storeIds ? { storeId: { in: filters.storeIds } } : {}),
       ...(filters.supplierId ? { purchase: { vendorId: filters.supplierId } } : {}),
     },
@@ -1027,7 +1036,10 @@ async function purchaseCosts(filters: ReportFilters, range: ReportRange): Promis
       code: true,
       receivedAt: true,
       purchase: { select: { code: true, vendorName: true, vendor: { select: { name: true } } } },
-      lines: { select: { snapshotSku: true, snapshotTitle: true, quantity: true, unitCost: true, lineTotal: true } },
+      lines: {
+        where: { deletedAt: null },
+        select: { snapshotSku: true, snapshotTitle: true, quantity: true, unitCost: true, lineTotal: true },
+      },
     },
     orderBy: { receivedAt: 'desc' },
   });
