@@ -102,6 +102,9 @@ async function blockReasonFor(
   allowStockOverride: boolean,
 ): Promise<string | null> {
   const from = order.status;
+  if (from === 'CANCELLED' && order.isExchange) {
+    return `${order.code}: cancelled exchange orders are view-only and cannot be changed.`;
+  }
   if (override && target === 'DISPATCHED') {
     return `${order.code}: bulk Dispatch must use the stock-aware standard workflow, not the status-only override.`;
   }

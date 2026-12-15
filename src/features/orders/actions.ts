@@ -103,7 +103,8 @@ export const cancelOrderAction = guardedAction(
 export const deleteOrderAction = guardedAction(
   { permissions: ['orders.delete'], schema: z.object({ orderId: z.string().min(1), reason: reasonField }), module: 'orders', action: 'DELETE', entityType: 'Order' },
   async ({ input, user }) => {
-    await deleteCancelledOrder(user, { orderId: input.orderId, reason: input.reason });
+    const result = await deleteCancelledOrder(user, { orderId: input.orderId, reason: input.reason });
+    if (result.originalOrderId) revalidatePath(`/orders/${result.originalOrderId}`);
     revalidatePath('/orders');
     revalidatePath('/overview');
     revalidatePath('/activity');

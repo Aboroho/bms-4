@@ -98,6 +98,12 @@ export type OrderListRow = Prisma.OrderGetPayload<{ select: typeof ORDER_LIST_SE
 const PRE_DISPATCH_LINE: OrderLineStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH'];
 const STAFF_EDITABLE_ORDER: OrderStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH'];
 
+export function assertOrderNotCancelledExchange(order: { isExchange: boolean; status: OrderStatus }): void {
+  if (order.isExchange && order.status === 'CANCELLED') {
+    throw new DomainError('Cancelled exchange orders are view-only and cannot be changed.', 'EXCHANGE_CANCELLED_READ_ONLY');
+  }
+}
+
 /** Order-level targets reachable through an ordinary workflow action (§8.3). */
 /* Manual statuses are the only ones staff may pick; both lists come from the
  * shared rules module so the pickers, the bulk bar and this guard cannot drift. */
@@ -421,10 +427,11 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput,
 export async function assertOrderEditable(user: SessionUser, orderId: string): Promise<void> {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
-    select: { storeId: true, status: true, courierStatus: true, settlementStatus: true, consignment: { select: { id: true } } },
+    select: { storeId: true, status: true, isExchange: true, courierStatus: true, settlementStatus: true, consignment: { select: { id: true } } },
   });
   if (!order) throw new NotFoundError('Order');
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  assertOrderNotCancelledExchange(order);
   if (!user.isAdministrator && !user.permissions.has('orders.edit')) {
     throw new ForbiddenError('You need the "orders.edit" permission to change this order.');
   }
@@ -461,6 +468,7 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
         storeId: true,
         version: true,
         status: true,
+        isExchange: true,
         courierStatus: true,
         settlementStatus: true,
         customerId: true,
@@ -478,6 +486,7 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
     });
     if (!order) throw new NotFoundError('Order');
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    assertOrderNotCancelledExchange(order);
     if (order.version !== input.expectedVersion) throw new VersionConflictError('order');
 
     const dispatchedOrLater = !STAFF_EDITABLE_ORDER.includes(order.status);
@@ -506,8 +515,21 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
     });
     if (items.length !== requestedIds.length) throw new ValidationError('One or more items are no longer available.');
 
-    const historyLines = order.lines.filter(
-      (line) => !PRE_DISPATCH_LINE.includes(line.status) || line.returnEntries.length > 0 || line.exchangeLinks.length > 0 || line.refunds.length > 0,
+    const isEditableCancelledLine = (line: (typeof order.lines)[number]) =>
+      order.status === 'CANCELLED' &&
+      line.status === 'CANCELLED' &&
+      line.returnedQuantity === 0 &&
+      line.exchangedQuantity === 0 &&
+      line.returnEntries.length === 0 &&
+      line.exchangeLinks.length === 0 &&
+      line.refunds.length === 0;
+    const historyLines = order.lines.filter((line) =>
+      !isEditableCancelledLine(line) && (
+        !PRE_DISPATCH_LINE.includes(line.status) ||
+        line.returnEntries.length > 0 ||
+        line.exchangeLinks.length > 0 ||
+        line.refunds.length > 0
+      ),
     );
     const historyQuantityByStock = new Map<string, number>();
     for (const line of historyLines) {
@@ -533,7 +555,9 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
       reservingLines.push(line);
       reservationLinesByStock.set(line.stockItemId, reservingLines);
     }
-    const defaultLineStatus = order.lines.find((line) => PRE_DISPATCH_LINE.includes(line.status))?.status ?? 'PENDING';
+    const defaultLineStatus = order.status === 'CANCELLED'
+      ? 'CANCELLED'
+      : order.lines.find((line) => PRE_DISPATCH_LINE.includes(line.status))?.status ?? 'PENDING';
     const retainedLineIdByStock = new Map<string, string>();
     const targetLineStatusByStock = new Map<string, OrderLineStatus>();
     const keepLineIds: string[] = [];
@@ -541,7 +565,9 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
       const item = items.find((candidate) => candidate.id === lineInput.stockItemId)!;
       const referencePrice = item.discountPrice ?? item.sellingPrice;
       const priced = totals.lines[index];
-      const existing = order.lines.find((line) => line.stockItemId === lineInput.stockItemId && PRE_DISPATCH_LINE.includes(line.status));
+      const existing = order.lines.find((line) =>
+        line.stockItemId === lineInput.stockItemId && (PRE_DISPATCH_LINE.includes(line.status) || isEditableCancelledLine(line)),
+      );
       const targetLineStatus = existing?.status ?? defaultLineStatus;
       targetLineStatusByStock.set(lineInput.stockItemId, targetLineStatus);
       const data = {
@@ -662,6 +688,7 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
 
     for (const line of order.lines) {
       if (keepLineIds.includes(line.id)) continue;
+      if (isEditableCancelledLine(line)) continue;
       if (!PRE_DISPATCH_LINE.includes(line.status) || line.returnEntries.length > 0 || line.exchangeLinks.length > 0 || line.refunds.length > 0) {
         throw new DomainError('An order line with dispatch, return, exchange or refund history cannot be removed.', 'LINE_LOCKED');
       }
@@ -937,6 +964,7 @@ export async function changeOrderStatus(
   const execute = async (tx: Tx) => {
     const order = await loadOrderForTransition(tx, input.orderId);
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    assertOrderNotCancelledExchange(order);
     if (input.status === 'CANCELLED' && order.isExchange && !options.allowExchangeCancellation) {
       throw new DomainError('Exchange replacements must be cancelled through the linked exchange workflow.', 'EXCHANGE_MANAGED');
     }
@@ -1108,6 +1136,7 @@ export async function recordLineStatusChangesTx(
   await reserveIdempotencyKey(tx, input.idempotencyKey, 'order.line-status');
   const order = await loadOrderForTransition(tx, input.orderId);
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  assertOrderNotCancelledExchange(order);
   if (input.expectedVersion !== undefined && input.expectedVersion !== order.version) throw new VersionConflictError('order');
 
   const linesById = new Map(order.lines.map((line) => [line.id, line]));
@@ -1293,6 +1322,7 @@ export async function markOrderDispatched(
   return withTransaction(async (tx) => {
     const order = await loadOrderForTransition(tx, input.orderId);
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    assertOrderNotCancelledExchange(order);
     const result = await dispatchOrderTx(tx, user, order, input.note?.trim() || 'Parcel dispatched');
     return { moved: result.moved };
   });
@@ -1692,9 +1722,10 @@ export async function recordCollectedAmount(user: SessionUser, orderId: string, 
   await withTransaction(async (tx) => {
     const order = await tx.order.findUnique({
       where: { id: orderId },
-      select: { id: true, code: true, customerCollectable: true, collectedAmount: true, refundedAmount: true },
+      select: { id: true, code: true, status: true, isExchange: true, customerCollectable: true, collectedAmount: true, refundedAmount: true },
     });
     if (!order) throw new NotFoundError('Order');
+    assertOrderNotCancelledExchange(order);
     const collected = money(dec(amount));
     if (collected.greaterThan(order.customerCollectable)) {
       throw new DomainError(`Collected amount cannot exceed the customer collectable amount (${order.customerCollectable.toString()}).`, 'OVER_COLLECTION');
@@ -1850,10 +1881,11 @@ export async function resolveDeliveryAttention(user: SessionUser, orderId: strin
   await withTransaction(async (tx) => {
     const order = await tx.order.findUnique({
       where: { id: orderId },
-      select: { id: true, code: true, storeId: true, attentionNeeded: true, courierStatus: true, version: true },
+      select: { id: true, code: true, storeId: true, status: true, isExchange: true, attentionNeeded: true, courierStatus: true, version: true },
     });
     if (!order) throw new NotFoundError('Order');
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to this order.');
+    assertOrderNotCancelledExchange(order);
     if (!order.attentionNeeded) return;
 
     /*
@@ -1916,8 +1948,11 @@ export async function rederiveOrderStatus(tx: Tx, orderId: string, options: { us
   return result;
 }
 
-export async function deleteCancelledOrder(user: SessionUser, input: { orderId: string; reason: string }): Promise<void> {
-  await withTransaction(async (tx) => {
+export async function deleteCancelledOrder(
+  user: SessionUser,
+  input: { orderId: string; reason: string },
+): Promise<{ originalOrderId: string | null }> {
+  return withTransaction(async (tx) => {
     const order = await tx.order.findUnique({
       where: { id: input.orderId },
       select: {
@@ -1925,26 +1960,45 @@ export async function deleteCancelledOrder(user: SessionUser, input: { orderId: 
         code: true,
         storeId: true,
         status: true,
+        isExchange: true,
+        originalOrderId: true,
         customerId: true,
         customerName: true,
         customerCollectable: true,
         collectedAmount: true,
         consignment: { select: { id: true } },
+        exchangeLinksAsNew: { select: { id: true, status: true } },
         _count: { select: { refunds: true, returnEntries: true, paymentAssociations: true, exchangeLinks: true } },
       },
     });
     if (!order) throw new NotFoundError('Order');
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to this order’s store.');
     if (order.status !== 'CANCELLED') throw new DomainError('Only a cancelled order can be deleted. Cancel it first.', 'NOT_CANCELLED');
+    if (order.isExchange && !user.isAdministrator) {
+      throw new ForbiddenError('Only an administrator can delete a cancelled exchange order.');
+    }
     const collected = dec(order.collectedAmount ?? 0);
-    if (collected.greaterThan(0) || order._count.refunds > 0) {
+    if (collected.greaterThan(0) || order._count.refunds > 0 || order._count.paymentAssociations > 0) {
       throw new DomainError('This order has payments or refunds recorded, so it cannot be deleted. Keep it cancelled instead.', 'HAS_MONEY');
     }
-    if (order._count.returnEntries > 0 || order._count.exchangeLinks > 0) {
-      throw new DomainError('This order has return or exchange records, so it cannot be deleted. Keep it cancelled instead.', 'HAS_RETURNS');
+    if (
+      order._count.returnEntries > 0 ||
+      order._count.exchangeLinks > 0 ||
+      order.exchangeLinksAsNew.some((link) => link.status !== 'CANCELLED')
+    ) {
+      throw new DomainError('This order has return or active exchange records, so it cannot be deleted. Keep it cancelled instead.', 'HAS_RETURNS');
     }
     if (order.consignment) {
       throw new DomainError('This order has a courier consignment, so it cannot be deleted. Keep it cancelled instead.', 'HAS_CONSIGNMENT');
+    }
+
+    // Keep the cancellation link on the original order as audit history, but
+    // release its optional replacement-order FK before removing this document.
+    if (order.isExchange && order.exchangeLinksAsNew.length > 0) {
+      await tx.exchangeLink.updateMany({
+        where: { exchangeOrderId: order.id, status: 'CANCELLED' },
+        data: { exchangeOrderId: null },
+      });
     }
     await tx.order.delete({ where: { id: order.id } });
     await recordActivity(tx, user, {
@@ -1957,6 +2011,7 @@ export async function deleteCancelledOrder(user: SessionUser, input: { orderId: 
       reason: input.reason,
       beforeData: { code: order.code, customer: order.customerName, customerId: order.customerId, collectable: order.customerCollectable.toString() },
     });
+    return { originalOrderId: order.isExchange ? order.originalOrderId : null };
   });
 }
 

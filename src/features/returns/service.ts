@@ -14,7 +14,7 @@ import { reverseMovements } from '@/features/inventory/service';
 import { parseBusinessDate } from '@/lib/dates';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import type { PermissionKey } from '@/lib/permissions';
-import { recordLineStatusChangesTx, recalculateOrderTotals, type LineStatusChange } from '@/features/orders/service';
+import { assertOrderNotCancelledExchange, recordLineStatusChangesTx, recalculateOrderTotals, type LineStatusChange } from '@/features/orders/service';
 import { recalculateOrderProfitLoss, rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/line-service';
 import { applyLineTransitions } from '@/features/orders/line-service';
 import { canTransitionLine, LINE_STATUS_LABELS } from '@/features/orders/status';
@@ -365,10 +365,11 @@ export async function recordRefund(
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'refund.record');
     const order = await tx.order.findUnique({
       where: { id: input.orderId },
-      select: { id: true, code: true, storeId: true, status: true, customerCollectable: true, collectedAmount: true, amountPaid: true, refundedAmount: true },
+      select: { id: true, code: true, storeId: true, status: true, isExchange: true, customerCollectable: true, collectedAmount: true, amountPaid: true, refundedAmount: true },
     });
     if (!order) throw new NotFoundError('Order');
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    assertOrderNotCancelledExchange(order);
     if (!REFUNDABLE_ORDER_STATUSES.includes(order.status)) {
       throw new DomainError('A refund can only be recorded once the order has been dispatched or delivered.', 'ORDER_NOT_REFUNDABLE');
     }
@@ -808,7 +809,7 @@ async function cancelExchangeOrderTx(
       data: {
         orderId: order.id,
         event: 'EXCHANGE_CANCELLED_WITH_ACTIVE_COURIER_BOOKING',
-        detail: 'The exchange replacement was cancelled, but its courier booking remains active. Cancel the courier consignment separately.',
+        detail: 'The exchange replacement was cancelled, but its courier booking remains active. This order is now view-only; resolve the carrier booking outside the order workflow.',
         actorId: user.id,
         actorName: user.name,
       },

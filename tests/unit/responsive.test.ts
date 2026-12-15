@@ -189,6 +189,28 @@ describe('responsive layout', () => {
     expect(read('src/features/returns/components/exchange-history-tab.tsx')).toContain('Direct parent and direct replacement orders only');
   });
 
+  it('makes a cancelled exchange read-only in detail and list views while allowing admin deletion', () => {
+    const page = read('src/app/(dashboard)/orders/[id]/page.tsx');
+    expect(page).toContain("const isCancelledExchange = order.isExchange && order.status === 'CANCELLED';");
+    expect(page).toContain('canEditOrder = !isCancelledExchange');
+    expect(page).toContain('canEditLineItems = !isCancelledExchange');
+    expect(page).toContain('!EDITABLE_STATUSES.includes(order.status)');
+    expect(page).toContain('!order.isExchange || (isCancelledExchange && user.isAdministrator)');
+    expect(page).toContain("canDelete={order.isExchange ? user.isAdministrator : can('orders.delete')}");
+    expect(page).toMatch(/\{!isCancelledExchange \? \(\s*<OrderStatusActions/);
+    expect(page).toContain('canStartExchange={!isCancelledExchange');
+
+    const list = read('src/app/(dashboard)/orders/page.tsx');
+    expect(list).toMatch(/row\.isExchange && row\.status === 'CANCELLED' \? null/);
+    expect(read('src/features/orders/components/order-list-card.tsx'))
+      .toContain("const canSelectRow = canSelect && !(row.isExchange && row.status === 'CANCELLED');");
+
+    const editPage = read('src/app/(dashboard)/orders/[id]/edit/page.tsx');
+    expect(editPage).toContain('await assertOrderEditable(user, id)');
+    expect(editPage).toContain('requiresEditReason={requiresEditReason}');
+    expect(read('src/features/orders/components/order-form.tsx')).toContain('Reason for restricted edit');
+  });
+
   it('offers the expandable detail on a phone as well as the desktop table', () => {
     // The orders list expands a row to show lines and history. The mobile card
     // used to drop that entirely, leaving the detail unreachable on a phone.

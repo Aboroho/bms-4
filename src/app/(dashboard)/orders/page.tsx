@@ -187,7 +187,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       key: 'select',
       header: <span className="sr-only">Select</span>,
       className: 'w-10',
-      cell: (row) => (
+      cell: (row) => row.isExchange && row.status === 'CANCELLED' ? null : (
         <input
           type="checkbox"
           data-bulk-form="orders-bulk"

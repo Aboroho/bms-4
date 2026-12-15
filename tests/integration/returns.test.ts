@@ -4,15 +4,20 @@ import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { getAvailability } from '@/features/inventory/service';
+import { bulkChangeStatus, previewBulkStatus } from '@/features/orders/bulk';
 import {
+  assertOrderEditable,
   changeOrderStatus,
   createOrder,
+  deleteCancelledOrder,
   markOrderDispatched,
   recordCollectedAmount,
   recordLineStatusChanges,
   resolveDeliveryAttention,
+  updateOrder,
 } from '@/features/orders/service';
-import { bookConsignment } from '@/features/courier/service';
+import { bookConsignment, cancelConsignment, processCourierWebhook, recordManualConsignment, simulateDemoCourierTick, syncCourierStatus } from '@/features/courier/service';
+import { demoWebhookPayload, demoWebhookSignature } from '@/integrations/courier/demo';
 import {
   cancelExchange,
   cancelExchangeOrder,
@@ -857,7 +862,7 @@ describe('atomic exchange replacement workflow', () => {
     await deliver(order.id);
     const created = await createExchangeOrder(admin, exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 1 }]));
     await changeOrderStatus(admin, { orderId: created.orderId, status: 'CONFIRMED' });
-    await bookConsignment(admin, {
+    const booking = await bookConsignment(admin, {
       orderId: created.orderId,
       recipientName: 'Return Buyer',
       recipientPhone: '01712345678',
@@ -868,6 +873,8 @@ describe('atomic exchange replacement workflow', () => {
 
     await cancelExchangeOrder(admin, created.orderId, 'Customer changed their mind');
 
+    await expect(simulateDemoCourierTick(admin, created.orderId))
+      .rejects.toMatchObject({ code: 'EXCHANGE_CANCELLED_READ_ONLY' });
     const replacement = await prisma.order.findUniqueOrThrow({ where: { id: created.orderId }, select: { status: true, consignment: { select: { cancelledAt: true } } } });
     expect(replacement.status).toBe('CANCELLED');
     expect(replacement.consignment?.cancelledAt).toBeNull();
@@ -875,6 +882,22 @@ describe('atomic exchange replacement workflow', () => {
       where: { orderId: created.orderId, event: 'EXCHANGE_CANCELLED_WITH_ACTIVE_COURIER_BOOKING' },
     })).toMatchObject({ detail: expect.stringContaining('remains active') });
     expect(await balanceOf(replacementItemId)).toMatchObject({ onHand: 10, booked: 0 });
+
+    // A live carrier may still report on its parcel after exchange cancellation.
+    // Keep that external fact current, but never revive the cancelled order/lines.
+    const event = demoWebhookPayload(booking.trackingCode!, 'delivered', 'Carrier delivered after cancellation', new Date().toISOString());
+    const rawBody = JSON.stringify(event);
+    const report = await processCourierWebhook({
+      provider: 'demo',
+      rawBody,
+      headers: new Headers({ 'x-demo-signature': demoWebhookSignature(rawBody) }),
+      payload: event,
+    });
+    expect(report).toMatchObject({ accepted: true, duplicate: false, orderId: created.orderId });
+    const afterReport = await prisma.order.findUniqueOrThrow({ where: { id: created.orderId } });
+    expect(afterReport).toMatchObject({ status: 'CANCELLED', courierStatus: 'DELIVERED', attentionNeeded: true });
+    expect((await prisma.orderLine.findMany({ where: { orderId: created.orderId }, select: { status: true } }))
+      .every((line) => line.status === 'CANCELLED')).toBe(true);
   });
 
   it('cancels a replacement atomically, releases its reservation and reverses the original exchange movement', async () => {
@@ -958,6 +981,91 @@ describe('atomic exchange replacement workflow', () => {
     const input = exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 1 }]);
     await expect(createExchangeOrder(limitedUser, input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(await prisma.exchangeLink.count({ where: { originalOrderId: order.id } })).toBe(0);
+  });
+});
+
+describe('cancelled exchange read-only policy', () => {
+  it('blocks changes, preserves regular permission boundaries, and allows admin deletion', async () => {
+    const original = await makeOrder(1);
+    await deliver(original.id);
+    const created = await createExchangeOrder(admin, exchangeOrderInput(original.id, [{ orderLineId: original.lineId, quantity: 1 }]));
+    await cancelExchangeOrder(admin, created.orderId, 'Customer changed their mind');
+
+    const replacementLine = await prisma.orderLine.findFirstOrThrow({ where: { orderId: created.orderId } });
+    const cancelledReplacement = await prisma.order.findUniqueOrThrow({ where: { id: created.orderId }, select: { version: true } });
+    await expect(assertOrderEditable(admin, created.orderId)).rejects.toMatchObject({ code: 'EXCHANGE_CANCELLED_READ_ONLY' });
+    await expect(updateOrder(admin, {
+      orderId: created.orderId,
+      expectedVersion: cancelledReplacement.version,
+      customerName: 'Edited Exchange Buyer',
+      customerPhone: '01712345678',
+      customerAltPhone: null,
+      deliveryAddress: '9 Return Road',
+      deliveryDistrict: 'Bogura',
+      deliveryUpazila: 'Sadar',
+      deliveryNote: null,
+      internalNote: null,
+      courierNote: null,
+      lines: [{ stockItemId: replacementLine.stockItemId, quantity: replacementLine.quantity, unitPrice: replacementLine.unitPrice.toString(), discountType: null, discountValue: null }],
+      deliveryCharge: '60.00',
+      orderDiscountType: null,
+      orderDiscountValue: null,
+      reason: 'Attempt to edit cancelled exchange',
+      idempotencyKey: unique('cancelled-exchange-edit'),
+    })).rejects.toMatchObject({ code: 'EXCHANGE_CANCELLED_READ_ONLY' });
+    await expect(changeOrderStatus(admin, { orderId: created.orderId, status: 'PENDING', reason: 'Attempt to reinstate' }))
+      .rejects.toMatchObject({ code: 'EXCHANGE_CANCELLED_READ_ONLY' });
+    await expect(recordLineStatusChanges(admin, {
+      orderId: created.orderId,
+      reason: 'Attempt to change cancelled exchange line',
+      changes: [{ lineId: replacementLine.id, quantity: 1, targetStatus: 'DELIVERED' }],
+    })).rejects.toMatchObject({ code: 'EXCHANGE_CANCELLED_READ_ONLY' });
+    await expect(markOrderDispatched(admin, { orderId: created.orderId }))
+      .rejects.toMatchObject({ code: 'EXCHANGE_CANCELLED_READ_ONLY' });
+    await expect(recordCollectedAmount(admin, created.orderId, '100.00'))
+      .rejects.toMatchObject({ code: 'EXCHANGE_CANCELLED_READ_ONLY' });
+    await expect(resolveDeliveryAttention(admin, created.orderId, 'Attempt to resolve'))
+      .rejects.toMatchObject({ code: 'EXCHANGE_CANCELLED_READ_ONLY' });
+    await expect(recordRefund(admin, refundInput(created.orderId, '100.00'), { canOverride: false }))
+      .rejects.toMatchObject({ code: 'EXCHANGE_CANCELLED_READ_ONLY' });
+    expect(await prisma.refund.count({ where: { orderId: created.orderId } })).toBe(0);
+
+    await expect(bookConsignment(admin, {
+      orderId: created.orderId,
+      recipientName: 'Exchange Buyer',
+      recipientPhone: '01712345678',
+      recipientAddress: '9 Return Road, Bogura',
+      codAmount: '1000.00',
+      note: null,
+    })).rejects.toMatchObject({ code: 'EXCHANGE_CANCELLED_READ_ONLY' });
+    await expect(recordManualConsignment(admin, {
+      orderId: created.orderId,
+      trackingCode: 'cancelled-exchange-track',
+      consignmentId: null,
+      note: null,
+      reason: 'Attempt to add tracking',
+    })).rejects.toMatchObject({ code: 'EXCHANGE_CANCELLED_READ_ONLY' });
+    await expect(cancelConsignment(admin, { orderId: created.orderId, reason: 'Attempt to cancel booking' }))
+      .rejects.toMatchObject({ code: 'EXCHANGE_CANCELLED_READ_ONLY' });
+    await expect(syncCourierStatus(admin, created.orderId))
+      .rejects.toMatchObject({ code: 'EXCHANGE_CANCELLED_READ_ONLY' });
+
+    const bulk = await previewBulkStatus(admin, { orderIds: [created.orderId], target: 'PENDING' });
+    expect(bulk.eligible).toHaveLength(0);
+    expect(bulk.blocked[0]?.reason).toContain('view-only');
+    const bulkResult = await bulkChangeStatus(admin, { orderIds: [created.orderId], target: 'PENDING' });
+    expect(bulkResult.updated).toHaveLength(0);
+    expect(bulkResult.failed[0]?.reason).toContain('view-only');
+
+    const staffWithDeleteGrant = await createUserContext(prisma, { permissions: ['orders.delete'], storeIds: [storeId] });
+    await expect(deleteCancelledOrder(staffWithDeleteGrant, { orderId: created.orderId, reason: 'Remove cancelled exchange' }))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(deleteCancelledOrder(admin, { orderId: created.orderId, reason: 'Remove cancelled exchange' }))
+      .resolves.toEqual({ originalOrderId: original.id });
+
+    expect(await prisma.order.findUnique({ where: { id: created.orderId } })).toBeNull();
+    const auditLink = await prisma.exchangeLink.findFirstOrThrow({ where: { originalOrderId: original.id, status: 'CANCELLED' } });
+    expect(auditLink.exchangeOrderId).toBeNull();
   });
 });
 

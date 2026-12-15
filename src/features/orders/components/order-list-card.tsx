@@ -136,6 +136,7 @@ export function OrderListCard({
   const lineStatuses = lineStatusSummary(row);
   const codAmount = formatMoney(row.customerCollectable);
   const bookingDate = row.consignment?.submittedAt ? formatDate(row.consignment.submittedAt) : null;
+  const canSelectRow = canSelect && !(row.isExchange && row.status === 'CANCELLED');
 
   return (
     <div className={cn('space-y-2.5', className)}>
@@ -193,7 +194,7 @@ export function OrderListCard({
               <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">COD</p>
               <p className="text-sm font-semibold tabular-nums text-foreground">{codAmount}</p>
             </div>
-            {canSelect ? (
+            {canSelectRow ? (
               <label className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md border bg-background hover:bg-accent" title={`Select ${row.code}`}>
                 <input
                   type="checkbox"

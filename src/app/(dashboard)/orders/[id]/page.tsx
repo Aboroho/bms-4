@@ -59,12 +59,15 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     if (error instanceof DomainError && error.code === 'NOT_FOUND') notFound();
     throw error;
   }
+  const isCancelledExchange = order.isExchange && order.status === 'CANCELLED';
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
   const canChangeStatus =
-    user.isAdministrator ||
-    ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.mark_dispatched', 'orders.book_courier'].some((permission) => user.permissions.has(permission as never));
+    !isCancelledExchange && (
+      user.isAdministrator ||
+      ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.mark_dispatched', 'orders.book_courier'].some((permission) => user.permissions.has(permission as never))
+    );
   const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
-  const canManageCourier = user.isAdministrator || user.permissions.has('orders.courier');
+  const canManageCourier = !isCancelledExchange && (user.isAdministrator || user.permissions.has('orders.courier'));
   const canPrintInvoice = user.isAdministrator || user.permissions.has('invoices.print');
   const can = (permission: string) => user.isAdministrator || user.permissions.has(permission as never);
   // Spec 7.7: orders.edit covers ordinary preparation. Once stock has left,
@@ -73,17 +76,18 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const EDITABLE_STATUSES = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'];
   const hasCourierStatus = order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment);
   const hasDispatchedHistory = hasCourierStatus || Boolean(order.dispatchedAt);
-  const requiresEditReason = hasDispatchedHistory || order.settlementStatus === 'SETTLED';
-  const requiresAfterDispatchPermission = requiresEditReason || !EDITABLE_STATUSES.includes(order.status);
-  const canEditOrder = user.isAdministrator || (
+  const requiresEditReason =
+    hasDispatchedHistory || order.settlementStatus === 'SETTLED' || !EDITABLE_STATUSES.includes(order.status);
+  const requiresAfterDispatchPermission = requiresEditReason;
+  const canEditOrder = !isCancelledExchange && (user.isAdministrator || (
     can('orders.edit') &&
     (!requiresAfterDispatchPermission || can('orders.edit_after_dispatch'))
-  );
+  ));
   // Courier-booked lines are administrator-only; manually dispatched orders can
   // also be corrected by staff who hold the explicit after-dispatch permission.
-  const canEditLineItems = hasCourierStatus ? user.isAdministrator : canEditOrder;
-  const canResolveAttention = user.isAdministrator || canResolveDeliveryAttention(user.permissions);
-  const canRecordDelivery = user.isAdministrator || user.permissions.has('returns.delivery_result');
+  const canEditLineItems = !isCancelledExchange && (hasCourierStatus ? user.isAdministrator : canEditOrder);
+  const canResolveAttention = !isCancelledExchange && (user.isAdministrator || canResolveDeliveryAttention(user.permissions));
+  const canRecordDelivery = !isCancelledExchange && (user.isAdministrator || user.permissions.has('returns.delivery_result'));
   // Use the focused editor for booked orders; the full form is intentionally
   // hidden because it cannot preserve a live courier booking.
   const showFullOrderEdit = canEditOrder && !hasDispatchedHistory;
@@ -122,6 +126,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const pendingExchangeReceipts = pendingExchangeLinks.map((link) => {
     const storeId = link.transitStoreId ?? order.store.id;
     const canReceive = Boolean(
+      !isCancelledExchange &&
       link.exchangeOrder &&
       can('exchanges.manage') &&
       (user.isAdministrator || (user.storeIds.includes(storeId) && user.storeIds.includes(link.exchangeOrder.storeId)))
@@ -562,7 +567,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     order.consignment &&
     !order.consignment.cancelledAt &&
     order.courierStatus !== 'CANCELLED'
-  ) warnings.push('Cancelled exchange has an active courier booking — cancel it separately');
+  ) warnings.push('Cancelled exchange has an active courier booking');
 
   return (
     <div className="space-y-5">
@@ -604,6 +609,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             <StatusBadge status={order.settlementStatus} />
             <Badge variant="outline">{order.store.name}</Badge>
             {order.isExchange ? <Badge variant="info">Exchange order</Badge> : null}
+            {isCancelledExchange ? <Badge variant="outline">View only</Badge> : null}
             {order.status === 'PARTIALLY_EXCHANGED' ? <Badge variant="warning">Partially exchanged</Badge> : null}
             {order.status === 'EXCHANGED' ? <Badge variant="info">Exchanged</Badge> : null}
             {order.originalOrder ? (
@@ -616,14 +622,14 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         breadcrumbs={[{ label: 'Orders', href: '/orders' }, { label: order.code }]}
         actions={
           <>
-            {!order.isExchange ? (
+            {!order.isExchange || (isCancelledExchange && user.isAdministrator) ? (
               <OrderLifecycleActions
                 orderId={order.id}
                 code={order.code}
                 status={order.status}
-                canCancel={can('orders.cancel')}
-                canRestore={can('orders.cancel')}
-                canDelete={can('orders.delete')}
+                canCancel={!order.isExchange && can('orders.cancel')}
+                canRestore={!order.isExchange && can('orders.cancel')}
+                canDelete={order.isExchange ? user.isAdministrator : can('orders.delete')}
                 booked={order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment)}
               />
             ) : null}
@@ -636,23 +642,26 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               </Button>
             ) : null}
             {order.isExchange &&
+            !isCancelledExchange &&
             can('exchanges.manage') &&
             can('orders.cancel') &&
             !exchangeGoodsAlreadyReceived &&
             (PRE_DISPATCH_STATUSES.includes(order.status) || (order.status === 'CANCELLED' && hasPendingExchangeLinksAsNew)) ? (
               <CancelExchangeOrderButton exchangeOrderId={order.id} orderCode={order.code} />
             ) : null}
-            <OrderStatusActions
-              orderId={order.id}
-              currentStatus={order.status}
-              version={order.version}
-              canOverride={canOverride}
-              canChangeStatus={canChangeStatus}
-              isExchange={order.isExchange}
-              booked={order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment)}
-              consignmentCancelled={Boolean(order.consignment?.cancelledAt) || order.courierStatus === 'CANCELLED'}
-            />
-            {order.attentionNeeded ? <ResolveAttentionButton orderId={order.id} canResolve={canResolveAttention} /> : null}
+            {!isCancelledExchange ? (
+              <OrderStatusActions
+                orderId={order.id}
+                currentStatus={order.status}
+                version={order.version}
+                canOverride={canOverride}
+                canChangeStatus={canChangeStatus}
+                isExchange={order.isExchange}
+                booked={order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment)}
+                consignmentCancelled={Boolean(order.consignment?.cancelledAt) || order.courierStatus === 'CANCELLED'}
+              />
+            ) : null}
+            {order.attentionNeeded && !isCancelledExchange ? <ResolveAttentionButton orderId={order.id} canResolve={canResolveAttention} /> : null}
           </>
         }
       />
@@ -1000,8 +1009,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             version={order.version}
             allocations={lineOutcomeAllocations}
             canRecordDelivery={canRecordDelivery}
-            canStartReturn={can('returns.process')}
-            canReceiveReturn={can('returns.outcome')}
+            canStartReturn={!isCancelledExchange && can('returns.process')}
+            canReceiveReturn={!isCancelledExchange && can('returns.outcome')}
             stores={returnStores}
             defaultStoreId={defaultReturnStoreId}
           />
@@ -1012,7 +1021,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             orderId={order.id}
             orderCode={order.code}
             lines={exchangeEligibleLines}
-            canStartExchange={can('exchanges.manage') && can('orders.create')}
+            canStartExchange={!isCancelledExchange && can('exchanges.manage') && can('orders.create')}
             pendingReceipts={pendingExchangeReceipts}
           />
         </TabsContent>
@@ -1156,9 +1165,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               paid={returns.paid.toFixed(2)}
               refunded={order.refundedAmount.toFixed(2)}
               refundable={returns.refundable.toFixed(2)}
-              canRecordRefund={can('refunds.record')}
-              canOverrideRefund={can('refunds.override')}
-              canRefundOrder={returns.canRefund}
+              canRecordRefund={!isCancelledExchange && can('refunds.record')}
+              canOverrideRefund={!isCancelledExchange && can('refunds.override')}
+              canRefundOrder={!isCancelledExchange && returns.canRefund}
             />
           </TabsContent>
         ) : null}

@@ -495,6 +495,43 @@ describe('assertOrderEditable (spec 7.7)', () => {
     await expect(assertOrderEditable(plainEditor, id)).rejects.toMatchObject({ code: 'EDIT_REQUIRES_ADMIN' });
   });
 
+  it('keeps a cancelled regular order editable and restorable for users with permissions', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(clerk, { orderId: id, status: 'CANCELLED', reason: 'Customer changed their mind' });
+
+    await expect(assertOrderEditable(clerk, id)).resolves.toBeUndefined();
+    const cancelled = await prisma.order.findUniqueOrThrow({ where: { id }, select: { version: true } });
+    await updateOrder(clerk, {
+      orderId: id,
+      expectedVersion: cancelled.version,
+      customerName: 'Edited Cancelled Buyer',
+      customerPhone: '01712345678',
+      customerAltPhone: null,
+      deliveryAddress: '15 Updated Road',
+      deliveryDistrict: 'Bogura',
+      deliveryUpazila: 'Sadar',
+      deliveryNote: null,
+      internalNote: 'Corrected while cancelled',
+      courierNote: null,
+      lines: [{ stockItemId, quantity: 3, unitPrice: '1000.00', discountType: null, discountValue: null }],
+      deliveryCharge: '60.00',
+      orderDiscountType: null,
+      orderDiscountValue: null,
+      reason: 'Correct cancelled order details',
+      idempotencyKey: unique('cancelled-order-edit'),
+    });
+
+    const edited = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+    expect(edited).toMatchObject({ status: 'CANCELLED', customerName: 'Edited Cancelled Buyer', internalNote: 'Corrected while cancelled' });
+    expect(edited.lines).toHaveLength(1);
+    expect(edited.lines[0]).toMatchObject({ quantity: 3, status: 'CANCELLED' });
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 0 });
+
+    await changeOrderStatus(clerk, { orderId: id, status: 'PENDING', reason: 'Customer confirmed again' });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id } })).status).toBe('PENDING');
+    expect(await balanceOf()).toMatchObject({ onHand: 7, booked: 3 });
+  });
+
   it('rejects a user without orders.edit even on an editable order', async () => {
     const { id } = await createOrder(clerk, baseOrder());
     const viewer = await createUserContext(prisma, { permissions: ['orders.view'], storeIds: [storeId] });

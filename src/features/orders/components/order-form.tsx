@@ -113,6 +113,7 @@ export function OrderForm({
   categories = [],
   brands = [],
   canPrintInvoice = false,
+  requiresEditReason = false,
 }: {
   stores: Array<{ id: string; name: string }>;
   activeStoreId: string;
@@ -124,9 +125,12 @@ export function OrderForm({
   brands?: Array<{ id: string; name: string }>;
   /** Shows the in-store "Create & Print Invoice" action when permitted. */
   canPrintInvoice?: boolean;
+  /** Restricted lifecycle edits must carry an audit reason. */
+  requiresEditReason?: boolean;
 }) {
   const router = useRouter();
   const isEdit = Boolean(initial);
+  const [editReason, setEditReason] = React.useState('');
   const [lines, setLines] = React.useState<OrderDraftLine[]>(initial?.lines ?? []);
   // Spec 10.2: the exchange form starts empty — the new items are chosen here.
   const exchangeDefaults = exchange
@@ -520,6 +524,12 @@ export function OrderForm({
   const sendOrder = async (values: FormValues) => {
     const intent = intentRef.current;
     setServerError(null);
+    if (initial && requiresEditReason && editReason.trim().length < 5) {
+      const message = 'A reason of at least 5 characters is required for this restricted order edit.';
+      setServerError(message);
+      toast.error(message);
+      return;
+    }
     if (!validate()) return;
     if (totals.customerCollectable.lessThan(0)) {
       setServerError('Discounts cannot make the order total negative.');
@@ -663,6 +673,7 @@ export function OrderForm({
     initial
       ? updateOrderAction({
           ...shared,
+          reason: requiresEditReason ? editReason.trim() : null,
           orderId: initial.orderId,
           expectedVersion: initial.expectedVersion,
           idempotencyKey: `${idempotencyKey}-edit-${initial.expectedVersion}`,
@@ -1136,6 +1147,18 @@ export function OrderForm({
                 ) : null}
               </>
             )}
+            {isEdit && requiresEditReason ? (
+              <FormField id="editReason" label="Reason for restricted edit" required hint="Recorded with the order edit for audit. Enter at least 5 characters.">
+                <Textarea
+                  id="editReason"
+                  rows={2}
+                  maxLength={500}
+                  value={editReason}
+                  onChange={(event) => setEditReason(event.target.value)}
+                  required
+                />
+              </FormField>
+            ) : null}
             <FormField id="internalNote" label="Internal note" hint="Visible to staff only.">
               <Textarea id="internalNote" rows={2} {...form.register('internalNote')} />
             </FormField>
@@ -1162,7 +1185,7 @@ export function OrderForm({
                   : 'Create & Print Invoice'}
               </Button>
             ) : null}
-            <Button type="submit" variant={inStore && !isEdit && !exchange && canPrintInvoice ? 'secondary' : 'default'} loading={(pending || checkingPending) && submitIntent === 'save'} onClick={() => chooseIntent('save')} disabled={pending || checkingPending}>
+            <Button type="submit" variant={inStore && !isEdit && !exchange && canPrintInvoice ? 'secondary' : 'default'} loading={(pending || checkingPending) && submitIntent === 'save'} onClick={() => chooseIntent('save')} disabled={pending || checkingPending || (isEdit && requiresEditReason && editReason.trim().length < 5)}>
               {!pending && !checkingPending ? <ShoppingBag className="size-4" /> : null}{' '}
               {pending || checkingPending
                 ? checkingPending
@@ -1237,7 +1260,7 @@ export function OrderForm({
           type="submit"
           loading={(pending || checkingPending) && (inStore && !isEdit && !exchange && canPrintInvoice ? submitIntent === 'save-print' : submitIntent === 'save')}
           onClick={() => chooseIntent(inStore && !isEdit && !exchange && canPrintInvoice ? 'save-print' : 'save')}
-          disabled={pending || checkingPending}
+          disabled={pending || checkingPending || (isEdit && requiresEditReason && editReason.trim().length < 5)}
           className="min-w-0 flex-1"
         >
           {!pending && !checkingPending ? (inStore && !isEdit && !exchange && canPrintInvoice ? <Printer className="size-4" /> : <ShoppingBag className="size-4" />) : null}{' '}

@@ -8,7 +8,7 @@ import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationEr
 import { recordActivity } from '@/lib/activity';
 import { money } from '@/lib/money';
 import { payableAfterAdvance } from '@/features/orders/pricing';
-import { applyCourierDeliveryPolicy, moveLinesToReady, setCourierStatusFromProvider, stockShortagesFor } from '@/features/orders/service';
+import { applyCourierDeliveryPolicy, assertOrderNotCancelledExchange, moveLinesToReady, setCourierStatusFromProvider, stockShortagesFor } from '@/features/orders/service';
 import { canTransitionCourier } from '@/features/orders/status';
 import {
   courierConfigurationSummary,
@@ -266,6 +266,7 @@ async function prepareCourierBooking(
   const order = await loadBookingOrder(input.orderId);
   if (!order) throw new NotFoundError('Order');
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  assertOrderNotCancelledExchange(order);
   if (order.consignment) throw new DomainError('This order already has a courier booking. Refresh its tracking instead of booking another parcel.', 'ALREADY_BOOKED');
   if (order.status !== 'CONFIRMED') {
     const current = order.status.replaceAll('_', ' ').toLowerCase();
@@ -579,6 +580,7 @@ export async function recordManualConsignment(
       code: true,
       storeId: true,
       status: true,
+      isExchange: true,
       courierStatus: true,
       customerName: true,
       customerPhone: true,
@@ -591,6 +593,7 @@ export async function recordManualConsignment(
   });
   if (!order) throw new NotFoundError('Order');
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  assertOrderNotCancelledExchange(order);
   /*
    * A tracking code is the courier's receipt for a parcel in their hands. It only
    * exists once the order has actually gone to them, so until then there is
@@ -722,12 +725,14 @@ export async function attemptCourierCancellationForOrderCancellation(
       code: true,
       storeId: true,
       status: true,
+      isExchange: true,
       courierStatus: true,
       consignment: { select: { id: true, provider: true, consignmentId: true, trackingCode: true, cancelledAt: true } },
     },
   });
   if (!order) throw new NotFoundError('Order');
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  assertOrderNotCancelledExchange(order);
   if (!['READY_TO_DISPATCH', 'CANCELLED'].includes(order.status) || !order.consignment || order.consignment.cancelledAt) return;
 
   const recordFailure = async (detail: string, event = 'COURIER_CANCEL_FAILED') => {
@@ -817,6 +822,7 @@ export async function resumeBookedOrder(
     const order = await loadBookingOrder(input.orderId);
     if (!order) throw new NotFoundError('Order');
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    assertOrderNotCancelledExchange(order);
     if (!['ON_HOLD', 'PRE_ORDER'].includes(order.status)) {
       throw new DomainError('Only an On hold or Pre-order order can be resumed to Ready to dispatch.', 'NOT_RESUMABLE');
     }
@@ -871,12 +877,15 @@ export async function cancelConsignment(user: SessionUser, input: { orderId: str
       id: true,
       code: true,
       storeId: true,
+      status: true,
+      isExchange: true,
       courierStatus: true,
       consignment: { select: { id: true, provider: true, consignmentId: true, trackingCode: true, cancelledAt: true } },
     },
   });
   if (!order) throw new NotFoundError('Order');
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  assertOrderNotCancelledExchange(order);
   if (!order.consignment) throw new DomainError('This order has no consignment to cancel.', 'NO_CONSIGNMENT');
   if (order.consignment.cancelledAt) throw new DomainError('This consignment was already cancelled.', 'ALREADY_CANCELLED');
   if (['DELIVERED', 'RETURNED', 'PARTIAL_DELIVERED'].includes(order.courierStatus)) {
@@ -934,11 +943,13 @@ export async function syncCourierStatus(
       courierStatus: true,
       courierSyncStatus: true,
       status: true,
+      isExchange: true,
       consignment: { select: { id: true, provider: true, consignmentId: true, trackingCode: true, submittedAt: true, status: true, metadata: true } },
     },
   });
   if (!order) throw new NotFoundError('Order');
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  assertOrderNotCancelledExchange(order);
   if (!order.consignment) throw new DomainError('This order has no consignment to sync.', 'NO_CONSIGNMENT');
   if (order.consignment.provider === 'manual') {
     throw new DomainError('A manually booked parcel cannot be polled — update the status by hand.', 'MANUAL_COURIER');
@@ -1208,6 +1219,10 @@ async function processStoredCourierEvent(input: {
         select: { id: true, code: true, storeId: true, courierStatus: true },
       });
       if (eventKind === 'delivery_status' && order && input.event.status && nextStatus) {
+        // An active parcel may still report after its exchange replacement is
+        // cancelled. Preserve provider facts and any review signal on the
+        // courier dimension; user-initiated courier actions are guarded above,
+        // and this path never reopens the order or its cancelled lines.
         const rawPayload = eventMetadata(input.event.payload);
         const metadata = eventMetadata(consignment.metadata);
         const incomingAt = webhookTimestamp(input.event.occurredAt);
@@ -1451,10 +1466,11 @@ export async function simulateDemoCourierTick(user: SessionUser, orderId: string
   if (!isCourierDemoAllowed()) throw new DomainError('The demo courier only runs in development builds.', 'DEMO_FORBIDDEN');
   const consignment = await prisma.courierConsignment.findFirst({
     where: { orderId, provider: 'demo' },
-    select: { trackingCode: true, submittedAt: true, orderId: true, order: { select: { storeId: true } } },
+    select: { trackingCode: true, submittedAt: true, orderId: true, order: { select: { storeId: true, status: true, isExchange: true } } },
   });
   if (!consignment?.trackingCode) throw new DomainError('This order has no demo consignment.', 'NO_CONSIGNMENT');
   if (!canAccessStore(user, consignment.order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  assertOrderNotCancelledExchange(consignment.order);
   const snapshot = demoTrackingAt(consignment.trackingCode, consignment.submittedAt.toISOString());
 
   // Replay every reached stop in order, the way a courier would deliver them, so
