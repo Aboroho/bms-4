@@ -16,7 +16,7 @@ import { listOrders, orderStatusCountsFor, type OrderListRow } from '@/features/
 import { INTERNAL_STATUS_LABELS } from '@/features/orders/status';
 import { OrderBulkBar } from '@/features/orders/components/order-bulk-bar';
 import { OrderFilters } from '@/features/orders/components/order-filters';
-import { STATUS_ORDER } from '@/features/orders/status-rules';
+import { LINE_STATUS_FILTERS, STATUS_ORDER } from '@/features/orders/status-rules';
 import { StatusChips } from '@/features/orders/components/status-chips';
 import { SendAllToCourier } from '@/features/orders/components/send-all-to-courier';
 import { CopyButton } from '@/components/shared/copy-button';
@@ -32,7 +32,6 @@ export const metadata: Metadata = { title: 'Orders' };
 const PAGE_SIZE = 25;
 
 const CHANNELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other' };
-const LINE_OUTCOME_FILTERS: OrderLineStatus[] = ['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED'];
 
 /** Every internal status, in workflow order, for the quick filters and indicators. */
 
@@ -56,7 +55,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const q = first('q');
   const statuses = many('status').filter((value): value is OrderStatus => STATUS_ORDER.includes(value as OrderStatus));
   const lineStatusValue = first('lineStatus');
-  const lineStatus = LINE_OUTCOME_FILTERS.includes(lineStatusValue as OrderLineStatus) ? lineStatusValue as OrderLineStatus : undefined;
+  const lineStatus = LINE_STATUS_FILTERS.includes(lineStatusValue as OrderLineStatus) ? lineStatusValue as OrderLineStatus : undefined;
   const courier = first('courier');
   const settlement = first('settlement');
   const preorderAvailabilityValue = first('preorderAvailability');

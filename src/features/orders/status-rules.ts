@@ -36,6 +36,22 @@ export const STATUS_ORDER: OrderStatus[] = [
   'MIXED',
 ];
 
+/**
+ * Line statuses offered by the order-list filter. Pre-dispatch workflow states
+ * are represented by the order header; dispatch and all reported outcomes are
+ * line-level states and can be filtered here.
+ */
+export const LINE_STATUS_FILTERS: OrderLineStatus[] = [
+  'DISPATCHED',
+  'DELIVERED',
+  'RETURN_PROCESSING',
+  'EXCHANGE_PROCESSING',
+  'RETURNED',
+  'EXCHANGED',
+  'DAMAGED',
+  'LOST',
+];
+
 export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   PENDING: 'Pending',
   CONFIRMED: 'Confirmed',
@@ -103,7 +119,7 @@ export const LINE_TRANSITIONS: Record<OrderLineStatus, OrderLineStatus[]> = {
   // Line-level statuses: the courier's report about quantity already shipped.
   DELIVERED: ['RETURN_PROCESSING', 'EXCHANGE_PROCESSING'],
   RETURN_PROCESSING: ['RETURNED', 'DAMAGED', 'LOST'],
-  EXCHANGE_PROCESSING: ['EXCHANGED', 'DELIVERED'],
+  EXCHANGE_PROCESSING: ['EXCHANGED'],
   // Terminal statuses. A correction is an authorized reversal that restores the
   // previous status *and* reverses its movement (§7); ordinary edits never leave
   // these, so no plain transition exists.
@@ -272,10 +288,10 @@ export function deriveOrderStatus(entries: Array<{ status: OrderLineStatus; quan
    * based rather than strict equality. Damage and loss only ever reach `MIXED`.
    */
   if (has('DELIVERED') && has('RETURN_PROCESSING')) return 'PD_PROCESSING';
-  if (has('DELIVERED') && has('EXCHANGE_PROCESSING')) return 'PX_PROCESSING';
+  if (has('DELIVERED') && has('EXCHANGE_PROCESSING') && only('DELIVERED', 'EXCHANGE_PROCESSING')) return 'PX_PROCESSING';
+  if (has('EXCHANGE_PROCESSING') && only('EXCHANGE_PROCESSING', 'EXCHANGED', 'DELIVERED', 'RETURNED')) return 'EXCHANGE_PROCESSING';
   if (has('DELIVERED') && has('EXCHANGED') && only('DELIVERED', 'EXCHANGED')) return 'PARTIALLY_EXCHANGED';
   if (has('DELIVERED') && has('RETURNED')) return 'PARTIALLY_DELIVERED';
-  if (has('EXCHANGE_PROCESSING') && only('EXCHANGE_PROCESSING', 'EXCHANGED', 'DELIVERED', 'RETURNED')) return 'EXCHANGE_PROCESSING';
   if (has('DAMAGED') || has('LOST')) return 'MIXED';
 
   // 3. A delivered/exchanged tail that is not covered above.

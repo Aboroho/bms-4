@@ -11,6 +11,7 @@ import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
 import { listPurchases } from '@/features/purchases/service';
+import { PURCHASE_STATUS_FILTERS, type PurchaseStatusFilter } from '@/features/purchases/status';
 import { formatMoney } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
 
@@ -24,7 +25,11 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
   const params = await searchParams;
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
   const q = first('q');
-  const status = (first('status') || 'ALL') as 'ALL' | 'PENDING' | 'PARTIALLY_RECEIVED' | 'COMPLETE';
+  const requestedStatus = first('status') || 'ALL';
+  const status: 'ALL' | PurchaseStatusFilter =
+    requestedStatus === 'ALL' || PURCHASE_STATUS_FILTERS.includes(requestedStatus as PurchaseStatusFilter)
+      ? requestedStatus as 'ALL' | PurchaseStatusFilter
+      : 'ALL';
   const page = Math.max(1, Number(first('page') || 1));
   const vendorId = first('vendorId');
   const { rows, total } = await listPurchases({
@@ -132,9 +137,11 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
         <FilterField label="Status">
           <select id="status" name="status" defaultValue={status} className={`${filterInputClass()} w-full`}>
             <option value="ALL">All statuses</option>
-            <option value="PENDING">Pending</option>
-            <option value="PARTIALLY_RECEIVED">Partially received</option>
-            <option value="COMPLETE">Complete</option>
+            {PURCHASE_STATUS_FILTERS.map((purchaseStatus) => (
+              <option key={purchaseStatus} value={purchaseStatus}>
+                {purchaseStatus.replaceAll('_', ' ').toLowerCase().replace(/^./, (letter) => letter.toUpperCase())}
+              </option>
+            ))}
           </select>
         </FilterField>
         {vendorId ? (

@@ -147,13 +147,17 @@ writes off in one transaction.
 
 Exchange selection is temporary until the normal editable replacement-order
 form saves. The replacement, direct links, source-line splits/status changes,
-reservation and audit history commit atomically. Replacement cancellation restores
-only linked original quantities when no original goods have been received; a
-replacement order's own return remains handled by its ordinary Return & Delivery
-flow. Related Activity shows chronological order/status/audit events without a
-second chain visualization. Exchange History contains only the direct previous
-order and direct replacement orders, in separate sections with linked quantities,
-statuses, receipt/disposition counts and links to open each order.
+reservation and audit history commit atomically. Before dispatch or receipt,
+cancelling a replacement releases its reservations and reverses every pending
+linked original quantity back to Delivered. A live courier booking is deliberately
+left untouched and flagged for separate cancellation. The backward-compatible
+link-cancellation endpoint cancels the whole replacement because its lines are
+not mapped one-to-one to original links. A replacement order's own return remains
+handled by its ordinary Return & Delivery flow. Related Activity shows
+chronological order/status/audit events without a second chain visualization.
+Exchange History contains only the direct previous order and direct replacement
+orders, in separate sections with linked quantities, statuses,
+receipt/disposition counts and links to open each order.
 
 `prisma/migrations/20261213120000_order_inventory_policy` is the policy
 migration: it replaces the fixed stock columns with the bucket ledger, moves the

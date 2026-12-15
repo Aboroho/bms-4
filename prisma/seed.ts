@@ -37,6 +37,9 @@ async function main() {
       update: { label: permission.label, group: permission.group, adminOnly: permission.adminOnly },
     });
   }
+  // Retire the pre-granular delivery permission and revoke it from every role.
+  // The foreign key cascades role grants; the new granular keys are seeded below.
+  await prisma.permission.deleteMany({ where: { key: 'orders.dispatch' } });
 
   console.log('• roles');
   const adminRole = await prisma.role.upsert({
@@ -69,12 +72,17 @@ async function main() {
   }
 
   // Order Staff correct the orders they take, so they hold orders.edit (spec
-  // 7.7). Narrower than before: editing is no longer implied by creating.
-  const staffKeys = ['products.view', 'inventory.view', 'orders.view', 'orders.edit', 'orders.confirm', 'orders.courier', 'orders.dispatch', 'customers.view', 'transfers.view'];
+  // 7.7). Dispatch and courier outcomes use the current granular permissions;
+  // physical return disposition stays separately controlled by returns.outcome.
+  const staffKeys = [
+    'products.view', 'inventory.view', 'orders.view', 'orders.edit', 'orders.confirm',
+    'orders.courier', 'orders.mark_dispatched', 'returns.delivery_result', 'returns.process',
+    'customers.view', 'transfers.view',
+  ];
   const staffRole = await prisma.role.upsert({
     where: { name: 'Order Staff' },
-    create: { name: 'Order Staff', description: 'Processes and dispatches online orders.' },
-    update: {},
+    create: { name: 'Order Staff', description: 'Processes orders, courier results, and dispatch handovers.' },
+    update: { description: 'Processes orders, courier results, and dispatch handovers.' },
   });
   const staffPermissions = await prisma.permission.findMany({ where: { key: { in: staffKeys } } });
   for (const permission of staffPermissions) {

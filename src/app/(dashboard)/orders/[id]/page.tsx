@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Separator } from '@/components/ui/separator';
 import { OrderStatusActions } from '@/features/orders/components/status-actions';
+import { canResolveDeliveryAttention } from '@/features/orders/permissions';
 import { CourierPanel } from '@/features/courier/components/courier-panel';
 import { courierConfigurationSummary, isCourierDemoAllowed } from '@/integrations/courier';
 import { ExchangePanel } from '@/features/returns/components/exchange-panel';
@@ -81,9 +82,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // Courier-booked lines are administrator-only; manually dispatched orders can
   // also be corrected by staff who hold the explicit after-dispatch permission.
   const canEditLineItems = hasCourierStatus ? user.isAdministrator : canEditOrder;
-  const canResolveAttention =
-    user.isAdministrator ||
-    ['returns.delivery_result', 'returns.process', 'returns.outcome', 'orders.mark_dispatched'].some((permission) => user.permissions.has(permission as never));
+  const canResolveAttention = user.isAdministrator || canResolveDeliveryAttention(user.permissions);
   const canRecordDelivery = user.isAdministrator || user.permissions.has('returns.delivery_result');
   // Use the focused editor for booked orders; the full form is intentionally
   // hidden because it cannot preserve a live courier booking.
@@ -119,10 +118,17 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const exchangeGoodsAlreadyReceived = returns.order.exchangeLinksAsNew.some(
     (link) => link.status === 'EXCHANGED',
   );
+  const hasPendingExchangeLinksAsNew = returns.order.exchangeLinksAsNew.some((link) => link.status === 'PROCESSING');
   const pendingExchangeReceipts = pendingExchangeLinks.map((link) => {
     const storeId = link.transitStoreId ?? order.store.id;
+    const canReceive = Boolean(
+      link.exchangeOrder &&
+      can('exchanges.manage') &&
+      (user.isAdministrator || (user.storeIds.includes(storeId) && user.storeIds.includes(link.exchangeOrder.storeId)))
+    );
     return {
       id: link.id,
+      originalLineId: link.originalLineId,
       exchangeOrderCode: link.exchangeOrder?.code ?? 'Replacement order',
       productTitle: link.originalLine?.productTitle ?? 'Original item',
       variantLabel: link.originalLine?.variantLabel ?? null,
@@ -130,6 +136,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       quantity: link.quantity,
       storeId,
       storeName: pendingReceiptStoreNames.get(storeId) ?? order.store.name,
+      canReceive,
     };
   });
   const internalStatusDisplay = order.status === 'PRE_ORDER' && preOrderAvailable
@@ -250,6 +257,17 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         .filter((entry) => entry.status === 'RETURN_PROCESSING')
         .reduce((sum, entry) => sum + entry.quantity, 0);
       const unreceivedForReversal = receiveAvailable;
+      let exchangeReceipt: {
+        exchangeLinkId: string;
+        exchangeOrderCode: string;
+        productTitle: string;
+        variantLabel: string | null;
+        sku: string;
+        quantity: number;
+        storeId: string;
+        storeName: string;
+        canReceive: boolean;
+      } | null = null;
 
       switch (status) {
         case 'DISPATCHED':
@@ -277,8 +295,20 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           const outstanding = link?.quantity ?? 0;
           if (link && link.quantity === quantity && outstanding > 0) {
             availableByTarget.EXCHANGED = outstanding;
-            availableByTarget.DAMAGED = outstanding;
-            availableByTarget.DELIVERED = outstanding;
+            const receipt = pendingExchangeReceipts.find((candidate) => candidate.id === link.id);
+            if (receipt) {
+              exchangeReceipt = {
+                exchangeLinkId: receipt.id,
+                exchangeOrderCode: receipt.exchangeOrderCode,
+                productTitle: receipt.productTitle,
+                variantLabel: receipt.variantLabel,
+                sku: receipt.sku,
+                quantity: receipt.quantity,
+                storeId: receipt.storeId,
+                storeName: receipt.storeName,
+                canReceive: receipt.canReceive,
+              };
+            }
           }
           break;
         }
@@ -301,6 +331,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         availableQuantity,
         availableByTarget,
         history: historyForAllocation(line),
+        exchangeReceipt,
       };
     });
   const previousOrderSnapshot = coverage?.originalOrder ?? returns.order.originalOrder;
@@ -525,6 +556,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     order.isExchange &&
     returns.order.exchangeLinksAsNew.some((link) => link.status !== 'CANCELLED' && link.status !== 'EXCHANGED')
   ) warnings.push('Exchanged goods not received');
+  if (
+    order.isExchange &&
+    order.status === 'CANCELLED' &&
+    order.consignment &&
+    !order.consignment.cancelledAt &&
+    order.courierStatus !== 'CANCELLED'
+  ) warnings.push('Cancelled exchange has an active courier booking — cancel it separately');
 
   return (
     <div className="space-y-5">
@@ -599,8 +637,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             ) : null}
             {order.isExchange &&
             can('exchanges.manage') &&
+            can('orders.cancel') &&
             !exchangeGoodsAlreadyReceived &&
-            PRE_DISPATCH_STATUSES.includes(order.status) ? (
+            (PRE_DISPATCH_STATUSES.includes(order.status) || (order.status === 'CANCELLED' && hasPendingExchangeLinksAsNew)) ? (
               <CancelExchangeOrderButton exchangeOrderId={order.id} orderCode={order.code} />
             ) : null}
             <OrderStatusActions
@@ -963,7 +1002,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             canRecordDelivery={canRecordDelivery}
             canStartReturn={can('returns.process')}
             canReceiveReturn={can('returns.outcome')}
-            canManageExchanges={can('exchanges.manage')}
             stores={returnStores}
             defaultStoreId={defaultReturnStoreId}
           />
@@ -976,7 +1014,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             lines={exchangeEligibleLines}
             canStartExchange={returns.canExchange && can('exchanges.manage') && can('orders.create')}
             pendingReceipts={pendingExchangeReceipts}
-            canReceiveExchange={can('exchanges.manage')}
           />
         </TabsContent>
 

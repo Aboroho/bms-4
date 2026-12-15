@@ -48,6 +48,15 @@ export type ReportDefinition = {
 
 export const REPORT_CATEGORIES: ReportCategory[] = ['Sales', 'Inventory', 'Purchases', 'Courier', 'Returns and exchanges', 'Profit and loss'];
 
+/** Stock-status filter values and labels shared by the report page and API options. */
+export const REPORT_STOCK_STATUS_OPTIONS = [
+  { value: 'LOW', label: 'At or below threshold' },
+  { value: 'OUT', label: 'No available units' },
+  { value: 'BOOKED', label: 'Has booked units' },
+  { value: 'IN_TRANSIT', label: 'In transit' },
+  { value: 'DAMAGED', label: 'Has damaged units' },
+] as const;
+
 export const REPORTS: ReportDefinition[] = [
   {
     slug: 'sales-by-date',

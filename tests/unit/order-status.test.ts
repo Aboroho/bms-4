@@ -9,7 +9,7 @@ import {
   lineStatusHoldsReservation,
   settlementApplicable,
 } from '@/features/orders/status';
-import { RETURN_DELIVERY_TRANSITIONS, canTransitionReturnDelivery } from '@/features/orders/status-rules';
+import { LINE_STATUS_FILTERS, RETURN_DELIVERY_TRANSITIONS, canTransitionReturnDelivery } from '@/features/orders/status-rules';
 
 /*
  * Order & Line-Item Status Policy (2026-12-14).
@@ -101,12 +101,13 @@ describe('quantity-derived order status', () => {
     // The partials the policy names, each derived from the quantities present.
     expect(deriveOrderStatusFromLines(['DELIVERED', 'RETURN_PROCESSING', 'RETURNED'])).toBe('PD_PROCESSING');
     expect(deriveOrderStatusFromLines(['DELIVERED', 'RETURN_PROCESSING', 'DAMAGED'])).toBe('PD_PROCESSING');
-    expect(deriveOrderStatusFromLines(['DELIVERED', 'EXCHANGE_PROCESSING', 'EXCHANGED'])).toBe('PX_PROCESSING');
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'EXCHANGE_PROCESSING'])).toBe('PX_PROCESSING');
+    expect(deriveOrderStatusFromLines(['DELIVERED', 'EXCHANGE_PROCESSING', 'EXCHANGED'])).toBe('EXCHANGE_PROCESSING');
     expect(deriveOrderStatusFromLines(['DELIVERED', 'EXCHANGED'])).toBe('PARTIALLY_EXCHANGED');
     expect(deriveOrderStatusFromLines(['DELIVERED', 'RETURNED'])).toBe('PARTIALLY_DELIVERED');
-    // Delivered alongside exchange processing is PX processing, even with a return.
-    expect(deriveOrderStatusFromLines(['EXCHANGE_PROCESSING', 'DELIVERED', 'RETURNED'])).toBe('PX_PROCESSING');
-    // Without a delivered quantity the general exchange-processing row applies.
+    // PX processing is reserved for the exact Delivered + Exchange processing mix.
+    expect(deriveOrderStatusFromLines(['EXCHANGE_PROCESSING', 'DELIVERED', 'RETURNED'])).toBe('EXCHANGE_PROCESSING');
+    // Other combinations containing Exchange processing use its general status.
     expect(deriveOrderStatusFromLines(['EXCHANGE_PROCESSING', 'RETURNED'])).toBe('EXCHANGE_PROCESSING');
     // Damage and loss never invent a named partial.
     expect(deriveOrderStatusFromLines(['DELIVERED', 'DAMAGED'])).toBe('MIXED');
@@ -134,7 +135,7 @@ describe('Return & Delivery quantity status matrix', () => {
       DISPATCHED: ['DELIVERED', 'RETURN_PROCESSING', 'RETURNED'],
       DELIVERED: ['RETURN_PROCESSING', 'EXCHANGE_PROCESSING'],
       RETURN_PROCESSING: ['RETURNED', 'DAMAGED', 'LOST'],
-      EXCHANGE_PROCESSING: ['EXCHANGED', 'DELIVERED'],
+      EXCHANGE_PROCESSING: ['EXCHANGED'],
       RETURNED: [],
       EXCHANGED: [],
       DAMAGED: [],
@@ -151,6 +152,23 @@ describe('Return & Delivery quantity status matrix', () => {
     expect(canTransitionReturnDelivery('DISPATCHED', 'EXCHANGE_PROCESSING')).toBe(false);
     // No ordinary correction out of a terminal status (§4).
     expect(canTransitionReturnDelivery('DAMAGED', 'DELIVERED')).toBe(false);
+  });
+});
+
+describe('line-status filters', () => {
+  it('includes dispatched quantities and every reported terminal outcome', () => {
+    expect(LINE_STATUS_FILTERS).toContain('DISPATCHED');
+    expect(LINE_STATUS_FILTERS).toContain('LOST');
+    expect(LINE_STATUS_FILTERS).toEqual([
+      'DISPATCHED',
+      'DELIVERED',
+      'RETURN_PROCESSING',
+      'EXCHANGE_PROCESSING',
+      'RETURNED',
+      'EXCHANGED',
+      'DAMAGED',
+      'LOST',
+    ]);
   });
 });
 

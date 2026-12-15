@@ -48,7 +48,7 @@ export const createExchangeOrderAction = guardedAction(
 
 export const cancelExchangeAction = guardedAction(
   {
-    permissions: ['exchanges.manage'],
+    permissions: ['exchanges.manage', 'orders.cancel'],
     schema: cancelExchangeSchema,
     module: 'exchanges',
     action: 'CANCEL',
@@ -57,6 +57,7 @@ export const cancelExchangeAction = guardedAction(
   async ({ input, user }) => {
     const result = await cancelExchange(user, input.exchangeLinkId, input.reason);
     orderRefresh(result.orderId);
+    orderRefresh(result.exchangeOrderId);
     return { id: input.exchangeLinkId, orderId: result.orderId };
   },
 );
@@ -71,10 +72,10 @@ export const markReturnedAction = guardedAction(
   },
 );
 
-/** Spec 10.4: cancelling the replacement hands the units back to Delivered. */
+/** Exchange cancellation releases the replacement reservation and restores every pending original link. */
 export const cancelExchangeOrderAction = guardedAction(
   {
-    permissions: ['exchanges.manage'],
+    permissions: ['exchanges.manage', 'orders.cancel'],
     schema: cancelExchangeOrderSchema,
     module: 'exchanges',
     action: 'CANCEL_ORDER',
@@ -100,6 +101,7 @@ export const receiveExchangeGoodsAction = guardedAction(
   async ({ input, user }) => {
     const result = await receiveExchangeGoods(user, input);
     orderRefresh(result.orderId);
-    return result;
+    orderRefresh(result.exchangeOrderId);
+    return { orderId: result.orderId, units: result.units };
   },
 );

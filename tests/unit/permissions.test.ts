@@ -6,7 +6,9 @@ import {
   hasAnyPermission,
   hasPermission,
   permissionLabel,
+  type PermissionKey,
 } from '@/lib/permissions';
+import { canResolveDeliveryAttention } from '@/features/orders/permissions';
 
 const REQUIRED_ADMIN_ONLY = [
   'inventory.override',
@@ -24,9 +26,10 @@ describe('permission catalogue', () => {
   });
 
   it('has unique keys and every entry is declared in the union type', () => {
-    const keys = PERMISSIONS.map((permission) => permission.key);
+    const keys: string[] = PERMISSIONS.map((permission) => permission.key);
     expect(new Set(keys).size).toBe(keys.length);
     expect(ALL_PERMISSION_KEYS.length).toBe(keys.length);
+    expect(keys).not.toContain('orders.dispatch');
   });
 
   it('evaluates permission sets and arrays', () => {
@@ -35,6 +38,14 @@ describe('permission catalogue', () => {
     expect(hasPermission(set, 'orders.cancel')).toBe(false);
     expect(hasAnyPermission(['orders.cancel', 'orders.view'] as never, ['orders.view'])).toBe(true);
     expect(hasAnyPermission(['orders.view'] as never, ['orders.cancel'])).toBe(false);
+  });
+});
+
+describe('delivery attention permissions', () => {
+  it('uses current dispatch and delivery/return permissions consistently', () => {
+    expect(canResolveDeliveryAttention(new Set<PermissionKey>(['orders.mark_dispatched']))).toBe(true);
+    expect(canResolveDeliveryAttention(new Set<PermissionKey>(['returns.outcome']))).toBe(true);
+    expect(canResolveDeliveryAttention(new Set<PermissionKey>(['orders.view']))).toBe(false);
   });
 });
 

@@ -5,8 +5,10 @@ import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { getStoreContext, requireActiveStore, requireStoreAccess, type SessionUser } from '@/lib/auth/session';
 import { canSeeProfit, runReport, type ReportFilters } from '@/features/reports/engine';
-import { REPORTS, REPORT_CATEGORIES, REPORT_RANGE_PRESETS, reportBySlug } from '@/features/reports/catalogue';
+import { REPORTS, REPORT_CATEGORIES, REPORT_RANGE_PRESETS, REPORT_STOCK_STATUS_OPTIONS, reportBySlug } from '@/features/reports/catalogue';
 import { parseFilters, listExports } from '@/features/reports/export-jobs';
+import { LINE_STATUS_FILTERS, STATUS_ORDER } from '@/features/orders/status-rules';
+import { PURCHASE_STATUS_FILTERS } from '@/features/purchases/status';
 import { defaultReportRange } from '@/lib/dates';
 import { getInventoryOverview } from '@/features/inventory/stock-list';
 import { getAvailability } from '@/features/inventory/service';
@@ -87,12 +89,10 @@ function dateText(url: URL, key: string): string | undefined {
   return value;
 }
 
-const ORDER_LINE_FILTERS = ['DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED'] as const;
 const COURIER_STATUSES = ['NOT_BOOKED', 'BOOKED', 'IN_TRANSIT', 'DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED', 'CANCELLED', 'UNKNOWN'] as const;
 const SETTLEMENT_STATUSES = ['NOT_APPLICABLE', 'UNSETTLED', 'IN_PAYMENT', 'SETTLED'] as const;
 const ORDER_CHANNELS = ['FACEBOOK', 'IN_STORE', 'OTHER'] as const;
 const ORDER_FLAGS = ['courier_sync', 'courier_conflict', 'exchange_not_received', 'return_pending', 'delivery_attention'] as const;
-const PURCHASE_STATUSES = ['PENDING', 'PARTIALLY_RECEIVED', 'COMPLETE'] as const;
 const TRANSFER_STATUSES = ['POSTED', 'REVERSED'] as const;
 const CUSTOMER_STATUSES = ['ACTIVE', 'INACTIVE', 'ARCHIVED'] as const;
 const PAYMENT_STATUSES = ['UNPAID', 'UNVERIFIED', 'PAID', 'PARTIAL', 'CANCELLED_PAYMENT'] as const;
@@ -226,14 +226,9 @@ function redactAuditRow<T extends { module: string; beforeData: unknown; afterDa
 }
 
 function orderStatuses(url: URL): string[] {
-  const allowed = [
-    'PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED', 'DELIVERED',
-    'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING',
-    'PARTIALLY_EXCHANGED', 'EXCHANGED', 'MIXED', 'CANCELLED',
-  ];
   const statuses = listParam(url, 'status');
   for (const status of statuses) {
-    if (status !== 'ALL' && !allowed.includes(status)) {
+    if (status !== 'ALL' && !STATUS_ORDER.includes(status as (typeof STATUS_ORDER)[number])) {
       throw new z.ZodError([{ code: 'custom', path: ['status'], message: `Unsupported order status: ${status}` }]);
     }
   }
@@ -256,7 +251,7 @@ async function ordersQuery(url: URL, user: SessionUser) {
   const filters = {
     q: text(url, 'q'),
     statuses: statuses.length ? statuses as never[] : undefined,
-    lineStatus: enumText(url, 'lineStatus', ORDER_LINE_FILTERS) as never,
+    lineStatus: enumText(url, 'lineStatus', LINE_STATUS_FILTERS) as never,
     courierStatus: explicitCourierStatus ?? (courierAliasIsStatus ? courierFilter : undefined),
     settlement: enumText(url, 'settlement', SETTLEMENT_STATUSES, { any: true }),
     channel: enumText(url, 'channel', ORDER_CHANNELS, { any: true }),
@@ -510,7 +505,7 @@ async function purchasesQuery(url: URL, user: SessionUser) {
   const paging = pageParams(url, 20);
   const result = await listPurchases({
     q: text(url, 'q'),
-    status: enumText(url, 'status', ['ALL', ...PURCHASE_STATUSES] as const) as never,
+    status: enumText(url, 'status', ['ALL', ...PURCHASE_STATUS_FILTERS] as const) as never,
     vendorId: text(url, 'vendorId'),
     storeId: context.isAllStores ? null : context.activeStoreId,
     ...paging,
@@ -678,7 +673,7 @@ async function reportOptionsQuery(url: URL, user: SessionUser) {
     reportCategories: REPORT_CATEGORIES,
     rangePresets: REPORT_RANGE_PRESETS,
     orderStatuses: INTERNAL_STATUS_LABELS,
-    stockStatuses: ['LOW', 'OUT', 'RESERVED', 'PENDING_INSPECTION', 'DAMAGED'],
+    stockStatuses: REPORT_STOCK_STATUS_OPTIONS.map(({ value }) => value),
     paymentStatuses: ['SETTLED', 'IN_PAYMENT', 'UNSETTLED', 'DIFFERENT'],
   };
 }

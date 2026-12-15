@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { ArrowRight, Check, PackageCheck, RotateCcw, Truck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { ReceiveExchangeGoodsButton } from '@/features/returns/components/receive-exchange-goods-button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -42,6 +43,17 @@ type Allocation = {
   availableByTarget: Partial<Record<ReturnDeliveryStatus, number>>;
   status: string;
   history: StatusEvent[];
+  exchangeReceipt?: {
+    exchangeLinkId: string;
+    exchangeOrderCode: string;
+    productTitle: string;
+    variantLabel: string | null;
+    sku: string;
+    quantity: number;
+    storeId: string;
+    storeName: string;
+    canReceive: boolean;
+  } | null;
 };
 
 type Draft = { targetStatus: ReturnDeliveryStatus | ''; quantity: string };
@@ -88,14 +100,12 @@ function visibleTargets(
   canRecordDelivery: boolean,
   canStartReturn: boolean,
   canReceiveReturn: boolean,
-  canManageExchanges: boolean,
 ): ReturnDeliveryStatus[] {
   return allowedReturnDeliveryTransitions(allocation.status).filter((target) => {
     if (availableForTarget(allocation, target) <= 0 || target === 'EXCHANGED') return false;
     if (target === 'RETURN_PROCESSING') return canStartReturn;
     if (allocation.status === 'DISPATCHED' && target === 'RETURNED') return canReceiveReturn;
     if (allocation.status === 'RETURN_PROCESSING' && ['RETURNED', 'DAMAGED', 'LOST'].includes(target)) return canReceiveReturn;
-    if (allocation.status === 'EXCHANGE_PROCESSING' && target === 'DELIVERED') return canManageExchanges;
     if (target === 'DELIVERED') return canRecordDelivery;
     return false;
   });
@@ -109,7 +119,6 @@ export function LineOutcomesPanel({
   canRecordDelivery,
   canStartReturn,
   canReceiveReturn,
-  canManageExchanges,
   stores,
   defaultStoreId,
 }: {
@@ -119,7 +128,6 @@ export function LineOutcomesPanel({
   canRecordDelivery: boolean;
   canStartReturn: boolean;
   canReceiveReturn: boolean;
-  canManageExchanges: boolean;
   stores: Array<{ id: string; name: string }>;
   defaultStoreId: string;
 }) {
@@ -205,7 +213,7 @@ export function LineOutcomesPanel({
             <Truck className="size-4" /> Product history &amp; quantity status
           </CardTitle>
           <CardDescription>
-            Each row is an independently tracked quantity allocation. Use the controls on that row to move only the selected units; partial changes split a new allocation and keep the remaining history separate.
+            Each row is an independently tracked quantity allocation. Use the controls on that row to move only the selected units; partial changes split a new allocation. Linked exchange goods are received here so their original line, link and inventory movement settle together.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -214,7 +222,7 @@ export function LineOutcomesPanel({
               No dispatched quantity allocations yet. Product delivery history appears after the order is dispatched.
             </p>
           ) : allocations.map((allocation) => {
-            const targets = visibleTargets(allocation, canRecordDelivery, canStartReturn, canReceiveReturn, canManageExchanges);
+            const targets = visibleTargets(allocation, canRecordDelivery, canStartReturn, canReceiveReturn);
             const draft = drafts[allocation.id] ?? { targetStatus: '', quantity: String(allocation.availableQuantity) };
             const quantity = Number(draft.quantity);
             const targetAvailable = draft.targetStatus
@@ -274,6 +282,8 @@ export function LineOutcomesPanel({
                         ))}
                       </SelectContent>
                     </Select>
+                  ) : allocation.exchangeReceipt ? (
+                    <p className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-center text-xs text-muted-foreground">Original goods awaiting receipt</p>
                   ) : (
                     <p className="rounded-md bg-muted/40 px-3 py-2 text-center text-xs text-muted-foreground">No available transition</p>
                   )}
@@ -308,6 +318,21 @@ export function LineOutcomesPanel({
                       <RotateCcw className="size-4" />
                       Change to {draft.targetStatus ? RETURN_DELIVERY_STATUS_LABELS[draft.targetStatus] : '…'}
                     </Button>
+                  ) : allocation.exchangeReceipt ? (
+                    allocation.exchangeReceipt.canReceive ? (
+                      <ReceiveExchangeGoodsButton
+                        exchangeLinkId={allocation.exchangeReceipt.exchangeLinkId}
+                        exchangeOrderCode={allocation.exchangeReceipt.exchangeOrderCode}
+                        productTitle={allocation.exchangeReceipt.productTitle}
+                        variantLabel={allocation.exchangeReceipt.variantLabel}
+                        sku={allocation.exchangeReceipt.sku}
+                        quantity={allocation.exchangeReceipt.quantity}
+                        storeId={allocation.exchangeReceipt.storeId}
+                        storeName={allocation.exchangeReceipt.storeName}
+                      />
+                    ) : (
+                      <p className="rounded-md border px-3 py-2 text-center text-xs text-muted-foreground">Exchange permission and receiving-store access required</p>
+                    )
                   ) : null}
                 </div>
 

@@ -126,7 +126,7 @@ export const changeOrderLineAllocationAction = guardedAction(
   async ({ input, user }) => {
     // Exchange units are received through the exchange order, never here.
     if (input.targetStatus === 'EXCHANGED') {
-      throw new DomainError('Exchange goods are received from the exchange panel, not from the delivery list.', 'EXCHANGE_MANAGED');
+      throw new DomainError('Use the linked exchange receipt action in Return & Delivery, not a generic line status change.', 'EXCHANGE_MANAGED');
     }
     const reason = input.reason?.trim() || input.note?.trim() || `Quantity marked ${input.targetStatus.replaceAll('_', ' ').toLowerCase()}`;
     if (reason.length < 5) throw new ValidationError('Describe the reason for this change.', { reason: ['Required'] });

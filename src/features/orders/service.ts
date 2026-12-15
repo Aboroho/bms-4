@@ -30,6 +30,7 @@ import {
 } from '@/features/orders/status';
 import { applyLineTransitions, recalculateOrderProfitLoss, rederiveOrderStatus as rederiveOrderStatusTx, splitLineTx } from '@/features/orders/line-service';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+import { canResolveDeliveryAttention } from '@/features/orders/permissions';
 import { hasOrderStatusOverride } from '@/lib/permissions';
 import type { CreateOrderInput, UpdateOrderInput } from '@/features/orders/schemas';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas';
@@ -784,6 +785,7 @@ type OrderForTransition = {
   storeId: string;
   status: OrderStatus;
   version: number;
+  isExchange: boolean;
   courierStatus: CourierStatus;
   consignment: { id: string; cancelledAt: Date | null } | null;
   lines: Array<{ id: string; stockItemId: string; status: OrderLineStatus; quantity: number; returnedQuantity: number; exchangedQuantity: number }>;
@@ -793,7 +795,7 @@ async function loadOrderForTransition(tx: Tx, orderId: string): Promise<OrderFor
   const order = await tx.order.findUnique({
     where: { id: orderId },
     select: {
-      id: true, code: true, storeId: true, status: true, version: true, courierStatus: true,
+      id: true, code: true, storeId: true, status: true, version: true, isExchange: true, courierStatus: true,
       consignment: { select: { id: true, cancelledAt: true } },
       lines: { orderBy: { position: 'asc' }, select: { id: true, stockItemId: true, status: true, quantity: true, returnedQuantity: true, exchangedQuantity: true } },
     },
@@ -903,6 +905,8 @@ async function dispatchOrderTx(
 export async function changeOrderStatus(
   user: SessionUser,
   input: { orderId: string; status: OrderStatus; reason?: string | null; override?: boolean },
+  transaction?: Tx,
+  options: { allowExchangeCancellation?: boolean } = {},
 ): Promise<{ from: OrderStatus; to: OrderStatus; affectedLines: number }> {
   // Dispatch is a workflow action, not a freely picked status: it bypasses the
   // manual-target guard below and is authorised by orders.mark_dispatched.
@@ -930,9 +934,12 @@ export async function changeOrderStatus(
     throw new ValidationError('An override reason of at least 5 characters is required.', { reason: ['Required'] });
   }
 
-  return withTransaction(async (tx) => {
+  const execute = async (tx: Tx) => {
     const order = await loadOrderForTransition(tx, input.orderId);
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    if (input.status === 'CANCELLED' && order.isExchange && !options.allowExchangeCancellation) {
+      throw new DomainError('Exchange replacements must be cancelled through the linked exchange workflow.', 'EXCHANGE_MANAGED');
+    }
 
     if (dispatching) {
       const result = await dispatchOrderTx(tx, user, order, reasonText || 'Parcel dispatched');
@@ -1052,7 +1059,8 @@ export async function changeOrderStatus(
       afterData: { status: after.status },
     });
     return { from: order.status, to: after.status, affectedLines: order.lines.length };
-  });
+  };
+  return transaction ? execute(transaction) : withTransaction(execute);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1106,6 +1114,9 @@ export async function recordLineStatusChangesTx(
   const transitions = input.changes.map((change) => {
     const line = linesById.get(change.lineId);
     if (!line) throw new ValidationError('One of the selected lines no longer belongs to this order.');
+    if (line.status === 'EXCHANGE_PROCESSING') {
+      throw new DomainError('Receive or cancel exchange quantities through the linked exchange workflow.', 'EXCHANGE_MANAGED');
+    }
     if (
       line.status === 'DISPATCHED' &&
       change.targetStatus === 'RETURNED' &&
@@ -1833,7 +1844,7 @@ export async function setCourierStatusFromProvider(
 
 export async function resolveDeliveryAttention(user: SessionUser, orderId: string, reason: string): Promise<void> {
   if (reason.trim().length < 5) throw new ValidationError('A resolution reason of at least 5 characters is required.', { reason: ['Required'] });
-  if (!user.isAdministrator && !(['orders.mark_dispatched', 'returns.delivery_result', 'returns.process', 'returns.outcome', 'orders.dispatch'] as const).some((permission) => user.permissions.has(permission))) {
+  if (!user.isAdministrator && !canResolveDeliveryAttention(user.permissions)) {
     throw new ForbiddenError('You need delivery or return permissions to resolve this attention flag.');
   }
   await withTransaction(async (tx) => {

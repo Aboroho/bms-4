@@ -639,6 +639,6 @@ describe('policy matrices', () => {
     // The outcomes the courier can report, and corrections from a processing state.
     expect(allowedLineTransitions('DELIVERED')).toEqual(['RETURN_PROCESSING', 'EXCHANGE_PROCESSING']);
     expect(allowedLineTransitions('RETURN_PROCESSING')).toEqual(['RETURNED', 'DAMAGED', 'LOST']);
-    expect(allowedLineTransitions('EXCHANGE_PROCESSING')).toEqual(['EXCHANGED', 'DELIVERED']);
+    expect(allowedLineTransitions('EXCHANGE_PROCESSING')).toEqual(['EXCHANGED']);
   });
 });

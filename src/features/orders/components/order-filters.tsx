@@ -12,6 +12,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Drawer, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle, DrawerTrigger } from '@/components/ui/drawer';
 import { DateRangeFilter } from '@/components/shared/date-range-filter';
 import { useIsMobile } from '@/components/shared/responsive-dialog';
+import { LINE_STATUS_FILTERS, LINE_STATUS_LABELS } from '@/features/orders/status-rules';
 
 
 /**
@@ -200,17 +201,16 @@ export function OrderFilters({
             </SelectContent>
           </Select>
         </FilterField>
-        <FilterField label="Line-item outcome">
+        <FilterField label="Line-item status">
           <Select name="lineStatus" defaultValue={lineStatus || 'any'}>
-            <SelectTrigger className="w-full" aria-label="Line-item outcome">
+            <SelectTrigger className="w-full" aria-label="Line-item status">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="any">Any outcome</SelectItem>
-              {/* Dispatch is an order-level status, so it is not a line outcome. */}
-              {['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED'].map((status) => (
+              <SelectItem value="any">Any line status</SelectItem>
+              {LINE_STATUS_FILTERS.map((status) => (
                 <SelectItem key={status} value={status}>
-                  {status.replaceAll('_', ' ').toLowerCase().replace(/^./, (letter) => letter.toUpperCase())}
+                  {LINE_STATUS_LABELS[status]}
                 </SelectItem>
               ))}
             </SelectContent>

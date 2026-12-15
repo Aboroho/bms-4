@@ -47,7 +47,6 @@ export type PermissionKey =
   | 'orders.cancel'
   | 'orders.delete'
   | 'orders.courier'
-  | 'orders.dispatch'
   | 'orders.mark_dispatched'
   | 'orders.book_courier'
   | 'orders.status.override'
@@ -144,7 +143,6 @@ export const PERMISSIONS: PermissionDefinition[] = [
   // Permanent removal of a cancelled order. Deliberately separate from cancel.
   { key: 'orders.delete', label: 'Permanently delete cancelled orders', group: 'Orders', adminOnly: false },
   { key: 'orders.courier', label: 'Send orders to courier', group: 'Orders', adminOnly: false },
-  { key: 'orders.dispatch', label: 'Process delivery results', group: 'Orders', adminOnly: false },
   { key: 'orders.mark_dispatched', label: 'Mark orders dispatched after courier handover', group: 'Orders', adminOnly: false },
   { key: 'orders.book_courier', label: 'Book courier parcels', group: 'Orders', adminOnly: false },
   { key: 'orders.status.override', label: 'Override internal order status', group: 'Orders', adminOnly: false },
@@ -158,7 +156,7 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'returns.process', label: 'Send quantities into return processing', group: 'Returns', adminOnly: false },
   { key: 'returns.delivery_result', label: 'Record delivered / return-processing outcomes', group: 'Returns', adminOnly: false },
   { key: 'returns.outcome', label: 'Accept, damage or lose returned goods', group: 'Returns', adminOnly: false },
-  { key: 'exchanges.manage', label: 'Create exchanges', group: 'Returns', adminOnly: false },
+  { key: 'exchanges.manage', label: 'Manage exchange workflow', group: 'Returns', adminOnly: false },
   { key: 'exchanges.goods_receipt_override', label: 'Reverse exchanged-goods receipt', group: 'Returns', adminOnly: true },
   { key: 'refunds.record', label: 'Record refunds', group: 'Returns', adminOnly: false },
   { key: 'refunds.manage', label: 'Edit or delete refunds', group: 'Returns', adminOnly: false },

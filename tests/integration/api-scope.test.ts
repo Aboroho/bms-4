@@ -304,6 +304,42 @@ describe('v1 query store and financial visibility', () => {
     expect(Number(profitData.lines[0].productCostSnapshot)).toBe(40);
   });
 
+  it('accepts every advertised order-line and internal status and exposes current purchase/report filters', async () => {
+    const store = await createStore(prisma, 'Filter Contract Store');
+    const actor = await createUserContext(prisma, {
+      permissions: ['orders.view', 'purchases.view', 'reports.view'],
+      storeIds: [store.id],
+    });
+    const bearer = await bearerFor(actor);
+
+    const derivedStatuses = await queryApi('orders', bearer, '?status=PD_PROCESSING,PX_PROCESSING', store.id);
+    expect(derivedStatuses.status).toBe(200);
+    for (const status of ['DISPATCHED', 'LOST']) {
+      const lineStatus = await queryApi('orders', bearer, `?lineStatus=${status}`, store.id);
+      expect(lineStatus.status).toBe(200);
+    }
+
+    const cancelledPurchase = await prisma.purchase.create({
+      data: {
+        code: unique('FILTER-PURCHASE').toUpperCase(),
+        status: 'CANCELLED',
+        storeId: store.id,
+        purchaseDate: new Date(),
+        cancelledAt: new Date(),
+        cancelledByName: 'Test User',
+        cancelReason: 'Cancelled fixture',
+      },
+      select: { id: true },
+    });
+    const purchases = await queryApi('purchases', bearer, '?status=CANCELLED', store.id);
+    expect(purchases.status).toBe(200);
+    expect((await purchases.json()).data.rows.map((row: { id: string }) => row.id)).toContain(cancelledPurchase.id);
+
+    const reportOptions = await queryApi('reports/options', bearer, '', store.id);
+    expect(reportOptions.status).toBe(200);
+    expect((await reportOptions.json()).data.stockStatuses).toEqual(['LOW', 'OUT', 'BOOKED', 'IN_TRANSIT', 'DAMAGED']);
+  });
+
   it('requires payments.view before returning courier settlement amounts', async () => {
     const store = await createStore(prisma, 'Payment Store');
     const payment = await prisma.courierPayment.create({

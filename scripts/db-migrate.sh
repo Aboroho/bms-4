@@ -8,5 +8,6 @@ bash scripts/db-generate.sh
 node scripts/migrations/drop-derived-line-resolution.mjs
 node scripts/migrations/add-order-line-audit-fields.mjs
 node scripts/migrations/add-return-delivery-allocation-fields.mjs
+node scripts/migrations/remove-legacy-order-dispatch-permission.mjs
 bash scripts/with-engines.sh npx prisma db push --skip-generate
 node scripts/migrations/add-movement-line-check.mjs

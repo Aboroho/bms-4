@@ -92,7 +92,6 @@ export default async function VariantMovementsPage({
     { onHand: 0, booked: 0, available: 0, damaged: 0, incomingTransit: 0, outgoingTransit: 0, complete: 0, lost: 0 },
   );
   const showCosts = user.isAdministrator || user.permissions.has('costs.view') || user.permissions.has('inventory.cost.view');
-  const canExport = user.isAdministrator || user.permissions.has('reports.export');
   const canViewInventory = user.isAdministrator || user.permissions.has('inventory.view');
   const canViewProducts = user.isAdministrator || user.permissions.has('products.view');
   const backHref = canViewInventory ? '/inventory' : canViewProducts ? `/products/${context.productId}` : null;
@@ -288,11 +287,6 @@ export default async function VariantMovementsPage({
         <p className="text-xs text-muted-foreground">
           Movements are read-only and append-only. A mistake is corrected by reversing it or posting a new adjustment.
         </p>
-        {canExport ? (
-          <Button asChild size="sm" variant="outline">
-            <Link href={`/reports/export?report=movements&stockItemId=${variantId}`}>Export CSV</Link>
-          </Button>
-        ) : null}
       </div>
       <Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={makeHref} />
     </div>

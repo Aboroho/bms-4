@@ -6,16 +6,14 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { SelectExchangeDialog, type ExchangeEligibleLine } from '@/features/returns/components/exchange-dialogs';
-import { ReceiveExchangeGoodsButton } from '@/features/returns/components/receive-exchange-goods-button';
 
-/** Replacement-order creation and physical receipt of linked original goods. */
+/** Replacement-order creation and summary of outstanding linked original goods. */
 export function ExchangePanel({
   orderId,
   orderCode,
   lines,
   canStartExchange,
   pendingReceipts,
-  canReceiveExchange,
 }: {
   orderId: string;
   orderCode: string;
@@ -31,7 +29,6 @@ export function ExchangePanel({
     storeId: string;
     storeName: string;
   }>;
-  canReceiveExchange: boolean;
 }) {
   const eligible = lines.filter((line) => line.eligible > 0);
   const canStart = canStartExchange && eligible.length > 0;
@@ -69,7 +66,7 @@ export function ExchangePanel({
           <div className="space-y-2 border-t pt-3">
             <div>
               <p className="text-sm font-medium">Original goods awaiting receipt</p>
-              <p className="text-[11px] text-muted-foreground">Replacement delivery does not close this step. Confirm only after the original goods physically arrive.</p>
+              <p className="text-[11px] text-muted-foreground">Replacement delivery does not close this step. Use Return &amp; Delivery to confirm only after the original goods physically arrive.</p>
             </div>
             {pendingReceipts.map((receipt) => (
               <div key={receipt.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2">
@@ -77,20 +74,7 @@ export function ExchangePanel({
                   <p className="font-medium">{receipt.productTitle}{receipt.variantLabel ? ` · ${receipt.variantLabel}` : ''} × {receipt.quantity}</p>
                   <p className="font-mono text-muted-foreground">{receipt.sku} · replacement {receipt.exchangeOrderCode} · receive at {receipt.storeName}</p>
                 </div>
-                {canReceiveExchange ? (
-                  <ReceiveExchangeGoodsButton
-                    exchangeLinkId={receipt.id}
-                    exchangeOrderCode={receipt.exchangeOrderCode}
-                    productTitle={receipt.productTitle}
-                    variantLabel={receipt.variantLabel}
-                    sku={receipt.sku}
-                    quantity={receipt.quantity}
-                    storeId={receipt.storeId}
-                    storeName={receipt.storeName}
-                  />
-                ) : (
-                  <Badge variant="outline">Exchanges manage permission required</Badge>
-                )}
+                <Badge variant="outline">Receive in Return &amp; Delivery</Badge>
               </div>
             ))}
           </div>

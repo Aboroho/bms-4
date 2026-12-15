@@ -10,7 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { prisma } from '@/lib/db';
 import { businessDayRange, parseBusinessDate, startOfBusinessDay } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
-import { reportBySlug, type ReportRangePreset } from '@/features/reports/catalogue';
+import { REPORT_STOCK_STATUS_OPTIONS, reportBySlug, type ReportRangePreset } from '@/features/reports/catalogue';
 import { runReport, type ReportFilters } from '@/features/reports/engine';
 import { reportExportQuery } from '@/features/reports/query';
 import { ReportNav } from '@/features/reports/components/report-nav';
@@ -262,13 +262,7 @@ async function filterOptions(storeIds: string[] | null): Promise<FilterOptions> 
     categories: categories.map((category) => ({ value: category.id, label: category.name })),
     brands: brands.map((brand) => ({ value: brand.id, label: brand.name })),
     statuses: Object.entries(INTERNAL_STATUS_LABELS).map(([value, label]) => ({ value, label: String(label) })),
-    stockStatuses: [
-      { value: 'LOW', label: 'At or below threshold' },
-      { value: 'OUT', label: 'No available units' },
-      { value: 'BOOKED', label: 'Has booked units' },
-      { value: 'IN_TRANSIT', label: 'In transit' },
-      { value: 'DAMAGED', label: 'Has damaged units' },
-    ],
+    stockStatuses: REPORT_STOCK_STATUS_OPTIONS.map((option) => ({ ...option })),
     movementTypes: [
       'PURCHASE_ORDER',
       'PURCHASE_RECEIPT',
