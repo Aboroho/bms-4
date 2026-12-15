@@ -1075,7 +1075,11 @@ export function OrderForm({
               <span className="tabular-nums">−{formatMoney(totals.lineDiscountTotal)}</span>
             </div>
             {!inStore ? (
-              <FormField id="deliveryCharge" label="Delivery charge (৳)">
+              <FormField
+                id="deliveryCharge"
+                label="Delivery charge (৳)"
+                hint="Billed to the customer and added to their amount due. Courier delivery charges are tracked separately."
+              >
                 <Input id="deliveryCharge" inputMode="decimal" className="text-right tabular-nums" {...form.register('deliveryCharge')} />
               </FormField>
             ) : null}

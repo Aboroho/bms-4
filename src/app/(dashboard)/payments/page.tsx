@@ -144,7 +144,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
     { key: 'paidBills', header: 'Paid bills', align: 'right', hideOnMobile: true, cell: (row) => <span className="tabular-nums">{row.paidBills ?? '—'}</span> },
     {
       key: 'charges',
-      header: 'Charges',
+      header: 'Courier charges',
       align: 'right',
       hideOnMobile: true,
       cell: (row) => {

@@ -115,10 +115,10 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
           <CardHeader className="pb-1"><CardTitle className="text-xs font-medium uppercase text-muted-foreground">Courier charges</CardTitle></CardHeader>
           <CardContent className="space-y-0.5 text-xs">
             {[
-              ['Delivery', payment.deliveryCharge],
-              ['COD', payment.codCharge],
-              ['Other', payment.otherCharge],
-              ['Return', payment.returnCharge],
+              ['Courier delivery charge', payment.deliveryCharge],
+              ['Courier COD charge', payment.codCharge],
+              ['Other courier charge', payment.otherCharge],
+              ['Courier return charge', payment.returnCharge],
             ].map(([label, value]) => (
               <p key={String(label)} className="flex justify-between">
                 <span className="text-muted-foreground">{String(label)}</span>
@@ -266,7 +266,7 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
                   <p className="font-mono font-medium">{record.reference}</p>
                   <p className="text-muted-foreground">
                     Collected {record.collectedAmount ? formatMoney(record.collectedAmount) : '—'}
-                    {record.deliveryCharge ? ` · delivery ${formatMoney(record.deliveryCharge)}` : ''}
+                    {record.deliveryCharge ? ` · courier delivery ${formatMoney(record.deliveryCharge)}` : ''}
                     {record.codCharge ? ` · COD ${formatMoney(record.codCharge)}` : ''}
                   </p>
                 </div>

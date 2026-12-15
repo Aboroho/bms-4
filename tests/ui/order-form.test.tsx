@@ -129,6 +129,7 @@ describe('create order', () => {
     createOrderAction.mockResolvedValue({ ok: true, data: { id: 'order-42', code: 'ORD-000042' } });
     const user = userEvent.setup();
     render(<OrderForm stores={stores} activeStoreId="store-1" />);
+    expect(screen.getByText(/Billed to the customer and added to their amount due/)).toBeInTheDocument();
 
     await fillCustomer(user);
     await user.click(screen.getAllByText('stub-add-item')[0]);

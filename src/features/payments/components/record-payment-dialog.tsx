@@ -86,7 +86,7 @@ export function RecordPaymentDialog({ providers }: { providers: string[] }) {
         open={open}
         onOpenChange={(next) => { setOpen(next); if (!next) reset(); }}
         title="Record a courier payment"
-        description="Enter exactly what the courier transferred. Charges they kept go in the deduction fields so the batch stays auditable."
+        description="Enter exactly what the courier transferred. Courier-retained charges are recorded separately from delivery charges billed to customers on orders."
         footer={
           <>
             <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
@@ -122,8 +122,9 @@ export function RecordPaymentDialog({ providers }: { providers: string[] }) {
               <Input id="paidAt" type="date" value={paidAt} onChange={(event) => setPaidAt(event.target.value)} />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="deliveryCharge">Delivery charges kept</Label>
+              <Label htmlFor="deliveryCharge">Courier delivery charges kept (batch)</Label>
               <Input id="deliveryCharge" value={deliveryCharge} onChange={(event) => setDeliveryCharge(event.target.value)} inputMode="decimal" placeholder="0.00" />
+              <p className="text-xs text-muted-foreground">The courier&apos;s batch deduction; separate from the customer&apos;s order delivery charge.</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="codCharge">COD charges kept</Label>

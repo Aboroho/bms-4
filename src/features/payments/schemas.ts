@@ -6,6 +6,7 @@ const paymentBase = z.object({
   paymentId: z.string().trim().min(1, 'Enter the courier payment id').max(80),
   paidAt: z.string().trim().max(40).nullish().transform((value) => (value ? value : null)),
   amount: requiredMoney,
+  /** Batch-level fee the courier kept; separate from the delivery charge billed on each order. */
   deliveryCharge: optionalMoney,
   codCharge: optionalMoney,
   otherCharge: optionalMoney,
@@ -28,6 +29,7 @@ export const addOrderToPaymentSchema = z.object({
   orderId: z.string().min(1),
   unmatchedReference: z.string().trim().max(80).nullish().transform((value) => value || null),
   collectedAmount: requiredMoney,
+  /** Per-order courier delivery deduction; does not alter the order's customer-facing fee. */
   deliveryCharge: optionalMoney,
   codCharge: optionalMoney,
   otherCharge: optionalMoney,

@@ -297,6 +297,7 @@ export function OrderLineEditor({
             {!inStore ? (
               <label className="space-y-1 text-xs">
                 <span className="font-medium">Delivery charge (৳)</span>
+                <span className="block text-[10px] text-muted-foreground">Billed to the customer; courier charges are recorded separately.</span>
                 <Input
                   value={delivery}
                   inputMode="decimal"
@@ -341,7 +342,7 @@ export function OrderLineEditor({
               </div>
             ) : null}
             <div className="flex justify-between">
-              <span className="text-muted-foreground">Delivery</span>
+              <span className="text-muted-foreground">Delivery charge</span>
               <span className="tabular-nums">{formatMoney(totals.deliveryCharge)}</span>
             </div>
             <div className="flex justify-between border-t pt-1 font-semibold">

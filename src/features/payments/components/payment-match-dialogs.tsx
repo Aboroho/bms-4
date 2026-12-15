@@ -222,17 +222,17 @@ export function MatchOrderDialog({
                 This order is currently linked to payment {selected.activePaymentRef}. Confirming will deactivate that link and keep it in the association history.
               </p>
             ) : null}
-            <p className="text-xs text-muted-foreground">These amounts are not copied from the order. Enter the courier-reported figures; blank charge fields stay unknown.</p>
+            <p className="text-xs text-muted-foreground">These figures come from the courier, not the order form. Courier delivery charge is stored separately and does not change the delivery charge billed to the customer. Blank courier charge fields stay unknown.</p>
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5 sm:col-span-2">
                 <Label htmlFor="manual-collected-amount">Amount collected by courier *</Label>
                 <Input id="manual-collected-amount" inputMode="decimal" value={collectedAmount} onChange={(event) => setCollectedAmount(event.target.value)} placeholder="0.00" />
               </div>
               {[
-                ['manual-delivery-charge', 'Delivery charge', deliveryCharge, setDeliveryCharge],
-                ['manual-cod-charge', 'COD charge', codCharge, setCodCharge],
+                ['manual-delivery-charge', 'Courier delivery charge', deliveryCharge, setDeliveryCharge],
+                ['manual-cod-charge', 'Courier COD charge', codCharge, setCodCharge],
                 ['manual-other-charge', 'Other courier charge', otherCharge, setOtherCharge],
-                ['manual-return-charge', 'Return charge', returnCharge, setReturnCharge],
+                ['manual-return-charge', 'Courier return charge', returnCharge, setReturnCharge],
               ].map(([id, label, value, setter]) => (
                 <div key={String(id)} className="space-y-1.5">
                   <Label htmlFor={String(id)}>{String(label)}</Label>
@@ -251,14 +251,14 @@ export function MatchOrderDialog({
         description={
           selected?.activePaymentRef
             ? `This will replace the order's current association with payment ${selected.activePaymentRef}. The old association remains in history.`
-            : 'This will associate the selected order with this courier payment and write the collected amount and charges to the order.'
+            : 'This will associate the selected order with this courier payment and write its collected amount and courier charges to separate courier fields on the order. The customer delivery charge will not change.'
         }
         effects={
           <ul className="space-y-1 text-xs">
             <li>Order: {selected?.code ?? '—'}</li>
             {selected?.activePaymentRef ? <li>Existing payment association: {selected.activePaymentRef} (will be deactivated)</li> : null}
             <li>Courier collected: {collectedAmount ? formatMoney(collectedAmount) : '—'}</li>
-            <li>Charges: delivery {deliveryCharge ? formatMoney(deliveryCharge) : '—'}, COD {codCharge ? formatMoney(codCharge) : '—'}, other {otherCharge ? formatMoney(otherCharge) : '—'}, return {returnCharge ? formatMoney(returnCharge) : '—'}</li>
+            <li>Courier charges: delivery {deliveryCharge ? formatMoney(deliveryCharge) : '—'}, COD {codCharge ? formatMoney(codCharge) : '—'}, other {otherCharge ? formatMoney(otherCharge) : '—'}, return {returnCharge ? formatMoney(returnCharge) : '—'}</li>
             <li>This order will be linked to one payment only; its match provenance will be recorded as Manual.</li>
           </ul>
         }

@@ -119,6 +119,7 @@ export type CourierPaymentConsignment = {
   invoice: string | null;
   trackingCode: string | null;
   collectedAmount: string | null;
+  /** Courier-reported per-consignment delivery deduction, not the customer-billed order fee. */
   deliveryCharge: string | null;
   codCharge: string | null;
   otherCharge: string | null;
@@ -142,6 +143,7 @@ export type CourierPaymentSnapshot = {
   totalOrderCount?: number | null;
   dueBills?: number | null;
   paidBills: number | null;
+  /** Batch-level courier delivery deductions, separate from order delivery fees. */
   deliveryCharge: string | null;
   codCharge: string | null;
   otherCharge: string | null;

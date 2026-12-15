@@ -1226,7 +1226,7 @@ async function courierCharges(filters: ReportFilters, range: ReportRange): Promi
       columns: [
         { key: 'courier', label: 'Courier' },
         { key: 'orders', label: 'Orders', numeric: true },
-        { key: 'delivery', label: 'Delivery', numeric: true, money: true },
+        { key: 'delivery', label: 'Courier delivery charge', numeric: true, money: true },
         { key: 'cod', label: 'COD', numeric: true, money: true },
         { key: 'other', label: 'Other deductions', numeric: true, money: true },
         { key: 'returns', label: 'Return charges', numeric: true, money: true },
@@ -1465,8 +1465,8 @@ async function exchanges(filters: ReportFilters, range: ReportRange): Promise<Re
  * Online (courier) orders:
  *   collected (courier collected + any up-front payment)
  *   − delivered lines' cost
- *   − courier delivery charge (what we billed the customer for delivery)
- *   − courier charge (what the courier actually took)
+ *   − customer delivery charge (what we billed for delivery)
+ *   − courier deductions (what the courier actually took)
  *
  * In-store orders:
  *   collected − cost of the lines
@@ -1548,9 +1548,9 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
     const courierCharge = inStore
       ? dec(0)
       : dec(order.courierDeductionDelivery).plus(dec(order.courierDeductionCod)).plus(dec(order.courierDeductionOther)).plus(dec(order.courierDeductionReturn));
-    // The delivery fee is only earned (and therefore only lost) when the parcel
+    // The customer-facing delivery fee is recognized only when the parcel
     // reached the customer. A returned or undelivered parcel was never charged it,
-    // so it must not invent a loss either.
+    // so it must not invent a loss either. Courier delivery deductions stay separate.
     const deliveryCharge = inStore || deliveredLines.length === 0 ? dec(0) : dec(order.deliveryCharge);
     const refunds = dec(order.refundedAmount);
 
@@ -1607,7 +1607,7 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
         { key: 'status', label: 'Status' },
         { key: 'collected', label: 'Collected', numeric: true, money: true },
         { key: 'productCost', label: 'Product cost', numeric: true, money: true },
-        { key: 'courierCharge', label: 'Courier charge', numeric: true, money: true },
+        { key: 'courierCharge', label: 'Courier charges', numeric: true, money: true },
         { key: 'deliveryCharge', label: 'Delivery charge', numeric: true, money: true },
         { key: 'refunds', label: 'Refunds', numeric: true, money: true },
         { key: 'profit', label: 'Profit / loss', numeric: true, money: true },
@@ -1625,7 +1625,7 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
         refunds: toStr(totals.refunds),
         profit: toStr(totals.profit),
       },
-      note: 'Online: collected − delivered product cost − courier charge − delivery charge − refunds. In store: collected − delivered product cost − refunds. Cancelled orders are excluded.',
+      note: 'Online: collected − delivered product cost − courier deductions − customer delivery charge − refunds. In store: collected − delivered product cost − refunds. Cancelled orders are excluded.',
     },
     headline: [
       { label: totals.profit.greaterThanOrEqualTo(0) ? 'Profit' : 'Loss', value: money(totals.profit.abs()).toFixed(2), tone: totals.profit.greaterThanOrEqualTo(0) ? 'success' : 'destructive' },

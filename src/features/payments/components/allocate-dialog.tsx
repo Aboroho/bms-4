@@ -47,7 +47,7 @@ export function RemovePaymentOrderButton({
         effects={
           <ul className="list-disc space-y-1 pl-4 text-xs">
             <li>The order returns to its unpaid/partially-paid settlement based on any customer advance.</li>
-            <li>Courier collected amount and delivery, COD, other, and return deductions are cleared from the order.</li>
+            <li>Courier collected amount and courier delivery, COD, other, and return deductions are cleared from the order. The customer delivery charge remains unchanged.</li>
             <li>This explicit removal will not be recreated by automatic payment resync.</li>
           </ul>
         }

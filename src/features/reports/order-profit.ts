@@ -12,8 +12,8 @@ import { NotFoundError } from '@/lib/errors';
  * Online:
  *   collected (courier collected + any up-front payment)
  *   − delivered lines' cost
- *   − courier delivery charge (what the customer was billed for delivery)
- *   − courier charge (what the courier took from the parcel)
+ *   − customer delivery charge (what we billed for delivery)
+ *   − courier deductions (what the courier took from the parcel)
  * In store:
  *   collected − delivered lines' cost
  *

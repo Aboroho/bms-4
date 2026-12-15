@@ -1025,11 +1025,13 @@ model Order {
   orderDiscountType        String?  @db.VarChar(10)
   orderDiscountValue       Decimal? @db.Decimal(14, 2)
   orderDiscountAmount      Decimal  @default(0) @db.Decimal(14, 2)
+  /// Customer-facing delivery charge entered with the order; included in customerCollectable.
   deliveryCharge           Decimal  @default(0) @db.Decimal(14, 2)
   customerCollectable      Decimal  @default(0) @db.Decimal(14, 2)
   amountPaid               Decimal? @db.Decimal(14, 2)
   collectedAmount          Decimal? @db.Decimal(14, 2)
   refundedAmount           Decimal  @default(0) @db.Decimal(14, 2)
+  /// Delivery fee reported/retained by the courier for this order; independent of deliveryCharge.
   courierDeductionDelivery Decimal? @db.Decimal(14, 2)
   courierDeductionCod      Decimal? @db.Decimal(14, 2)
   courierDeductionOther    Decimal? @db.Decimal(14, 2)
@@ -1364,6 +1366,7 @@ model CourierPayment {
   totalReceivedOverride Decimal?                @db.Decimal(14, 2)
   /// Total order rows reported in the latest complete payment detail response.
   totalOrderCount     Int?
+  /// Batch-level courier delivery deductions; this is not a customer's order deliveryCharge.
   deliveryCharge      Decimal?                  @db.Decimal(14, 2)
   codCharge           Decimal?                  @db.Decimal(14, 2)
   otherCharge         Decimal?                  @db.Decimal(14, 2)
@@ -1394,6 +1397,7 @@ model CourierPaymentUnmatched {
   trackingCode      String?        @db.VarChar(80)
   unmatchedReason   String?        @db.VarChar(160)
   collectedAmount   Decimal?       @db.Decimal(14, 2)
+  /// Courier-reported delivery deduction for this unmatched statement row.
   deliveryCharge    Decimal?       @db.Decimal(14, 2)
   codCharge         Decimal?       @db.Decimal(14, 2)
   otherCharge       Decimal?       @db.Decimal(14, 2)
@@ -1419,6 +1423,7 @@ model OrderPaymentAssociation {
   /// Nullable uniqueness key: populated iff active, enforcing at most one live payment per order in MySQL.
   activeOrderId      String?        @unique @db.VarChar(191)
   amount             Decimal        @db.Decimal(14, 2)
+  /// Per-order courier delivery deduction; never the customer's Order.deliveryCharge.
   allocatedDelivery  Decimal?       @db.Decimal(14, 2)
   allocatedCod       Decimal?       @db.Decimal(14, 2)
   allocatedOther     Decimal?       @db.Decimal(14, 2)

@@ -19,9 +19,10 @@ import { recalculateOrderProfitLoss } from '@/features/orders/line-service';
  * Courier settlement.
  *
  * A courier pays in batches: one transfer covers many orders, and it never
- * matches the order totals exactly because the courier keeps its delivery and
- * COD charges. The batch is recorded once, then each order inside it is matched
- * with the amount the courier actually paid for that order. Matching an order
+ * matches the order totals exactly because the courier keeps its own delivery
+ * and COD charges. Those courier deductions are separate from each order's
+ * customer-facing delivery charge. The batch is recorded once; each order in it
+ * is matched to the amount the courier actually paid for it. Matching an order
  * moves its settlement dimension to IN_PAYMENT; reaching the collectable total
  * moves it to SETTLED. The internal and courier dimensions are untouched.
  */
@@ -605,7 +606,7 @@ function validatePaymentSnapshot(
       invoice,
       trackingCode,
       collectedAmount: normalizedMoney(entry.collectedAmount, `order row ${index + 1} collected amount`, false),
-      deliveryCharge: normalizedMoney(entry.deliveryCharge, `order row ${index + 1} delivery charge`),
+      deliveryCharge: normalizedMoney(entry.deliveryCharge, `order row ${index + 1} courier delivery charge`),
       codCharge: normalizedMoney(entry.codCharge, `order row ${index + 1} COD charge`),
       otherCharge: normalizedMoney(entry.otherCharge, `order row ${index + 1} other charge`),
       returnCharge: normalizedMoney(entry.returnCharge, `order row ${index + 1} return charge`),
@@ -640,7 +641,7 @@ function validatePaymentSnapshot(
   if (paidAt && !Number.isFinite(new Date(paidAt).getTime())) {
     throw new DomainError('Courier payment detail contains an invalid payment date. Nothing was changed.', 'PAYMENT_SNAPSHOT_INCOMPLETE');
   }
-  const deliveryCharge = normalizedMoney(snapshot.deliveryCharge, 'delivery charge');
+  const deliveryCharge = normalizedMoney(snapshot.deliveryCharge, 'batch courier delivery charge');
   const codCharge = normalizedMoney(snapshot.codCharge, 'COD charge');
   const otherCharge = normalizedMoney(snapshot.otherCharge, 'other courier charge');
   const returnCharge = normalizedMoney(snapshot.returnCharge, 'return charge');
@@ -912,6 +913,8 @@ async function syncOrderSettlement(tx: Tx, orderId: string): Promise<void> {
       : money(dec(association.allocatedOther ?? 0).plus(association.allocatedDeduction))
     : null;
 
+  // Courier-reported fees are written only to courier deduction fields. The
+  // customer-facing Order.deliveryCharge and customerCollectable stay unchanged.
   await tx.order.update({
     where: { id: orderId },
     data: {
@@ -1316,6 +1319,7 @@ export async function addOrderToPayment(
     orderId: string;
     unmatchedReference?: string | null;
     collectedAmount: string;
+    /** Per-order courier delivery deduction; the customer's Order.deliveryCharge is separate. */
     deliveryCharge: string | null;
     codCharge: string | null;
     otherCharge: string | null;

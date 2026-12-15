@@ -184,7 +184,7 @@ export const REPORTS: ReportDefinition[] = [
     slug: 'courier-charges',
     title: 'Courier charges',
     category: 'Courier',
-    description: 'Delivery, COD and other deductions the courier took, by courier.',
+    description: 'Courier delivery, COD and other deductions taken from orders, by courier. These are separate from delivery charges billed to customers.',
     filters: ['courier'],
   },
   {
@@ -213,7 +213,7 @@ export const REPORTS: ReportDefinition[] = [
     title: 'Profit and loss',
     category: 'Profit and loss',
     description:
-      'Realised sales less product cost, courier deductions and refunds. Online orders count what the courier actually collected; in-store orders count the till.',
+      'Realised sales less product cost, customer delivery charges, courier deductions and refunds. Online orders count what the courier actually collected; in-store orders count the till.',
     needsProfit: true,
     filters: [],
   },

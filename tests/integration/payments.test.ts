@@ -299,9 +299,9 @@ describe('manual order associations', () => {
     expect((await prisma.orderPaymentAssociation.findFirstOrThrow({ where: { orderId: order.id, isActive: true } })).courierPaymentId).toBe(second.id);
   });
 
-  it('requires confirmed removal, preserves the reason, and clears courier-derived order figures', async () => {
+  it('keeps customer and courier delivery charges separate when removing a payment association', async () => {
     const order = await deliveredOrder(1);
-    const { id: paymentId } = await recordCourierPayment(admin, paymentInput('5000.00'));
+    const { id: paymentId } = await recordCourierPayment(admin, { ...paymentInput('5000.00'), deliveryCharge: '35.00' });
     await addOrderToPayment(admin, {
       paymentId,
       orderId: order.id,
@@ -314,7 +314,14 @@ describe('manual order associations', () => {
       confirmed: true,
     });
 
+    const matchedOrder = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(matchedOrder.deliveryCharge.toFixed(2)).toBe('60.00');
+    expect(matchedOrder.customerCollectable.toFixed(2)).toBe('1060.00');
+    expect(matchedOrder.courierDeductionDelivery?.toFixed(2)).toBe('25.00');
+
     const payment = await getCourierPayment(paymentId);
+    expect(payment.deliveryCharge?.toFixed(2)).toBe('35.00');
+    expect(payment.associations[0].allocatedDelivery?.toFixed(2)).toBe('25.00');
     const associationId = payment.associations[0].id;
     const input = { paymentId, associationId, reason: 'Courier statement correction', confirmed: true as const };
     await unallocatePayment(admin, input);
@@ -323,7 +330,10 @@ describe('manual order associations', () => {
     expect(current.settlementStatus).toBe('UNSETTLED');
     expect(current.collectedAmount?.toString()).toBe('0');
     expect(current.courierDeductionDelivery).toBeNull();
+    expect(current.deliveryCharge.toFixed(2)).toBe('60.00');
+    expect(current.customerCollectable.toFixed(2)).toBe('1060.00');
     const batch = await getCourierPayment(paymentId);
+    expect(batch.deliveryCharge?.toFixed(2)).toBe('35.00');
     expect(batch.unallocatedAmount?.toString()).toBe('5000');
     expect(batch.associations).toHaveLength(0);
 

@@ -17,7 +17,7 @@ export const metadata: Metadata = { title: 'Order profit' };
 
 /**
  * Profit per order (spec 3). The whole calculation is laid out so anyone can
- * check it: collected, delivered cost, courier charge, delivery charge, refunds.
+ * check it: collected, delivered cost, customer delivery charge, courier deductions, refunds.
  * Needs reports.profit — the numbers below are the business's margin.
  */
 export default async function OrderProfitPage({ params }: { params: Promise<{ id: string }> }) {
@@ -68,7 +68,7 @@ export default async function OrderProfitPage({ params }: { params: Promise<{ id
         <StatCard
           label={order.mode === 'In store' ? 'Charges' : 'Courier + delivery'}
           value={formatMoney(totals.courierCharge.plus(totals.deliveryCharge))}
-          hint={order.mode === 'In store' ? 'In-store orders have no courier charge' : 'Courier deduction + delivery billed'}
+          hint={order.mode === 'In store' ? 'In-store orders have no courier charge' : 'Courier deductions + customer delivery charge billed'}
         />
       </div>
 
@@ -81,8 +81,8 @@ export default async function OrderProfitPage({ params }: { params: Promise<{ id
           <Line label="− Delivered product cost" value={formatMoney(totals.productCost)} />
           {order.mode === 'Online' ? (
             <>
-              <Line label="− Courier charge" value={formatMoney(totals.courierCharge)} />
-              <Line label="− Delivery charge billed" value={formatMoney(totals.deliveryCharge)} />
+              <Line label="− Courier charges" value={formatMoney(totals.courierCharge)} />
+              <Line label="− Delivery charge billed to customer" value={formatMoney(totals.deliveryCharge)} />
             </>
           ) : null}
           <Line label="− Refunds" value={formatMoney(totals.refunds)} />
