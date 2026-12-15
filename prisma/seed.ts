@@ -1,7 +1,9 @@
 /**
  * Development seed: roles + permissions, an administrator, stores, a realistic
  * catalogue (Regular and Variant products) and stock. Safe to re-run — all
- * writes are upserts keyed by natural identifiers.
+ * writes are upserts keyed by natural identifiers. Run through `npm run db:seed`:
+ * its React server condition keeps the `server-only` inventory ledger available
+ * to this Node script without bypassing the canonical movement writer.
  */
 import { createHash } from 'node:crypto';
 

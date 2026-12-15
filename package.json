@@ -11,7 +11,7 @@
     "db:generate": "bash scripts/with-engines.sh prisma generate",
     "db:migrate": "bash scripts/db-migrate.sh",
     "db:reset": "bash scripts/db-reset.sh",
-    "db:seed": "tsx prisma/seed.ts",
+    "db:seed": "node --conditions=react-server --import tsx prisma/seed.ts",
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",
     "test:integration": "node scripts/test-db.mjs && vitest run tests/integration",
