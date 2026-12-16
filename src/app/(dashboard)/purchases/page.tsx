@@ -116,7 +116,7 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
           ) : undefined
         }
       />
-      <ResponsiveFilters
+      <ResponsiveFilters defaultHeight={0.55}
         action="/purchases"
         activeCount={activeFilterCount}
         clearHref="/purchases"

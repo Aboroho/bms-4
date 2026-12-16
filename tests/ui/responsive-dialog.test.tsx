@@ -7,8 +7,7 @@ import { DraggableBottomSheet } from '@/components/shared/draggable-bottom-sheet
 import { Button } from '@/components/ui/button';
 
 const MOBILE_QUERY = '(max-width: 767px)';
-const PARTIAL_HEIGHT_RATIO = 0.62;
-const MINIMUM_HEIGHT_RATIO = 0.4;
+const DEFAULT_HEIGHT = 0.62;
 
 function setViewport(width: number, height = 800) {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
@@ -64,19 +63,35 @@ function pointerUp(target: HTMLElement, pointerId: number, y: number) {
   });
 }
 
-function dispatchTouch(target: HTMLElement, type: 'touchstart' | 'touchmove' | 'touchend', y: number, identifier = 1) {
-  const event = new Event(type, { bubbles: true, cancelable: true });
-  const touch = { identifier, pageX: 20, clientX: 20, pageY: y, clientY: y };
-  Object.defineProperty(event, 'changedTouches', { value: [touch] });
-  Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : [touch] });
-  target.dispatchEvent(event);
-  return event;
-}
-
 async function pauseForGesture(milliseconds = 180) {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, milliseconds));
   });
+}
+
+function ControlledSheet({
+  defaultHeight = DEFAULT_HEIGHT,
+  onOpenChange = () => {},
+  children = <div className="min-h-[1000px]">Scrollable sheet content</div>,
+}: {
+  defaultHeight?: number;
+  onOpenChange?: (open: boolean) => void;
+  children?: React.ReactNode;
+}) {
+  const [open, setOpen] = React.useState(true);
+  return (
+    <DraggableBottomSheet
+      open={open}
+      onOpenChange={(nextOpen) => {
+        onOpenChange(nextOpen);
+        setOpen(nextOpen);
+      }}
+      title="Filter records"
+      defaultHeight={defaultHeight}
+    >
+      {children}
+    </DraggableBottomSheet>
+  );
 }
 
 beforeEach(() => setViewport(390, 844));
@@ -90,8 +105,9 @@ describe('responsive dialog', () => {
     [320, 568],
     [390, 844],
     [430, 932],
-  ])('uses the shared Draggable Bottom Sheet at %ipx by %ipx', async (width, height) => {
+  ])('uses the configured Draggable Bottom Sheet height at %ipx by %ipx', async (width, height) => {
     const onOpenChange = vi.fn();
+    const defaultHeight = 0.68;
     setViewport(width, height);
     render(
       <ResponsiveDialog
@@ -99,6 +115,7 @@ describe('responsive dialog', () => {
         onOpenChange={onOpenChange}
         title="Edit customer"
         description="Update the contact details for this order."
+        mobileDefaultHeight={defaultHeight}
         footer={
           <>
             <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
@@ -112,9 +129,9 @@ describe('responsive dialog', () => {
     );
 
     const sheet = await screen.findByRole('dialog');
-    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height * PARTIAL_HEIGHT_RATIO, 0));
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height * defaultHeight, 0));
     expect(sheet).toHaveAttribute('data-draggable-bottom-sheet');
-    expect(sheet).toHaveAttribute('data-vaul-snap-points', 'false');
+    expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'default');
     expect(sheet).toHaveClass('overflow-hidden', 'rounded-t-3xl');
     expect(screen.getByRole('heading', { name: 'Edit customer' })).toBeInTheDocument();
     expect(screen.getByLabelText('Customer note')).toHaveValue('Call before delivery');
@@ -129,15 +146,7 @@ describe('responsive dialog', () => {
     expect(handle.querySelector('span')).toHaveClass('h-1', 'w-10', 'rounded-full');
     expect(handle).toHaveAttribute('aria-expanded', 'false');
 
-    const user = userEvent.setup();
-    await user.click(handle);
-    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height, 0));
-    expect(screen.getByRole('button', { name: 'Collapse bottom sheet' })).toHaveAttribute('aria-expanded', 'true');
-    await user.keyboard('{ArrowDown}');
-    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height * MINIMUM_HEIGHT_RATIO, 0));
-    expect(screen.getByRole('button', { name: 'Expand bottom sheet' })).toHaveAttribute('aria-expanded', 'false');
-
-    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Save changes' }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
@@ -145,320 +154,226 @@ describe('responsive dialog', () => {
     [320, 568],
     [390, 844],
     [430, 932],
-  ])('keeps a slow handle release at its exact intermediate height at %ipx by %ipx', async (width, height) => {
+  ])('supports default, full, and hidden states by handle drag at %ipx by %ipx', async (width, height) => {
     setViewport(width, height);
-    render(
-      <DraggableBottomSheet open onOpenChange={() => {}} title="Filter records">
-        <div className="min-h-[1000px]">Scrollable filters</div>
-      </DraggableBottomSheet>,
-    );
-
+    const onOpenChange = vi.fn();
+    render(<ControlledSheet onOpenChange={onOpenChange} />);
     const sheet = await screen.findByRole('dialog');
-    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height * PARTIAL_HEIGHT_RATIO, 0));
-    const handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
-    const startY = 260;
-    const delta = Math.round(height * 0.08);
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height * DEFAULT_HEIGHT, 0));
+    expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'default');
 
-    pointerDown(handle, 1, startY);
-    pointerMove(handle, 1, startY - delta);
-    expect(sheetHeight(sheet)).toBeCloseTo(height * PARTIAL_HEIGHT_RATIO + delta, 0);
-    await pauseForGesture(220);
-    pointerUp(handle, 1, startY - delta);
-
-    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height * PARTIAL_HEIGHT_RATIO + delta, 0));
-    expect(sheetHeight(sheet)).toBeGreaterThan(height * MINIMUM_HEIGHT_RATIO);
-    expect(sheetHeight(sheet)).toBeLessThan(height * 0.85);
-    expect(screen.getByRole('button', { name: 'Expand bottom sheet' })).toHaveAttribute('aria-expanded', 'false');
-  });
-
-  it('uses non-passive touch handling to resize directly from the handle', async () => {
-    setViewport(390, 844);
-    render(
-      <DraggableBottomSheet open onOpenChange={() => {}} title="Touch surface">
-        <div data-testid="touch-scroll" className="h-32 overflow-y-auto">
-          <div className="h-[600px]">Touch content</div>
-        </div>
-      </DraggableBottomSheet>,
-    );
-
-    const sheet = await screen.findByRole('dialog');
-    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844 * PARTIAL_HEIGHT_RATIO, 0));
-    const handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
-    dispatchTouch(handle, 'touchstart', 260);
-    const move = dispatchTouch(handle, 'touchmove', 200);
-    expect(move.defaultPrevented).toBe(true);
-    await pauseForGesture(220);
-    dispatchTouch(handle, 'touchend', 200);
-
-    expect(sheetHeight(sheet)).toBeCloseTo(844 * PARTIAL_HEIGHT_RATIO + 60, 0);
-  });
-
-  it('smoothly settles a slow release above 85 percent at full height', async () => {
-    setViewport(390, 844);
-    render(
-      <DraggableBottomSheet open onOpenChange={() => {}} title="Filter records">
-        <div className="min-h-[1000px]">Scrollable filters</div>
-      </DraggableBottomSheet>,
-    );
-
-    const sheet = await screen.findByRole('dialog');
-    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844 * PARTIAL_HEIGHT_RATIO, 0));
-    const handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
-    pointerDown(handle, 2, 260);
-    pointerMove(handle, 2, 260 - Math.round(844 * 0.25));
-    await pauseForGesture(220);
-    pointerUp(handle, 2, 260 - Math.round(844 * 0.25));
-
-    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844, 0));
-    expect(screen.getByRole('button', { name: 'Collapse bottom sheet' })).toHaveAttribute('aria-expanded', 'true');
-  });
-
-  it.each([
-    [320, 568],
-    [390, 844],
-    [430, 932],
-  ])('expands on a fast upward swipe and dismisses on a fast downward swipe at %ipx by %ipx', async (width, height) => {
-    setViewport(width, height);
-    function SheetHarness() {
-      const [open, setOpen] = React.useState(true);
-      return (
-        <DraggableBottomSheet open={open} onOpenChange={setOpen} title="Filter records">
-          <div className="min-h-[1000px]">Scrollable filters</div>
-        </DraggableBottomSheet>
-      );
-    }
-    render(<SheetHarness />);
-
-    const sheet = await screen.findByRole('dialog');
-    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height * PARTIAL_HEIGHT_RATIO, 0));
     let handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
-    pointerDown(handle, 3, 260);
-    pointerMove(handle, 3, 180);
-    pointerUp(handle, 3, 180);
+    pointerDown(handle, 1, 300);
+    pointerMove(handle, 1, 180);
+    pointerUp(handle, 1, 180);
     await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height, 0));
+    expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'full');
 
     handle = screen.getByRole('button', { name: 'Collapse bottom sheet' });
-    pointerDown(handle, 4, 180);
-    pointerMove(handle, 4, 260);
-    pointerUp(handle, 4, 260);
+    pointerDown(handle, 2, 180);
+    pointerMove(handle, 2, 300);
+    pointerUp(handle, 2, 300);
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height * DEFAULT_HEIGHT, 0));
+    expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'default');
+
+    handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
+    pointerDown(handle, 3, 220);
+    pointerMove(handle, 3, 380);
+    pointerUp(handle, 3, 380);
     await waitFor(() => expect(sheet).toHaveAttribute('data-state', 'closed'));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    const backdrop = document.querySelector<HTMLElement>('[data-slot="drawer-overlay"]');
+    if (!backdrop) throw new Error('The bottom-sheet backdrop was not rendered.');
+    expect(backdrop).toHaveAttribute('data-vaul-overlay', '');
+    await waitFor(() => expect(backdrop).toHaveAttribute('data-state', 'closed'));
+    expect(window.getComputedStyle(backdrop).animationName).toBe('fadeOut');
+    expect(window.getComputedStyle(sheet).animationName).toBe('slideToBottom');
+    act(() => {
+      const fadeOut = new Event('animationend', { bubbles: true });
+      Object.defineProperty(fadeOut, 'animationName', { value: 'fadeOut' });
+      backdrop.dispatchEvent(fadeOut);
+      const slideOut = new Event('animationend', { bubbles: true });
+      Object.defineProperty(slideOut, 'animationName', { value: 'slideToBottom' });
+      sheet.dispatchEvent(slideOut);
+    });
+    await waitFor(() => expect(document.querySelector('[data-slot="drawer-overlay"]')).not.toBeInTheDocument());
   });
 
-  it('resists a slow pull below 40 percent, then dismisses without settling under the minimum', async () => {
+  it('does not resize or dismiss from content drags and keeps content independently scrollable', async () => {
     setViewport(390, 844);
-    function SheetHarness() {
-      const [open, setOpen] = React.useState(true);
-      return (
-        <DraggableBottomSheet open={open} onOpenChange={setOpen} title="Filter records">
-          <div className="min-h-[1000px]">Scrollable filters</div>
-        </DraggableBottomSheet>
-      );
-    }
-    render(<SheetHarness />);
+    render(
+      <ControlledSheet>
+        <div data-testid="scroll-area" className="h-32 overflow-y-auto">
+          <div className="h-[800px]">Independent scrolling area</div>
+        </div>
+      </ControlledSheet>,
+    );
 
     const sheet = await screen.findByRole('dialog');
-    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844 * PARTIAL_HEIGHT_RATIO, 0));
-    const handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
-    const startY = 260;
-    const minimumDelta = 844 * (PARTIAL_HEIGHT_RATIO - MINIMUM_HEIGHT_RATIO) - 0.25;
-    pointerDown(handle, 5, startY);
-    pointerMove(handle, 5, startY + minimumDelta);
-    await pauseForGesture(380);
-    pointerUp(handle, 5, startY + minimumDelta);
-    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844 * MINIMUM_HEIGHT_RATIO, 0));
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844 * DEFAULT_HEIGHT, 0));
+    const scrollArea = screen.getByTestId('scroll-area');
+    const startHeight = sheetHeight(sheet);
+    Object.defineProperty(scrollArea, 'scrollTop', { configurable: true, writable: true, value: 0 });
+
+    pointerDown(scrollArea, 4, 260);
+    pointerMove(scrollArea, 4, 100);
+    pointerUp(scrollArea, 4, 100);
+    expect(sheetHeight(sheet)).toBeCloseTo(startHeight, 0);
+    expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'default');
     expect(sheet).toHaveAttribute('data-state', 'open');
 
-    const beyondMinimumY = 340;
-    pointerDown(handle, 6, beyondMinimumY);
-    pointerMove(handle, 6, beyondMinimumY + 30);
-    expect(sheetHeight(sheet)).toBeCloseTo(844 * MINIMUM_HEIGHT_RATIO, 0);
-    expect(Number.parseFloat(sheet.style.transform.match(/,\s*(-?[\d.]+)px/)?.[1] ?? '0')).toBeGreaterThan(0);
-    await pauseForGesture(220);
-    pointerUp(handle, 6, beyondMinimumY + 30);
-    await waitFor(() => expect(sheet).toHaveAttribute('data-state', 'closed'));
-  });
-
-  it.each([
-    [320, 568],
-    [430, 932],
-  ])('scrolls nested content before handing slow boundary drags to the sheet at %ipx by %ipx', async (width, height) => {
-    setViewport(width, height);
-    function SheetHarness() {
-      const [open, setOpen] = React.useState(true);
-      return (
-        <DraggableBottomSheet open={open} onOpenChange={setOpen} title="Filter records">
-          <div data-testid="nested-scroll" className="h-32 overflow-y-auto">
-            <div className="h-[800px]">Nested scroll content</div>
-          </div>
-        </DraggableBottomSheet>
-      );
-    }
-    render(<SheetHarness />);
-
-    const sheet = await screen.findByRole('dialog');
-    const primaryScroll = sheet.querySelector<HTMLElement>('[data-draggable-bottom-sheet-scroll]');
-    const nestedScroll = screen.getByTestId('nested-scroll');
-    expect(primaryScroll).toHaveClass('draggable-bottom-sheet-scroll', 'overflow-y-auto', 'overscroll-contain');
-
-    let primaryScrollTop = 800;
-    let nestedScrollTop = 200;
-    Object.defineProperties(primaryScroll, {
-      scrollHeight: { configurable: true, value: 1200 },
-      clientHeight: { configurable: true, value: 400 },
-      scrollTop: { configurable: true, get: () => primaryScrollTop, set: (value: number) => { primaryScrollTop = value; } },
-    });
-    Object.defineProperties(nestedScroll, {
-      scrollHeight: { configurable: true, value: 500 },
-      clientHeight: { configurable: true, value: 100 },
-      scrollTop: { configurable: true, get: () => nestedScrollTop, set: (value: number) => { nestedScrollTop = value; } },
-    });
-
-    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height * PARTIAL_HEIGHT_RATIO, 0));
-    const startHeight = sheetHeight(sheet);
-    pointerDown(nestedScroll, 6, 220);
-    pointerMove(nestedScroll, 6, 160);
-    pointerUp(nestedScroll, 6, 160);
+    scrollArea.scrollTop = 140;
+    fireEvent.scroll(scrollArea);
+    expect(scrollArea.scrollTop).toBe(140);
     expect(sheetHeight(sheet)).toBeCloseTo(startHeight, 0);
 
-    nestedScrollTop = 400;
-    pointerDown(nestedScroll, 7, 220);
-    pointerMove(nestedScroll, 7, 160);
-    await pauseForGesture(220);
-    pointerUp(nestedScroll, 7, 160);
-    expect(sheetHeight(sheet)).toBeCloseTo(startHeight + 60, 0);
-
-    // At the top boundary, a downward drag also resizes continuously rather than fighting scroll.
-    primaryScrollTop = 0;
-    nestedScrollTop = 0;
-    pointerDown(nestedScroll, 8, 220);
-    pointerMove(nestedScroll, 8, 260);
-    await pauseForGesture(220);
-    pointerUp(nestedScroll, 8, 260);
-    expect(sheetHeight(sheet)).toBeCloseTo(startHeight + 20, 0);
+    const handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
+    pointerDown(handle, 5, 260);
+    pointerMove(handle, 5, 120);
+    pointerUp(handle, 5, 120);
+    await waitFor(() => expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'full'));
   });
 
-  it('hands a fast downward boundary swipe from nested content to dismissal', async () => {
+  it('returns short slow drags to the current resting state instead of accidentally dismissing', async () => {
     setViewport(390, 844);
-    function SheetHarness() {
-      const [open, setOpen] = React.useState(true);
-      return (
-        <DraggableBottomSheet open={open} onOpenChange={setOpen} title="Filter records">
-          <div data-testid="nested-scroll" className="h-32 overflow-y-auto">
-            <div className="h-[800px]">Nested scroll content</div>
-          </div>
-        </DraggableBottomSheet>
-      );
-    }
-    render(<SheetHarness />);
-
+    render(<ControlledSheet />);
     const sheet = await screen.findByRole('dialog');
-    const primaryScroll = sheet.querySelector<HTMLElement>('[data-draggable-bottom-sheet-scroll]');
-    const nestedScroll = screen.getByTestId('nested-scroll');
-    Object.defineProperties(primaryScroll, {
-      scrollHeight: { configurable: true, value: 1200 },
-      clientHeight: { configurable: true, value: 400 },
-      scrollTop: { configurable: true, value: 0, writable: true },
-    });
-    Object.defineProperties(nestedScroll, {
-      scrollHeight: { configurable: true, value: 500 },
-      clientHeight: { configurable: true, value: 100 },
-      scrollTop: { configurable: true, value: 0, writable: true },
-    });
+    const handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844 * DEFAULT_HEIGHT, 0));
 
-    pointerDown(nestedScroll, 9, 220);
-    pointerMove(nestedScroll, 9, 300);
-    pointerUp(nestedScroll, 9, 300);
-    await waitFor(() => expect(sheet).toHaveAttribute('data-state', 'closed'));
+    pointerDown(handle, 6, 220);
+    pointerMove(handle, 6, 260);
+    await pauseForGesture(220);
+    pointerUp(handle, 6, 260);
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844 * DEFAULT_HEIGHT, 0));
+    expect(sheet).toHaveAttribute('data-state', 'open');
+
+    pointerDown(handle, 7, 220);
+    pointerMove(handle, 7, 100);
+    await pauseForGesture(220);
+    pointerUp(handle, 7, 100);
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844, 0));
+    expect(sheet).toHaveAttribute('data-state', 'open');
+
+    const expandedHandle = screen.getByRole('button', { name: 'Collapse bottom sheet' });
+    pointerDown(expandedHandle, 8, 220);
+    pointerMove(expandedHandle, 8, 250);
+    await pauseForGesture(220);
+    pointerUp(expandedHandle, 8, 250);
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844, 0));
+    expect(sheet).toHaveAttribute('data-state', 'open');
   });
 
-  it('expands above the visible keyboard viewport, reveals the focused field once, and restores its exact prior height', async () => {
+  it('expands to the visual viewport on focus, then downward handle drag blurs and returns to default', async () => {
     setViewport(390, 844);
     const previousVisualViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
     const visualViewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0 });
     Object.defineProperty(window, 'visualViewport', { configurable: true, value: visualViewport });
-    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
 
     try {
       render(
-        <DraggableBottomSheet open onOpenChange={() => {}} title="Edit details">
+        <ControlledSheet onOpenChange={onOpenChange}>
           <div className="min-h-[1400px]">
             <input aria-label="Keyboard field" />
           </div>
-        </DraggableBottomSheet>,
+        </ControlledSheet>,
       );
-
       const sheet = await screen.findByRole('dialog');
-      await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844 * PARTIAL_HEIGHT_RATIO, 0));
-      const priorHeight = sheetHeight(sheet);
       const input = screen.getByRole('textbox', { name: 'Keyboard field' });
-      let fieldTop = 800;
-      vi.spyOn(input, 'getBoundingClientRect').mockImplementation(() => ({
-        top: fieldTop,
-        bottom: fieldTop + 40,
+      const scrollIntoView = vi.fn();
+      input.scrollIntoView = scrollIntoView;
+      vi.spyOn(input, 'getBoundingClientRect').mockReturnValue({
+        top: 800,
+        bottom: 840,
         left: 0,
         right: 240,
         width: 240,
         height: 40,
         x: 0,
-        y: fieldTop,
+        y: 800,
         toJSON: () => ({}),
-      }));
-      const scrollRegion = input.closest<HTMLElement>('[data-draggable-bottom-sheet-scroll]');
-      if (scrollRegion) {
-        vi.spyOn(scrollRegion, 'getBoundingClientRect').mockImplementation(() => ({
-          top: visualViewport.offsetTop,
-          bottom: visualViewport.offsetTop + visualViewport.height,
-          left: 0,
-          right: 390,
-          width: 390,
-          height: visualViewport.height,
-          x: 0,
-          y: visualViewport.offsetTop,
-          toJSON: () => ({}),
-        }));
-      }
-      const scrollIntoView = vi.spyOn(input, 'scrollIntoView').mockImplementation(() => {
-        fieldTop = 240;
       });
 
-      await user.click(input);
+      act(() => input.focus());
+      await waitFor(() => expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'full'));
+      expect(sheetHeight(sheet)).toBeCloseTo(844, 0);
+
       visualViewport.height = 320;
       visualViewport.offsetTop = 24;
-      await act(async () => {
-        visualViewport.dispatchEvent(new Event('resize'));
-        await new Promise((resolve) => setTimeout(resolve, 280));
-      });
+      act(() => visualViewport.dispatchEvent(new Event('resize')));
       expect(sheetHeight(sheet)).toBeCloseTo(320, 0);
       expect(sheet.style.top).toBe('24px');
       expect(sheet.style.bottom).toBe('auto');
-      expect(screen.getByRole('button', { name: 'Collapse bottom sheet' })).toHaveAttribute('aria-expanded', 'true');
+      await pauseForGesture(210);
       expect(scrollIntoView).toHaveBeenCalledTimes(1);
 
-      visualViewport.height = 250;
-      await act(async () => {
-        visualViewport.dispatchEvent(new Event('resize'));
-        visualViewport.dispatchEvent(new Event('resize'));
-        await new Promise((resolve) => setTimeout(resolve, 80));
-      });
-      expect(sheetHeight(sheet)).toBeCloseTo(250, 0);
-      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      const handle = screen.getByRole('button', { name: 'Collapse bottom sheet' });
+      pointerDown(handle, 9, 220);
+      pointerMove(handle, 9, 250);
+      expect(document.activeElement).not.toBe(input);
+      expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'default');
+      expect(sheet).toHaveAttribute('data-state', 'open');
+      expect(document.querySelector('[data-slot="drawer-overlay"]')).toHaveAttribute('data-state', 'open');
+      expect(onOpenChange).not.toHaveBeenCalledWith(false);
+
+      await pauseForGesture(150);
+      visualViewport.height = 844;
+      visualViewport.offsetTop = 0;
+      act(() => visualViewport.dispatchEvent(new Event('resize')));
+      await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844 * DEFAULT_HEIGHT, 0));
+      expect(sheet.style.top).toBe('auto');
+      expect(sheet.style.bottom).toBe('0px');
+      pointerUp(handle, 9, 250);
+      expect(sheet).toHaveAttribute('data-state', 'open');
+    } finally {
+      if (previousVisualViewport) Object.defineProperty(window, 'visualViewport', previousVisualViewport);
+      else Reflect.deleteProperty(window, 'visualViewport');
+    }
+  });
+
+  it('keeps the keyboard sheet visible during an upward handle drag and restores the pre-focus state after blur', async () => {
+    setViewport(390, 844);
+    const previousVisualViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+    const visualViewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0 });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: visualViewport });
+    const onOpenChange = vi.fn();
+
+    try {
+      render(
+        <ControlledSheet onOpenChange={onOpenChange}>
+          <input aria-label="Keyboard field" />
+        </ControlledSheet>,
+      );
+      const sheet = await screen.findByRole('dialog');
+      const input = screen.getByRole('textbox', { name: 'Keyboard field' });
+      act(() => input.focus());
+      await waitFor(() => expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'full'));
+
+      visualViewport.height = 300;
+      visualViewport.offsetTop = 28;
+      act(() => visualViewport.dispatchEvent(new Event('resize')));
+      expect(sheetHeight(sheet)).toBeCloseTo(300, 0);
+      const handle = screen.getByRole('button', { name: 'Collapse bottom sheet' });
+      pointerDown(handle, 10, 240);
+      pointerMove(handle, 10, 170);
+      pointerUp(handle, 10, 170);
+
+      expect(sheet).toHaveAttribute('data-state', 'open');
+      expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'full');
+      expect(sheetHeight(sheet)).toBeCloseTo(300, 0);
+      expect(document.querySelector('[data-slot="drawer-overlay"]')).toHaveAttribute('data-state', 'open');
+      expect(onOpenChange).not.toHaveBeenCalledWith(false);
 
       visualViewport.height = 844;
       visualViewport.offsetTop = 0;
-      await act(async () => {
-        visualViewport.dispatchEvent(new Event('resize'));
-        await new Promise((resolve) => setTimeout(resolve, 80));
-      });
-      await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(priorHeight, 0));
-      expect(sheet.style.top).toBe('auto');
-      expect(sheet.style.bottom).toBe('0px');
-      expect(scrollIntoView).toHaveBeenCalledTimes(1);
-
-      input.blur();
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 180));
-      });
-      expect(sheetHeight(sheet)).toBeCloseTo(priorHeight, 0);
+      act(() => visualViewport.dispatchEvent(new Event('resize')));
+      expect(sheetHeight(sheet)).toBeCloseTo(844, 0);
+      act(() => input.blur());
+      await pauseForGesture(150);
+      await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844 * DEFAULT_HEIGHT, 0));
+      expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'default');
+      expect(sheet).toHaveAttribute('data-state', 'open');
     } finally {
       if (previousVisualViewport) Object.defineProperty(window, 'visualViewport', previousVisualViewport);
       else Reflect.deleteProperty(window, 'visualViewport');
@@ -468,7 +383,7 @@ describe('responsive dialog', () => {
   it('keeps a centered, bounded dialog presentation on desktop', async () => {
     setViewport(1280, 900);
     render(
-      <ResponsiveDialog open onOpenChange={() => {}} title="Add supplier">
+      <ResponsiveDialog open onOpenChange={() => {}} title="Add supplier" mobileDefaultHeight={0.62}>
         <p>Supplier details</p>
       </ResponsiveDialog>,
     );

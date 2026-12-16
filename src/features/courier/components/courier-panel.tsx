@@ -327,7 +327,7 @@ export function CourierPanel({
       </CardContent>
 
       {/* Book with a provider */}
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.70}
         open={dialog === 'book'}
         onOpenChange={(open) => {
           if (!open) setDialog(null);
@@ -401,7 +401,7 @@ export function CourierPanel({
       </ResponsiveDialog>
 
       {/* Manual tracking code */}
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.68}
         open={dialog === 'manual'}
         onOpenChange={(open) => {
           if (!open) setDialog(null);
@@ -442,7 +442,7 @@ export function CourierPanel({
       </ResponsiveDialog>
 
       {/* Cancel */}
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.55}
         open={dialog === 'cancel'}
         onOpenChange={(open) => {
           if (!open) setDialog(null);

@@ -108,7 +108,7 @@ export function UserDialog({
        * access and a password. On a phone that is the bottom drawer, not a
        * modal whose footer disappears behind the keyboard.
        */}
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.68}
         open={open}
         onOpenChange={setOpen}
         title={mode === 'create' ? 'Add a staff account' : `Edit ${user?.name}`}
@@ -239,7 +239,7 @@ export function ResetPasswordDialog({ userId, name }: { userId: string; name: st
       <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
         <KeyRound className="size-3.5" /> Password
       </Button>
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.55}
         open={open}
         onOpenChange={setOpen}
         title={`Reset the password for ${name}`}

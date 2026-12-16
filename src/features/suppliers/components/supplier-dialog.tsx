@@ -99,7 +99,7 @@ export function SupplierDialog({
        * Eight fields and a validation summary: a modal on a phone is where the
        * keyboard eats the form. The drawer keeps the footer visible.
        */}
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.62}
         open={open}
         onOpenChange={setOpen}
         title={isEdit ? 'Edit supplier' : 'Add supplier'}

@@ -119,7 +119,7 @@ export function ReportFilters({
   };
 
   return (
-    <ResponsiveFilters
+    <ResponsiveFilters defaultHeight={0.65}
       action="/reports"
       activeCount={activeCount}
       clearHref={`/reports?report=${encodeURIComponent(report.slug)}`}

@@ -117,7 +117,7 @@ export default async function ReturnsPage({ searchParams }: { searchParams: Prom
         ))}
       </div>
 
-      <ResponsiveFilters
+      <ResponsiveFilters defaultHeight={0.52}
         action="/returns"
         activeCount={status !== 'ALL' ? 1 : 0}
         clearHref="/returns"

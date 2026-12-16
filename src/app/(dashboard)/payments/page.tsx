@@ -216,7 +216,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
         })}
       </div>
 
-      <ResponsiveFilters
+      <ResponsiveFilters defaultHeight={0.68}
         action="/payments"
         activeCount={activeFilterCount}
         clearHref={clearHref}

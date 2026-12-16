@@ -93,7 +93,9 @@ export function AppShell({
       >
         Skip to content
       </a>
-      <NavigationProgress />
+      <React.Suspense fallback={null}>
+        <NavigationProgress />
+      </React.Suspense>
       <div className="flex min-h-dvh bg-background">
         {/* Desktop sidebar */}
         <aside
@@ -185,7 +187,7 @@ export function AppShell({
           />
           <main
             id="main-content"
-            className="min-w-0 flex-1 px-4 pb-[calc(9rem+env(safe-area-inset-bottom))] pt-5 sm:px-6 sm:pt-7 md:pb-8"
+            className="min-w-0 flex-1 px-4 pb-[calc(var(--mobile-bottom-nav-height)_+_1rem)] pt-5 sm:px-6 sm:pt-7 md:pb-8"
           >
             <div className="mx-auto w-full max-w-[1400px]">{children}</div>
           </main>
@@ -227,7 +229,7 @@ function MobileBottomNav({
   return (
     <nav
       aria-label="Quick navigation"
-      className="fixed inset-x-0 bottom-0 z-40 border-t border-border/80 bg-card/95 px-2 pt-1 shadow-[0_-8px_28px_-18px_rgba(15,23,42,0.24)] backdrop-blur-xl supports-[backdrop-filter]:bg-card/85 pb-[max(0.25rem,env(safe-area-inset-bottom))] md:hidden"
+      className="mobile-bottom-nav fixed inset-x-0 bottom-0 z-40 border-t border-border/80 bg-card/95 px-2 pt-1 shadow-[0_-8px_28px_-18px_rgba(15,23,42,0.24)] backdrop-blur-xl supports-[backdrop-filter]:bg-card/85 md:hidden"
     >
       <div
         className="mx-auto grid w-full gap-1"
@@ -290,6 +292,8 @@ function MobileNavDrawer({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="left"
+        data-mobile-navigation-drawer=""
+        overlayClassName="mobile-navigation-overlay"
         className="h-dvh w-[min(20rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)] gap-0 overflow-hidden border-r border-sidebar-border bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
       >
         <SheetHeader className="sr-only">

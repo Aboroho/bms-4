@@ -117,7 +117,7 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
         }
       />
 
-      <ResponsiveFilters
+      <ResponsiveFilters defaultHeight={0.52}
         action="/suppliers"
         activeCount={activeFilterCount}
         clearHref="/suppliers"

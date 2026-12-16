@@ -98,6 +98,35 @@ describe('responsive layout', () => {
     expect(actions).toContain('lg:hidden');
   });
 
+  it('keeps mobile content and fixed actions aligned to the safe-area-aware bottom navigation', () => {
+    const shell = read('src/components/layout/app-shell.tsx');
+    const styles = read('src/app/globals.css');
+    const actions = read('src/components/shared/mobile-form-actions.tsx');
+    expect(styles).toContain('--mobile-bottom-nav-height: calc(3.3125rem + env(safe-area-inset-bottom, 0px))');
+    expect(styles).toContain('.mobile-bottom-nav');
+    expect(styles).toContain('padding-bottom: env(safe-area-inset-bottom, 0px)');
+    expect(shell).toContain('mobile-bottom-nav fixed inset-x-0 bottom-0');
+    expect(shell).toContain('pb-[calc(var(--mobile-bottom-nav-height)_+_1rem)]');
+    expect(actions).toContain('bottom-[var(--mobile-bottom-nav-height)]');
+    expect(actions).toContain("'pb-[4.5rem]");
+  });
+
+  it('coordinates mobile drawer and backdrop transitions without ignoring reduced-motion preferences', () => {
+    const shell = read('src/components/layout/app-shell.tsx');
+    const styles = read('src/app/globals.css');
+    expect(shell).toContain('data-mobile-navigation-drawer');
+    expect(shell).toContain('overlayClassName="mobile-navigation-overlay"');
+    expect(styles).toContain('@keyframes mobile-navigation-panel-in');
+    expect(styles).toContain('@keyframes mobile-navigation-panel-out');
+    expect(styles).toContain('@keyframes mobile-navigation-overlay-in');
+    expect(styles).toContain('@keyframes mobile-navigation-overlay-out');
+    expect(styles).toContain('animation: mobile-navigation-panel-in 280ms');
+    expect(styles).toContain('animation: mobile-navigation-panel-out 200ms');
+    expect(styles).toContain('animation: mobile-navigation-overlay-in 240ms');
+    expect(styles).toContain('animation: mobile-navigation-overlay-out 180ms');
+    expect(styles).toContain('@media (prefers-reduced-motion: reduce)');
+  });
+
   it('retains the purchase create-another workflow in its compact mobile action bar', () => {
     // A compact icon must not make a distinct action disappear on a phone.
     const purchase = read('src/features/purchases/components/purchase-form.tsx');
@@ -126,20 +155,19 @@ describe('responsive layout', () => {
     expect(responsive).toContain("mobilePresentation = 'bottom-sheet'");
     expect(responsive).toContain('flex max-h-[calc(100dvh-3rem)] flex-col gap-0 overflow-hidden');
     expect(responsive).toContain('pr-12 text-left');
-    expect(sheet).toContain('const MINIMUM_HEIGHT_RATIO = 0.4');
-    expect(sheet).toContain('const FULL_HEIGHT_THRESHOLD_RATIO = 0.85');
+    expect(sheet).toContain('const MIN_DEFAULT_HEIGHT = 0.4');
+    expect(sheet).toContain('const MAX_DEFAULT_HEIGHT = 0.8');
+    expect(sheet).toContain('defaultHeight: number');
     expect(sheet).toContain("const SHEET_TRANSITION =");
     expect(sheet).toContain('draggable-bottom-sheet-scroll min-h-0 flex-1 overflow-y-auto');
     expect(sheet).toContain('env(safe-area-inset-top)');
     expect(sheet).toContain('env(safe-area-inset-bottom)');
     expect(sheet).toContain('window.visualViewport');
-    expect(sheet).toContain('repositionInputs={false}');
     expect(sheet).toContain('handleOnly');
-    expect(sheet).toContain('finishGesture');
-    expect(sheet).toContain("addEventListener('touchmove', touchMove, { capture: true, passive: false })");
-    expect(sheet).toContain('autoFocus');
-    expect(sheet).toContain('onHandleKeyDown');
-    expect(sheet).not.toMatch(/snapPoints|activeSnapPoint/);
+    expect(sheet).toContain('onPointerDown={handlePointerDown}');
+    expect(sheet).toContain('onPointerMove={handlePointerMove}');
+    expect(sheet).toContain('data-draggable-bottom-sheet-state={mode}');
+    expect(sheet).not.toMatch(/initialHeight|scrollableAncestors|touchmove|onPointerDownCapture/);
     expect(sheet).not.toMatch(/sticky|position:\s*sticky/);
     for (const file of [
       'src/features/admin/components/role-editor.tsx',

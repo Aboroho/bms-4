@@ -19,7 +19,6 @@ import { ThemeToggle } from '@/components/theme-toggle';
 import { cn, initials } from '@/lib/utils';
 import type { ShellStore, ShellUser } from '@/components/layout/app-shell';
 import { signOutAction } from '@/features/auth/actions';
-import { RouteProgress } from '@/components/layout/route-progress';
 
 /**
  * The store switcher.
@@ -81,9 +80,6 @@ export function Topbar({
 
   return (
     <header className="sticky top-0 z-40 flex h-16 items-center gap-2 border-b border-border/80 bg-card/90 px-3 shadow-sm shadow-foreground/[0.02] backdrop-blur-xl supports-[backdrop-filter]:bg-card/80 sm:px-5">
-      <React.Suspense fallback={null}>
-        <RouteProgress />
-      </React.Suspense>
       {leading}
         <div className="ml-auto flex items-center gap-1.5">
           <div className="hidden items-center gap-1.5 sm:flex">

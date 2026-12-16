@@ -374,7 +374,7 @@ export function LineOutcomesPanel({
         </CardContent>
       </Card>
 
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.68}
         open={Boolean(activeAllocation && activeTarget)}
         onOpenChange={(open) => { if (!open) closeConfirmation(); }}
         title={activeTarget ? `Confirm change to ${labelFor(activeTarget)}` : 'Confirm quantity status change'}

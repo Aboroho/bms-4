@@ -140,7 +140,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
           ) : undefined
         }
       />
-      <ResponsiveFilters
+      <ResponsiveFilters defaultHeight={0.65}
         action="/customers"
         activeCount={activeFilterCount}
         clearHref="/customers"

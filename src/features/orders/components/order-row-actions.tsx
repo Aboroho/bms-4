@@ -117,7 +117,7 @@ export function OrderRowActions({
         </Link>
       </Button>
 
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.60}
         open={open}
         onOpenChange={setOpen}
         mobilePresentation="dialog"

@@ -99,9 +99,8 @@ describe('mobile app navigation', () => {
 
     const quickNav = screen.getByRole('navigation', { name: 'Quick navigation' });
     const main = screen.getByRole('main');
-    expect(quickNav).toHaveClass('fixed', 'inset-x-0', 'bottom-0');
-    expect(quickNav).toHaveClass('pb-[max(0.25rem,env(safe-area-inset-bottom))]');
-    expect(main).toHaveClass('pb-[calc(9rem+env(safe-area-inset-bottom))]');
+    expect(quickNav).toHaveClass('mobile-bottom-nav', 'fixed', 'inset-x-0', 'bottom-0');
+    expect(main).toHaveClass('pb-[calc(var(--mobile-bottom-nav-height)_+_1rem)]');
     expect(within(quickNav).getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
 
     const bottomMenu = within(quickNav).getByRole('button', { name: 'Open menu' });
@@ -111,6 +110,7 @@ describe('mobile app navigation', () => {
     const drawer = await screen.findByRole('dialog', { name: 'Navigation' });
     expect(bottomMenu).toHaveAttribute('aria-expanded', 'true');
     expect(topMenu).toHaveAttribute('aria-expanded', 'true');
+    expect(drawer).toHaveAttribute('data-mobile-navigation-drawer', '');
     expect(drawer).toHaveClass(
       'data-[state=open]:animate-in',
       'data-[state=closed]:animate-out',
@@ -121,7 +121,7 @@ describe('mobile app navigation', () => {
     const overlay = Array.from(document.querySelectorAll<HTMLElement>('[data-state="open"]')).find((element) =>
       element.classList.contains('bg-black/60'),
     );
-    expect(overlay).toHaveClass('data-[state=open]:duration-300', 'data-[state=closed]:duration-200', 'ease-in-out');
+    expect(overlay).toHaveClass('mobile-navigation-overlay', 'data-[state=open]:duration-300', 'data-[state=closed]:duration-200', 'ease-in-out');
 
     const closeButton = within(drawer).getByRole('button', { name: 'Close' });
     await userEvent.setup().click(closeButton);

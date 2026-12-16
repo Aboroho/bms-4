@@ -32,6 +32,7 @@ export function ResponsiveFilters({
   children,
   className,
   triggerLabel = "Filters",
+  defaultHeight,
   search,
 }: {
   action: string;
@@ -42,6 +43,8 @@ export function ResponsiveFilters({
   children: React.ReactNode;
   className?: string;
   triggerLabel?: string;
+  /** Manually selected viewport-height ratio for this filter sheet. */
+  defaultHeight: number;
   /** Search remains visible beside the filter icon for fast access. */
   search?: React.ReactNode;
 }) {
@@ -93,7 +96,7 @@ export function ResponsiveFilters({
             onOpenChange={setOpen}
             title={title}
             description={description}
-            initialHeight="partial"
+            defaultHeight={defaultHeight}
           >
             <form method="get" action={action} className="space-y-4" onSubmit={() => setOpen(false)}>
               {children}

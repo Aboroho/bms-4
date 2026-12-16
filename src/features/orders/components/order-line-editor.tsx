@@ -167,7 +167,7 @@ export function OrderLineEditor({
         <Pencil className="size-3.5" /> Edit items
       </Button>
 
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.78}
         open={open}
         onOpenChange={setOpen}
         title="Edit items"

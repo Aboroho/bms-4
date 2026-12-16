@@ -147,7 +147,7 @@ export function OrderLifecycleActions({
         </Button>
       ) : null}
 
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.60}
         open={mode !== null}
         onOpenChange={(next) => setMode(next ? mode : null)}
         title={mode ? copy[mode].title : ''}

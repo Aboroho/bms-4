@@ -82,7 +82,7 @@ export function SelectExchangeDialog({
       <span onClick={openDialog} className="contents">
         {trigger}
       </span>
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.70}
         open={open}
         onOpenChange={setOpen}
         title={`Exchange items from ${orderCode}`}

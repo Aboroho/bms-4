@@ -20,9 +20,9 @@ export function useIsMobile(query = '(max-width: 767px)'): boolean {
 
 /**
  * One dialog definition, two presentations. Mobile forms use the shared
- * Draggable Bottom Sheet: its fixed handle owns resizing gestures, its content
- * scrolls as one surface, and field focus expands it above the virtual keyboard.
- * Header and actions intentionally stay in that scroll flow instead of being pinned.
+ * Draggable Bottom Sheet: each instance supplies its own default height, only
+ * the fixed handle resizes it, and content scrolls independently. Field focus
+ * expands the sheet to the visual viewport; header and actions stay in the scroll flow.
  */
 export function ResponsiveDialog({
   open,
@@ -35,6 +35,7 @@ export function ResponsiveDialog({
   contentClassName,
   maxWidth = 'max-w-lg',
   mobilePresentation = 'bottom-sheet',
+  mobileDefaultHeight,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -46,6 +47,8 @@ export function ResponsiveDialog({
   contentClassName?: string;
   maxWidth?: string;
   mobilePresentation?: 'bottom-sheet' | 'dialog';
+  /** Manually selected viewport-height ratio for this instance's mobile sheet. */
+  mobileDefaultHeight: number;
 }) {
   const isMobile = useIsMobile();
 
@@ -56,7 +59,7 @@ export function ResponsiveDialog({
         onOpenChange={onOpenChange}
         title={title}
         description={description}
-        initialHeight="partial"
+        defaultHeight={mobileDefaultHeight}
         className={cn(mobilePresentation === 'dialog' && 'rounded-t-2xl', className)}
         scrollClassName={cn('px-4', mobilePresentation === 'dialog' && 'pt-3', contentClassName)}
       >

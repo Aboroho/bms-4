@@ -82,7 +82,7 @@ export function RecordPaymentDialog({ providers }: { providers: string[] }) {
       </Dialog>
       {/* Money entry with several deductions: the drawer keeps the totals and the
           submit button in view while the keyboard is open. */}
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.64}
         open={open}
         onOpenChange={(next) => { setOpen(next); if (!next) reset(); }}
         title="Record a courier payment"

@@ -89,7 +89,7 @@ export function ScanProductDialog({
   };
 
   return (
-    <ResponsiveDialog
+    <ResponsiveDialog mobileDefaultHeight={0.70}
       open={open}
       onOpenChange={onOpenChange}
       title={

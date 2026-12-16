@@ -138,7 +138,7 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
         })}
       </div>
 
-      <ResponsiveFilters
+      <ResponsiveFilters defaultHeight={0.55}
         action="/transfers"
         activeCount={status !== 'ALL' ? 1 : 0}
         clearHref="/transfers"

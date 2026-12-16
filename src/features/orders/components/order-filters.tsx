@@ -280,7 +280,7 @@ export function OrderFilters({
       {isMobile ? (
         <>
           {filterTrigger}
-          <DraggableBottomSheet open={open} onOpenChange={setOpen} title={FILTER_TITLE} description={FILTER_DESCRIPTION} initialHeight="partial">
+          <DraggableBottomSheet open={open} onOpenChange={setOpen} title={FILTER_TITLE} description={FILTER_DESCRIPTION} defaultHeight={0.64}>
             <form
               id={formId}
               method="get"

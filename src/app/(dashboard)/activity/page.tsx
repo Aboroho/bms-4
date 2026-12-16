@@ -88,7 +88,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
         breadcrumbs={[{ label: 'Administration' }, { label: 'Activity' }]}
       />
 
-      <ResponsiveFilters
+      <ResponsiveFilters defaultHeight={0.58}
         action="/activity"
         activeCount={activeFilterCount}
         clearHref="/activity"

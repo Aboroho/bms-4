@@ -37,7 +37,7 @@ export function ResolveAttentionButton({ orderId, canResolve }: { orderId: strin
       <Button type="button" size="sm" variant="outline" onClick={() => setOpen(true)}>
         <CheckCircle2 className="size-3.5" /> Resolve attention
       </Button>
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.58}
         open={open}
         onOpenChange={setOpen}
         title="Resolve delivery attention"

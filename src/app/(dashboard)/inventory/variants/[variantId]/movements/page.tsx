@@ -253,7 +253,7 @@ export default async function VariantMovementsPage({
         </div>
       ) : null}
 
-      <ResponsiveFilters
+      <ResponsiveFilters defaultHeight={0.62}
         action={`/inventory/variants/${variantId}/movements`}
         activeCount={activeFilterCount}
         clearHref={`/inventory/variants/${variantId}/movements`}

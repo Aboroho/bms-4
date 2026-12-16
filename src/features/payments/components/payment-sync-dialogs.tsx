@@ -228,7 +228,7 @@ export function AddPaymentDialog({ providers }: { providers: Provider[] }) {
       </Button>
       <MobileCreateFabButton label="Add courier payment" onClick={() => setOpen(true)} disabled={providers.length === 0} />
 
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.68}
         open={open}
         onOpenChange={(next) => (next ? setOpen(true) : close())}
         title="Add payment"

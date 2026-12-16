@@ -10,6 +10,7 @@
 :root {
   color-scheme: light;
   --radius: 0.8rem;
+  --mobile-bottom-nav-height: calc(3.3125rem + env(safe-area-inset-bottom, 0px));
 
   /* A quiet, warm canvas keeps dense inventory and finance data comfortable. */
   --background: oklch(0.982 0.006 28);
@@ -219,6 +220,57 @@
   touch-action: pan-y;
 }
 
+/* The shared height keeps the quick nav flush to the viewport and aligns form actions above it. */
+.mobile-bottom-nav {
+  box-sizing: border-box;
+  min-height: var(--mobile-bottom-nav-height);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@keyframes mobile-navigation-panel-in {
+  from { transform: translate3d(-100%, 0, 0); }
+  to { transform: translate3d(0, 0, 0); }
+}
+
+@keyframes mobile-navigation-panel-out {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-100%, 0, 0); }
+}
+
+@keyframes mobile-navigation-overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes mobile-navigation-overlay-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+/* Keep the panel and backdrop on one predictable easing curve without layout shifts. */
+[data-mobile-navigation-drawer][data-state='open'] {
+  animation: mobile-navigation-panel-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both !important;
+}
+
+[data-mobile-navigation-drawer][data-state='closed'] {
+  animation: mobile-navigation-panel-out 200ms cubic-bezier(0.4, 0, 1, 1) both !important;
+}
+
+.mobile-navigation-overlay[data-state='open'] {
+  animation: mobile-navigation-overlay-in 240ms ease-out both !important;
+}
+
+.mobile-navigation-overlay[data-state='closed'] {
+  animation: mobile-navigation-overlay-out 180ms ease-in both !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-mobile-navigation-drawer][data-state],
+  .mobile-navigation-overlay[data-state] {
+    animation: none !important;
+  }
+}
+
 /* Mobile controls need enough space to be reached reliably by a thumb. */
 @layer base {
   @media (max-width: 767px) {
@@ -274,19 +326,6 @@
 
   .mobile-data-card .whitespace-nowrap {
     white-space: normal;
-  }
-}
-
-/* Indeterminate bar shown under the top bar while a route transition is in flight. */
-@keyframes route-progress {
-  0% {
-    transform: translateX(-100%) scaleX(0.4);
-  }
-  50% {
-    transform: translateX(10%) scaleX(0.75);
-  }
-  100% {
-    transform: translateX(110%) scaleX(0.4);
   }
 }
 

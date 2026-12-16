@@ -43,7 +43,7 @@ export function CancelExchangeOrderButton({ exchangeOrderId, orderCode }: { exch
       <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
         <X className="size-4" /> Cancel exchange
       </Button>
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.58}
         open={open}
         onOpenChange={setOpen}
         title={`Cancel ${orderCode}?`}

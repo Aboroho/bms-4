@@ -121,7 +121,7 @@ function CreateRoleDialog({ groups }: { groups: Array<[string, PermissionOption[
         </DialogTrigger>
       </Dialog>
       {/* The permission picker is a long checklist; it gets the same scrollable full-screen drawer as other long forms. */}
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.72}
         open={open}
         onOpenChange={setOpen}
         title="Create a role"
@@ -179,7 +179,7 @@ function EditRoleDialog({ role, groups, onClose }: { role: RoleRecord; groups: A
   };
 
   return (
-    <ResponsiveDialog
+    <ResponsiveDialog mobileDefaultHeight={0.78}
       open
       onOpenChange={(open) => {
         if (!open) onClose();

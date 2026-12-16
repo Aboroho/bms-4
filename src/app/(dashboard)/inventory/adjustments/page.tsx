@@ -200,7 +200,7 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
           <h2 className="text-sm font-semibold">History</h2>
           <p className="text-xs text-muted-foreground">{total} adjustment(s)</p>
         </div>
-        <ResponsiveFilters
+        <ResponsiveFilters defaultHeight={0.58}
           action="/inventory/adjustments"
           activeCount={activeFilterCount}
           clearHref="/inventory/adjustments"

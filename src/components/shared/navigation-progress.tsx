@@ -1,86 +1,145 @@
 'use client';
 
 import * as React from 'react';
-import { usePathname } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
+
+const START_DELAY = 120;
+const COMPLETE_DURATION = 160;
+const NAVIGATION_TIMEOUT = 10_000;
+
+type ProgressPhase = 'idle' | 'loading' | 'complete';
+type TimerRef = { current: number | null };
+
+function clearTimer(timer: TimerRef) {
+  if (timer.current !== null) {
+    window.clearTimeout(timer.current);
+    timer.current = null;
+  }
+}
+
+function currentLocationKey() {
+  return `${window.location.pathname}?${new URLSearchParams(window.location.search).toString()}`;
+}
 
 /**
- * A thin progress bar at the top of the viewport while a navigation is in flight.
- *
- * App Router navigations on a data-heavy screen (an order list filtered by three
- * things) can take a second or more, and without feedback the click simply looks
- * ignored — so people click again, queueing a second navigation.
- *
- * This cannot observe the router's internal state, so it works from the two
- * observable signals: a click/focus landing on a link, and the URL changing. The
- * bar starts on the former and finishes on the latter. A short grace period
- * keeps it from flashing on instant, prefetched navigations.
+ * One top-of-viewport progress bar for link, programmatic-history, and
+ * browser Back/Forward transitions. A short delay avoids flashing on instant
+ * route restores; while a route is pending, the indicator stays below 100% and
+ * only completes after the URL has committed.
  */
 export function NavigationProgress() {
-  // Keyed on the pathname only: `useSearchParams` would force every page under
-  // the shell into a Suspense boundary for no real gain — a filter change on the
-  // same path still re-renders the list, and the click that triggered it starts
-  // the bar either way.
   const pathname = usePathname();
-  const [active, setActive] = React.useState(false);
-  const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const started = React.useRef(false);
+  const searchParams = useSearchParams();
+  const routeKey = `${pathname}?${searchParams.toString()}`;
+  const [phase, setPhaseState] = React.useState<ProgressPhase>('idle');
+  const phaseRef = React.useRef<ProgressPhase>('idle');
+  const previousRouteRef = React.useRef(routeKey);
+  const pendingRef = React.useRef(false);
+  const startTimerRef = React.useRef<number | null>(null);
+  const completeTimerRef = React.useRef<number | null>(null);
+  const timeoutTimerRef = React.useRef<number | null>(null);
 
-  // A first render after the URL settles finishes the bar.
-  React.useEffect(() => {
-    if (!started.current) return;
-    started.current = false;
-    setActive(false);
-  }, [pathname]);
+  const setPhase = React.useCallback((nextPhase: ProgressPhase) => {
+    phaseRef.current = nextPhase;
+    setPhaseState(nextPhase);
+  }, []);
+
+  const begin = React.useCallback(() => {
+    clearTimer(startTimerRef);
+    clearTimer(completeTimerRef);
+    clearTimer(timeoutTimerRef);
+    pendingRef.current = true;
+
+    if (phaseRef.current === 'complete') setPhase('idle');
+    if (phaseRef.current !== 'loading') {
+      startTimerRef.current = window.setTimeout(() => {
+        startTimerRef.current = null;
+        if (pendingRef.current) setPhase('loading');
+      }, START_DELAY);
+    }
+
+    timeoutTimerRef.current = window.setTimeout(() => {
+      timeoutTimerRef.current = null;
+      pendingRef.current = false;
+      clearTimer(startTimerRef);
+      setPhase('idle');
+    }, NAVIGATION_TIMEOUT);
+  }, [setPhase]);
 
   React.useEffect(() => {
-    const begin = () => {
-      if (timer.current) clearTimeout(timer.current);
-      // Do not flash: only show if the navigation is actually slow.
-      timer.current = setTimeout(() => {
-        started.current = true;
-        setActive(true);
-      }, 120);
-    };
+    if (previousRouteRef.current === routeKey) return;
+    previousRouteRef.current = routeKey;
+    if (!pendingRef.current) {
+      clearTimer(startTimerRef);
+      if (phaseRef.current !== 'idle') setPhase('idle');
+      return;
+    }
+
+    pendingRef.current = false;
+    clearTimer(startTimerRef);
+    clearTimer(timeoutTimerRef);
+    if (phaseRef.current === 'loading') {
+      setPhase('complete');
+      completeTimerRef.current = window.setTimeout(() => {
+        completeTimerRef.current = null;
+        setPhase('idle');
+      }, COMPLETE_DURATION);
+    } else {
+      // The route committed inside the grace period (common with cached Back).
+      // Cancel the pending start instead of showing a late, completed bar.
+      clearTimer(completeTimerRef);
+      setPhase('idle');
+    }
+  }, [routeKey, setPhase]);
+
+  React.useEffect(() => {
     const onClick = (event: MouseEvent) => {
-      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-      const anchor = (event.target as HTMLElement | null)?.closest('a');
-      if (!anchor || !anchor.href) return;
-      if (anchor.target && anchor.target !== '_self') return;
-      if (anchor.hasAttribute('download')) return;
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) return;
+      const target = event.target;
+      const anchor = target instanceof Element ? target.closest('a') : null;
+      if (!anchor || !anchor.href || (anchor.target && anchor.target !== '_self') || anchor.hasAttribute('download')) return;
       const url = new URL(anchor.href);
       if (url.origin !== window.location.origin) return;
-      // Same URL (e.g. a filter link that resets itself) is not a navigation.
       if (url.pathname === window.location.pathname && url.search === window.location.search) return;
       begin();
     };
-    // Back/forward and programmatic pushes have no click; the browser fires this
-    // before it swaps the URL.
-    const onPopState = () => begin();
+    const onPopState = () => {
+      if (currentLocationKey() !== previousRouteRef.current) begin();
+    };
 
     document.addEventListener('click', onClick, true);
     window.addEventListener('popstate', onPopState);
     return () => {
       document.removeEventListener('click', onClick, true);
       window.removeEventListener('popstate', onPopState);
-      if (timer.current) clearTimeout(timer.current);
+      clearTimer(startTimerRef);
+      clearTimer(completeTimerRef);
+      clearTimer(timeoutTimerRef);
     };
-  }, []);
+  }, [begin]);
 
+  const loading = phase === 'loading';
+  const complete = phase === 'complete';
   return (
     <div
       aria-hidden
-      data-navigation-progress={active ? 'active' : 'idle'}
+      data-navigation-progress={phase}
       className="pointer-events-none fixed inset-x-0 top-0 z-[100] h-0.5 overflow-hidden"
     >
       <div
-        className="h-full origin-left bg-primary transition-[transform,opacity] duration-500"
+        className="h-full origin-left bg-primary transition-[transform,opacity]"
         style={{
-          transform: active ? 'scaleX(1)' : 'scaleX(0)',
-          opacity: active ? 1 : 0,
-          transitionDuration: active ? '600ms' : '200ms',
-          // An indeterminate crawl: it slows as it approaches the end, the way a
-          // real progress bar should, without claiming a percentage it does not know.
-          transitionTimingFunction: active ? 'cubic-bezier(0.1, 0.8, 0.2, 1)' : 'ease-out',
+          transform: loading ? 'scaleX(0.68)' : complete ? 'scaleX(1)' : 'scaleX(0)',
+          opacity: phase === 'idle' ? 0 : 1,
+          transitionDuration: loading ? '420ms' : complete ? `${COMPLETE_DURATION}ms` : '180ms',
+          transitionTimingFunction: loading ? 'cubic-bezier(0.16, 1, 0.3, 1)' : 'ease-out',
         }}
       />
     </div>

@@ -112,7 +112,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
           ) : undefined
         }
       />
-      <ResponsiveFilters
+      <ResponsiveFilters defaultHeight={0.68}
         action="/products"
         activeCount={activeFilterCount}
         clearHref="/products"

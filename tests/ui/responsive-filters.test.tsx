@@ -32,6 +32,7 @@ describe('responsive list filters', () => {
     const user = userEvent.setup();
     render(
       <ResponsiveFilters
+        defaultHeight={0.62}
         action="/records"
         activeCount={2}
         clearHref="/records"
@@ -83,7 +84,7 @@ describe('responsive list filters', () => {
     setMobileViewport(390, 844);
     const user = userEvent.setup();
     render(
-      <ResponsiveFilters action="/records" title="Filter records" search={<input name="q" aria-label="Search records" />}>
+      <ResponsiveFilters defaultHeight={0.62} action="/records" title="Filter records" search={<input name="q" aria-label="Search records" />}>
         <FilterField label="Status">
           <select id="record-status" name="status" defaultValue="OPEN"><option value="OPEN">Open</option></select>
         </FilterField>

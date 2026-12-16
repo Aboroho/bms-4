@@ -131,7 +131,7 @@ export function MatchOrderDialog({
         )}
       </span>
 
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.78}
         open={open}
         onOpenChange={close}
         title={unmatchedReference ? 'Manually match courier reference' : 'Add order manually'}
@@ -308,7 +308,7 @@ export function AllocateDeductionDialog({ paymentId, orders, unallocated }: { pa
       <Button size="sm" variant="outline" onClick={() => setOpen(true)} disabled={orders.length === 0 || Number(unallocated) <= 0}>
         Allocate deduction
       </Button>
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.62}
         open={open}
         onOpenChange={setOpen}
         title="Allocate a deduction"

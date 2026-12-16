@@ -102,7 +102,7 @@ export function EmployeeDialog({
        * Eleven fields and a date input: on a phone this has to be the bottom
        * drawer, where the footer stays reachable above the keyboard.
        */}
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.64}
         open={open}
         onOpenChange={setOpen}
         title={mode === 'create' ? 'Add an employee' : `Edit ${employee?.name}`}

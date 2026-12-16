@@ -144,7 +144,7 @@ export function ImagePicker({
       </Button>
       {hint ? <p className="text-[11px] text-muted-foreground">{hint}</p> : null}
 
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.72}
         open={open}
         onOpenChange={setOpenAndDraft}
         title={`Choose ${label.toLowerCase()} image`}

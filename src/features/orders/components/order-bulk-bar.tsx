@@ -262,7 +262,7 @@ export function OrderBulkBar({
       </div>
 
       {/* Compact action dialog on mobile (not full screen). */}
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.62}
         open={statusOpen}
         onOpenChange={(open) => {
           setStatusOpen(open);

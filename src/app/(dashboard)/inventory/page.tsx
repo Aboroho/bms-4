@@ -163,7 +163,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
         })}
       </div>
 
-      <ResponsiveFilters
+      <ResponsiveFilters defaultHeight={0.68}
         action="/inventory"
         activeCount={activeFilterCount}
         clearHref="/inventory"

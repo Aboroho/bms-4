@@ -229,7 +229,7 @@ export function OrderStatusActions({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.58}
         open={Boolean(target)}
         onOpenChange={(open) => { if (!open) { setTarget(null); setOverrideMode(false); setReason(''); } }}
         title={(effectiveTarget ?? target) ? `${overrideMode ? 'Override status' : 'Change status'} to ${ORDER_STATUS_LABELS[(effectiveTarget ?? target) as OrderStatus]}` : 'Change status'}
