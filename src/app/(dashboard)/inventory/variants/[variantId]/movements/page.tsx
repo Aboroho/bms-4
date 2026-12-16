@@ -1,16 +1,16 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, ArrowRight } from 'lucide-react';
 import { notFound } from 'next/navigation';
 import { getStoreContext, requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
 import { filterInputClass } from '@/components/shared/filters-bar';
 import { Pagination } from '@/components/shared/pagination';
+import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { BUCKET_LABELS, MOVEMENT_LABELS, getMovementContext, listMovements, movementActors, movementLineLink } from '@/features/inventory/movements';
+import { BUCKET_LABELS, MOVEMENT_LABELS, getMovementContext, listMovements, movementActors, movementLineLink, type Movement } from '@/features/inventory/movements';
 import { getAvailability, getInAirTotals } from '@/features/inventory/service';
 import { formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
@@ -25,6 +25,24 @@ const MOVEMENT_TYPES = Object.keys(MOVEMENT_LABELS) as Array<keyof typeof MOVEME
 /** Resolve the store a movement happened at (destination wins, then source). */
 function movementStore(row: { sourceStore: { name: string } | null; destinationStore: { name: string } | null }): string {
   return row.destinationStore?.name ?? row.sourceStore?.name ?? 'Business-wide';
+}
+
+function movementReference(row: Movement) {
+  /*
+   * Policy §2.2: from any movement open the document line that caused it. The
+   * typed line foreign key is the link; the reference number stays as fallback.
+   */
+  const link = movementLineLink(row);
+  if (link) {
+    return (
+      <Link href={link.href} className="font-mono text-xs underline-offset-2 hover:underline">
+        {link.label}
+      </Link>
+    );
+  }
+  return row.referenceNumber
+    ? <span className="font-mono text-xs">{row.referenceNumber}</span>
+    : <span className="text-muted-foreground">—</span>;
 }
 
 export default async function VariantMovementsPage({
@@ -97,6 +115,9 @@ export default async function VariantMovementsPage({
   const backHref = canViewInventory ? '/inventory' : canViewProducts ? `/products/${context.productId}` : null;
   const backLabel = canViewInventory ? 'Inventory' : 'Product';
   const activeFilterCount = [storeId, bucket, movementType, actorId, includeReservations ? '1' : ''].filter(Boolean).length;
+  const hasMovementFilters = Boolean(
+    (requestedStoreId && requestedStoreId !== 'all') || bucket || movementType || actorId || includeReservations,
+  );
 
   const makeHref = (nextPage: number) => {
     const query = new URLSearchParams();
@@ -120,6 +141,70 @@ export default async function VariantMovementsPage({
     { label: 'In air', value: balances.inAir },
     { label: 'Lost in air', value: balances.lostInAir },
   ] : [];
+  const columns: Column<Movement>[] = [
+    {
+      key: 'date',
+      header: 'Date and time',
+      cell: (row) => <span className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">{formatDateTime(row.createdAt)}</span>,
+    },
+    {
+      key: 'store',
+      header: 'Store',
+      hideOnMobile: true,
+      hideInCompact: true,
+      cell: (row) => <span className="text-sm">{movementStore(row)}</span>,
+    },
+    {
+      key: 'type',
+      header: 'Type',
+      cell: (row) => <Badge variant="outline" className="whitespace-nowrap text-[10px]">{MOVEMENT_LABELS[row.movementType]}</Badge>,
+    },
+    {
+      key: 'movement',
+      header: 'Movement',
+      cell: (row) => (
+        <div className="flex flex-wrap items-center gap-1">
+          <Badge variant="muted" className="text-[10px]">{BUCKET_LABELS[row.sourceBucket]}</Badge>
+          <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          <Badge variant="muted" className="text-[10px]">{BUCKET_LABELS[row.destinationBucket]}</Badge>
+        </div>
+      ),
+    },
+    {
+      key: 'quantity',
+      header: 'Quantity',
+      align: 'right',
+      cell: (row) => (
+        <span className="whitespace-nowrap font-medium tabular-nums">
+          {row.quantity}
+          {row.reversesMovementId ? <span className="ml-1 text-[10px] font-normal text-muted-foreground">reversal</span> : null}
+        </span>
+      ),
+    },
+    {
+      key: 'reference',
+      header: 'Reference',
+      cell: movementReference,
+    },
+    {
+      key: 'actor',
+      header: 'User',
+      hideOnMobile: true,
+      hideInCompact: true,
+      cell: (row) => <span className="text-sm">{row.isSystem ? 'System' : row.actorName ?? 'Staff'}</span>,
+    },
+    {
+      key: 'reason',
+      header: 'Reason or note',
+      hideOnMobile: true,
+      hideInCompact: true,
+      cell: (row) => (
+        <span className="block max-w-[260px] break-words text-xs text-muted-foreground" title={row.reason ?? ''}>
+          {row.reason ?? '—'}
+        </span>
+      ),
+    },
+  ];
 
   return (
     <div className="space-y-4">
@@ -216,72 +301,44 @@ export default async function VariantMovementsPage({
         </label>
       </ResponsiveFilters>
 
-      <div className="overflow-x-auto rounded-xl border bg-card">
-        <Table>
-          <TableHeader>
-            <TableRow className="bg-muted/40 hover:bg-muted/40">
-              <TableHead className="pl-3">Date and time</TableHead>
-              <TableHead>Store</TableHead>
-              <TableHead>Type</TableHead>
-              <TableHead>Movement</TableHead>
-              <TableHead className="text-right">Quantity</TableHead>
-              <TableHead>Reference</TableHead>
-              <TableHead>User</TableHead>
-              <TableHead>Reason or note</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">
-                  No movements match these filters.
-                </TableCell>
-              </TableRow>
-            ) : (
-              rows.map((row) => (
-                <TableRow key={row.id}>
-                  <TableCell className="pl-3 text-xs tabular-nums">{formatDateTime(row.createdAt)}</TableCell>
-                  <TableCell className="text-sm">{movementStore(row)}</TableCell>
-                  <TableCell className="text-sm">{MOVEMENT_LABELS[row.movementType]}</TableCell>
-                  <TableCell>
-                    <div className="flex flex-wrap items-center gap-1">
-                      <Badge variant="muted" className="text-[10px]">{BUCKET_LABELS[row.sourceBucket]}</Badge>
-                      <span className="text-muted-foreground">→</span>
-                      <Badge variant="muted" className="text-[10px]">{BUCKET_LABELS[row.destinationBucket]}</Badge>
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-right font-medium tabular-nums">
-                    {row.quantity}
-                    {row.reversesMovementId ? <span className="ml-1 text-[10px] text-muted-foreground">reversal</span> : null}
-                  </TableCell>
-                  <TableCell className="text-sm">
-                    {(() => {
-                      /*
-                       * Policy §2.2: from any movement open the document line that
-                       * caused it. The typed line foreign key is the link; the
-                       * reference number stays as the fallback for older rows.
-                       */
-                      const link = movementLineLink(row);
-                      if (link) {
-                        return (
-                          <Link href={link.href} className="font-mono text-xs underline-offset-2 hover:underline">
-                            {link.label}
-                          </Link>
-                        );
-                      }
-                      return row.referenceNumber ? <span className="font-mono text-xs">{row.referenceNumber}</span> : <span className="text-muted-foreground">—</span>;
-                    })()}
-                  </TableCell>
-                  <TableCell className="text-sm">{row.isSystem ? 'System' : row.actorName ?? 'Staff'}</TableCell>
-                  <TableCell className="max-w-[260px] break-words text-xs text-muted-foreground" title={row.reason ?? ''}>
-                    {row.reason ?? '—'}
-                  </TableCell>
-                </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
-      </div>
+      <DataTable
+        columns={columns}
+        rows={rows}
+        compact
+        compactLabel={(row) => `${MOVEMENT_LABELS[row.movementType]} at ${formatDateTime(row.createdAt)}`}
+        getRowKey={(row) => row.id}
+        mobileCard={(row) => (
+          <div className="space-y-2">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <p className="text-sm font-semibold">{MOVEMENT_LABELS[row.movementType]}</p>
+                <p className="text-xs tabular-nums text-muted-foreground">{formatDateTime(row.createdAt)}</p>
+              </div>
+              <p className="shrink-0 text-right text-sm font-semibold tabular-nums">
+                <span className="mr-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Qty</span>
+                {row.quantity}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              <Badge variant="muted" className="text-[10px]">{BUCKET_LABELS[row.sourceBucket]}</Badge>
+              <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+              <Badge variant="muted" className="text-[10px]">{BUCKET_LABELS[row.destinationBucket]}</Badge>
+              {row.reversesMovementId ? <Badge variant="outline" className="text-[10px]">Reversal</Badge> : null}
+            </div>
+            <div className="flex min-w-0 items-start justify-between gap-3 border-t border-border/70 pt-2 text-xs">
+              <span className="min-w-0 truncate">
+                <span className="mr-1 text-muted-foreground">Reference</span>
+                {movementReference(row)}
+              </span>
+            </div>
+          </div>
+        )}
+        emptyTitle={hasMovementFilters ? 'No movements match these filters' : 'No movements recorded'}
+        emptyDescription={hasMovementFilters
+          ? 'Try changing or clearing your filters to see more stock activity.'
+          : 'Movements are read-only and append-only. New stock activity will appear here as it is recorded.'}
+        emptyClearHref={hasMovementFilters ? `/inventory/variants/${variantId}/movements` : null}
+      />
 
       <div className="flex items-center justify-between">
         <p className="text-xs text-muted-foreground">

@@ -172,7 +172,7 @@ describe('dispatch is recorded once, on the order', () => {
     const { id } = await dispatchedOrder();
 
     expect(await orderStatus(id)).toBe('DISPATCHED');
-    // The 2 units left On hand at booking and are now with the courier.
+    // Reserving 2 units reduced Available; dispatch now moves them to the courier.
     expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 0, complete: 0, outgoingTransit: 2, available: 8 });
 
     const lines = await lineStatuses(id);
@@ -285,7 +285,7 @@ describe('delivery outcomes from a dispatched parcel', () => {
 
     expect(await orderStatus(created.id)).toBe('PENDING');
     expect((await prisma.orderLine.findUniqueOrThrow({ where: { id: line.id } })).status).toBe('PENDING');
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2, outgoingTransit: 0, complete: 0 });
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 2, outgoingTransit: 0, complete: 0 });
   });
 
   it('allows a booked-but-not-dispatched order to take no delivery outcome either', async () => {
@@ -350,7 +350,7 @@ describe('two parcels in one order', () => {
     const remaining = await getAvailability(storeId, [stockItemId, secondStockItemId]);
     for (const item of [stockItemId, secondStockItemId]) {
       const buckets = remaining.get(item)!;
-      expect(buckets.onHand + buckets.complete + buckets.incomingTransit + buckets.outgoingTransit + buckets.booked).toBe(10);
+      expect(buckets.onHand + buckets.complete + buckets.incomingTransit + buckets.outgoingTransit).toBe(10);
     }
   });
 });
@@ -540,7 +540,7 @@ describe('policy matrices', () => {
     await changeOrderStatus(admin, { orderId: created.id, status: 'CONFIRMED' });
     expect(await orderStatus(created.id)).toBe('CONFIRMED');
     expect((await lineStatuses(created.id)).map((line) => line.status)).toEqual(['CONFIRMED']);
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2 });
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 2 });
 
     await changeOrderStatus(admin, { orderId: created.id, status: 'CANCELLED', reason: 'Paused again' });
     await changeOrderStatus(admin, { orderId: created.id, status: 'ON_HOLD' });
@@ -554,7 +554,7 @@ describe('policy matrices', () => {
     // Sell the stock to someone else while the order sits cancelled.
     const saleReference = await createPurchaseMovementReference(prisma, { storeId, stockItemId, quantity: 9 });
     await withTransaction(async (tx) => applyMovements(tx, [{
-      stockItemId, quantity: 9, sourceBucket: 'ON_HAND', destinationBucket: 'COMPLETE',
+      stockItemId, quantity: 9, sourceBucket: 'AVAILABLE', destinationBucket: 'COMPLETE',
       sourceStoreId: storeId, destinationStoreId: storeId,
       type: 'ORDER_STATUS', referenceType: 'PURCHASE', referenceId: saleReference.purchaseId,
       purchaseLineId: saleReference.purchaseLineId, reason: 'Sold elsewhere',
@@ -591,7 +591,7 @@ describe('policy matrices', () => {
     expect(await orderStatus(created.id)).toBe('READY_TO_DISPATCH');
     expect((await lineStatuses(created.id)).map((line) => line.status)).toEqual(['READY_TO_DISPATCH']);
     // Resuming re-reserves the same units the booking promised.
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2 });
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 2 });
   });
 
   it('refuses to resume a booked order whose stock went elsewhere', async () => {
@@ -600,7 +600,7 @@ describe('policy matrices', () => {
     await changeOrderStatus(admin, { orderId: created.id, status: 'ON_HOLD' });
     const saleReference = await createPurchaseMovementReference(prisma, { storeId, stockItemId, quantity: 9 });
     await withTransaction(async (tx) => applyMovements(tx, [{
-      stockItemId, quantity: 9, sourceBucket: 'ON_HAND', destinationBucket: 'COMPLETE',
+      stockItemId, quantity: 9, sourceBucket: 'AVAILABLE', destinationBucket: 'COMPLETE',
       sourceStoreId: storeId, destinationStoreId: storeId,
       type: 'ORDER_STATUS', referenceType: 'PURCHASE', referenceId: saleReference.purchaseId,
       purchaseLineId: saleReference.purchaseLineId, reason: 'Sold elsewhere',

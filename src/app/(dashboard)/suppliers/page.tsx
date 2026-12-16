@@ -43,6 +43,7 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
       key: 'address',
       header: 'Address',
       hideOnMobile: true,
+      hideInCompact: true,
       cell: (row) => <span className="line-clamp-2 text-sm text-muted-foreground">{row.address ?? '—'}</span>,
     },
     {
@@ -142,6 +143,8 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
       <DataTable
         columns={columns}
         rows={rows}
+        compact
+        compactLabel={(row) => row.name}
         getRowKey={(row) => row.id}
         mobileCard={(row) => (
           <div className="space-y-2">

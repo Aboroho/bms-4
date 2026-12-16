@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { idempotencyKey } from '@/lib/validation/primitives';
 
-const bucket = z.enum(['NULL', 'IN_AIR', 'LOST_IN_AIR', 'ON_HAND', 'BOOKED', 'INCOMING_TRANSIT', 'OUTGOING_TRANSIT', 'DAMAGED', 'COMPLETE', 'LOST']);
+const bucket = z.enum(['NULL', 'IN_AIR', 'LOST_IN_AIR', 'AVAILABLE', 'BOOKED', 'INCOMING_TRANSIT', 'OUTGOING_TRANSIT', 'DAMAGED', 'COMPLETE', 'LOST']);
 
 export const adjustmentLineSchema = z.object({
   stockItemId: z.string().min(1, 'Choose an item'),

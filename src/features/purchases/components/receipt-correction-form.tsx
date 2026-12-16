@@ -13,15 +13,15 @@ import { correctReceiptAction } from '@/features/purchases/actions';
  * Receipt correction (policy §3.5).
  *
  * Units that were received but did not stay (sent back, or a data-entry
- * mistake) go back On hand → In air, so the line is pending again. The ledger
- * refuses a correction larger than what is actually on the shelf.
+ * mistake) go back Available → In air, so the line is pending again. The ledger
+ * refuses a correction larger than the sellable Available balance.
  */
 export function ReceiptCorrectionForm({
   purchaseId,
   lines,
 }: {
   purchaseId: string;
-  lines: Array<{ id: string; receiptCode: string; sku: string; title: string; remainingQuantity: number; onHand: number }>;
+  lines: Array<{ id: string; receiptCode: string; sku: string; title: string; remainingQuantity: number; available: number }>;
 }) {
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
@@ -48,7 +48,7 @@ export function ReceiptCorrectionForm({
       <div>
         <p className="text-sm font-medium">Reverse a receipt line</p>
         <p className="text-xs text-muted-foreground">
-          Select the specific receipt line. The correction is appended to its movement history and is refused if On hand no longer holds the units.
+          Select the specific receipt line. The correction is appended to its movement history and is refused if Available no longer holds the units.
         </p>
       </div>
       <div className="space-y-2">
@@ -57,14 +57,14 @@ export function ReceiptCorrectionForm({
             <div className="min-w-0">
               <p className="truncate text-sm">{line.title}</p>
               <p className="text-xs text-muted-foreground">
-                Receipt {line.receiptCode} · {line.sku} · remaining {line.remainingQuantity} · on hand {line.onHand}
+                Receipt {line.receiptCode} · {line.sku} · remaining {line.remainingQuantity} · available {line.available}
               </p>
             </div>
             <Input
               type="number"
               inputMode="numeric"
               min={0}
-              max={Math.min(line.remainingQuantity, line.onHand)}
+              max={Math.min(line.remainingQuantity, line.available)}
               className="w-24"
               placeholder="0"
               value={values[line.id] ?? ''}

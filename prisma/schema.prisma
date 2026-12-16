@@ -124,7 +124,7 @@ enum InventoryBucket {
   NULL
   IN_AIR
   LOST_IN_AIR
-  ON_HAND
+  AVAILABLE
   BOOKED
   INCOMING_TRANSIT
   OUTGOING_TRANSIT
@@ -225,6 +225,7 @@ model User {
   sessions           Session[]
   accounts           Account[]
   employee           Employee?
+  updatedInventoryRacks InventoryRack[] @relation("InventoryRackUpdatedBy")
   metadata           Json?
   createdAt          DateTime    @default(now())
   updatedAt          DateTime    @updatedAt
@@ -352,6 +353,8 @@ model Store {
   adjustments     InventoryAdjustment[]
   receipts        PurchaseReceipt[]
   notifications   Notification[]
+  racks           InventoryRack[]
+  rackPending     RackPending[]
 }
 
 model Employee {
@@ -585,6 +588,8 @@ model StockItem {
   purchaseLines   PurchaseLine[]
   transferLines   TransferLine[]
   receiptLines    PurchaseReceiptLine[]
+  rackStocks      RackStock[]
+  rackPending     RackPending[]
 
   @@index([productId])
   @@index([isActive])
@@ -612,6 +617,60 @@ model InventoryBalance {
   @@unique([stockItemId, bucket, storeId], map: "balance_variant_bucket_store")
   @@index([bucket, storeId])
   @@index([storeId])
+}
+
+/// Physical store locations for On hand stock. Rack quantities are direct
+/// stored values, separate from InventoryBalance and InventoryMovement.
+model InventoryRack {
+  id            String      @id @default(cuid())
+  storeId       String
+  store         Store       @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  number        Int
+  stockRows     RackStock[]
+  updatedById   String?
+  updatedBy     User?       @relation("InventoryRackUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  updatedByName String?     @db.VarChar(150)
+  version       Int         @default(0)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@unique([storeId, number], map: "inventory_rack_store_number")
+  @@index([storeId])
+}
+
+/// Stored physical quantity for one sellable item in one rack. Zero rows may be
+/// retained for optimistic concurrency; this table is not an inventory ledger.
+model RackStock {
+  id          String        @id @default(cuid())
+  rackId      String
+  rack        InventoryRack @relation(fields: [rackId], references: [id], onDelete: Cascade)
+  stockItemId String
+  stockItem   StockItem     @relation(fields: [stockItemId], references: [id], onDelete: Cascade)
+  quantity    Int           @default(0)
+  version     Int           @default(0)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@unique([rackId, stockItemId], map: "rack_stock_rack_item")
+  @@index([stockItemId])
+}
+
+/// Work waiting for staff to place On hand stock onto racks or remove it from
+/// racks. Pending counts are not inventory buckets and have no movement ledger.
+model RackPending {
+  id          String    @id @default(cuid())
+  storeId     String
+  store       Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  stockItemId String
+  stockItem   StockItem @relation(fields: [stockItemId], references: [id], onDelete: Cascade)
+  pendingIn   Int       @default(0)
+  pendingOut  Int       @default(0)
+  version     Int       @default(0)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([storeId, stockItemId], map: "rack_pending_store_item")
+  @@index([stockItemId])
 }
 
 /// Immutable, append-only history of every inventory quantity movement. Balances

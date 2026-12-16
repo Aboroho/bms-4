@@ -84,7 +84,7 @@ export const recordExtraReceivedAction = guardedAction(
 
 /**
  * Cancelling (policy §3.7) reverses every movement the purchase wrote and keeps
- * the document. It is refused when the stock has already left On hand.
+ * the document. It is refused when the stock has already left Available.
  */
 export const cancelPurchaseAction = guardedAction(
   { permissions: ['purchases.cancel'], schema: cancelPurchaseSchema, module: 'purchases', action: 'CANCEL', entityType: 'Purchase' },
@@ -130,7 +130,7 @@ export const savePurchaseEditAction = guardedAction(
 
 /**
  * Receipt correction (policy §3.5): quantity recorded as received went back to
- * the vendor, so it returns On hand → In air and is pending again.
+ * the vendor, so it returns Available → In air and is pending again.
  */
 export const correctReceiptAction = guardedAction(
   { permissions: ['purchases.receive'], schema: correctReceiptSchema, module: 'purchases', action: 'RECEIPT_CORRECT', entityType: 'Purchase' },

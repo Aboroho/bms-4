@@ -334,8 +334,8 @@ describe('createReturn', () => {
     expect(entry.metadata).toMatchObject({ directFromDispatch: true, physicallyReceivedAndInspected: true });
     expect(await balanceOf()).toMatchObject({ onHand: 9, outgoingTransit: 1 });
 
-    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { orderLineId: returnedLine.id, destinationBucket: 'ON_HAND' } });
-    expect(movement).toMatchObject({ sourceBucket: 'OUTGOING_TRANSIT', destinationBucket: 'ON_HAND', quantity: 1 });
+    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { orderLineId: returnedLine.id, destinationBucket: 'AVAILABLE' } });
+    expect(movement).toMatchObject({ sourceBucket: 'OUTGOING_TRANSIT', destinationBucket: 'AVAILABLE', quantity: 1 });
   });
 
   it('moves the expected quantity into Return processing without receiving it yet', async () => {
@@ -359,7 +359,7 @@ describe('createReturn', () => {
     expect(entry.status).toBe('RETURN_PROCESSING');
 
     // Completing a return promise moves the unit out of Complete into Incoming
-    // transit; nothing is back On hand until the parcel is physically received.
+    // transit; nothing is back Available until the parcel is physically received.
     expect(await balanceOf()).toMatchObject({ onHand: 8, complete: 1, incomingTransit: 1 });
 
     const returnLine = await prisma.orderLine.findUniqueOrThrow({ where: { id: entry.orderLineId } });
@@ -403,7 +403,7 @@ describe('createReturn', () => {
     const line = await prisma.orderLine.findUniqueOrThrow({ where: { id: entry.orderLineId }, select: { status: true, returnedQuantity: true } });
     expect(line.status).toBe('DELIVERED');
     expect(line.returnedQuantity).toBe(0);
-    // The units are back in Complete, not On hand: nothing was physically received.
+    // The units are back in Complete, not Available: nothing was physically received.
     expect(await balanceOf()).toMatchObject({ onHand: 8, complete: 2, incomingTransit: 0 });
 
     const history = await prisma.orderStatusHistory.findFirstOrThrow({
@@ -678,7 +678,7 @@ describe('atomic exchange replacement workflow', () => {
     expect(originalLine).toMatchObject({ status: 'EXCHANGE_PROCESSING', exchangedQuantity: 1 });
     expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('EXCHANGE_PROCESSING');
     // The replacement unit is booked for this new order.
-    expect(await balanceOf(replacementItemId)).toMatchObject({ onHand: 9, booked: 1 });
+    expect(await balanceOf(replacementItemId)).toMatchObject({ onHand: 10, booked: 1 });
   });
 
   it('keeps the exchange flow available for delivered units while another quantity is returning', async () => {
@@ -941,7 +941,7 @@ describe('atomic exchange replacement workflow', () => {
       orderLineId: link.originalLineId,
     });
     const replacementRelease = await prisma.inventoryMovement.findMany({
-      where: { referenceType: 'ORDER', referenceId: created.orderId, sourceBucket: 'BOOKED', destinationBucket: 'ON_HAND' },
+      where: { referenceType: 'ORDER', referenceId: created.orderId, sourceBucket: 'BOOKED', destinationBucket: 'AVAILABLE' },
     });
     expect(replacementRelease).toHaveLength(1);
     expect(replacementRelease[0]).toMatchObject({ movementType: 'ORDER_STATUS', quantity: 1 });

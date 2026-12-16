@@ -106,7 +106,7 @@ function realisedValue(line: { quantity: number; lineTotal: Prisma.Decimal; stat
 /**
  * Cost still carried by a line. The snapshot is a per-unit cost and survives a
  * split unchanged. Restocked returns released their cost when they landed back
- * in On hand; damaged, lost and in-flight units still carry it.
+ * in Available; damaged, lost and in-flight units still carry it.
  */
 function carriedCost(line: { productCostSnapshot: Prisma.Decimal | null; quantity: number; status: string }): Prisma.Decimal {
   const perUnit = dec(line.productCostSnapshot);
@@ -474,7 +474,7 @@ async function currentStock(filters: ReportFilters): Promise<ReportResult> {
       ...(filters.storeIds ? { storeId: { in: filters.storeIds } } : {}),
       ...(filters.categoryId ? { stockItem: { product: { categoryId: filters.categoryId } } } : {}),
       stockItem: { isActive: true },
-      bucket: { in: ['ON_HAND', 'BOOKED', 'INCOMING_TRANSIT', 'OUTGOING_TRANSIT', 'DAMAGED', 'LOST'] },
+      bucket: { in: ['IN_AIR', 'LOST_IN_AIR', 'AVAILABLE', 'BOOKED', 'INCOMING_TRANSIT', 'OUTGOING_TRANSIT', 'DAMAGED', 'COMPLETE', 'LOST'] },
     },
     select: {
       bucket: true,
@@ -492,7 +492,7 @@ async function currentStock(filters: ReportFilters): Promise<ReportResult> {
       },
     },
   });
-  const map = new Map<string, { sku: string; title: string; variantLabel: string | null; category: string; onHand: number; booked: number; incoming: number; outgoing: number; damaged: number; lost: number; threshold: number | null }>();
+  const map = new Map<string, { sku: string; title: string; variantLabel: string | null; category: string; available: number; booked: number; inAir: number; lostInAir: number; incoming: number; outgoing: number; damaged: number; complete: number; lost: number; threshold: number | null }>();
   for (const balance of balances) {
     const item = balance.stockItem;
     const entry =
@@ -502,26 +502,31 @@ async function currentStock(filters: ReportFilters): Promise<ReportResult> {
         title: item.title,
         variantLabel: item.variantLabel,
         category: item.product.category.name,
-        onHand: 0,
+        available: 0,
         booked: 0,
+        inAir: 0,
+        lostInAir: 0,
         incoming: 0,
         outgoing: 0,
         damaged: 0,
+        complete: 0,
         lost: 0,
         threshold: item.lowStockThreshold,
       };
-    if (balance.bucket === 'ON_HAND') entry.onHand += balance.quantity;
+    if (balance.bucket === 'AVAILABLE') entry.available += balance.quantity;
     if (balance.bucket === 'BOOKED') entry.booked += balance.quantity;
+    if (balance.bucket === 'IN_AIR') entry.inAir += balance.quantity;
+    if (balance.bucket === 'LOST_IN_AIR') entry.lostInAir += balance.quantity;
     if (balance.bucket === 'INCOMING_TRANSIT') entry.incoming += balance.quantity;
     if (balance.bucket === 'OUTGOING_TRANSIT') entry.outgoing += balance.quantity;
     if (balance.bucket === 'DAMAGED') entry.damaged += balance.quantity;
+    if (balance.bucket === 'COMPLETE') entry.complete += balance.quantity;
     if (balance.bucket === 'LOST') entry.lost += balance.quantity;
     map.set(item.id, entry);
   }
   const all = [...map.values()].map((entry) => ({
     ...entry,
-    currentStock: entry.onHand + entry.booked,
-    available: entry.onHand - entry.booked,
+    onHand: entry.available + entry.booked,
   }));
   const filtered =
     filters.stockStatus === 'LOW'
@@ -544,25 +549,29 @@ async function currentStock(filters: ReportFilters): Promise<ReportResult> {
       category: entry.category,
       onHand: entry.onHand,
       booked: entry.booked,
-      currentStock: entry.currentStock,
       available: entry.available,
+      inAir: entry.inAir,
+      lostInAir: entry.lostInAir,
       incoming: entry.incoming,
       outgoing: entry.outgoing,
       damaged: entry.damaged,
+      complete: entry.complete,
       lost: entry.lost,
     }));
   const totals = rows.reduce(
     (acc, row) => ({
       onHand: acc.onHand + Number(row.onHand),
       booked: acc.booked + Number(row.booked),
-      currentStock: acc.currentStock + Number(row.currentStock),
       available: acc.available + Number(row.available),
+      inAir: acc.inAir + Number(row.inAir),
+      lostInAir: acc.lostInAir + Number(row.lostInAir),
       incoming: acc.incoming + Number(row.incoming),
       outgoing: acc.outgoing + Number(row.outgoing),
       damaged: acc.damaged + Number(row.damaged),
+      complete: acc.complete + Number(row.complete),
       lost: acc.lost + Number(row.lost),
     }),
-    { onHand: 0, booked: 0, currentStock: 0, available: 0, incoming: 0, outgoing: 0, damaged: 0, lost: 0 },
+    { onHand: 0, booked: 0, available: 0, inAir: 0, lostInAir: 0, incoming: 0, outgoing: 0, damaged: 0, complete: 0, lost: 0 },
   );
   return {
     definition: reportBySlug('current-stock')!,
@@ -574,20 +583,22 @@ async function currentStock(filters: ReportFilters): Promise<ReportResult> {
         { key: 'category', label: 'Category' },
         { key: 'onHand', label: 'On hand', numeric: true },
         { key: 'booked', label: 'Booked', numeric: true },
-        { key: 'currentStock', label: 'Current stock', numeric: true },
         { key: 'available', label: 'Available', numeric: true },
-        { key: 'incoming', label: 'Incoming', numeric: true },
-        { key: 'outgoing', label: 'Outgoing', numeric: true },
+        { key: 'inAir', label: 'In air', numeric: true },
+        { key: 'lostInAir', label: 'Lost in air', numeric: true },
+        { key: 'incoming', label: 'Incoming transit', numeric: true },
+        { key: 'outgoing', label: 'Outgoing transit', numeric: true },
         { key: 'damaged', label: 'Damaged', numeric: true },
+        { key: 'complete', label: 'Complete', numeric: true },
         { key: 'lost', label: 'Lost', numeric: true },
       ],
       rows,
       totals: { sku: 'Total', product: null, variant: null, category: null, ...totals },
-      note: 'Current stock = on hand + booked because booked units are still physically in the store. Available = on hand − booked; booked units are promised to an order, while damaged and lost units are not sellable.',
+      note: 'Available is the stored sellable balance. On hand is derived as Available + Booked; booked units are promised to an order, while damaged and lost units are not sellable.',
     },
     headline: [
       { label: 'Variants', value: String(rows.length) },
-      { label: 'Current stock units', value: String(totals.currentStock) },
+      { label: 'On-hand units', value: String(totals.onHand) },
       { label: 'Available units', value: String(totals.available) },
       { label: 'Booked', value: String(totals.booked) },
       { label: 'Damaged', value: String(totals.damaged) },
@@ -603,7 +614,7 @@ async function stockByStore(filters: ReportFilters): Promise<ReportResult> {
     orderBy: { name: 'asc' },
   });
   const balances = await prisma.inventoryBalance.findMany({
-    where: { storeId: { in: stores.map((store) => store.id) }, bucket: 'ON_HAND', stockItem: { isActive: true } },
+    where: { storeId: { in: stores.map((store) => store.id) }, bucket: { in: ['AVAILABLE', 'BOOKED'] }, stockItem: { isActive: true } },
     select: {
       storeId: true,
       quantity: true,
@@ -667,16 +678,16 @@ async function stockMovement(filters: ReportFilters, range: ReportRange): Promis
   const [inRows, outRows, openingIn, openingOut] = await Promise.all([
     prisma.inventoryMovement.groupBy({
       by: ['stockItemId'],
-      where: { createdAt: { gte: start, lte: end }, destinationBucket: 'ON_HAND', ...storeFilter, ...(filters.movementType ? { movementType: filters.movementType as never } : {}) },
+      where: { createdAt: { gte: start, lte: end }, destinationBucket: 'AVAILABLE', ...storeFilter, ...(filters.movementType ? { movementType: filters.movementType as never } : {}) },
       _sum: { quantity: true },
     }),
     prisma.inventoryMovement.groupBy({
       by: ['stockItemId'],
-      where: { createdAt: { gte: start, lte: end }, sourceBucket: 'ON_HAND', ...storeFilter, ...(filters.movementType ? { movementType: filters.movementType as never } : {}) },
+      where: { createdAt: { gte: start, lte: end }, sourceBucket: 'AVAILABLE', ...storeFilter, ...(filters.movementType ? { movementType: filters.movementType as never } : {}) },
       _sum: { quantity: true },
     }),
-    prisma.inventoryMovement.groupBy({ by: ['stockItemId'], where: { createdAt: { lt: start }, destinationBucket: 'ON_HAND', ...storeFilter }, _sum: { quantity: true } }),
-    prisma.inventoryMovement.groupBy({ by: ['stockItemId'], where: { createdAt: { lt: start }, sourceBucket: 'ON_HAND', ...storeFilter }, _sum: { quantity: true } }),
+    prisma.inventoryMovement.groupBy({ by: ['stockItemId'], where: { createdAt: { lt: start }, destinationBucket: 'AVAILABLE', ...storeFilter }, _sum: { quantity: true } }),
+    prisma.inventoryMovement.groupBy({ by: ['stockItemId'], where: { createdAt: { lt: start }, sourceBucket: 'AVAILABLE', ...storeFilter }, _sum: { quantity: true } }),
   ]);
   const openingMap = new Map<string, number>();
   for (const row of openingIn) openingMap.set(row.stockItemId, row._sum.quantity ?? 0);
@@ -728,7 +739,7 @@ async function stockMovement(filters: ReportFilters, range: ReportRange): Promis
         out: rows.reduce((sum, row) => sum + row.out, 0),
         closing: rows.reduce((sum, row) => sum + row.closing, 0),
       },
-      note: 'On-hand bucket only: In is every movement landing in On hand, Out is every movement leaving it. Booked, transit and damaged quantities live in their own buckets and appear in Current stock.',
+      note: 'Available bucket only: In is every movement landing in Available, Out is every movement leaving it. Booked, transit and damaged quantities live in their own buckets; physical on-hand is Available + Booked.',
     },
     headline: [
       { label: 'Units in', value: String(rows.reduce((sum, row) => sum + row.in, 0)) },
@@ -742,7 +753,7 @@ async function lowStock(filters: ReportFilters): Promise<ReportResult> {
   const balances = await prisma.inventoryBalance.findMany({
     where: {
       ...(filters.storeIds ? { storeId: { in: filters.storeIds } } : {}),
-      bucket: { in: ['ON_HAND', 'BOOKED'] },
+      bucket: 'AVAILABLE',
       stockItem: { isActive: true, lowStockThreshold: { not: null } },
     },
     select: {
@@ -751,21 +762,24 @@ async function lowStock(filters: ReportFilters): Promise<ReportResult> {
       stockItem: { select: { id: true, sku: true, title: true, variantLabel: true, lowStockThreshold: true, imageUrl: true } },
     },
   });
-  const map = new Map<string, { sku: string; product: string; variant: string | null; onHand: number; booked: number; threshold: number }>();
+  const map = new Map<string, { sku: string; product: string; variant: string | null; available: number; threshold: number }>();
   for (const balance of balances) {
     if (balance.stockItem.lowStockThreshold === null) continue;
     const entry =
       map.get(balance.stockItem.id) ??
-      { sku: balance.stockItem.sku, product: balance.stockItem.title, variant: balance.stockItem.variantLabel, onHand: 0, booked: 0, threshold: balance.stockItem.lowStockThreshold };
-    if (balance.bucket === 'ON_HAND') entry.onHand += balance.quantity;
-    if (balance.bucket === 'BOOKED') entry.booked += balance.quantity;
+      { sku: balance.stockItem.sku, product: balance.stockItem.title, variant: balance.stockItem.variantLabel, available: 0, threshold: balance.stockItem.lowStockThreshold };
+    entry.available += balance.quantity;
     map.set(balance.stockItem.id, entry);
   }
   const rows = [...map.values()]
-    .map((entry) => {
-      const available = entry.onHand - entry.booked;
-      return { sku: entry.sku, product: entry.product, variant: entry.variant, available, threshold: entry.threshold, shortfall: Math.max(0, entry.threshold - available) };
-    })
+    .map((entry) => ({
+      sku: entry.sku,
+      product: entry.product,
+      variant: entry.variant,
+      available: entry.available,
+      threshold: entry.threshold,
+      shortfall: Math.max(0, entry.threshold - entry.available),
+    }))
     .filter((row) => row.available <= row.threshold)
     .sort((a, b) => b.shortfall - a.shortfall);
   return {
@@ -781,7 +795,7 @@ async function lowStock(filters: ReportFilters): Promise<ReportResult> {
       ],
       rows,
       totals: { sku: 'Total', product: null, variant: null, available: rows.reduce((sum, row) => sum + row.available, 0), threshold: null, shortfall: rows.reduce((sum, row) => sum + row.shortfall, 0) },
-      note: 'Only variants with a low-stock threshold set appear here. Available = on hand − booked.',
+      note: 'Only variants with a low-stock threshold set appear here. Available is the stored sellable balance; Booked is excluded.'
     },
     headline: [
       { label: 'Variants low', value: String(rows.length) },
@@ -796,7 +810,7 @@ async function inventoryValuation(filters: ReportFilters, showCosts: boolean): P
     where: {
       ...(filters.storeIds ? { storeId: { in: filters.storeIds } } : {}),
       ...(filters.categoryId ? { stockItem: { product: { categoryId: filters.categoryId } } } : {}),
-      bucket: { in: ['ON_HAND', 'BOOKED', 'INCOMING_TRANSIT'] },
+      bucket: { in: ['AVAILABLE', 'BOOKED', 'INCOMING_TRANSIT'] },
     },
     select: {
       bucket: true,
@@ -820,7 +834,7 @@ async function inventoryValuation(filters: ReportFilters, showCosts: boolean): P
     const costPerUnit = dec(balance.stockItem.variant?.cost ?? 0);
     const key = balance.stockItem.sku;
     const entry = map.get(key) ?? { sku: key, product: balance.stockItem.title, variant: balance.stockItem.variantLabel, units: 0, cost: dec(0), retail: dec(0) };
-    // On hand includes booked units; in-transit units are stock the business owns.
+    // Available + Booked make up on hand; in-transit units are stock the business owns.
     const units = balance.quantity;
     entry.units += units;
     entry.cost = entry.cost.plus(costPerUnit.times(units));
@@ -1681,7 +1695,7 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
     }),
     prisma.inventoryBalance.groupBy({
       by: ['stockItemId', 'bucket'],
-      where: { ...storeFilter, bucket: { in: ['ON_HAND', 'BOOKED'] } },
+      where: { ...storeFilter, bucket: { in: ['AVAILABLE', 'BOOKED'] } },
       _sum: { quantity: true },
     }),
   ]);
@@ -1696,7 +1710,11 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
       returnedByItem.set(itemId, (returnedByItem.get(itemId) ?? 0) + (row.quantity ?? 0));
     }
   }
-  const itemIds = new Set<string>([...dispatchedToday.map((row) => row.stockItemId), ...bookedNow.map((row) => row.stockItemId), ...balances.map((row) => row.stockItemId)]);
+  const itemIds = new Set<string>([
+    ...dispatchedToday.map((row) => row.stockItemId),
+    ...bookedNow.map((row) => row.stockItemId),
+    ...balances.map((row) => row.stockItemId),
+  ]);
   const items = await prisma.stockItem.findMany({
     where: { id: { in: [...itemIds] } },
     select: { id: true, sku: true, title: true, variantLabel: true, imageUrl: true },
@@ -1704,17 +1722,14 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
   const itemMap = new Map(items.map((item) => [item.id, item]));
   const dispatchMap = new Map(dispatchedToday.map((row) => [row.stockItemId, row._sum.quantity ?? 0]));
   const bookedMap = new Map(bookedNow.map((row) => [row.stockItemId, row._sum.quantity ?? 0]));
-  const onHandMap = new Map<string, number>();
-  const bucketBookedMap = new Map<string, number>();
+  const balanceOnHandMap = new Map<string, number>();
   for (const row of balances) {
-    const target = row.bucket === 'ON_HAND' ? onHandMap : bucketBookedMap;
-    target.set(row.stockItemId, row._sum.quantity ?? 0);
+    balanceOnHandMap.set(
+      row.stockItemId,
+      (balanceOnHandMap.get(row.stockItemId) ?? 0) + (row._sum.quantity ?? 0),
+    );
   }
-  const stockMap = new Map<string, number>();
-  for (const id of new Set([...onHandMap.keys(), ...bucketBookedMap.keys()])) {
-    stockMap.set(id, (onHandMap.get(id) ?? 0) + (bucketBookedMap.get(id) ?? 0));
-  }
-  const rows = [...new Set([...dispatchMap.keys(), ...bookedMap.keys()])]
+  const rows = [...new Set([...dispatchMap.keys(), ...bookedMap.keys(), ...balanceOnHandMap.keys()])]
     .map((id) => {
       const item = itemMap.get(id);
       return {
@@ -1725,7 +1740,7 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
         dispatchedToday: dispatchMap.get(id) ?? 0,
         reserved: bookedMap.get(id) ?? 0,
         returnedToday: returnedByItem.get(id) ?? 0,
-        currentStock: stockMap.get(id) ?? 0,
+        onHand: balanceOnHandMap.get(id) ?? 0,
       };
     })
     .filter((row) => row.dispatchedToday > 0 || row.reserved > 0)
@@ -1740,7 +1755,7 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
         { key: 'dispatchedToday', label: 'Dispatched today', numeric: true },
         { key: 'reserved', label: 'Reserved', numeric: true },
         { key: 'returnedToday', label: 'Returned today', numeric: true },
-        { key: 'currentStock', label: 'Current stock', numeric: true },
+        { key: 'onHand', label: 'On hand', numeric: true },
       ],
       rows,
       totals: {
@@ -1750,7 +1765,7 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
         dispatchedToday: rows.reduce((sum, row) => sum + row.dispatchedToday, 0),
         reserved: rows.reduce((sum, row) => sum + row.reserved, 0),
         returnedToday: rows.reduce((sum, row) => sum + row.returnedToday, 0),
-        currentStock: rows.reduce((sum, row) => sum + row.currentStock, 0),
+        onHand: rows.reduce((sum, row) => sum + row.onHand, 0),
       },
       note: 'Dispatched today is always today, whatever the date range says — it is a packing sheet, not a historical report. Export it as CSV or PDF to hand to the packers.',
     },

@@ -52,14 +52,15 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
   const extraUnits = purchase.lines.reduce((total, line) => total + line.extraReceivedQuantity, 0);
   const hasExtra = extraUnits !== 0;
   const canCorrectReceipt = (user.isAdministrator || user.permissions.has('purchases.receive')) && !isClosed;
-  // On-hand at the purchase's store, to show how much a correction may take back.
-  const onHandRows = canCorrectReceipt
+  // Available stock at the purchase's store is the only quantity a receipt
+  // correction may take back from the saleable bucket.
+  const availableRows = canCorrectReceipt
     ? await prisma.inventoryBalance.findMany({
-        where: { storeId: purchase.storeId, bucket: 'ON_HAND', stockItemId: { in: purchase.lines.map((line) => line.stockItemId) } },
+        where: { storeId: purchase.storeId, bucket: 'AVAILABLE', stockItemId: { in: purchase.lines.map((line) => line.stockItemId) } },
         select: { stockItemId: true, quantity: true },
       })
     : [];
-  const onHandByItem = new Map(onHandRows.map((row) => [row.stockItemId, row.quantity]));
+  const availableByItem = new Map(availableRows.map((row) => [row.stockItemId, row.quantity]));
   const correctionLines = purchase.receipts
     .filter((receipt) => !receipt.deletedAt)
     .flatMap((receipt) => receipt.lines
@@ -70,7 +71,7 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
         sku: line.snapshotSku,
         title: line.snapshotTitle,
         remainingQuantity: line.quantity,
-        onHand: onHandByItem.get(line.stockItemId) ?? 0,
+        available: availableByItem.get(line.stockItemId) ?? 0,
       })));
   const receivedValue = receivedValueOf(purchase.receipts);
   const orderedUnits = purchase.lines.reduce((total, line) => total + line.orderedQuantity, 0);
@@ -230,7 +231,7 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
             </CardHeader>
             <CardContent className="space-y-3">
               {purchase.receipts.length === 0 ? (
-                <EmptyState icon={Truck} title="Nothing received yet" description="Units sit in In air until a receipt moves them to the store's On hand." />
+                <EmptyState icon={Truck} title="Nothing received yet" description="Units sit in In air until a receipt moves them into the store's Available balance." />
               ) : (
                 purchase.receipts.map((receipt) => (
                   <div key={receipt.id} className="rounded-lg border">

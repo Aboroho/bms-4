@@ -146,7 +146,7 @@ export function TransferItemPicker({
           No products match. Only active products with a stock item appear here.
         </p>
       ) : (
-        <ul className="divide-y rounded-lg border">
+        <ul className="divide-y overflow-hidden rounded-2xl border border-border/80 bg-card shadow-sm shadow-foreground/[0.02]">
           {groups.map((group) => {
             const isOpen = expanded.includes(group.productId);
             const chosen = group.variants.reduce(

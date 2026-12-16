@@ -140,14 +140,12 @@ export const scanBarcodeAction = guardedAction(
     const store = await prisma.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true } });
     if (!store || !store.isActive) throw new ValidationError('Selected store is not available.');
 
-    // Availability is the On-hand bucket minus the Booked bucket (policy §9).
-    const balances = await prisma.inventoryBalance.findMany({
-      where: { stockItemId: stockItem.id, storeId: input.storeId, bucket: { in: ['ON_HAND', 'BOOKED'] } },
-      select: { bucket: true, quantity: true },
+    // Available is a stored sellable bucket; Booked units are not sellable.
+    const availableBalance = await prisma.inventoryBalance.findUnique({
+      where: { stockItemId_bucket_storeId: { stockItemId: stockItem.id, storeId: input.storeId, bucket: 'AVAILABLE' } },
+      select: { quantity: true },
     });
-    const onHand = balances.find((row) => row.bucket === 'ON_HAND')?.quantity ?? 0;
-    const booked = balances.find((row) => row.bucket === 'BOOKED')?.quantity ?? 0;
-    const available = Math.max(0, onHand - booked);
+    const available = Math.max(0, availableBalance?.quantity ?? 0);
 
     const variantLabel = stockItem.variant?.label ?? stockItem.variantLabel ?? null;
     const imageUrl = stockItem.variant?.imageUrl ?? stockItem.imageUrl ?? stockItem.product.primaryImage ?? null;

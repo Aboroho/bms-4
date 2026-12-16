@@ -151,8 +151,7 @@ function StoreBucketFigures({
       <BucketFigure
         label="On hand"
         value={buckets.onHand}
-        href={link("ON_HAND")}
-        hint={`${scopeLabel} · On hand movements`}
+        hint={`${scopeLabel} · Available + Booked`}
       />
       <BucketFigure
         label="Booked"
@@ -164,7 +163,8 @@ function StoreBucketFigures({
         label="Available"
         value={buckets.available}
         highlight={availableClass(buckets.available)}
-        hint="On hand − Booked"
+        href={link("AVAILABLE")}
+        hint={`${scopeLabel} · Stored sellable balance`}
       />
       <BucketFigure
         label="Damaged"

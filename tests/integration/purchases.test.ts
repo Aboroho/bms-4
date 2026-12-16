@@ -90,7 +90,7 @@ async function receive(purchaseId: string, quantity: number, options: { unitCost
  * store that ordered the goods (policy §1, §3.2), so the default store is right
  * for every bucket; Null has no balance at all.
  */
-async function bucket(name: 'ON_HAND' | 'IN_AIR' | 'LOST_IN_AIR' | 'COMPLETE' | 'DAMAGED', store: string = storeId) {
+async function bucket(name: 'AVAILABLE' | 'IN_AIR' | 'LOST_IN_AIR' | 'COMPLETE' | 'DAMAGED', store: string = storeId) {
   const row = await prisma.inventoryBalance.findFirst({
     where: { stockItemId, bucket: name, storeId: store },
     select: { quantity: true },
@@ -111,7 +111,7 @@ describe('purchase documents', () => {
     expect(purchase.status).toBe('PENDING');
     // Policy §1/§3.2: ordered units leave Null and wait In air at the purchase's store.
     expect(await bucket('IN_AIR')).toBe(10);
-    expect(await bucket('ON_HAND')).toBe(0);
+    expect(await bucket('AVAILABLE')).toBe(0);
   });
 
   it('rejects duplicate items in one purchase', async () => {
@@ -288,7 +288,7 @@ describe('purchase headers', () => {
 });
 
 describe('receiving', () => {
-  it('receives stock from In air to On hand and records the receipt cost without touching catalogue cost', async () => {
+  it('receives stock from In air to Available and records the receipt cost without touching catalogue cost', async () => {
     const purchase = await createPurchase(admin, basePurchase());
     const costReceiver = await createUserContext(prisma, { permissions: ['purchases.receive', 'costs.view'], storeIds: [storeId] });
     const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
@@ -300,7 +300,7 @@ describe('receiving', () => {
     });
     expect(receipt.code).toMatch(/^RCV-\d{6}$/);
 
-    expect(await bucket('ON_HAND')).toBe(10);
+    expect(await bucket('AVAILABLE')).toBe(10);
     expect(await bucket('IN_AIR')).toBe(0);
     /*
      * Policy §3.4: every unit arriving does not close the purchase. Status stays
@@ -323,7 +323,7 @@ describe('receiving', () => {
     expect(movement.purchaseLineId).toBe(receiptLine.purchaseLineId);
     expect(movement.receiptLineId).toBe(receiptLine.id);
     expect(movement.sourceBucket).toBe('IN_AIR');
-    expect(movement.destinationBucket).toBe('ON_HAND');
+    expect(movement.destinationBucket).toBe('AVAILABLE');
   });
 
   it('uses the planned line cost when a receiver without cost visibility submits no cost', async () => {
@@ -344,12 +344,12 @@ describe('receiving', () => {
     const purchase = await createPurchase(admin, basePurchase());
     await receive(purchase.id, 4);
     expect((await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } })).status).toBe('PARTIALLY_RECEIVED');
-    expect(await bucket('ON_HAND')).toBe(4);
+    expect(await bucket('AVAILABLE')).toBe(4);
     expect(await bucket('IN_AIR')).toBe(6);
 
     await receive(purchase.id, 6);
     expect((await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } })).status).toBe('PARTIALLY_RECEIVED');
-    expect(await bucket('ON_HAND')).toBe(10);
+    expect(await bucket('AVAILABLE')).toBe(10);
     expect(await bucket('IN_AIR')).toBe(0);
     expect(await prisma.purchaseReceipt.count({ where: { purchaseId: purchase.id } })).toBe(2);
   });
@@ -373,9 +373,9 @@ describe('receiving', () => {
       lines: [{ purchaseLineId: line.id, quantity: 10, unitCost: '500.00' }],
       idempotencyKey: unique('rcv'),
     });
-    expect(await bucket('ON_HAND')).toBe(10);
+    expect(await bucket('AVAILABLE')).toBe(10);
     const otherBalance = await prisma.inventoryBalance.findFirst({
-      where: { stockItemId, storeId: otherStore.id, bucket: 'ON_HAND' },
+      where: { stockItemId, storeId: otherStore.id, bucket: 'AVAILABLE' },
       select: { quantity: true },
     });
     expect(otherBalance?.quantity ?? 0).toBe(0);
@@ -390,7 +390,7 @@ describe('receiving', () => {
     const purchase = await createPurchase(admin, basePurchase());
     // Policy §3.2: a receipt can never bring in more than the order still owes.
     await expect(receive(purchase.id, 12)).rejects.toMatchObject({ code: 'OVER_RECEIPT' });
-    expect(await bucket('ON_HAND')).toBe(0);
+    expect(await bucket('AVAILABLE')).toBe(0);
 
     // Extra received is a separate action with its own quantity (§3.3.2).
     await expect(
@@ -457,8 +457,8 @@ describe('receipt item edits and soft deletion', () => {
     expect(addedReceiptLine.unitCost.toString()).toBe('300');
     expect(addedReceiptLine.lineTotal.toString()).toBe('600');
     expect((await prisma.purchaseReceiptLine.findUniqueOrThrow({ where: { id: firstReceiptLine.id } })).quantity).toBe(5);
-    expect(await bucket('ON_HAND')).toBe(5);
-    expect((await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId: secondItem, storeId, bucket: 'ON_HAND' } })).quantity).toBe(2);
+    expect(await bucket('AVAILABLE')).toBe(5);
+    expect((await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId: secondItem, storeId, bucket: 'AVAILABLE' } })).quantity).toBe(2);
 
     await editPurchaseReceipt(receiver, {
       purchaseId: purchase.id,
@@ -473,8 +473,8 @@ describe('receipt item edits and soft deletion', () => {
     expect(pendingOf(firstFinal)).toBe(7);
     expect(secondFinal.receivedQuantity).toBe(0);
     expect(pendingOf(secondFinal)).toBe(10);
-    expect(await bucket('ON_HAND')).toBe(3);
-    expect((await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId: secondItem, storeId, bucket: 'ON_HAND' } })).quantity).toBe(0);
+    expect(await bucket('AVAILABLE')).toBe(3);
+    expect((await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId: secondItem, storeId, bucket: 'AVAILABLE' } })).quantity).toBe(0);
 
     const removedLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId, purchaseLineId: secondLine.id } });
     expect(removedLine).toMatchObject({ quantity: 0, deletedById: receiver.id, deleteReason: 'Removed duplicate variant count' });
@@ -483,7 +483,7 @@ describe('receipt item edits and soft deletion', () => {
       quantity: 2,
       purchaseLineId: secondLine.id,
       receiptLineId: removedLine.id,
-      sourceBucket: 'ON_HAND',
+      sourceBucket: 'AVAILABLE',
       destinationBucket: 'IN_AIR',
       actorId: receiver.id,
     });
@@ -506,7 +506,7 @@ describe('receipt item edits and soft deletion', () => {
     expect(restoredLine).toMatchObject({ quantity: 1, deletedAt: null });
     expect(restoredLine.unitCost.toString()).toBe('300');
     expect((await prisma.purchaseLine.findUniqueOrThrow({ where: { id: secondLine.id } })).receivedQuantity).toBe(1);
-    expect((await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId: secondItem, storeId, bucket: 'ON_HAND' } })).quantity).toBe(1);
+    expect((await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId: secondItem, storeId, bucket: 'AVAILABLE' } })).quantity).toBe(1);
   });
 
   it('soft-deletes a receipt, reverses its active quantity, and keeps its full history', async () => {
@@ -522,7 +522,7 @@ describe('receipt item edits and soft deletion', () => {
       idempotencyKey: unique('receipt-delete'),
     });
     expect(result).toEqual({ reversed: 1, alreadyDeleted: false });
-    expect(await bucket('ON_HAND')).toBe(0);
+    expect(await bucket('AVAILABLE')).toBe(0);
     expect(await bucket('IN_AIR')).toBe(10);
     const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
     expect(line.receivedQuantity).toBe(0);
@@ -550,11 +550,11 @@ describe('receipt item edits and soft deletion', () => {
     expect(activity).toMatchObject({ actorId: receiver.id, reason: 'Duplicate entry was recorded' });
   });
 
-  it('refuses receipt edits and deletion when On hand cannot cover the reversals', async () => {
+  it('refuses receipt edits and deletion when Available cannot cover the reversals', async () => {
     const purchase = await createPurchase(admin, basePurchase());
     const receipt = await receive(purchase.id, 4);
     const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
-    await prisma.inventoryBalance.updateMany({ where: { stockItemId, storeId, bucket: 'ON_HAND' }, data: { quantity: 1 } });
+    await prisma.inventoryBalance.updateMany({ where: { stockItemId, storeId, bucket: 'AVAILABLE' }, data: { quantity: 1 } });
 
     await expect(editPurchaseReceipt(receiver, {
       purchaseId: purchase.id,
@@ -628,11 +628,11 @@ describe('extra received (§3.3.2)', () => {
     expect(line.receivedQuantity).toBe(10);
     expect(pendingOf(line)).toBe(0);
     expect(line.extraReceivedQuantity).toBe(2);
-    expect(await bucket('ON_HAND')).toBe(12);
+    expect(await bucket('AVAILABLE')).toBe(12);
 
     // The surplus came from Null, because it was never part of the order.
     const extraReceiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { purchaseLineId: lineId, isExtraReceived: true } });
-    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { receiptLineId: extraReceiptLine.id, sourceBucket: 'NULL', destinationBucket: 'ON_HAND' } });
+    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { receiptLineId: extraReceiptLine.id, sourceBucket: 'NULL', destinationBucket: 'AVAILABLE' } });
     expect(extraReceiptLine.quantity).toBe(2);
     expect(movement.quantity).toBe(2);
     expect(movement.purchaseLineId).toBe(extraReceiptLine.purchaseLineId);
@@ -640,15 +640,15 @@ describe('extra received (§3.3.2)', () => {
     expect(movement.reason).toContain('Extra received');
   });
 
-  it('lowers extra received freely while On hand covers it, and refuses when the stock is gone', async () => {
+  it('lowers extra received freely while Available covers it, and refuses when the stock is gone', async () => {
     const purchase = await createPurchase(admin, basePurchase());
     await receive(purchase.id, 10);
     const lineId = await purchaseLineId(purchase.id);
     await recordExtraReceived(admin, { purchaseId: purchase.id, reason: 'surplus arrived', lines: [{ purchaseLineId: lineId, quantity: 3 }] });
-    expect(await bucket('ON_HAND')).toBe(13);
+    expect(await bucket('AVAILABLE')).toBe(13);
 
     await recordExtraReceived(admin, { purchaseId: purchase.id, reason: 'counted only one spare', lines: [{ purchaseLineId: lineId, quantity: -2 }] });
-    expect(await bucket('ON_HAND')).toBe(11);
+    expect(await bucket('AVAILABLE')).toBe(11);
     expect((await prisma.purchaseLine.findFirstOrThrow({ where: { id: lineId } })).extraReceivedQuantity).toBe(1);
     const extraReceiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { purchaseLineId: lineId, isExtraReceived: true } });
     const originalExtraMovement = await prisma.inventoryMovement.findFirstOrThrow({ where: { receiptLineId: extraReceiptLine.id, reversesMovementId: null } });
@@ -657,15 +657,15 @@ describe('extra received (§3.3.2)', () => {
       quantity: 2,
       purchaseLineId: extraReceiptLine.purchaseLineId,
       receiptLineId: extraReceiptLine.id,
-      sourceBucket: 'ON_HAND',
+      sourceBucket: 'AVAILABLE',
       destinationBucket: 'NULL',
     });
 
     /*
-     * Once the spare sold, On hand no longer holds it. Reducing extra received
-     * would have to dip On hand below zero, which no source bucket may do (§6).
+     * Once the spare sold, Available no longer holds it. Reducing extra received
+     * would have to dip Available below zero, which no source bucket may do (§6).
      */
-    await prisma.inventoryBalance.updateMany({ where: { stockItemId, storeId, bucket: 'ON_HAND' }, data: { quantity: 0 } });
+    await prisma.inventoryBalance.updateMany({ where: { stockItemId, storeId, bucket: 'AVAILABLE' }, data: { quantity: 0 } });
     await expect(
       recordExtraReceived(admin, { purchaseId: purchase.id, reason: 'correcting the surplus', lines: [{ purchaseLineId: lineId, quantity: -1 }] }),
     ).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });
@@ -678,7 +678,7 @@ describe('extra received (§3.3.2)', () => {
     await completePurchase(admin, { purchaseId: purchase.id, reason: 'closing', idempotencyKey: unique('complete') });
     const lineId = await purchaseLineId(purchase.id);
     await recordExtraReceived(admin, { purchaseId: purchase.id, reason: 'late spare', lines: [{ purchaseLineId: lineId, quantity: 1 }] });
-    expect(await bucket('ON_HAND')).toBe(11);
+    expect(await bucket('AVAILABLE')).toBe(11);
 
     const cancelled = await createPurchase(admin, basePurchase());
     await cancelPurchase(admin, { purchaseId: cancelled.id, reason: 'ordered by mistake', idempotencyKey: unique('cancel') });
@@ -697,7 +697,7 @@ describe('cancelling a purchase (§3.7)', () => {
     const result = await cancelPurchase(admin, { purchaseId: purchase.id, reason: 'ordered by mistake', idempotencyKey: unique('cancel') });
     expect(result.reversed).toBeGreaterThan(0);
     expect(await bucket('IN_AIR')).toBe(0);
-    expect(await bucket('ON_HAND')).toBe(0);
+    expect(await bucket('AVAILABLE')).toBe(0);
 
     const row = await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true, cancelledByName: true, cancelReason: true } });
     expect(row.status).toBe('CANCELLED');
@@ -727,7 +727,7 @@ describe('cancelling a purchase (§3.7)', () => {
 
     await cancelPurchase(admin, { purchaseId: purchase.id, reason: 'supplier cancelled the edited order', idempotencyKey: unique('cancel') });
 
-    expect(await bucket('ON_HAND')).toBe(0);
+    expect(await bucket('AVAILABLE')).toBe(0);
     expect(await bucket('IN_AIR')).toBe(0);
     expect(await bucket('LOST_IN_AIR')).toBe(0);
     expect((await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } })).status).toBe('CANCELLED');
@@ -738,7 +738,7 @@ describe('cancelling a purchase (§3.7)', () => {
     const receipt = await receive(purchase.id, 6);
     const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
     const original = await prisma.inventoryMovement.findFirstOrThrow({
-      where: { receiptLineId: receiptLine.id, sourceBucket: 'IN_AIR', destinationBucket: 'ON_HAND' },
+      where: { receiptLineId: receiptLine.id, sourceBucket: 'IN_AIR', destinationBucket: 'AVAILABLE' },
     });
 
     await correctPurchaseReceipt(receiver, {
@@ -746,12 +746,12 @@ describe('cancelling a purchase (§3.7)', () => {
       reason: 'Two units were returned',
       lines: [{ receiptLineId: receiptLine.id, quantity: 2 }],
     });
-    expect(await bucket('ON_HAND')).toBe(4);
+    expect(await bucket('AVAILABLE')).toBe(4);
     expect(await bucket('IN_AIR')).toBe(6);
 
     await cancelPurchase(admin, { purchaseId: purchase.id, reason: 'supplier cancelled order', idempotencyKey: unique('cancel') });
 
-    expect(await bucket('ON_HAND')).toBe(0);
+    expect(await bucket('AVAILABLE')).toBe(0);
     expect(await bucket('IN_AIR')).toBe(0);
     const reversals = await prisma.inventoryMovement.findMany({ where: { reversesMovementId: original.id } });
     expect(reversals.map((movement) => movement.quantity).sort()).toEqual([2, 4]);
@@ -763,12 +763,12 @@ describe('cancelling a purchase (§3.7)', () => {
     await receive(purchase.id, 6);
     const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
 
-    // Prior releases recorded a direct On hand → In air correction against the
+    // Prior releases recorded a direct Available → In air correction against the
     // purchase line. Preserve and net that existing history during cancellation.
     await prisma.$transaction(async (tx) => {
       await applyMovements(tx, [{
         stockItemId,
-        sourceBucket: 'ON_HAND',
+        sourceBucket: 'AVAILABLE',
         destinationBucket: 'IN_AIR',
         sourceStoreId: storeId,
         destinationStoreId: storeId,
@@ -783,20 +783,20 @@ describe('cancelling a purchase (§3.7)', () => {
       await tx.purchaseLine.update({ where: { id: line.id }, data: { receivedQuantity: { decrement: 2 } } });
     });
 
-    expect(await bucket('ON_HAND')).toBe(4);
+    expect(await bucket('AVAILABLE')).toBe(4);
     expect(await bucket('IN_AIR')).toBe(6);
     await cancelPurchase(admin, { purchaseId: purchase.id, reason: 'supplier cancelled order', idempotencyKey: unique('cancel') });
-    expect(await bucket('ON_HAND')).toBe(0);
+    expect(await bucket('AVAILABLE')).toBe(0);
     expect(await bucket('IN_AIR')).toBe(0);
   });
 
-  it('reverses receipts only while On hand still covers them', async () => {
+  it('reverses receipts only while Available still covers them', async () => {
     const purchase = await createPurchase(admin, basePurchase());
     await receive(purchase.id, 4);
-    expect(await bucket('ON_HAND')).toBe(4);
+    expect(await bucket('AVAILABLE')).toBe(4);
 
-    // The received stock was sold: On hand no longer holds it.
-    await prisma.inventoryBalance.updateMany({ where: { stockItemId, storeId, bucket: 'ON_HAND' }, data: { quantity: 0 } });
+    // The received stock was sold: Available no longer holds it.
+    await prisma.inventoryBalance.updateMany({ where: { stockItemId, storeId, bucket: 'AVAILABLE' }, data: { quantity: 0 } });
     await expect(
       cancelPurchase(admin, { purchaseId: purchase.id, reason: 'supplier pulled out', idempotencyKey: unique('cancel') }),
     ).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });
@@ -901,7 +901,7 @@ describe('editing an open purchase (§3.7)', () => {
 });
 
 describe('receipt correction (§3.5)', () => {
-  it('moves received units back On hand → In air and makes them pending again', async () => {
+  it('moves received units back Available → In air and makes them pending again', async () => {
     const purchase = await createPurchase(admin, basePurchase());
     const receipt = await receive(purchase.id, 6);
     const lineId = (await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).id;
@@ -913,7 +913,7 @@ describe('receipt correction (§3.5)', () => {
       lines: [{ receiptLineId: receiptLine.id, quantity: 2 }],
     });
     expect(result.total).toBe(2);
-    expect(await bucket('ON_HAND')).toBe(4);
+    expect(await bucket('AVAILABLE')).toBe(4);
     expect(await bucket('IN_AIR')).toBe(6);
 
     const line = await prisma.purchaseLine.findFirstOrThrow({ where: { id: lineId } });
@@ -921,10 +921,10 @@ describe('receipt correction (§3.5)', () => {
     expect(pendingOf(line)).toBe(6);
 
     const originalMovement = await prisma.inventoryMovement.findFirstOrThrow({
-      where: { receiptLineId: receiptLine.id, sourceBucket: 'IN_AIR', destinationBucket: 'ON_HAND' },
+      where: { receiptLineId: receiptLine.id, sourceBucket: 'IN_AIR', destinationBucket: 'AVAILABLE' },
     });
     const movement = await prisma.inventoryMovement.findFirstOrThrow({
-      where: { receiptLineId: receiptLine.id, sourceBucket: 'ON_HAND', destinationBucket: 'IN_AIR' },
+      where: { receiptLineId: receiptLine.id, sourceBucket: 'AVAILABLE', destinationBucket: 'IN_AIR' },
     });
     expect(movement.quantity).toBe(2);
     expect(movement.reversesMovementId).toBe(originalMovement.id);
@@ -957,7 +957,7 @@ describe('receipt correction (§3.5)', () => {
       reversesMovementId: null,
     });
     expect((await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).receivedQuantity).toBe(2);
-    expect(await bucket('ON_HAND')).toBe(2);
+    expect(await bucket('AVAILABLE')).toBe(2);
 
     const movementCount = await prisma.inventoryMovement.count({ where: { receiptLineId: receiptLine.id } });
     await expect(correctPurchaseReceipt(receiver, {
@@ -968,7 +968,7 @@ describe('receipt correction (§3.5)', () => {
     expect(await prisma.inventoryMovement.count({ where: { receiptLineId: receiptLine.id } })).toBe(movementCount);
   });
 
-  it('refuses to correct more than was received and needs On hand to cover it', async () => {
+  it('refuses to correct more than was received and needs Available to cover it', async () => {
     const purchase = await createPurchase(admin, basePurchase());
     const receipt = await receive(purchase.id, 4);
     const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
@@ -977,8 +977,8 @@ describe('receipt correction (§3.5)', () => {
       correctPurchaseReceipt(receiver, { purchaseId: purchase.id, reason: 'too many', lines: [{ receiptLineId: receiptLine.id, quantity: 5 }] }),
     ).rejects.toMatchObject({ code: 'INVALID_QUANTITY' });
 
-    // Sent back after the stock was already sold: there is nothing On hand to take back.
-    await prisma.inventoryBalance.updateMany({ where: { stockItemId, storeId, bucket: 'ON_HAND' }, data: { quantity: 1 } });
+    // Sent back after the stock was already sold: there is nothing Available to take back.
+    await prisma.inventoryBalance.updateMany({ where: { stockItemId, storeId, bucket: 'AVAILABLE' }, data: { quantity: 1 } });
     await expect(
       correctPurchaseReceipt(receiver, { purchaseId: purchase.id, reason: 'stock already sold', lines: [{ receiptLineId: receiptLine.id, quantity: 2 }] }),
     ).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });
@@ -1007,7 +1007,7 @@ describe('completing a purchase', () => {
     expect(line.lostQuantity).toBe(6);
     expect(await bucket('LOST_IN_AIR')).toBe(6);
     expect(await bucket('IN_AIR')).toBe(0);
-    expect(await bucket('ON_HAND')).toBe(4);
+    expect(await bucket('AVAILABLE')).toBe(4);
     const row = await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true, completedByName: true } });
     expect(row.status).toBe('COMPLETE');
     expect(row.completedByName).toBe(admin.name);
@@ -1101,7 +1101,7 @@ describe('variant purchases', () => {
       idempotencyKey: unique('rcv'),
     });
 
-    const balances = await prisma.inventoryBalance.findMany({ where: { storeId, bucket: 'ON_HAND' }, select: { stockItemId: true, quantity: true } });
+    const balances = await prisma.inventoryBalance.findMany({ where: { storeId, bucket: 'AVAILABLE' }, select: { stockItemId: true, quantity: true } });
     expect(balances).toHaveLength(1);
     expect(balances[0]?.stockItemId).toBe(navy.id);
     expect(balances[0]?.quantity).toBe(5);

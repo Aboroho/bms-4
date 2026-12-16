@@ -229,7 +229,7 @@ export function DeleteReceiptButton({
         onOpenChange={setOpen}
         title={`Remove ${receiptCode}?`}
         description="This keeps the receipt and its movement history, but removes it from active received quantities. Its active stock quantities will be reversed."
-        effects={<p className="text-xs">The action fails without changing anything if the store no longer has enough On hand stock to reverse this receipt.</p>}
+        effects={<p className="text-xs">The action fails without changing anything if the store no longer has enough Available stock to reverse this receipt.</p>}
         confirmLabel="Remove receipt"
         requireReason
         reasonLabel="Reason for removal"

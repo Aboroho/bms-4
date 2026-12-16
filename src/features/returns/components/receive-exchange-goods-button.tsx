@@ -49,7 +49,7 @@ export function ReceiveExchangeGoodsButton({
         effects={
           <ul className="list-disc space-y-1 pl-4 text-xs">
             <li>The linked original quantity moves from Exchange processing to Exchanged.</li>
-            <li>{quantity} unit{quantity === 1 ? '' : 's'} move from Incoming transit to On hand at {storeName}.</li>
+            <li>{quantity} unit{quantity === 1 ? '' : 's'} move from Incoming transit to Available at {storeName}.</li>
             <li>This receipt is separate from delivery of the replacement parcel.</li>
           </ul>
         }

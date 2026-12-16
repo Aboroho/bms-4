@@ -13,6 +13,8 @@ export type PermissionKey =
   | 'costs.view'
   | 'catalog_settings.manage'
   | 'inventory.view'
+  | 'inventory.racks.view'
+  | 'inventory.racks.manage'
   | 'inventory.adjust'
   | 'inventory.adjust.approve'
   | 'inventory.adjust.reverse'
@@ -102,6 +104,8 @@ export const PERMISSIONS: PermissionDefinition[] = [
 
   // Inventory
   { key: 'inventory.view', label: 'View inventory balances', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.racks.view', label: 'View store rack locations & pending rack work', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.racks.manage', label: 'Manage rack locations and physical rack quantities', group: 'Inventory', adminOnly: false },
   { key: 'inventory.adjust', label: 'Create & post inventory adjustments', group: 'Inventory', adminOnly: false },
   { key: 'inventory.adjust.approve', label: 'Approve inventory adjustments', group: 'Inventory', adminOnly: false },
   { key: 'inventory.adjust.reverse', label: 'Reverse posted inventory adjustments', group: 'Inventory', adminOnly: false },

@@ -947,6 +947,12 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                       {order.deliveryAddress || '—'}
                       {(order.deliveryUpazila || order.deliveryDistrict) ? <><br />{[order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ')}</> : null}
                     </span>
+                    {order.deliveryAddress ? (
+                      <CopyButton
+                        value={[order.deliveryAddress, order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ')}
+                        label="Delivery address"
+                      />
+                    ) : null}
                   </p>
                 </div>
                 {order.deliveryNote ? (

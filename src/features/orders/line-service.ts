@@ -78,8 +78,8 @@ export function movementForLineTransition(input: {
   const reserving = new Set<OrderLineStatus>(RESERVING_LINE_STATUSES);
   const reservingFrom = reserving.has(from);
   const reservingTo = reserving.has(to);
-  const release: MovementInput = { ...base, sourceBucket: 'BOOKED', destinationBucket: 'ON_HAND', sourceStoreId: orderStore, destinationStoreId: orderStore, type: 'ORDER_STATUS' };
-  const reserve: MovementInput = { ...base, sourceBucket: 'ON_HAND', destinationBucket: 'BOOKED', sourceStoreId: orderStore, destinationStoreId: orderStore, type: 'ORDER_STATUS' };
+  const release: MovementInput = { ...base, sourceBucket: 'BOOKED', destinationBucket: 'AVAILABLE', sourceStoreId: orderStore, destinationStoreId: orderStore, type: 'ORDER_STATUS' };
+  const reserve: MovementInput = { ...base, sourceBucket: 'AVAILABLE', destinationBucket: 'BOOKED', sourceStoreId: orderStore, destinationStoreId: orderStore, type: 'ORDER_STATUS' };
 
   /*
    * §7 in order.
@@ -88,7 +88,7 @@ export function movementForLineTransition(input: {
    * not change: Pending ↔ Confirmed, Pre-order ↔ On hold, and the courier
    * booking Confirmed → Ready to dispatch all move no stock. The one reserving
    * move that is not a release is a return or exchange being received back into
-   * On hand, which is handled with the outcomes below.
+   * Available, which is handled with the outcomes below.
    */
   if (reservingFrom && reservingTo) return null;
   if (reservingTo && !reservingFrom) {
@@ -100,7 +100,7 @@ export function movementForLineTransition(input: {
     case 'ON_HOLD':
     case 'PRE_ORDER':
     case 'CANCELLED':
-      // Leaving a reservation without shipping: the units go back on the shelf.
+      // Leaving a reservation without shipping: the units return to Available.
       return reservingFrom ? release : null;
     case 'DISPATCHED':
       // The physical handover: the reserved units are with the courier.
@@ -122,9 +122,9 @@ export function movementForLineTransition(input: {
       if (from === 'DISPATCHED') {
         // Direct courier return: only after physical receipt and inspection has
         // been confirmed by the return-aware service.
-        return { ...base, sourceBucket: 'OUTGOING_TRANSIT', destinationBucket: 'ON_HAND', sourceStoreId: orderStore, destinationStoreId: transitStore, type: 'ORDER_STATUS' };
+        return { ...base, sourceBucket: 'OUTGOING_TRANSIT', destinationBucket: 'AVAILABLE', sourceStoreId: orderStore, destinationStoreId: transitStore, type: 'ORDER_STATUS' };
       }
-      return { ...base, sourceBucket: 'INCOMING_TRANSIT', destinationBucket: 'ON_HAND', sourceStoreId: transitStore, destinationStoreId: transitStore, type: 'ORDER_STATUS' };
+      return { ...base, sourceBucket: 'INCOMING_TRANSIT', destinationBucket: 'AVAILABLE', sourceStoreId: transitStore, destinationStoreId: transitStore, type: 'ORDER_STATUS' };
     case 'DAMAGED':
       return { ...base, sourceBucket: 'INCOMING_TRANSIT', destinationBucket: 'DAMAGED', sourceStoreId: transitStore, destinationStoreId: transitStore, type: 'ORDER_STATUS' };
     case 'LOST':
@@ -133,7 +133,7 @@ export function movementForLineTransition(input: {
     case 'EXCHANGE_PROCESSING':
       return { ...base, sourceBucket: 'COMPLETE', destinationBucket: 'INCOMING_TRANSIT', sourceStoreId: orderStore, destinationStoreId: transitStore, type: 'EXCHANGE' };
     case 'EXCHANGED':
-      return { ...base, sourceBucket: 'INCOMING_TRANSIT', destinationBucket: 'ON_HAND', sourceStoreId: transitStore, destinationStoreId: transitStore, type: 'EXCHANGE' };
+      return { ...base, sourceBucket: 'INCOMING_TRANSIT', destinationBucket: 'AVAILABLE', sourceStoreId: transitStore, destinationStoreId: transitStore, type: 'EXCHANGE' };
     default:
       return null;
   }

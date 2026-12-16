@@ -133,17 +133,17 @@ export function OrderStatusActions({
   /*
    * What the move does to stock, in the ledger's own terms (policy §9).
    *
-   * Booking units into an order takes them out of On hand and parks them in
-   * Booked; the reservation is that bucket pair, so On hand has already gone down
-   * by the time anything is dispatched. Cancelling and holding give the units
+   * Booking units into an order moves them from Available to Booked; the
+   * reservation reduces sellable stock but leaves physical on-hand unchanged.
+   * Dispatch then moves those units out of the store. Cancelling and holding give the units
    * back. None of these header moves touches a quantity that is already out with
    * a courier — that is the line-level delivery workflow.
    */
   const stockEffect = (status: OrderStatus) => {
     if (status === 'DISPATCHED') return 'The parcel leaves the store: every Ready to dispatch line becomes Dispatched and its units move from Booked to Outgoing transit.';
-    if (status === 'CANCELLED') return 'Booked units return to On hand, so they can be sold again. Nothing physically moves.';
-    if (status === 'PRE_ORDER' || status === 'ON_HOLD') return 'Units leave Booked and return to On hand, but stay promised to this order.';
-    if (status === 'PENDING' || status === 'CONFIRMED') return 'Units move from On hand to Booked for this store. They stay on the shelf until the parcel leaves.';
+    if (status === 'CANCELLED') return 'Booked units return to Available, so they can be sold again. Nothing physically moves.';
+    if (status === 'PRE_ORDER' || status === 'ON_HOLD') return 'Units leave Booked and return to Available; the order no longer reserves them.';
+    if (status === 'PENDING' || status === 'CONFIRMED') return 'Units move from Available to Booked for this store. They stay in the store until dispatch.';
     return 'No stock change. Only the order status and its history are updated.';
   };
 

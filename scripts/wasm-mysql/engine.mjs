@@ -23,8 +23,8 @@ async function loadCreateMariaDB() {
       `Embedded MariaDB build not found at ${entry}. Run \`npm run db:wasm:fetch\`.`,
     );
   }
-  const module = await import(pathToFileURL(entry).href);
-  return module.default;
+  const mariaDbModule = await import(pathToFileURL(entry).href);
+  return mariaDbModule.default;
 }
 
 const narrow = (value) => {
@@ -37,11 +37,11 @@ const STATEMENT_TIMEOUT_MS = Number(process.env.STATEMENT_TIMEOUT_MS ?? 120_000)
 export async function openEngine({ datadir, log = () => {} }) {
   fs.mkdirSync(datadir, { recursive: true });
   const createMariaDB = await loadCreateMariaDB();
-  const module = await createMariaDB();
-  module.FS.mkdirTree('/data');
-  module.FS.mount(module.NODEFS, { root: datadir }, '/data');
+  const mariaDbModule = await createMariaDB();
+  mariaDbModule.FS.mkdirTree('/data');
+  mariaDbModule.FS.mount(mariaDbModule.NODEFS, { root: datadir }, '/data');
 
-  const init = module.cwrap('mysql_server_init', 'number', ['number', 'number', 'number']);
+  const init = mariaDbModule.cwrap('mysql_server_init', 'number', ['number', 'number', 'number']);
   const args = [
     '--datadir=/data',
     '--basedir=/',
@@ -52,33 +52,33 @@ export async function openEngine({ datadir, log = () => {} }) {
     '--max-allowed-packet=67108864',
     '--skip-networking=0',
   ];
-  const ptrs = args.map((a) => module.allocateUTF8(a));
-  const argv = module._malloc(ptrs.length * 4);
-  ptrs.forEach((p, i) => { module.HEAP32[(argv >> 2) + i] = p; });
+  const ptrs = args.map((a) => mariaDbModule.allocateUTF8(a));
+  const argv = mariaDbModule._malloc(ptrs.length * 4);
+  ptrs.forEach((p, i) => { mariaDbModule.HEAP32[(argv >> 2) + i] = p; });
   const rc = init(ptrs.length, argv, 0);
   log(`mysql_server_init(${args.join(' ')}) -> ${rc}`);
   if (rc !== 0) throw new Error('embedded MariaDB failed to start');
 
   const fn = {
-    init: module.cwrap('mysql_init', 'number', ['number']),
-    realConnect: module.cwrap('mysql_real_connect', 'number', ['number', 'string', 'string', 'string', 'string', 'number', 'string', 'number']),
-    close: module.cwrap('mysql_close', 'null', ['number']),
-    query: module.cwrap('mysql_query', 'number', ['number', 'string']),
-    storeResult: module.cwrap('mysql_store_result', 'number', ['number']),
-    freeResult: module.cwrap('mysql_free_result', 'null', ['number']),
+    init: mariaDbModule.cwrap('mysql_init', 'number', ['number']),
+    realConnect: mariaDbModule.cwrap('mysql_real_connect', 'number', ['number', 'string', 'string', 'string', 'string', 'number', 'string', 'number']),
+    close: mariaDbModule.cwrap('mysql_close', 'null', ['number']),
+    query: mariaDbModule.cwrap('mysql_query', 'number', ['number', 'string']),
+    storeResult: mariaDbModule.cwrap('mysql_store_result', 'number', ['number']),
+    freeResult: mariaDbModule.cwrap('mysql_free_result', 'null', ['number']),
     // Both return unsigned 64-bit values; read them as BigInt and narrow when safe.
-    affectedRows: module.cwrap('mysql_affected_rows', 'bigint', ['number']),
-    insertId: module.cwrap('mysql_insert_id', 'bigint', ['number']),
-    error: module.cwrap('mysql_error', 'string', ['number']),
-    errno: module.cwrap('mysql_errno', 'number', ['number']),
-    numFields: module.cwrap('mysql_num_fields', 'number', ['number']),
-    numRows: module.cwrap('mysql_num_rows', 'number', ['number']),
-    fetchField: module.cwrap('mysql_fetch_field', 'number', ['number']),
-    fetchRow: module.cwrap('mysql_fetch_row', 'number', ['number']),
-    fetchLengths: module.cwrap('mysql_fetch_lengths', 'number', ['number']),
-    selectDb: module.cwrap('mysql_select_db', 'number', ['number', 'string']),
-    serverInfo: module.cwrap('mysql_get_server_info', 'string', ['number']),
-    protoInfo: module.cwrap('mysql_get_proto_info', 'number', ['number']),
+    affectedRows: mariaDbModule.cwrap('mysql_affected_rows', 'bigint', ['number']),
+    insertId: mariaDbModule.cwrap('mysql_insert_id', 'bigint', ['number']),
+    error: mariaDbModule.cwrap('mysql_error', 'string', ['number']),
+    errno: mariaDbModule.cwrap('mysql_errno', 'number', ['number']),
+    numFields: mariaDbModule.cwrap('mysql_num_fields', 'number', ['number']),
+    numRows: mariaDbModule.cwrap('mysql_num_rows', 'number', ['number']),
+    fetchField: mariaDbModule.cwrap('mysql_fetch_field', 'number', ['number']),
+    fetchRow: mariaDbModule.cwrap('mysql_fetch_row', 'number', ['number']),
+    fetchLengths: mariaDbModule.cwrap('mysql_fetch_lengths', 'number', ['number']),
+    selectDb: mariaDbModule.cwrap('mysql_select_db', 'number', ['number', 'string']),
+    serverInfo: mariaDbModule.cwrap('mysql_get_server_info', 'string', ['number']),
+    protoInfo: mariaDbModule.cwrap('mysql_get_proto_info', 'number', ['number']),
   };
 
   const pool = [];
@@ -144,12 +144,12 @@ export async function openEngine({ datadir, log = () => {} }) {
         const ptr = fn.fetchField(result);
         const base = ptr >> 2;
         columns.push({
-          name: module.UTF8ToString(module.HEAP32[base]),
-          length: module.HEAP32[base + 7] >>> 0,
-          flags: module.HEAP32[base + 16] & 0xffff,
-          decimals: module.HEAP32[base + 17] & 0xff,
-          charset: module.HEAP32[base + 18] & 0xffff,
-          type: module.HEAP32[base + 19] & 0xff,
+          name: mariaDbModule.UTF8ToString(mariaDbModule.HEAP32[base]),
+          length: mariaDbModule.HEAP32[base + 7] >>> 0,
+          flags: mariaDbModule.HEAP32[base + 16] & 0xffff,
+          decimals: mariaDbModule.HEAP32[base + 17] & 0xff,
+          charset: mariaDbModule.HEAP32[base + 18] & 0xffff,
+          type: mariaDbModule.HEAP32[base + 19] & 0xff,
         });
       }
       const rows = [];
@@ -163,12 +163,12 @@ export async function openEngine({ datadir, log = () => {} }) {
         const lengths = fn.fetchLengths(result);
         const row = new Array(fieldCount);
         for (let i = 0; i < fieldCount; i += 1) {
-          const cell = module.HEAP32[(rowPtr >> 2) + i];
+          const cell = mariaDbModule.HEAP32[(rowPtr >> 2) + i];
           if (cell === 0) {
             row[i] = null;
           } else {
-            const len = module.HEAP32[(lengths >> 2) + i];
-            row[i] = Buffer.from(module.HEAPU8.buffer, cell, len).toString('utf8');
+            const len = mariaDbModule.HEAP32[(lengths >> 2) + i];
+            row[i] = Buffer.from(mariaDbModule.HEAPU8.buffer, cell, len).toString('utf8');
           }
         }
         rows.push(row);
@@ -231,7 +231,7 @@ export async function openEngine({ datadir, log = () => {} }) {
       for (const handle of all) { try { fn.close(handle); } catch {} }
       all.clear();
       pool.length = 0;
-      module.cwrap('mysql_server_end', null, [])();
+      mariaDbModule.cwrap('mysql_server_end', null, [])();
     },
   };
 }

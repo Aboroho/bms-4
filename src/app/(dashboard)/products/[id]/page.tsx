@@ -61,8 +61,8 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
       productImage: product.primaryImage,
     });
   };
-  // Availability is a nine-bucket ledger now, so it is read per store through
-  // the one service that owns the arithmetic (on hand − booked = available).
+  // Availability is stored directly in its bucket; the shared service also
+  // derives physical on-hand as Available + Booked.
   const stockItemIds = product.stockItems.map((item) => item.id);
   const availabilityByStore = await Promise.all(
     context.stores.map(async (store) => ({ store, availability: await getAvailability(store.id, stockItemIds) })),

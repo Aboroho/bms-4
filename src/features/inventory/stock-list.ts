@@ -265,14 +265,14 @@ export async function getInventoryOverview(params: {
         itemBalances.find((balance) => (balance.storeId ?? null) === storeId && balance.bucket === bucket)?.quantity ?? 0;
 
       const byStore: StoreStock[] = stores.map((store) => {
-        const onHand = bucketAt(store.id, 'ON_HAND');
+        const available = bucketAt(store.id, 'AVAILABLE');
         const booked = bucketAt(store.id, 'BOOKED');
         return {
           storeId: store.id,
           storeName: store.name,
-          onHand,
+          onHand: available + booked,
           booked,
-          available: onHand - booked,
+          available,
           damaged: bucketAt(store.id, 'DAMAGED'),
           incomingTransit: bucketAt(store.id, 'INCOMING_TRANSIT'),
           outgoingTransit: bucketAt(store.id, 'OUTGOING_TRANSIT'),
@@ -287,6 +287,7 @@ export async function getInventoryOverview(params: {
       const sum = (key: keyof Omit<StoreStock, 'storeId' | 'storeName'>) => scoped.reduce((total, store) => total + store[key], 0);
       const onHand = sum('onHand');
       const booked = sum('booked');
+      const available = sum('available');
       const damaged = sum('damaged');
       const incomingTransit = sum('incomingTransit');
       const outgoingTransit = sum('outgoingTransit');
@@ -297,7 +298,6 @@ export async function getInventoryOverview(params: {
       // (policy §1).
       const inAir = sum('inAir');
       const lostInAir = sum('lostInAir');
-      const available = onHand - booked;
       const threshold = item.lowStockThreshold ?? product.lowStockThreshold ?? null;
       const status = statusOf(available, threshold);
       const unitCost = item.variant?.cost ?? null;
@@ -344,6 +344,7 @@ export async function getInventoryOverview(params: {
 
       row.onHand += onHand;
       row.booked += booked;
+      row.available += available;
       row.damaged += damaged;
       row.inTransit += incomingTransit + outgoingTransit;
       row.stockValue += stockValue;
@@ -360,7 +361,6 @@ export async function getInventoryOverview(params: {
       if (status === 'OUT' || status === 'NEGATIVE') summary.outOfStockVariants += 1;
     }
 
-    row.available = row.onHand - row.booked;
     row.status = worstStatus(row.variants.map((variant) => variant.status));
     if (!row.imageUrl && row.variants[0]?.imageUrl) row.imageUrl = row.variants[0].imageUrl;
     rows.push(row);

@@ -43,10 +43,11 @@ export function LoginForm() {
   }, focusOnInvalid(form));
 
   return (
-    <div className="space-y-6">
-      <div className="space-y-1.5">
-        <h1 className="text-2xl font-semibold tracking-tight">Sign in</h1>
-        <p className="text-sm text-muted-foreground">Use your staff email or username to continue.</p>
+    <div className="space-y-6 rounded-2xl border border-border/80 bg-card p-6 shadow-lg shadow-foreground/[0.04] sm:p-8">
+      <div className="space-y-2">
+        <span className="inline-flex rounded-full bg-primary/10 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.14em] text-primary">Business management</span>
+        <h1 className="text-3xl font-bold tracking-tight">Welcome back</h1>
+        <p className="text-sm leading-relaxed text-muted-foreground">Sign in with your staff email or username to continue.</p>
       </div>
       {serverError ? <FormBanner title="Sign-in failed" description={serverError} /> : null}
       <form onSubmit={onSubmit} className="space-y-4" noValidate>

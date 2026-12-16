@@ -135,8 +135,8 @@ describe('v1 query store and financial visibility', () => {
     // the movement history and the balance agree, exactly as production does.
     await prisma.inventoryBalance.createMany({
       data: [
-        { stockItemId: product.stockItem.id, storeId: storeA.id, bucket: 'ON_HAND', quantity: 2 },
-        { stockItemId: product.stockItem.id, storeId: storeB.id, bucket: 'ON_HAND', quantity: 7 },
+        { stockItemId: product.stockItem.id, storeId: storeA.id, bucket: 'AVAILABLE', quantity: 2 },
+        { stockItemId: product.stockItem.id, storeId: storeB.id, bucket: 'AVAILABLE', quantity: 7 },
       ],
     });
     await prisma.inventoryMovement.createMany({
@@ -144,7 +144,7 @@ describe('v1 query store and financial visibility', () => {
         {
           stockItemId: product.stockItem.id,
           sourceBucket: 'NULL',
-          destinationBucket: 'ON_HAND',
+          destinationBucket: 'AVAILABLE',
           destinationStoreId: storeA.id,
           quantity: 2,
           destinationAfter: 2,
@@ -158,7 +158,7 @@ describe('v1 query store and financial visibility', () => {
         {
           stockItemId: product.stockItem.id,
           sourceBucket: 'NULL',
-          destinationBucket: 'ON_HAND',
+          destinationBucket: 'AVAILABLE',
           destinationStoreId: storeB.id,
           quantity: 7,
           destinationAfter: 7,

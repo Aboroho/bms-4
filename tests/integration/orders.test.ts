@@ -162,9 +162,9 @@ describe('createOrder', () => {
     const customer = await prisma.customer.findFirst({ where: { id: order.customerId ?? '' } });
     expect(customer?.primaryPhone).toBe('01712345678');
 
-    // The reservation moves the units Out of On hand and into Booked, so
-    // Available (On hand − Booked) is what another order could still promise.
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2, available: 6 });
+    // The reservation moves units from Available into Booked. Physical on-hand
+    // stays the same, while only the remaining Available balance is sellable.
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 2, available: 8 });
   });
 
   it('rejects a duplicate line, a missing item and is idempotent per key', async () => {
@@ -299,7 +299,7 @@ describe('changeOrderStatus', () => {
     await changeOrderStatus(clerk, { orderId: id, status: 'CONFIRMED' });
     expect((await prisma.order.findUniqueOrThrow({ where: { id } })).status).toBe('CONFIRMED');
     // Confirming an already-reserved order moves no stock.
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2, available: 6 });
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 2, available: 8 });
 
     await bookOrder(id);
     const booked = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
@@ -307,7 +307,7 @@ describe('changeOrderStatus', () => {
     expect(booked.courierStatus).toBe('BOOKED');
     // The lines follow the order into Ready to dispatch, and stay reserved.
     expect(booked.lines[0]!.status).toBe('READY_TO_DISPATCH');
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2 });
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 2 });
 
     await markOrderDispatched(clerk, { orderId: id });
     const dispatched = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
@@ -355,7 +355,7 @@ describe('changeOrderStatus', () => {
     expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 0, available: 10 });
 
     await changeOrderStatus(clerk, { orderId: id, status: 'PENDING', reason: 'Customer came back' });
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2, available: 6 });
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 2, available: 8 });
   });
 
   it('requires a cancellation reason and the cancellation permission', async () => {
@@ -430,7 +430,7 @@ describe('changeOrderStatus', () => {
     await prisma.order.update({ where: { id }, data: { courierStatus: 'CANCELLED' } });
     await expect(changeOrderStatus(clerk, { orderId: id, status: 'DISPATCHED' })).rejects.toMatchObject({ code: 'COURIER_NOT_BOOKED' });
     expect((await prisma.order.findUniqueOrThrow({ where: { id } })).status).toBe('READY_TO_DISPATCH');
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 2, outgoingTransit: 0 });
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 2, outgoingTransit: 0 });
   });
 
   it('requires a reason of at least 5 characters for a cancellation or any override', async () => {
@@ -529,7 +529,7 @@ describe('assertOrderEditable (spec 7.7)', () => {
 
     await changeOrderStatus(clerk, { orderId: id, status: 'PENDING', reason: 'Customer confirmed again' });
     expect((await prisma.order.findUniqueOrThrow({ where: { id } })).status).toBe('PENDING');
-    expect(await balanceOf()).toMatchObject({ onHand: 7, booked: 3 });
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 3 });
   });
 
   it('rejects a user without orders.edit even on an editable order', async () => {
@@ -570,7 +570,7 @@ describe('updateOrder', () => {
       internalNote: 'Customer increased the quantity',
       lines: [{ stockItemId, quantity: 5, unitPrice: '1000.00', discountType: null, discountValue: null }],
     }));
-    expect(await balanceOf()).toMatchObject({ onHand: 5, booked: 5, available: 0 });
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 5, available: 5 });
 
     const stale = await updateOrder(clerk, editInput({
       orderId: id,
@@ -588,7 +588,7 @@ describe('updateOrder', () => {
       expectedVersion: before.version,
       lines: [{ stockItemId, quantity: 1, unitPrice: '1000.00', discountType: null, discountValue: null }],
     }));
-    expect(await balanceOf()).toMatchObject({ onHand: 9, booked: 1, available: 8 });
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 1, available: 9 });
   });
 
   it('requires a reason and after-dispatch permission once the parcel is booked', async () => {
@@ -777,7 +777,7 @@ describe('bulk order actions (spec 7.2)', () => {
     expect(dispatched.lines[0]!.status).toBe('DISPATCHED');
     // Two other orders still hold the rest of the stock: the confirmed one and
     // the Ready order whose courier booking was cancelled.
-    expect(await balanceOf()).toMatchObject({ onHand: 4, booked: 4, outgoingTransit: 2 });
+    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 4, outgoingTransit: 2 });
     expect((await prisma.order.findUniqueOrThrow({ where: { id: notBooked.id } })).status).toBe('CONFIRMED');
   });
 
@@ -916,14 +916,39 @@ describe('per-line status rules (spec 7.5, BP-47/48)', () => {
 });
 
 describe('stock shortage on confirm (spec 7.6)', () => {
-  it('reports required, available and short-by per line after stock is consumed elsewhere', async () => {
+  it('reports required, available and short-by per pre-order line after stock is consumed elsewhere', async () => {
+    const order = await createOrder(clerk, { ...baseOrder(), initialStatus: 'PRE_ORDER' });
+    // Pre-orders hold no reservation. Consume all but one unit from Available.
+    const saleReference = await createPurchaseMovementReference(prisma, { storeId, stockItemId, quantity: 9 });
+    await withTransaction(async (tx) => {
+      await applyMovements(tx, [{
+        stockItemId,
+        sourceBucket: 'AVAILABLE',
+        destinationBucket: 'COMPLETE',
+        sourceStoreId: storeId,
+        destinationStoreId: storeId,
+        quantity: 9,
+        type: 'ORDER_STATUS',
+        referenceType: 'PURCHASE',
+        referenceId: saleReference.purchaseId,
+        purchaseLineId: saleReference.purchaseLineId,
+        reason: 'Exceptional counter sale',
+      }], { actorId: admin.id, actorName: admin.name });
+    });
+    const shortages = await stockShortagesFor(order.id);
+    expect(shortages).toHaveLength(1);
+    expect(shortages[0]).toMatchObject({ required: 2, available: 1, shortBy: 1 });
+  });
+
+  it('keeps a pending order covered when unrelated sales consume only Available stock', async () => {
     const order = await createOrder(clerk, baseOrder());
-    // 8 on hand, 2 booked for this order — then sell 7 elsewhere, leaving 1.
+    // The order's two units are already in Booked; this sale uses seven of the
+    // eight remaining Available units and must not create a false shortage.
     const saleReference = await createPurchaseMovementReference(prisma, { storeId, stockItemId, quantity: 7 });
     await withTransaction(async (tx) => {
       await applyMovements(tx, [{
         stockItemId,
-        sourceBucket: 'ON_HAND',
+        sourceBucket: 'AVAILABLE',
         destinationBucket: 'COMPLETE',
         sourceStoreId: storeId,
         destinationStoreId: storeId,
@@ -935,9 +960,7 @@ describe('stock shortage on confirm (spec 7.6)', () => {
         reason: 'Exceptional counter sale',
       }], { actorId: admin.id, actorName: admin.name });
     });
-    const shortages = await stockShortagesFor(order.id);
-    expect(shortages).toHaveLength(1);
-    expect(shortages[0]).toMatchObject({ required: 2, available: 1, shortBy: 1 });
+    expect(await stockShortagesFor(order.id)).toHaveLength(0);
   });
 
   it('does not disclose another store’s shortage figures', async () => {
@@ -1004,9 +1027,9 @@ describe('pre-order status progression', () => {
     });
     expect(confirmed.status).toBe('CONFIRMED');
     expect(confirmed.lines.every((entry) => entry.status === 'CONFIRMED')).toBe(true);
-    // Confirming the pre-order is what books its stock: the units leave On hand.
-    expect(await balanceOf()).toMatchObject({ onHand: 0, booked: 50 });
-    expect(await balanceOf(secondStockItemId)).toMatchObject({ onHand: 0, booked: 20 });
+    // Confirming the pre-order is what reserves its stock: units leave Available.
+    expect(await balanceOf()).toMatchObject({ onHand: 50, booked: 50, available: 0 });
+    expect(await balanceOf(secondStockItemId)).toMatchObject({ onHand: 20, booked: 20, available: 0 });
   });
 });
 

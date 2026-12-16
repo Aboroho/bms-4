@@ -17,6 +17,7 @@ import {
   type MovementContext,
   type MovementInput,
 } from '@/features/inventory/types';
+import { rackPendingDeltas } from '@/features/inventory/rack-policy';
 
 /**
  * Single write path for stock (policy §5.2–§5.3).
@@ -182,6 +183,48 @@ type MovementSimulation = {
   movementSnapshots: Array<{ sourceAfter: number; destinationAfter: number }>;
 };
 
+/**
+ * Updates the separate pending rack projection while the inventory movement
+ * transaction already holds its balance locks.
+ */
+async function updateRackPending(tx: Tx, normalized: NormalizedMovement[]): Promise<void> {
+  const deltas = rackPendingDeltas(normalized.map(({ movement, source, destination }) => ({
+    stockItemId: movement.stockItemId,
+    sourceBucket: source.bucket,
+    destinationBucket: destination.bucket,
+    sourceStoreId: source.storeId ?? null,
+    destinationStoreId: destination.storeId ?? null,
+    quantity: movement.quantity,
+  })));
+
+  for (const delta of deltas) {
+    await tx.$executeRaw`
+      INSERT IGNORE INTO RackPending (id, storeId, stockItemId, pendingIn, pendingOut, version, createdAt, updatedAt)
+      VALUES (${randomUUID().replace(/-/g, '')}, ${delta.storeId}, ${delta.stockItemId}, 0, 0, 0, NOW(3), NOW(3))
+    `;
+    const rows = await tx.$queryRaw<Array<{ id: string; pendingIn: number; pendingOut: number; version: number }>>`
+      SELECT id, pendingIn, pendingOut, version FROM RackPending
+      WHERE storeId = ${delta.storeId} AND stockItemId = ${delta.stockItemId}
+      FOR UPDATE
+    `;
+    const pending = rows[0];
+    if (!pending) throw new DomainError('The pending rack task could not be locked. Please retry.', 'RACK_PENDING_LOCK');
+    if (pending.pendingIn + delta.pendingIn > 2_147_483_647 || pending.pendingOut + delta.pendingOut > 2_147_483_647) {
+      throw new DomainError('Pending rack quantity is too large to store.', 'RACK_PENDING_LIMIT');
+    }
+    const updated = await tx.rackPending.updateMany({
+      where: { id: pending.id, version: pending.version },
+      data: {
+        pendingIn: { increment: delta.pendingIn },
+        pendingOut: { increment: delta.pendingOut },
+        version: { increment: 1 },
+        updatedAt: new Date(),
+      },
+    });
+    if (updated.count !== 1) throw new DomainError('The pending rack task changed while it was being updated. Please retry.', 'RACK_PENDING_LOCK');
+  }
+}
+
 /** Validate and normalize the movement shape before touching balances. */
 function normalizeMovements(movements: MovementInput[]): NormalizedMovement[] {
   return movements.map((movement) => {
@@ -196,8 +239,8 @@ function normalizeMovements(movements: MovementInput[]): NormalizedMovement[] {
      */
     const sameBucket = movement.sourceBucket === movement.destinationBucket;
     const betweenStores =
-      movement.sourceBucket === 'ON_HAND' &&
-      movement.destinationBucket === 'ON_HAND' &&
+      movement.sourceBucket === 'AVAILABLE' &&
+      movement.destinationBucket === 'AVAILABLE' &&
       (movement.sourceStoreId ?? null) !== (movement.destinationStoreId ?? null);
     if (sameBucket && !betweenStores) {
       throw new ValidationError('A movement needs two different buckets, or the same bucket at two different stores.');
@@ -315,6 +358,11 @@ export async function applyMovements(
 
   const normalized = normalizeMovements(movements);
   const { balances, running, movementSnapshots } = await simulateMovements(tx, normalized, context);
+
+  // Rack work is a separate stored projection, but inventory movements can
+  // create its pending in/out quantities inside the same atomic transaction.
+  // They never change RackStock and never require a rack to exist.
+  await updateRackPending(tx, normalized);
 
   for (const [key, quantity] of running) {
     const row = balances.get(key);
@@ -474,14 +522,14 @@ export async function getAvailability(storeId: string, stockItemIds: string[]): 
     where: {
       stockItemId: { in: stockItemIds },
       storeId,
-      bucket: { in: ['ON_HAND', 'BOOKED', 'DAMAGED', 'INCOMING_TRANSIT', 'OUTGOING_TRANSIT', 'COMPLETE', 'LOST'] },
+      bucket: { in: ['AVAILABLE', 'BOOKED', 'DAMAGED', 'INCOMING_TRANSIT', 'OUTGOING_TRANSIT', 'COMPLETE', 'LOST'] },
     },
     select: { stockItemId: true, bucket: true, quantity: true },
   });
   for (const id of stockItemIds) result.set(id, { ...EMPTY_AVAILABILITY });
   for (const row of rows) {
     const entry = result.get(row.stockItemId)!;
-    if (row.bucket === 'ON_HAND') entry.onHand = row.quantity;
+    if (row.bucket === 'AVAILABLE') entry.available = row.quantity;
     if (row.bucket === 'BOOKED') entry.booked = row.quantity;
     if (row.bucket === 'DAMAGED') entry.damaged = row.quantity;
     if (row.bucket === 'INCOMING_TRANSIT') entry.incomingTransit = row.quantity;
@@ -489,7 +537,7 @@ export async function getAvailability(storeId: string, stockItemIds: string[]): 
     if (row.bucket === 'COMPLETE') entry.complete = row.quantity;
     if (row.bucket === 'LOST') entry.lost = row.quantity;
   }
-  for (const entry of result.values()) entry.available = entry.onHand - entry.booked;
+  for (const entry of result.values()) entry.onHand = entry.available + entry.booked;
   return result;
 }
 

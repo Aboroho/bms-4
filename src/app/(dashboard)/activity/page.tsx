@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
-import { History } from 'lucide-react';
+import { ChevronDown, History } from 'lucide-react';
 import type { Prisma } from '@prisma/client';
-import { requirePermission } from '@/lib/auth/session';
+import { getPermittedUser } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
@@ -19,7 +19,15 @@ const PAGE_SIZE = 50;
 const MODULES = ['orders', 'inventory', 'transfers', 'purchases', 'customers', 'payments', 'products', 'settings', 'users', 'roles', 'employees'];
 
 export default async function ActivityPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  await requirePermission('activity.view');
+  const { allowed } = await getPermittedUser('activity.view');
+  if (!allowed) {
+    return (
+      <div className="space-y-4">
+        <PageHeader title="Activity" breadcrumbs={[{ label: 'Administration' }, { label: 'Activity' }]} />
+        <EmptyState icon={History} title="No activity access" description="Ask an administrator to grant activity viewing permission." />
+      </div>
+    );
+  }
   const params = await searchParams;
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
   const q = first('q');
@@ -127,32 +135,42 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
           </p>
           <ol className="space-y-1.5">
             {rows.map((row) => (
-              <li key={row.id} className="rounded-lg border bg-card p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant="outline">{row.module}</Badge>
-                    <span className="text-sm font-medium">{row.action.replaceAll('_', ' ').toLowerCase()}</span>
-                    {row.entityRef ? <span className="font-mono text-xs text-muted-foreground">{row.entityRef}</span> : null}
-                    {row.isSystem ? <Badge variant="muted">System</Badge> : null}
+              <li key={row.id}>
+                <details className="group rounded-2xl border border-border/80 bg-card shadow-sm shadow-foreground/[0.02] open:border-primary/25 open:shadow-md">
+                  <summary className="flex cursor-pointer list-none items-start justify-between gap-3 rounded-2xl p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                    <span className="min-w-0 flex-1">
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="outline" className="uppercase">{row.module}</Badge>
+                        <span className="text-sm font-semibold capitalize">{row.action.replaceAll('_', ' ').toLowerCase()}</span>
+                        {row.entityRef ? <span className="font-mono text-xs text-muted-foreground">{row.entityRef}</span> : null}
+                        {row.isSystem ? <Badge variant="muted">System</Badge> : null}
+                      </span>
+                      <span className="mt-1.5 block text-xs text-muted-foreground">
+                        {row.actorName ?? 'System'} · {formatDateTime(row.createdAt)}
+                      </span>
+                    </span>
+                    <ChevronDown className="mt-1 size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden />
+                  </summary>
+                  <div className="space-y-3 border-t border-border/70 px-4 py-3">
+                    {row.reason ? <p className="rounded-xl border border-warning/20 bg-warning/[0.06] px-3 py-2 text-sm"><span className="font-semibold">Reason:</span> {row.reason}</p> : null}
+                    {row.beforeData || row.afterData ? (
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        {row.beforeData ? (
+                          <div className="min-w-0 space-y-1">
+                            <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground">Before</p>
+                            <pre className="max-h-48 overflow-auto rounded-xl border bg-muted/40 p-3 text-[11px] leading-relaxed">{JSON.stringify(row.beforeData, null, 1)}</pre>
+                          </div>
+                        ) : null}
+                        {row.afterData ? (
+                          <div className="min-w-0 space-y-1">
+                            <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground">After</p>
+                            <pre className="max-h-48 overflow-auto rounded-xl border bg-muted/40 p-3 text-[11px] leading-relaxed">{JSON.stringify(row.afterData, null, 1)}</pre>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : !row.reason ? <p className="text-sm text-muted-foreground">No additional context was recorded for this action.</p> : null}
                   </div>
-                  <span className="text-[11px] text-muted-foreground">
-                    {row.actorName ?? 'System'} · {formatDateTime(row.createdAt)}
-                  </span>
-                </div>
-                {row.reason ? <p className="mt-1 rounded bg-muted/40 px-2 py-1 text-xs">Reason: {row.reason}</p> : null}
-                {row.beforeData || row.afterData ? (
-                  <details className="mt-1">
-                    <summary className="cursor-pointer text-[11px] text-muted-foreground">Changed fields</summary>
-                    <div className="mt-1 grid gap-1 sm:grid-cols-2">
-                      {row.beforeData ? (
-                        <pre className="max-h-32 overflow-auto rounded bg-muted/40 p-2 text-[10px]">{JSON.stringify(row.beforeData, null, 1)}</pre>
-                      ) : null}
-                      {row.afterData ? (
-                        <pre className="max-h-32 overflow-auto rounded bg-muted/40 p-2 text-[10px]">{JSON.stringify(row.afterData, null, 1)}</pre>
-                      ) : null}
-                    </div>
-                  </details>
-                ) : null}
+                </details>
               </li>
             ))}
           </ol>

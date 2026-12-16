@@ -114,7 +114,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
     <div className="space-y-4">
       <PageHeader
         title="Inventory"
-        description={`${storeName}${scopedStoreId ? '' : ' · consolidated'} · available = on-hand − booked. Damaged, in-transit and in-air stock are held separately from sellable stock.`}
+        description={`${storeName}${scopedStoreId ? '' : ' · consolidated'} · Available is the stored sellable balance; on-hand = Available + Booked. Damaged, in-transit and in-air stock are held separately from sellable stock.`}
         breadcrumbs={[{ label: 'Catalog' }, { label: 'Inventory' }]}
         actions={
           <>
@@ -255,8 +255,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
 
       <p className={cn('text-xs text-muted-foreground')}>
         <Package className="mr-1 inline size-3" />
-        Low stock means available (On hand − Booked) above zero at or below the variant&apos;s threshold. Negative stock is only possible in
-        the balancing bucket, which records stock that left the ledger before it was ever declared in; On hand itself can never go negative.
+        Low stock means the Available balance is above zero and at or below the variant&apos;s threshold. Normal movements cannot make a real bucket negative; a negative figure signals legacy or inconsistent data and should be reconciled.
       </p>
     </div>
   );

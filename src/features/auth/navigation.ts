@@ -33,6 +33,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Products', href: '/products', icon: 'Package', permission: 'products.view' },
       { label: 'Price Tags', href: '/price-tags', icon: 'Printer', permission: 'price_tags.print' },
       { label: 'Inventory', href: '/inventory', icon: 'Boxes', permission: 'inventory.view', exact: true },
+      { label: 'Racks', href: '/inventory/racks', icon: 'Boxes', permission: ['inventory.racks.view', 'inventory.racks.manage'], exact: true },
       { label: 'Transfers', href: '/transfers', icon: 'ArrowLeftRight', permission: 'transfers.view' },
       { label: 'Adjustments', href: '/inventory/adjustments', icon: 'SlidersHorizontal', permission: 'inventory.view' },
     ],

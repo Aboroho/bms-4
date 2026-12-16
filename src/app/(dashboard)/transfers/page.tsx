@@ -96,7 +96,7 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
         </div>
       ),
     },
-    { key: 'date', header: 'Moved on', hideOnMobile: true, cell: (row) => <span className="text-sm text-muted-foreground">{formatDateTime(row.transferDate)}</span> },
+    { key: 'date', header: 'Moved on', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="text-sm text-muted-foreground">{formatDateTime(row.transferDate)}</span> },
   ];
 
   return (
@@ -155,6 +155,8 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
       <DataTable
         columns={columns}
         rows={rows}
+        compact
+        compactLabel={(row) => row.code}
         getRowKey={(row) => row.id}
         getRowHref={(row) => `/transfers/${row.id}`}
         mobileCard={(row) => {

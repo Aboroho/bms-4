@@ -260,7 +260,7 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput,
     }
 
     /*
-     * §2: a single line beyond On hand makes the whole order a Pre-order —
+     * §2: a single line beyond Available makes the whole order a Pre-order —
      * nothing is reserved and no partial promise is made. The one exception is a
      * deliberate On hold: the user asked to park the order, so it opens On hold
      * even when it is short (and still reserves nothing).
@@ -350,7 +350,7 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput,
     const openingMovements = inStore
       ? order.lines.map((line) => ({
           stockItemId: line.stockItemId,
-          sourceBucket: 'ON_HAND' as const,
+          sourceBucket: 'AVAILABLE' as const,
           destinationBucket: 'COMPLETE' as const,
           sourceStoreId: input.storeId,
           destinationStoreId: input.storeId,
@@ -365,7 +365,7 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput,
       : lineStatus === 'PENDING'
         ? order.lines.map((line) => ({
             stockItemId: line.stockItemId,
-            sourceBucket: 'ON_HAND' as const,
+            sourceBucket: 'AVAILABLE' as const,
             destinationBucket: 'BOOKED' as const,
             sourceStoreId: input.storeId,
             destinationStoreId: input.storeId,
@@ -629,7 +629,7 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
         releases.push({
           stockItemId,
           sourceBucket: 'BOOKED',
-          destinationBucket: 'ON_HAND',
+          destinationBucket: 'AVAILABLE',
           sourceStoreId: order.storeId,
           destinationStoreId: order.storeId,
           quantity: line.quantity,
@@ -648,7 +648,7 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
         if (!retainedLineId) throw new ConflictError('Could not find the order line for a reservation increase.');
         reservations.push({
           stockItemId,
-          sourceBucket: 'ON_HAND',
+          sourceBucket: 'AVAILABLE',
           destinationBucket: 'BOOKED',
           sourceStoreId: order.storeId,
           destinationStoreId: order.storeId,
@@ -665,7 +665,7 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
         releases.push({
           stockItemId,
           sourceBucket: 'BOOKED',
-          destinationBucket: 'ON_HAND',
+          destinationBucket: 'AVAILABLE',
           sourceStoreId: order.storeId,
           destinationStoreId: order.storeId,
           quantity: -retainedDelta,
@@ -1496,8 +1496,8 @@ export type OrderListFilters = {
 };
 
 async function preOrderIdsByAvailability(availability: 'AVAILABLE' | 'UNAVAILABLE'): Promise<string[]> {
-  // A pre-order is available as soon as every active line fits inside On hand
-  // minus what other orders booked.
+  // A pre-order is available as soon as every active line fits inside the
+  // stored Available bucket, adding back a booking already held by that line.
   const orders = await prisma.order.findMany({
     where: { status: 'PRE_ORDER', lines: { some: { status: { in: ['PRE_ORDER', 'PENDING', 'CONFIRMED', 'ON_HOLD'] } } } },
     select: { id: true, storeId: true, lines: { where: { status: { not: 'CANCELLED' } }, select: { stockItemId: true, quantity: true, status: true } } },
@@ -1506,26 +1506,19 @@ async function preOrderIdsByAvailability(availability: 'AVAILABLE' | 'UNAVAILABL
   const storeIds = [...new Set(orders.map((order) => order.storeId))];
   const stockIds = [...new Set(orders.flatMap((order) => order.lines.map((line) => line.stockItemId)))];
   const balances = await prisma.inventoryBalance.findMany({
-    where: { stockItemId: { in: stockIds }, storeId: { in: storeIds }, bucket: { in: ['ON_HAND', 'BOOKED'] } },
-    select: { stockItemId: true, storeId: true, bucket: true, quantity: true },
+    where: { stockItemId: { in: stockIds }, storeId: { in: storeIds }, bucket: 'AVAILABLE' },
+    select: { stockItemId: true, storeId: true, quantity: true },
   });
-  const byKey = new Map<string, { onHand: number; booked: number }>();
-  for (const balance of balances) {
-    const key = `${balance.stockItemId}:${balance.storeId}`;
-    const entry = byKey.get(key) ?? { onHand: 0, booked: 0 };
-    if (balance.bucket === 'ON_HAND') entry.onHand = balance.quantity;
-    if (balance.bucket === 'BOOKED') entry.booked = balance.quantity;
-    byKey.set(key, entry);
-  }
+  const byKey = new Map(balances.map((balance) => [`${balance.stockItemId}:${balance.storeId}`, balance.quantity]));
   const wanted = availability === 'AVAILABLE';
   return orders
     .filter((order) => {
       const covered = order.lines
         .filter((line) => line.status !== 'CANCELLED')
         .every((line) => {
-          const entry = byKey.get(`${line.stockItemId}:${order.storeId}`) ?? { onHand: 0, booked: 0 };
+          const available = byKey.get(`${line.stockItemId}:${order.storeId}`) ?? 0;
           const ownBooking = line.status === 'PENDING' || line.status === 'CONFIRMED' ? line.quantity : 0;
-          return entry.onHand - entry.booked + ownBooking >= line.quantity;
+          return available + ownBooking >= line.quantity;
         });
       return covered === wanted;
     })

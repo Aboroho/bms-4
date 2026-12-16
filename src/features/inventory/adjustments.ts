@@ -20,9 +20,9 @@ import { canAccessStore, type SessionUser } from '@/lib/auth/session';
  * one transaction. Posted adjustments are never edited or deleted — they are
  * reversed (compensating movements) and, if needed, replaced.
  *
- * Each line is one of five movements (§5.3): stock increase (Null → On hand),
- * stock decrease (On hand → Null), mark damaged (On hand → Damaged), recover
- * damaged (Damaged → On hand), or an explicit other correction between any two
+ * Each line is one of five movements (§5.3): stock increase (Null → Available),
+ * stock decrease (Available → Null), mark damaged (Available → Damaged), recover
+ * damaged (Damaged → Available), or an explicit other correction between any two
  * buckets. The buckets that other workflows own — Booked, Outgoing transit and
  * Complete belong to orders; In air and Lost in air belong to purchases — are
  * reachable only through an authorised other correction (§5.3).
@@ -63,10 +63,10 @@ const WORKFLOW_BUCKETS: InventoryBucket[] = ['BOOKED', 'OUTGOING_TRANSIT', 'COMP
 export type AdjustmentType = 'STOCK_INCREASE' | 'STOCK_DECREASE' | 'MARK_DAMAGED' | 'RECOVER_DAMAGED' | 'OTHER_CORRECTION';
 
 export function adjustmentTypeOf(line: { sourceBucket: InventoryBucket; destinationBucket: InventoryBucket }): AdjustmentType {
-  if (line.sourceBucket === 'NULL' && line.destinationBucket === 'ON_HAND') return 'STOCK_INCREASE';
-  if (line.sourceBucket === 'ON_HAND' && line.destinationBucket === 'NULL') return 'STOCK_DECREASE';
-  if (line.sourceBucket === 'ON_HAND' && line.destinationBucket === 'DAMAGED') return 'MARK_DAMAGED';
-  if (line.sourceBucket === 'DAMAGED' && line.destinationBucket === 'ON_HAND') return 'RECOVER_DAMAGED';
+  if (line.sourceBucket === 'NULL' && line.destinationBucket === 'AVAILABLE') return 'STOCK_INCREASE';
+  if (line.sourceBucket === 'AVAILABLE' && line.destinationBucket === 'NULL') return 'STOCK_DECREASE';
+  if (line.sourceBucket === 'AVAILABLE' && line.destinationBucket === 'DAMAGED') return 'MARK_DAMAGED';
+  if (line.sourceBucket === 'DAMAGED' && line.destinationBucket === 'AVAILABLE') return 'RECOVER_DAMAGED';
   return 'OTHER_CORRECTION';
 }
 

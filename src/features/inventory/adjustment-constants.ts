@@ -37,10 +37,10 @@ export const ADJUSTMENT_TEMPLATES: Array<{
   source: InventoryBucket | null;
   destination: InventoryBucket | null;
 }> = [
-  { value: 'INCREASE', label: 'Stock increase', description: 'Null → On hand at the store', source: 'NULL', destination: 'ON_HAND' },
-  { value: 'DECREASE', label: 'Stock decrease', description: 'On hand → Null at the store', source: 'ON_HAND', destination: 'NULL' },
-  { value: 'DAMAGE', label: 'Mark damaged', description: 'On hand → Damaged at the store', source: 'ON_HAND', destination: 'DAMAGED' },
-  { value: 'RECOVER', label: 'Recover damaged stock', description: 'Damaged → On hand at the store', source: 'DAMAGED', destination: 'ON_HAND' },
+  { value: 'INCREASE', label: 'Stock increase', description: 'Null → Available at the store', source: 'NULL', destination: 'AVAILABLE' },
+  { value: 'DECREASE', label: 'Stock decrease', description: 'Available → Null at the store', source: 'AVAILABLE', destination: 'NULL' },
+  { value: 'DAMAGE', label: 'Mark damaged', description: 'Available → Damaged at the store', source: 'AVAILABLE', destination: 'DAMAGED' },
+  { value: 'RECOVER', label: 'Recover damaged stock', description: 'Damaged → Available at the store', source: 'DAMAGED', destination: 'AVAILABLE' },
   { value: 'CORRECTION', label: 'Other correction', description: 'Choose an explicit source and destination bucket', source: null, destination: null },
 ];
 
@@ -51,7 +51,7 @@ export const ADJUSTMENT_TEMPLATES: Array<{
  */
 export const CORRECTION_BUCKETS: Array<{ value: InventoryBucket; label: string; scope: 'none' | 'store' }> = [
   { value: 'NULL', label: 'Null (no balance)', scope: 'none' },
-  { value: 'ON_HAND', label: 'On hand', scope: 'store' },
+  { value: 'AVAILABLE', label: 'Available', scope: 'store' },
   { value: 'DAMAGED', label: 'Damaged', scope: 'store' },
   { value: 'BOOKED', label: 'Booked (orders)', scope: 'store' },
   { value: 'OUTGOING_TRANSIT', label: 'Outgoing transit (orders)', scope: 'store' },

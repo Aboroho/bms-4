@@ -22,6 +22,7 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
     'OrderLine',
     'Order', 'PurchaseReceiptLine', 'PurchaseReceipt', 'PurchaseLine', 'Purchase', 'Supplier',
     'TransferLine', 'Transfer', 'InventoryAdjustmentLine', 'InventoryAdjustment', 'InventoryMovement', 'InventoryBalance',
+    'RackStock', 'RackPending', 'InventoryRack',
     'ProductImage', 'ProductVariantAttribute', 'ProductAttributeValue',
     'ProductAttribute', 'StockItem', 'ProductVariant', 'Product', 'AttributeValue', 'Attribute',
     'Category', 'Brand', 'CustomerAddress', 'Customer', 'CourierAccount',
@@ -162,7 +163,7 @@ export async function createPurchaseMovementReference(
 }
 
 /**
- * Puts stock in the On-hand bucket, the way a purchase receipt does.
+ * Puts stock in the Available bucket, the way a purchase receipt does.
  *
  * The nine-bucket ledger (policy §9) replaced the fixed stock columns, so a test
  * that needs sellable stock writes a movement rather than a balance row: the
@@ -184,7 +185,7 @@ export async function stockIn(
       [{
         stockItemId: options.stockItemId,
         sourceBucket: 'NULL',
-        destinationBucket: 'ON_HAND',
+        destinationBucket: 'AVAILABLE',
         destinationStoreId: options.storeId,
         quantity: options.quantity,
         type: 'PURCHASE_RECEIPT',
@@ -200,16 +201,16 @@ export async function stockIn(
   });
 }
 
-/** Reads one ledger bucket, defaulting to On hand at a store. */
+/** Reads one ledger bucket, defaulting to Available at a store. */
 export async function balanceOf(
   prisma: PrismaClient,
-  options: { storeId: string; stockItemId: string; bucket?: 'ON_HAND' | 'BOOKED' | 'DAMAGED' | 'INCOMING_TRANSIT' | 'OUTGOING_TRANSIT' | 'COMPLETE' | 'LOST' | 'NULL' | 'IN_AIR' | 'LOST_IN_AIR' },
+  options: { storeId: string; stockItemId: string; bucket?: 'AVAILABLE' | 'BOOKED' | 'DAMAGED' | 'INCOMING_TRANSIT' | 'OUTGOING_TRANSIT' | 'COMPLETE' | 'LOST' | 'NULL' | 'IN_AIR' | 'LOST_IN_AIR' },
 ): Promise<number> {
   const row = await prisma.inventoryBalance.findUnique({
     where: {
       stockItemId_bucket_storeId: {
         stockItemId: options.stockItemId,
-        bucket: options.bucket ?? 'ON_HAND',
+        bucket: options.bucket ?? 'AVAILABLE',
         storeId: options.storeId,
       },
     },

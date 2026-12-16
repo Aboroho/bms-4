@@ -22,7 +22,7 @@ function TableFooter({ className, ...props }: React.ComponentProps<'tfoot'>) {
 }
 
 function TableRow({ className, ...props }: React.ComponentProps<'tr'>) {
-  return <tr data-slot="table-row" className={cn('border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted', className)} {...props} />;
+  return <tr data-slot="table-row" className={cn('border-b transition-colors hover:bg-primary/[0.025] data-[state=selected]:bg-primary/[0.06]', className)} {...props} />;
 }
 
 function TableHead({ className, ...props }: React.ComponentProps<'th'>) {
@@ -36,7 +36,7 @@ function TableHead({ className, ...props }: React.ComponentProps<'th'>) {
        * reads as a label rather than as another value.
        */
       className={cn(
-        'h-10 px-3 text-left align-middle text-[11px] font-semibold uppercase tracking-wide text-foreground/70 whitespace-nowrap',
+        'h-11 px-4 text-left align-middle text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground whitespace-nowrap',
         className,
       )}
       {...props}
@@ -45,7 +45,7 @@ function TableHead({ className, ...props }: React.ComponentProps<'th'>) {
 }
 
 function TableCell({ className, ...props }: React.ComponentProps<'td'>) {
-  return <td data-slot="table-cell" className={cn('px-3 py-3 align-middle', className)} {...props} />;
+  return <td data-slot="table-cell" className={cn('px-4 py-3 align-middle', className)} {...props} />;
 }
 
 function TableCaption({ className, ...props }: React.ComponentProps<'caption'>) {

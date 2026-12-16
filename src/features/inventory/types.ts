@@ -5,12 +5,12 @@ export type MovementTypeName = InventoryMovementType;
 
 /**
  * `Null` is a black hole, not a bucket: it has no balance row and is excluded
- * from totals and reconciliation (policy §1). Every other bucket is per store
- * and per variant, including In air and Lost in air.
+ * from totals and reconciliation (policy §1). The nine real inventory buckets
+ * are stored per store and per variant, including In air and Lost in air.
  */
 export const NO_BALANCE_BUCKETS: BucketName[] = ['NULL'];
 /** Every bucket that carries a real per-store balance. */
-export const STORE_BUCKETS: BucketName[] = ['IN_AIR', 'LOST_IN_AIR', 'ON_HAND', 'BOOKED', 'INCOMING_TRANSIT', 'OUTGOING_TRANSIT', 'DAMAGED', 'COMPLETE', 'LOST'];
+export const STORE_BUCKETS: BucketName[] = ['IN_AIR', 'LOST_IN_AIR', 'AVAILABLE', 'BOOKED', 'INCOMING_TRANSIT', 'OUTGOING_TRANSIT', 'DAMAGED', 'COMPLETE', 'LOST'];
 /** Every counted bucket is store-scoped; Null alone has no balance. */
 export const BUSINESS_WIDE_BUCKETS: BucketName[] = [];
 
@@ -28,7 +28,7 @@ export const BUCKET_LABELS: Record<BucketName, string> = {
   NULL: 'Null (no balance)',
   IN_AIR: 'In air',
   LOST_IN_AIR: 'Lost in air',
-  ON_HAND: 'On hand',
+  AVAILABLE: 'Available',
   BOOKED: 'Booked',
   INCOMING_TRANSIT: 'Incoming transit',
   OUTGOING_TRANSIT: 'Outgoing transit',
@@ -59,7 +59,7 @@ export const BUCKET_SCOPE: Record<BucketName, 'none' | 'store'> = {
   NULL: 'none',
   IN_AIR: 'store',
   LOST_IN_AIR: 'store',
-  ON_HAND: 'store',
+  AVAILABLE: 'store',
   BOOKED: 'store',
   INCOMING_TRANSIT: 'store',
   OUTGOING_TRANSIT: 'store',
@@ -144,24 +144,24 @@ export type AppliedMovement = {
 
 /** A bucket pair that describes one policy event. */
 export const MOVEMENT_PRESETS = {
-  orderReserve: { source: 'ON_HAND', destination: 'BOOKED' },
-  orderRelease: { source: 'BOOKED', destination: 'ON_HAND' },
+  orderReserve: { source: 'AVAILABLE', destination: 'BOOKED' },
+  orderRelease: { source: 'BOOKED', destination: 'AVAILABLE' },
   orderDispatch: { source: 'BOOKED', destination: 'OUTGOING_TRANSIT' },
   orderDeliver: { source: 'OUTGOING_TRANSIT', destination: 'COMPLETE' },
   returnRequested: { source: 'COMPLETE', destination: 'INCOMING_TRANSIT' },
-  returnAccepted: { source: 'INCOMING_TRANSIT', destination: 'ON_HAND' },
+  returnAccepted: { source: 'INCOMING_TRANSIT', destination: 'AVAILABLE' },
   returnDamaged: { source: 'INCOMING_TRANSIT', destination: 'DAMAGED' },
   returnLost: { source: 'INCOMING_TRANSIT', destination: 'LOST' },
   exchangeInitiated: { source: 'COMPLETE', destination: 'INCOMING_TRANSIT' },
-  exchangeAccepted: { source: 'INCOMING_TRANSIT', destination: 'ON_HAND' },
+  exchangeAccepted: { source: 'INCOMING_TRANSIT', destination: 'AVAILABLE' },
   purchaseOrdered: { source: 'NULL', destination: 'IN_AIR' },
-  purchaseReceived: { source: 'IN_AIR', destination: 'ON_HAND' },
+  purchaseReceived: { source: 'IN_AIR', destination: 'AVAILABLE' },
   purchaseLostInAir: { source: 'IN_AIR', destination: 'LOST_IN_AIR' },
-  stockIncrease: { source: 'NULL', destination: 'ON_HAND' },
-  stockDecrease: { source: 'ON_HAND', destination: 'NULL' },
-  markDamaged: { source: 'ON_HAND', destination: 'DAMAGED' },
-  recoverDamaged: { source: 'DAMAGED', destination: 'ON_HAND' },
-  transfer: { source: 'ON_HAND', destination: 'ON_HAND' },
-  extraReceived: { source: 'NULL', destination: 'ON_HAND' },
-  extraReceivedCorrection: { source: 'ON_HAND', destination: 'NULL' },
+  stockIncrease: { source: 'NULL', destination: 'AVAILABLE' },
+  stockDecrease: { source: 'AVAILABLE', destination: 'NULL' },
+  markDamaged: { source: 'AVAILABLE', destination: 'DAMAGED' },
+  recoverDamaged: { source: 'DAMAGED', destination: 'AVAILABLE' },
+  transfer: { source: 'AVAILABLE', destination: 'AVAILABLE' },
+  extraReceived: { source: 'NULL', destination: 'AVAILABLE' },
+  extraReceivedCorrection: { source: 'AVAILABLE', destination: 'NULL' },
 } as const satisfies Record<string, { source: BucketName; destination: BucketName }>;

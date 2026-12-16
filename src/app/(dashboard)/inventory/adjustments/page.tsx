@@ -102,6 +102,7 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
       key: 'movement',
       header: 'Movement',
       hideOnMobile: true,
+      hideInCompact: true,
       cell: (row) => (
         <div className="space-y-1">
           {row.lines.slice(0, 3).map((line) => (
@@ -137,6 +138,7 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
       key: 'actor',
       header: 'By',
       hideOnMobile: true,
+      hideInCompact: true,
       cell: (row) => (
         <div className="text-sm text-muted-foreground">
           <p>{row.postedByName ?? (row.createdByName ? `Draft by ${row.createdByName}` : 'Draft')}</p>
@@ -226,6 +228,8 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
         <DataTable
           columns={columns}
           rows={rows}
+          compact
+          compactLabel={(row) => row.code}
           getRowKey={(row) => row.id}
           mobileCard={(row) => {
             const units = row.lines.reduce((totalUnits, line) => totalUnits + line.quantity, 0);

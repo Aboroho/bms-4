@@ -9,7 +9,7 @@
  * Supply-chain policy §7–§8:
  *   - a line row holds exactly one status; partial changes split the row;
  *   - the order status is derived from line quantities and is never edited;
- *   - only On-hand (Booked) stock serves orders; every other bucket is inert.
+ *   - Available is the only sellable bucket; Booked holds reservations, and every other bucket is inert to order creation.
  */
 import type { CourierStatus, OrderLineStatus, OrderStatus, SettlementStatus } from '@prisma/client';
 
@@ -114,7 +114,7 @@ export const LINE_TRANSITIONS: Record<OrderLineStatus, OrderLineStatus[]> = {
   // Dispatch is recorded at order level (only from Ready to dispatch) and stamps
   // every line with it. A physically received and inspected courier return may
   // be recorded directly as Returned; the service requires an explicit receipt
-  // confirmation and posts the outgoing-transit → On hand movement atomically.
+  // confirmation and posts the outgoing-transit → Available movement atomically.
   DISPATCHED: ['DELIVERED', 'RETURN_PROCESSING', 'RETURNED'],
   // Line-level statuses: the courier's report about quantity already shipped.
   DELIVERED: ['RETURN_PROCESSING', 'EXCHANGE_PROCESSING'],

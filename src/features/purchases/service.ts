@@ -32,7 +32,7 @@ import type {
  *  - Every line satisfies Ordered = Received + Pending + Lost. Extra received
  *    sits outside that invariant and is corrected on its own (§3.3).
  *  - Ordered quantity moves Null ↔ In air at the purchase store; a receipt moves
- *    In air → On hand; completion writes the remainder off to Lost in air.
+ *    In air → Available; completion writes the remainder off to Lost in air.
  *  - Pending and Partially received are derived. Complete is an explicit action
  *    and Cancel reverses every movement the purchase ever wrote (§3.4–§3.7).
  */
@@ -686,7 +686,7 @@ export async function receivePurchase(user: SessionUser, input: ReceivePurchaseI
     const movements: MovementInput[] = receiptLines.map((line) => ({
       stockItemId: line.stockItemId,
       sourceBucket: 'IN_AIR',
-      destinationBucket: 'ON_HAND',
+      destinationBucket: 'AVAILABLE',
       sourceStoreId: purchase.storeId,
       destinationStoreId: purchase.storeId,
       quantity: line.quantity,
@@ -913,13 +913,13 @@ export async function editPurchaseReceipt(
       if (delta < 0) {
         if (!existing) throw new DomainError('A new receipt item cannot have a negative quantity change.', 'RECEIPT_QUANTITY_CONFLICT');
         const movements = existing.inventoryMovements as unknown as PurchaseMovement[];
-        reverseRows.push(...planReceiptReversals(movements, -delta, 'IN_AIR', 'ON_HAND'));
+        reverseRows.push(...planReceiptReversals(movements, -delta, 'IN_AIR', 'AVAILABLE'));
       } else if (delta > 0) {
         if (!receiptLineId) throw new DomainError('A receipt item was not created.', 'RECEIPT_LINE_MISSING');
         addMovements.push({
           stockItemId: purchaseLine.stockItemId,
           sourceBucket: 'IN_AIR',
-          destinationBucket: 'ON_HAND',
+          destinationBucket: 'AVAILABLE',
           sourceStoreId: purchase.storeId,
           destinationStoreId: purchase.storeId,
           quantity: delta,
@@ -959,7 +959,7 @@ export async function editPurchaseReceipt(
         existing.inventoryMovements as unknown as PurchaseMovement[],
         existing.quantity,
         'IN_AIR',
-        'ON_HAND',
+        'AVAILABLE',
       ));
       itemWrites.push(async () => {
         await tx.purchaseReceiptLine.update({
@@ -1123,7 +1123,7 @@ export async function deletePurchaseReceipt(
           receiptLine.inventoryMovements as unknown as PurchaseMovement[],
           receiptLine.quantity,
           'NULL',
-          'ON_HAND',
+          'AVAILABLE',
         ));
         affected.push({ purchaseLineId: purchaseLine.id, sku: purchaseLine.snapshotSku, received: 0, extraReceived: receiptLine.quantity });
         reversed += 1;
@@ -1135,7 +1135,7 @@ export async function deletePurchaseReceipt(
           receiptLine.inventoryMovements as unknown as PurchaseMovement[],
           receiptLine.quantity,
           'IN_AIR',
-          'ON_HAND',
+          'AVAILABLE',
         ));
         affected.push({ purchaseLineId: purchaseLine.id, sku: purchaseLine.snapshotSku, received: receiptLine.quantity, extraReceived: 0 });
         reversed += 1;
@@ -1306,7 +1306,7 @@ export async function recordExtraReceived(
         const originals = movements.filter((movement) =>
           movement.reversesMovementId === null &&
           movement.sourceBucket === 'NULL' &&
-          movement.destinationBucket === 'ON_HAND',
+          movement.destinationBucket === 'AVAILABLE',
         );
         for (const original of originals) {
           if (remaining === 0) break;
@@ -1340,7 +1340,7 @@ export async function recordExtraReceived(
     const receiptMovements: MovementInput[] = positiveReceiptLines.map((line) => ({
       stockItemId: line.stockItemId,
       sourceBucket: 'NULL',
-      destinationBucket: 'ON_HAND',
+      destinationBucket: 'AVAILABLE',
       sourceStoreId: null,
       destinationStoreId: purchase.storeId,
       quantity: line.quantity,
@@ -1447,9 +1447,9 @@ export async function recordExtraReceived(
  * Receipt correction (§3.5).
  *
  * A receipt was recorded for units that never actually arrived, or arrived
- * damaged and were sent back. The correction moves them back On hand → In air
+ * damaged and were sent back. The correction moves them back Available → In air
  * (so they are Pending again) and lowers the received quantity. It needs real
- * units on the shelf: the shared ledger refuses to take more than On hand holds.
+ * units on the shelf: the shared ledger refuses to take more than Available holds.
  * Not available once the purchase is Complete or Cancelled (§3.6).
  */
 export async function correctPurchaseReceipt(
@@ -1520,7 +1520,7 @@ export async function correctPurchaseReceipt(
       }
       if (request.quantity > receiptLine.quantity) {
         const originalQuantity = receiptLine.inventoryMovements
-          .filter((movement) => movement.reversesMovementId === null && movement.sourceBucket === 'IN_AIR' && movement.destinationBucket === 'ON_HAND')
+          .filter((movement) => movement.reversesMovementId === null && movement.sourceBucket === 'IN_AIR' && movement.destinationBucket === 'AVAILABLE')
           .reduce((sum, movement) => sum + movement.quantity, 0);
         const alreadyCorrected = originalQuantity - receiptLine.quantity;
         if (alreadyCorrected > 0) {
@@ -1539,7 +1539,7 @@ export async function correctPurchaseReceipt(
         receiptLine.inventoryMovements as unknown as PurchaseMovement[],
         request.quantity,
         'IN_AIR',
-        'ON_HAND',
+        'AVAILABLE',
       ));
       receiptLineChanges.push({
         id: receiptLine.id,
@@ -1711,7 +1711,7 @@ export async function completePurchase(user: SessionUser, input: { purchaseId: s
  * order: extra received, prior receipt corrections, received and lost units,
  * then the remaining In air.
  * The document, its receipts and its history stay; nothing is deleted. The
- * cancellation is refused when On hand no longer holds the units the reversal
+ * cancellation is refused when Available no longer holds the units the reversal
  * would take back (they were sold), because a source bucket may never go
  * negative (§6).
  */
@@ -1780,17 +1780,17 @@ export async function cancelPurchase(user: SessionUser, input: { purchaseId: str
 
     /*
      * §3.7 cancellation order. Each group is reversed as a whole so an earlier
-     * refusal (On hand too low) leaves the purchase untouched.
+     * refusal (Available too low) leaves the purchase untouched.
      */
     const newestFirst = (rows: PurchaseMovement[]) =>
       [...rows].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id));
-    const extra = purchaseMovements.filter((movement) => movement.sourceBucket === 'NULL' && movement.destinationBucket === 'ON_HAND');
-    const extraCorrection = purchaseMovements.filter((movement) => movement.sourceBucket === 'ON_HAND' && movement.destinationBucket === 'NULL');
-    // Older receipt corrections were direct On hand → In air movements instead
-    // of linked reversal rows. Undo them first to restore the On-hand units that
+    const extra = purchaseMovements.filter((movement) => movement.sourceBucket === 'NULL' && movement.destinationBucket === 'AVAILABLE');
+    const extraCorrection = purchaseMovements.filter((movement) => movement.sourceBucket === 'AVAILABLE' && movement.destinationBucket === 'NULL');
+    // Older receipt corrections were direct Available → In air movements instead
+    // of linked reversal rows. Undo them first to restore the Available units that
     // the original receipt reversal needs to move back out of the purchase.
-    const priorReceiptCorrections = purchaseMovements.filter((movement) => movement.sourceBucket === 'ON_HAND' && movement.destinationBucket === 'IN_AIR');
-    const received = purchaseMovements.filter((movement) => movement.sourceBucket === 'IN_AIR' && movement.destinationBucket === 'ON_HAND');
+    const priorReceiptCorrections = purchaseMovements.filter((movement) => movement.sourceBucket === 'AVAILABLE' && movement.destinationBucket === 'IN_AIR');
+    const received = purchaseMovements.filter((movement) => movement.sourceBucket === 'IN_AIR' && movement.destinationBucket === 'AVAILABLE');
     const lost = purchaseMovements.filter((movement) => movement.sourceBucket === 'IN_AIR' && movement.destinationBucket === 'LOST_IN_AIR');
     const ordered = purchaseMovements.filter((movement) => movement.sourceBucket === 'NULL' && movement.destinationBucket === 'IN_AIR');
     const orderedReduced = purchaseMovements.filter((movement) => movement.sourceBucket === 'IN_AIR' && movement.destinationBucket === 'NULL');
@@ -1816,7 +1816,7 @@ export async function cancelPurchase(user: SessionUser, input: { purchaseId: str
     /*
      * Plan and preflight every reversal before writing any of them. The order
      * here is the policy order, while validation simulates the complete batch
-     * so insufficient On hand is rejected without partial side effects.
+     * so insufficient Available is rejected without partial side effects.
      */
     const returns: Array<{ reason: string; rows: PurchaseMovement[] }> = [
       { reason: 'Cancel purchase: extra received returned to Null', rows: newestFirst([...extra, ...extraCorrection]) },

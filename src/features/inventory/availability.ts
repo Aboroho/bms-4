@@ -1,10 +1,12 @@
 /**
- * Client-safe availability shape shared by the pickers, the inventory list and
- * the services. Only On-hand minus Booked is sellable (policy §5.1).
+ * Client-safe availability shape shared by pickers, inventory read models and
+ * services. `available` and `booked` are stored buckets; on-hand is their sum.
  */
 export type Availability = {
+  /** Derived physical units in store: Available + Booked. */
   onHand: number;
   booked: number;
+  /** Stored sellable units; no other bucket contributes to this figure. */
   available: number;
   damaged: number;
   incomingTransit: number;
@@ -24,7 +26,12 @@ export const EMPTY_AVAILABILITY: Availability = {
   lost: 0,
 };
 
-/** Sellable units in a store: only On-hand that is not Booked. */
-export function sellableOf(balance: { onHand: number; booked: number }): number {
-  return balance.onHand - balance.booked;
+/** The physical on-hand count includes both available and booked units. */
+export function onHandOf(balance: { available: number; booked: number }): number {
+  return balance.available + balance.booked;
+}
+
+/** Available is the only sellable bucket. */
+export function sellableOf(balance: { available: number }): number {
+  return balance.available;
 }

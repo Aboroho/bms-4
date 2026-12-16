@@ -76,10 +76,10 @@ function inventoryEffect(from: string, to: ReturnDeliveryStatus, quantity: numbe
     return 'No inventory adjustment. This records an expected return only; stock changes when the goods are physically received.';
   }
   if (from === 'DISPATCHED' && to === 'RETURNED') {
-    return `Move ${quantity} unit(s) from Outgoing transit back to On hand at ${storeName || 'the order store'}. Confirm physical receipt and inspection before recording this final outcome.`;
+    return `Move ${quantity} unit(s) from Outgoing transit back to Available at ${storeName || 'the order store'}. Confirm physical receipt and inspection before recording this final outcome.`;
   }
   if (to === 'DELIVERED' && (from === 'RETURNED' || from === 'EXCHANGED')) {
-    return `Move ${quantity} unit(s) from On hand back into Complete at the original receipt location(s), undoing the receipt. The server rejects it if On hand no longer holds the units.`;
+    return `Move ${quantity} unit(s) from Available back into Complete at the original receipt location(s), undoing the receipt. The server rejects it if Available no longer holds the units.`;
   }
   if (to === 'DELIVERED') return 'No inventory adjustment.';
   if (to === 'DAMAGED') {
@@ -88,7 +88,7 @@ function inventoryEffect(from: string, to: ReturnDeliveryStatus, quantity: numbe
   if (to === 'LOST') {
     return `Write off ${quantity} unit(s) from Incoming transit to Lost at ${storeName || 'the selected receiving store'}.`;
   }
-  return `Move ${quantity} unit(s) from Incoming transit to On hand at ${storeName || 'the selected receiving store'}, where they become sellable again.`;
+  return `Move ${quantity} unit(s) from Incoming transit to Available at ${storeName || 'the selected receiving store'}, where they become sellable again.`;
 }
 
 function availableForTarget(allocation: Allocation, target: ReturnDeliveryStatus): number {

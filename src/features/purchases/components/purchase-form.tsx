@@ -523,7 +523,7 @@ export function PurchaseForm({
               <p className="text-xs text-muted-foreground">Cost totals are hidden for your role.</p>
             )}
             <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground">
-              Ordered units sit in In air at the purchase&apos;s store; only a receipt moves them On hand. Quantity beyond the order is recorded as extra received once every ordered unit has arrived.
+              Ordered units sit in In air at the purchase&apos;s store; only a receipt moves them Available. Quantity beyond the order is recorded as extra received once every ordered unit has arrived.
             </p>
           </CardContent>
         </Card>

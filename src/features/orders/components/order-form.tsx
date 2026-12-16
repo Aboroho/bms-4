@@ -337,19 +337,19 @@ export function OrderForm({
   const handleScanAdd = (item: ScannedVariantResult) => {
     // Always record the live availability from the scan lookup.
     setAvailable((current) => ({ ...current, [item.stockItemId]: item.available }));
-    const onHand = item.available;
+    const availableUnits = item.available;
     const existingLine = lines.find((line) => line.key === item.variantId);
 
-    if (inStore && onHand <= 0) {
+    if (inStore && availableUnits <= 0) {
       return { ok: false as const, message: `${item.sku} is out of stock at this store and cannot be sold in-store.` };
     }
     const nextQty = (existingLine ? Number(existingLine.quantity) || 0 : 0) + 1;
-    if (inStore && nextQty > onHand) {
-      return { ok: false as const, message: `Only ${onHand} available for ${item.sku} at this store. Quantity not increased.` };
+    if (inStore && nextQty > availableUnits) {
+      return { ok: false as const, message: `Only ${availableUnits} available for ${item.sku} at this store. Quantity not increased.` };
     }
 
     if (existingLine) {
-      const nextLines = lines.map((line) => line.key === item.variantId ? { ...line, quantity: String(nextQty), available: onHand } : line);
+      const nextLines = lines.map((line) => line.key === item.variantId ? { ...line, quantity: String(nextQty), available: availableUnits } : line);
       setLines(nextLines);
       setPicked((current) => {
         const exists = current.find((p) => p.variantId === item.variantId);
@@ -369,8 +369,8 @@ export function OrderForm({
         }];
       });
       setErrors((previous) => ({ ...previous, lines: '' }));
-      if (!inStore && nextQty > onHand) {
-        const shortBy = nextQty - Math.max(onHand, 0);
+      if (!inStore && nextQty > availableUnits) {
+        const shortBy = nextQty - Math.max(availableUnits, 0);
         return { ok: true as const, tone: 'warning' as const, message: `${item.sku} quantity increased to ${nextQty}. Short by ${shortBy} at this store — order will require pre-order handling.` };
       }
       return { ok: true as const, tone: 'success' as const, message: `${item.sku} quantity increased to ${nextQty}.` };
@@ -384,7 +384,7 @@ export function OrderForm({
       variantLabel: item.variantLabel,
       imageUrl: item.imageUrl,
       chips: [],
-      available: onHand,
+      available: availableUnits,
       listPrice: item.listPrice,
       quantity: '1',
       unitPrice: item.unitPrice,
@@ -406,7 +406,7 @@ export function OrderForm({
     }]);
     setErrors((previous) => ({ ...previous, lines: '' }));
 
-    if (!inStore && onHand <= 0) {
+    if (!inStore && availableUnits <= 0) {
       return { ok: true as const, tone: 'warning' as const, message: `${item.sku} added. No stock available at this store — this line will be short.` };
     }
     return { ok: true as const, tone: 'success' as const, message: `${item.sku} added to order.` };
@@ -768,8 +768,8 @@ export function OrderForm({
      * happen before any branch, not inside one.
      */
     event.preventDefault();
-    // An in-store order posts its On hand → Complete movement at save time, so it
-    // gets a confirmation step listing exactly what is leaving the shelf (spec 7.4 F).
+    // An in-store order posts its Available → Complete movement at save time, so it
+    // gets a confirmation step listing exactly what is being sold (spec 7.4 F).
     if (inStore && !isEdit && !inStoreConfirmed) {
       if (validate()) setShowInStoreDialog(true);
       return;
@@ -1029,7 +1029,7 @@ export function OrderForm({
             )}
             {inStore ? (
               <p className="text-xs text-muted-foreground">
-                An in-store sale is limited to what is available (On hand − Booked) at this store. On save the units move straight from On hand to Complete and the order is marked Delivered and fully paid.
+                An in-store sale is limited to the stored Available quantity at this store. On save the units move straight from Available to Complete and the order is marked Delivered and fully paid.
               </p>
             ) : null}
             {errors.lines ? (

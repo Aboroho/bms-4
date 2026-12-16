@@ -489,7 +489,7 @@ describe('variant products', () => {
       await applyMovements(tx, [{
         stockItemId: blackStock.id,
         sourceBucket: 'NULL',
-        destinationBucket: 'ON_HAND',
+        destinationBucket: 'AVAILABLE',
         destinationStoreId: store.id,
         quantity: 5,
         type: 'PURCHASE_RECEIPT',

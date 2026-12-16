@@ -247,12 +247,13 @@ describe('responsive layout', () => {
     expect(shell).toContain("column.key !== 'select');");
   });
 
-  it('pins the first identity column on a tablet even when a table begins with bulk select', () => {
+  it('pins the first visible identity column on a tablet even when a table begins with bulk select', () => {
     const shell = read('src/components/shared/data-table-shell.tsx');
-    expect(shell).toContain('const pinnedColumnIndex = columns.findIndex');
+    expect(shell).toContain('const visibleColumns = compact ? columns.filter');
+    expect(shell).toContain('const pinnedColumnIndex = visibleColumns.findIndex');
     expect(shell).toContain('index === pinnedColumnIndex &&');
-    expect(shell).toContain("? 'md:left-[4.75rem]'");
-    expect(shell).toContain("const selectionOffset = expandRow ? 'md:left-9' : 'md:left-0'");
+    expect(shell).toContain("? 'md:left-20'");
+    expect(shell).toContain("const selectionOffset = hasExpander ? 'md:left-10' : 'md:left-0'");
     expect(read('src/components/shared/expandable-row-pair.tsx')).toContain('sticky left-0 z-20');
   });
 

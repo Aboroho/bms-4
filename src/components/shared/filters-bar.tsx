@@ -11,7 +11,7 @@ import { cn } from '@/lib/utils';
  */
 export function FiltersBar({ children, className, actions }: { children: React.ReactNode; className?: string; actions?: React.ReactNode }) {
   return (
-    <div className={cn('flex flex-col gap-3 rounded-xl border bg-card p-3 sm:flex-row sm:flex-wrap sm:items-end', className)}>
+    <div className={cn('flex flex-col gap-3 rounded-2xl border border-border/80 bg-card p-3 shadow-sm shadow-foreground/[0.02] sm:flex-row sm:flex-wrap sm:items-end', className)}>
       <div className="flex min-w-0 flex-1 flex-col items-stretch gap-2 sm:flex-row sm:flex-wrap sm:items-end">
         {children}
       </div>
@@ -21,7 +21,7 @@ export function FiltersBar({ children, className, actions }: { children: React.R
 }
 
 const controlClass =
-  'h-9 min-h-11 w-full rounded-md border border-input bg-transparent px-2.5 text-sm shadow-xs focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none sm:w-auto md:min-h-0';
+  'h-10 min-h-11 w-full rounded-lg border border-input bg-background px-3 text-sm shadow-xs transition-[border-color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/40 focus-visible:outline-none sm:w-auto md:min-h-0';
 
 /**
  * A filter control with a sensible width.

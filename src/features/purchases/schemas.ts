@@ -128,7 +128,7 @@ export const purchaseFormEditSchema = z.object({
 
 export type PurchaseFormEditInput = z.infer<typeof purchaseFormEditSchema>;
 
-/** Receipt-specific correction (§3.5): quantity moving back On hand → In air. */
+/** Receipt-specific correction (§3.5): quantity moving back Available → In air. */
 export const correctReceiptSchema = z.object({
   purchaseId: z.string().min(1),
   reason: z.string().trim().min(5, 'Describe the reason (5+ characters)').max(500),

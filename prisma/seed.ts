@@ -374,7 +374,7 @@ async function main() {
         await applyMovements(tx, [{
           stockItemId: item.id,
           sourceBucket: 'NULL',
-          destinationBucket: 'ON_HAND',
+          destinationBucket: 'AVAILABLE',
           sourceStoreId: null,
           destinationStoreId: store.id,
           quantity: qty,

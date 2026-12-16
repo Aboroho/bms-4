@@ -26,8 +26,8 @@ const receiptMovementTotals = `
     receiptLineId,
     SUM(CASE
       WHEN reversesMovementId IS NULL
-        AND ((sourceBucket = 'IN_AIR' AND destinationBucket = 'ON_HAND')
-          OR (sourceBucket = 'NULL' AND destinationBucket = 'ON_HAND'))
+        AND ((sourceBucket = 'IN_AIR' AND destinationBucket = 'AVAILABLE')
+          OR (sourceBucket = 'NULL' AND destinationBucket = 'AVAILABLE'))
       THEN quantity ELSE 0
     END) AS receivedQuantity,
     SUM(CASE

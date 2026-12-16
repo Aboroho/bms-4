@@ -68,7 +68,7 @@ export function ResponsiveFilters({
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const trigger = (
-    <Button type="button" variant={hasActive ? "default" : "outline"} className="gap-2">
+    <Button type="button" variant={hasActive ? "soft" : "outline"} className="gap-2 rounded-xl">
       <SlidersHorizontal className="size-4" />
       {triggerLabel}
       {hasActive ? (
@@ -80,7 +80,7 @@ export function ResponsiveFilters({
   );
 
   return (
-    <div className={cn("flex flex-col gap-2 rounded-xl border bg-card p-3 sm:flex-row sm:items-center sm:justify-between", className)}>
+    <div className={cn("flex flex-col gap-2 rounded-2xl border border-border/80 bg-card/95 p-3 shadow-sm shadow-foreground/[0.02] sm:flex-row sm:items-center sm:justify-between", className)}>
       <div className="flex min-w-0 flex-1 items-center gap-2">
         {search ? <div className="min-w-0 flex-1">{search}</div> : <p className="text-sm text-muted-foreground">Use filters to narrow the list.</p>}
       </div>

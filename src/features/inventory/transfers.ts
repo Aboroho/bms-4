@@ -86,7 +86,7 @@ function requireStores(user: SessionUser, fromStoreId: string, toStoreId: string
   if (fromStoreId === toStoreId) throw new ValidationError('Choose two different stores.', { toStoreId: ['Same store'] });
 }
 
-/** Posts a transfer: source On hand → Null, then Null → destination On hand. */
+/** Posts one atomic transfer from the source store's Available balance to the destination's. */
 export async function postTransferInTx(
   tx: Tx,
   user: SessionUser,
@@ -125,16 +125,16 @@ export async function postTransferInTx(
    * written — the ledger service re-checks it under the row lock below.
    */
   const coverage = await tx.inventoryBalance.findMany({
-    where: { stockItemId: { in: [...uniqueItems] }, storeId: input.fromStoreId, bucket: 'ON_HAND' },
+    where: { stockItemId: { in: [...uniqueItems] }, storeId: input.fromStoreId, bucket: 'AVAILABLE' },
     select: { stockItemId: true, quantity: true },
   });
-  const onHandByItem = new Map(coverage.map((row) => [row.stockItemId, row.quantity]));
+  const availableByItem = new Map(coverage.map((row) => [row.stockItemId, row.quantity]));
   for (const line of input.lines) {
-    const available = onHandByItem.get(line.stockItemId) ?? 0;
+    const available = availableByItem.get(line.stockItemId) ?? 0;
     if (line.quantity > available) {
       const item = items.find((candidate) => candidate.id === line.stockItemId)!;
       throw new DomainError(
-        `Not enough stock in On hand for ${item.sku}. Available: ${Math.max(0, available)}, required: ${line.quantity}.`,
+        `Not enough stock in Available for ${item.sku}. Available: ${Math.max(0, available)}, required: ${line.quantity}.`,
         'INSUFFICIENT_STOCK',
       );
     }
@@ -172,16 +172,16 @@ export async function postTransferInTx(
   });
 
   /*
-   * Policy §4.2: a transfer is immediate and is one movement per line — Source
-   * On hand → Destination On hand, with both stores on the same self-balancing
+   * Policy §4.2: a transfer is immediate and is one movement per line — source
+   * Available → destination Available, with both stores on the same self-balancing
    * row. Nothing routes through Null, so a transfer neither creates nor destroys
    * stock and needs no second leg to stay consistent.
    */
   const lines = await tx.transferLine.findMany({ where: { transferId: transfer.id }, orderBy: { id: 'asc' }, select: { id: true, stockItemId: true, quantity: true } });
   const movements = lines.map((line) => ({
     stockItemId: line.stockItemId,
-    sourceBucket: 'ON_HAND' as const,
-    destinationBucket: 'ON_HAND' as const,
+    sourceBucket: 'AVAILABLE' as const,
+    destinationBucket: 'AVAILABLE' as const,
     sourceStoreId: input.fromStoreId,
     destinationStoreId: input.toStoreId,
     quantity: line.quantity,
@@ -270,8 +270,8 @@ export async function reverseTransfer(
     if (movementRows.length === 0) throw new ConflictError('No posted movements were found for this transfer.');
 
     /*
-     * §4.4: reversal is the same single movement the other way — Destination On
-     * hand back to Source On hand. It needs coverage at the destination, which
+     * §4.4: reversal is the same single movement the other way — destination
+     * Available back to source Available. It needs coverage at the destination, which
      * the shared ledger service enforces.
      */
     await reverseMovements(
@@ -345,7 +345,7 @@ export async function transferStoreOptions() {
   return prisma.store.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true, code: true } });
 }
 
-/** On-hand/booked availability used by the transfer picker. */
+/** Stored Available quantities used by the transfer picker and source validation. */
 export async function transferAvailability(storeId: string, stockItemIds: string[]) {
   return getAvailability(storeId, stockItemIds);
 }

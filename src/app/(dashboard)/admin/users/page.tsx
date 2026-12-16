@@ -49,6 +49,7 @@ export default async function UsersPage() {
       key: 'stores',
       header: 'Stores',
       hideOnMobile: true,
+      hideInCompact: true,
       cell: (row) =>
         row.stores.length === 0 ? (
           <span className="text-xs text-muted-foreground">All stores (admin)</span>
@@ -69,6 +70,7 @@ export default async function UsersPage() {
     {
       key: 'lastLogin',
       header: 'Last sign-in',
+      hideInCompact: true,
       hideOnMobile: true,
       cell: (row) => <span className="text-xs text-muted-foreground">{row.lastLoginAt ? formatRelative(row.lastLoginAt) : `never · joined ${formatDate(row.createdAt)}`}</span>,
     },
@@ -105,6 +107,8 @@ export default async function UsersPage() {
       <DataTable
         columns={columns}
         rows={users}
+        compact
+        compactLabel={(row) => row.name}
         getRowKey={(row) => row.id}
         mobileCard={(row) => (
           <div className="space-y-2">

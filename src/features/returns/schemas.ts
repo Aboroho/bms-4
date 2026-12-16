@@ -134,7 +134,7 @@ export const cancelExchangeOrderSchema = z.object({
 
 /**
  * Accept the original goods of one exchange (§9.2): Exchange processing →
- * Exchanged, which moves the units from Incoming transit to the store's On hand.
+ * Exchanged, which moves the units from Incoming transit to the store's Available.
  */
 export const receiveExchangeGoodsSchema = z
   .object({

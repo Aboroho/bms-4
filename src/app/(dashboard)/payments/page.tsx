@@ -114,6 +114,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
       header: 'Total collected',
       align: 'right',
       hideOnMobile: true,
+      hideInCompact: true,
       cell: (row) => {
         const value = row.totalCollectedOverride ?? row.apiTotalCollected;
         const source = collectedTotalSource(row);
@@ -139,22 +140,23 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
         );
       },
     },
-    { key: 'method', header: 'Payment method', hideOnMobile: true, cell: (row) => <span className="text-sm">{row.method ?? '—'}</span> },
-    { key: 'due', header: 'Due bills', align: 'right', hideOnMobile: true, cell: (row) => <span className="tabular-nums">{row.dueBills ?? '—'}</span> },
-    { key: 'paidBills', header: 'Paid bills', align: 'right', hideOnMobile: true, cell: (row) => <span className="tabular-nums">{row.paidBills ?? '—'}</span> },
+    { key: 'method', header: 'Payment method', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="text-sm">{row.method ?? '—'}</span> },
+    { key: 'due', header: 'Due bills', align: 'right', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="tabular-nums">{row.dueBills ?? '—'}</span> },
+    { key: 'paidBills', header: 'Paid bills', align: 'right', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="tabular-nums">{row.paidBills ?? '—'}</span> },
     {
       key: 'charges',
       header: 'Courier charges',
       align: 'right',
       hideOnMobile: true,
+      hideInCompact: true,
       cell: (row) => {
         const charges = Number(row.deliveryCharge ?? 0) + Number(row.codCharge ?? 0) + Number(row.otherCharge ?? 0) + Number(row.returnCharge ?? 0);
         return <span className="tabular-nums text-muted-foreground">{charges > 0 ? formatMoney(charges) : '—'}</span>;
       },
     },
     { key: 'status', header: 'Status', cell: (row) => <StatusBadge status={row.status} /> },
-    { key: 'created', header: 'Created date', hideOnMobile: true, cell: (row) => <span className="text-xs">{formatDate(row.createdAt)}</span> },
-    { key: 'paid', header: 'Paid date', hideOnMobile: true, cell: (row) => <span className="text-xs">{row.paidAt ? formatDate(row.paidAt) : '—'}</span> },
+    { key: 'created', header: 'Created date', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="text-xs">{formatDate(row.createdAt)}</span> },
+    { key: 'paid', header: 'Paid date', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="text-xs">{row.paidAt ? formatDate(row.paidAt) : '—'}</span> },
     { key: 'orders', header: 'Orders', align: 'right', cell: (row) => <span className="tabular-nums">{row._count.associations}</span> },
     { key: 'warnings', header: 'Warnings', cell: (row) => <PaymentWarningChips warnings={paymentWarnings(row)} /> },
     {
@@ -315,6 +317,8 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
       <DataTable
         columns={columns}
         rows={rows}
+        compact
+        compactLabel={(row) => row.paymentId}
         getRowKey={(row) => row.id}
         mobileCard={(row) => {
           const warnings = paymentWarnings(row);

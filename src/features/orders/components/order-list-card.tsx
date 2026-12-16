@@ -16,7 +16,7 @@ const ACTION_EFFECTS: Partial<Record<OrderStatus, string>> = {
   ON_HOLD: 'The order is paused and its stock reservation is released, so the units can be sold to someone else.',
   PRE_ORDER: 'The order is flagged as waiting for stock. It cannot be sent to the courier until the units are available.',
   PENDING: 'The order returns to the start of the queue. Stock is reserved again if any is available.',
-  DISPATCHED: 'The booked units leave the store: Booked becomes Outgoing transit. On-hand already dropped when the units were booked.',
+  DISPATCHED: 'The booked units leave the store: Booked becomes Outgoing transit. Available fell when the units were reserved; on-hand falls now at dispatch.',
   DELIVERED: 'The parcel is recorded as delivered. The units move from Outgoing transit to Complete; the customer is treated as having received everything.',
   RETURN_PROCESSING: 'Expected return quantities are recorded. Physical receipt and stock disposition are recorded separately; refunds remain a separate decision.',
   EXCHANGE_PROCESSING: 'Selected original quantities are linked after the replacement order saves. Physical receipt of the original goods remains separate from replacement delivery.',
@@ -52,7 +52,7 @@ export function rowTargets(row: OrderListRow): RowActionTarget[] {
         status === 'DISPATCHED' && notReadyLines.length > 0
           ? [`${notReadyLines.length} line(s) are not Ready to dispatch yet — dispatch only moves quantities that are Ready to dispatch.`]
           : status === 'CONFIRMED' && shortLines.length > 0
-            ? [`${shortLines.length} line(s) exceed available stock; the server refuses the booking (Not enough stock in On hand) unless stock arrives first.`]
+            ? [`${shortLines.length} line(s) exceed available stock; the server refuses the booking (Not enough stock in Available) unless stock arrives first.`]
             : undefined,
     }));
 }

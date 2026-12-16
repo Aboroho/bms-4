@@ -50,8 +50,8 @@ demo-only.
 | Area | Highlights |
 | --- | --- |
 | **Catalogue** | Regular and variant products (variant matrix), categories, brands, attributes, images, archive/restore. The current unit cost lives on the variant, so each size/colour can cost differently; `products/set-cost` edits it with a reason and the purchase history keeps the audit. Costs are redacted without `costs.view`. |
-| **Inventory** | One stock identity per sellable SKU (`StockItem`). A ten-value ledger (the Null balancing side plus nine store-scoped buckets) where every quantity change is one movement naming a source and a destination bucket. Adjustments are documents that post atomically and are corrected only by reversal; store transfers post one direct On hand-to-On hand movement per line. |
-| **Purchasing** | Vendor data as a per-purchase snapshot (`vendorId` optional link), units ordered into `IN_AIR` and received into `ON_HAND` only up to Pending, separately audited extra receipts, and completion that books never-received units into `LOST_IN_AIR`. Receipt items can be edited or soft-deleted only while the purchase is open; compensating ledger movements, actor/reason history, and historical unit costs are retained, and receiving never rewrites variant cost. |
+| **Inventory** | One stock identity per sellable SKU (`StockItem`). A ten-value ledger (the Null balancing side plus nine store-scoped buckets) where every quantity change is one movement naming a source and a destination bucket. Adjustments are documents that post atomically and are corrected only by reversal; store transfers post one direct Available-to-Available movement per line. Store racks are a separate physical-location projection for On hand stock (Available + Booked), not another inventory bucket or movement ledger. |
+| **Purchasing** | Vendor data as a per-purchase snapshot (`vendorId` optional link), units ordered into `IN_AIR` and received into `AVAILABLE` only up to Pending, separately audited extra receipts, and completion that books never-received units into `LOST_IN_AIR`. Receipt items can be edited or soft-deleted only while the purchase is open; compensating ledger movements, actor/reason history, and historical unit costs are retained, and receiving never rewrites variant cost. |
 | **Customers** | Phone lookup that tolerates shared numbers and never merges; archive instead of delete when orders exist. |
 | **Orders** | Creation with live pricing preview and stock reservation. After dispatch, the internal header is re-derived transactionally from persisted line quantities (`Partially delivered`, `Partially exchanged`, or `Mixed outcomes`); bulk actions are blocked when quantities are ambiguous. Courier and settlement remain independent dimensions. Optimistic concurrency (`version`), idempotency keys, and dedicated workflow transitions. |
 | **Returns** | Return & Delivery is the single quantity-status and physical-receipt workspace. Split-quantity status history records actor, time, quantity, status and reason; physical receipt dispositions stock through the ledger without deleting prior events. Refunds are managed only in Customer & Courier and capped at collected money unless a reasoned override is approved. Exchanges create a normal editable replacement order atomically with the direct links and source-quantity status changes. |
@@ -59,6 +59,42 @@ demo-only.
 | **Payments** | Courier settlement batches with the courier's own charges kept separate, order matching (partial matches allowed), reversals, unmatched-amount tracking. |
 | **Reports** | Date-windowed order book, daily value chart, courier success rate, stock value, profitability behind `reports.profit`, CSV export. |
 | **Administration** | Staff accounts, roles with a grouped permission picker, employee directory, catalogue vocabulary, general settings, append-only activity log. |
+
+### Physical rack locations
+
+Racks are store-scoped locations for physical **On hand** stock only (Available +
+Booked). Each store can use its own positive integer rack numbers; a number is
+unique inside that store, leading-zero forms such as `007` are rejected, and a
+rack can be renumbered only to an unused number. Stock stays attached to the
+rack's internal ID when its displayed number changes. A rack can be deleted
+only when its stored quantities are all zero.
+
+Rack stock and pending rack-in / rack-out quantities are stored directly, with
+row locking and idempotency/version checks. `inventory.racks.view` grants read
+access and `inventory.racks.manage` grants changes; both are included for the
+default Store Manager role. Rack work never creates an inventory movement or
+edits an inventory bucket. Conversely, an inventory movement never
+requires a rack to exist or have enough assigned stock. Movement-triggered rack
+work is applied in the same database transaction as the movement; users then
+complete the physical put-away or pull-out separately. The generic activity log
+records operation metadata but omits rack quantity deltas, so it is not a
+rack-movement ledger.
+
+| Inventory movement shape | Default rack task |
+| --- | --- |
+| Outside On hand → Available or Booked | Pending rack-in increases at the destination store |
+| Available or Booked → outside On hand | Pending rack-out increases at the source store |
+| Available ↔ Booked within one store | No task: both buckets are On hand |
+| Available-to-Available transfer between stores | Rack-out at the source and rack-in at the destination |
+| Outside On hand → outside On hand | No rack task |
+
+These triggers are based on the On hand boundary, so movements among any other
+buckets do not touch rack quantities or pending work. Completing rack-in adds
+the units to the selected rack and decreases pending rack-in; completing
+rack-out removes units from a selected rack and decreases pending rack-out.
+Setting a rack count also clears matching pending work up to the count change.
+Rack counts cannot exceed On hand plus units still awaiting rack-out. The rack
+and pending values update atomically, without touching inventory balances.
 
 Every important mutation writes an `ActivityLog` entry (append-only, with reason
 and before/after snapshots), and any override of a business rule requires a
@@ -176,7 +212,17 @@ schema and unique index, then the idempotent
 totals, resolves legacy duplicate active associations, recomputes payment
 allocation/unallocated balances, and populates the unique active-order key. Do not
 execute the SQL migration after `db push` has already created those schema
-objects.
+objects. Before `db push`, the same rollout runs
+`scripts/migrations/replace-on-hand-with-available.mjs`: it adds the new enum
+value, relabels legacy `ON_HAND` balance and movement rows as `AVAILABLE` without
+changing quantities, then lets Prisma remove the old enum member. Existing
+`BOOKED` balances are preserved, so physical on-hand is derived as
+`AVAILABLE + BOOKED` after the rollout. The rack schema is additive; its direct
+DDL equivalent is `prisma/migrations/20261213140000_physical_store_racks` (do
+not apply it after `db push`). `npm run db:migrate` also runs
+`scripts/migrations/add-inventory-rack-permissions.mjs` after the schema push to
+upsert the rack permission catalogue entries and grant them to an existing
+Store Manager role. Fresh databases receive the same permissions from the seed.
 
 **Courier setup.** Settings → Courier stores credentials per provider. The
 effective courier is shown at the top of the screen; with nothing configured, a

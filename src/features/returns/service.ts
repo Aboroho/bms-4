@@ -322,10 +322,10 @@ export async function createReturn(
  * Moves quantities from the return / exchange transit bucket to an outcome.
  * The stock decisions are exactly the policy's:
  *
- *   Return processing → Returned : Incoming transit → On hand
+ *   Return processing → Returned : Incoming transit → Available
  *   Return processing → Damaged  : Incoming transit → Damaged
  *   Return processing → Lost     : Incoming transit → Lost
- *   Exchange processing → Exchanged : Incoming transit → On hand
+ *   Exchange processing → Exchanged : Incoming transit → Available
  */
 export async function markReturned(
   user: SessionUser,
@@ -846,7 +846,7 @@ export async function cancelExchangeOrder(user: SessionUser, exchangeOrderId: st
 
 /**
  * Receives the original goods of an exchange: Exchange processing → Exchanged
- * moves Incoming transit → On hand and completes the link.
+ * moves Incoming transit → Available and completes the link.
  */
 export async function receiveExchangeGoods(
   user: SessionUser,

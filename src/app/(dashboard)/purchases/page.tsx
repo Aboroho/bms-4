@@ -84,6 +84,7 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
         );
       },
       hideOnMobile: true,
+      hideInCompact: true,
     },
     { key: 'status', header: 'Status', cell: (row) => <StatusBadge status={row.status} /> },
     ...(showCosts
@@ -102,7 +103,7 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
     <div className="space-y-4">
       <PageHeader
         title="Purchases"
-        description="Vendor details are captured per purchase. Units enter In air when ordered and move On hand only when received."
+        description="Vendor details are captured per purchase. Units enter In air when ordered and move into Available only when received."
         breadcrumbs={[{ label: 'Purchasing' }, { label: 'Purchases' }]}
         actions={
           user.permissions.has('purchases.create') || user.isAdministrator ? (
@@ -153,6 +154,8 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
       <DataTable
         columns={columns}
         rows={rows}
+        compact
+        compactLabel={(row) => row.code}
         getRowKey={(row) => row.id}
         getRowHref={(row) => `/purchases/${row.id}`}
         mobileCard={(row) => {

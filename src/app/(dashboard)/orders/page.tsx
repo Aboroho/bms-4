@@ -246,14 +246,16 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     {
       key: 'phone',
       header: 'Phone',
+      hideInCompact: true,
       cell: (row) => <span className="text-sm font-medium tabular-nums text-foreground">{formatPhone(row.customerPhone)}</span>,
     },
     {
       key: 'channel',
       header: 'Channel',
+      hideInCompact: true,
       cell: (row) => <span className="text-sm">{CHANNELS[row.channel] ?? row.channel}</span>,
     },
-    { key: 'store', header: 'Store', cell: (row) => <span className="text-sm">{row.store.name}</span> },
+    { key: 'store', header: 'Store', hideInCompact: true, cell: (row) => <span className="text-sm">{row.store.name}</span> },
     {
       key: 'total',
       header: 'Total amount',
@@ -273,6 +275,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     {
       key: 'outcomes',
       header: 'Quantity outcomes',
+      hideInCompact: true,
       cell: (row) => {
         // Each line holds exactly one status, so the tallies are plain sums. A
         // line in RETURN_PROCESSING is still owed; returned units live on their
@@ -346,10 +349,11 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         </div>
       ),
     },
-    { key: 'settlement', header: 'Settlement', cell: (row) => <StatusBadge status={row.settlementStatus} /> },
+    { key: 'settlement', header: 'Settlement', hideInCompact: true, cell: (row) => <StatusBadge status={row.settlementStatus} /> },
     {
       key: 'warnings',
       header: 'Warnings',
+      hideInCompact: true,
       cell: (row) => {
         const warnings = rowWarnings(row);
         if (warnings.length === 0) return <span className="text-xs text-muted-foreground">—</span>;
@@ -465,6 +469,8 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       <DataTable
         columns={columns}
         rows={rows}
+        compact
+        compactLabel={(row) => row.code}
         getRowKey={(row) => row.id}
         className="rounded-none border-0 bg-transparent shadow-none md:overflow-hidden md:rounded-xl md:border md:bg-card"
         mobileCardRendersSelection={true}

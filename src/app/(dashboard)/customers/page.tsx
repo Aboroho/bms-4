@@ -80,6 +80,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
       key: 'altPhone',
       header: 'Alternative phone',
       hideOnMobile: true,
+      hideInCompact: true,
       cell: (row) => <span className="tabular-nums text-muted-foreground">{row.altPhone ? formatPhone(row.altPhone) : '—'}</span>,
     },
     { key: 'orders', header: 'Orders', align: 'right', cell: (row) => <span className="tabular-nums">{row._count.orders}</span> },
@@ -88,6 +89,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
       header: 'Total purchase value',
       align: 'right',
       hideOnMobile: true,
+      hideInCompact: true,
       cell: (row) => <span className="tabular-nums">{formatMoney(row.totalPurchaseValue)}</span>,
     },
     {
@@ -95,6 +97,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
       header: 'Last order date',
       align: 'right',
       hideOnMobile: true,
+      hideInCompact: true,
       cell: (row) => <span className="text-xs text-muted-foreground">{row.lastOrderDate ? formatDate(row.lastOrderDate) : 'Never'}</span>,
     },
     { key: 'status', header: 'Status', cell: (row) => <StatusBadge status={row.status} /> },
@@ -194,6 +197,8 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
       <DataTable
         columns={columns}
         rows={rows}
+        compact
+        compactLabel={(row) => row.name}
         getRowKey={(row) => row.id}
         bulkBar={<CustomerBulkBar selectableIds={rows.map((row) => row.id)} canEdit={canEdit} />}
         getRowHref={(row) => `/customers/${row.id}`}

@@ -40,7 +40,7 @@ async function makeProduct(title: string): Promise<string> {
   return (await prisma.stockItem.findFirstOrThrow({ where: { productId: id } })).id;
 }
 
-/** Opening stock is an On-hand ledger row (policy §9), never a fixed column. */
+/** Opening stock is an Available-bucket ledger row (policy §9), never a fixed column. */
 async function stockIn(quantity: number) {
   await seedStockIn(prisma, { storeId, stockItemId, quantity, actorName: admin.name });
 }

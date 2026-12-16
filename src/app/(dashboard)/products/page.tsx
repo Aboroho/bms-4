@@ -86,12 +86,12 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
       ),
     },
     { key: 'type', header: 'Type', cell: (row) => <Badge variant="outline">{row.productType === 'REGULAR' ? 'Regular' : `Variant · ${row.variantCount}`}</Badge> },
-    { key: 'category', header: 'Category', cell: (row) => <span className="text-sm">{row.categoryName}</span>, hideOnMobile: true },
+    { key: 'category', header: 'Category', cell: (row) => <span className="text-sm">{row.categoryName}</span>, hideOnMobile: true, hideInCompact: true },
     { key: 'status', header: 'Status', cell: (row) => <StatusBadge status={row.status} /> },
-    { key: 'stock', header: 'Stock', align: 'right', cell: (row) => <span className="tabular-nums">{row.stockOnHand}</span>, hideOnMobile: true },
+    { key: 'available', header: 'Available', align: 'right', cell: (row) => <span className="tabular-nums">{row.availableStock}</span>, hideOnMobile: true },
     { key: 'price', header: 'Price', align: 'right', cell: (row) => <span className="tabular-nums">{formatMoney(row.sellingPrice)}</span> },
     ...(showCosts
-      ? [{ key: 'cost', header: 'Cost from', align: 'right' as const, cell: (row: (typeof rows)[number]) => <span className="tabular-nums">{row.cost ? formatMoney(row.cost) : '—'}</span>, hideOnMobile: true }]
+      ? [{ key: 'cost', header: 'Cost from', align: 'right' as const, cell: (row: (typeof rows)[number]) => <span className="tabular-nums">{row.cost ? formatMoney(row.cost) : '—'}</span>, hideOnMobile: true, hideInCompact: true }]
       : []),
   ];
 
@@ -172,6 +172,8 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
       <DataTable
         columns={columns}
         rows={rows}
+        compact
+        compactLabel={(row) => row.title}
         getRowKey={(row) => row.id}
         getRowHref={(row) => `/products/${row.id}`}
         mobileCard={(row) => (
@@ -195,7 +197,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 <StatusBadge status={row.status} />
                 <Badge variant="outline">{row.productType === 'REGULAR' ? 'Regular' : `Variant · ${row.variantCount}`}</Badge>
-                <span className="ml-auto text-xs tabular-nums text-muted-foreground">Stock {row.stockOnHand}</span>
+                <span className="ml-auto text-xs tabular-nums text-muted-foreground">Available {row.availableStock}</span>
               </div>
             </div>
           </div>

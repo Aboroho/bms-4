@@ -9,6 +9,7 @@ import {
   type PermissionKey,
 } from '@/lib/permissions';
 import { canResolveDeliveryAttention } from '@/features/orders/permissions';
+import { visibleGroups } from '@/features/auth/navigation';
 
 const REQUIRED_ADMIN_ONLY = [
   'inventory.override',
@@ -30,6 +31,19 @@ describe('permission catalogue', () => {
     expect(new Set(keys).size).toBe(keys.length);
     expect(ALL_PERMISSION_KEYS.length).toBe(keys.length);
     expect(keys).not.toContain('orders.dispatch');
+  });
+
+  it('defines rack viewing and management as separate non-admin permissions', () => {
+    expect(PERMISSIONS.find((permission) => permission.key === 'inventory.racks.view')).toMatchObject({ group: 'Inventory', adminOnly: false });
+    expect(PERMISSIONS.find((permission) => permission.key === 'inventory.racks.manage')).toMatchObject({ group: 'Inventory', adminOnly: false });
+  });
+
+  it('shows the rack navigation entry for either rack permission', () => {
+    const hasRackLink = (permissions: string[]) =>
+      visibleGroups(permissions, false).flatMap((group) => group.items).some((item) => item.href === '/inventory/racks');
+    expect(hasRackLink(['inventory.racks.view'])).toBe(true);
+    expect(hasRackLink(['inventory.racks.manage'])).toBe(true);
+    expect(hasRackLink(['inventory.view'])).toBe(false);
   });
 
   it('evaluates permission sets and arrays', () => {

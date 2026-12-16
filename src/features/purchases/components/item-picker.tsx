@@ -120,7 +120,7 @@ export function ItemPicker({
         ) : null}
       </div>
       {open ? (
-        <div id="item-picker-results" className="absolute z-30 mt-1 max-h-[320px] w-full overflow-y-auto rounded-lg border bg-popover p-1 shadow-lg">
+        <div id="item-picker-results" className="absolute z-30 mt-2 max-h-[min(24rem,60dvh)] w-full overflow-y-auto rounded-2xl border border-border/80 bg-popover p-1.5 shadow-xl shadow-foreground/10">
           {/*
             The previously fetched rows stay on screen while the next search is
             in flight (dimmed, not replaced by a skeleton): swapping the list

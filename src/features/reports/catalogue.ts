@@ -105,9 +105,9 @@ export const REPORTS: ReportDefinition[] = [
   },
   {
     slug: 'current-stock',
-    title: 'Current stock',
+    title: 'Inventory position',
     category: 'Inventory',
-    description: 'On hand, booked, current stock (on hand plus booked), sellable availability, transit, damaged and lost for every variant.',
+    description: 'Stored Available and Booked balances, derived on-hand, all transit buckets, damaged, complete, lost and in-air stock for every variant.',
     drilldown: 'inventory',
     filters: ['category', 'stockStatus'],
   },
@@ -221,7 +221,7 @@ export const REPORTS: ReportDefinition[] = [
     slug: 'dispatch-today',
     title: 'Dispatched today',
     category: 'Inventory',
-    description: 'The packing sheet: dispatched today, still reserved, returned today and current stock per variant. Print it as CSV or PDF.',
+    description: 'The packing sheet: dispatched today, still reserved, returned today and current on-hand per variant. Print it as CSV or PDF.',
     filters: ['store'],
   },
   {

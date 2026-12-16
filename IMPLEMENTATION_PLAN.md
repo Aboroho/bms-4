@@ -28,15 +28,15 @@ Prisma + MySQL/MariaDB, with feature-first modules under `src/features`.
   inventory ledger reference `stockItemId` only.
 - **Ten-value ledger**: `InventoryBalance` holds one row per
   (variant, bucket, store) for the nine store-scoped buckets (`IN_AIR`,
-  `LOST_IN_AIR`, `ON_HAND`, `BOOKED`, `INCOMING_TRANSIT`, `OUTGOING_TRANSIT`,
+  `LOST_IN_AIR`, `AVAILABLE`, `BOOKED`, `INCOMING_TRANSIT`, `OUTGOING_TRANSIT`,
   `DAMAGED`, `COMPLETE`, `LOST`). `NULL` is the balancing side, has no balance
   row, and carries no store. `applyMovements` takes a source and destination
   bucket per movement, refuses any source that does not hold the quantity, and
   writes balances and immutable `InventoryMovement` rows in the caller's
   transaction. Every movement points at exactly one typed line matching its
   document type. Every document (order outcome, purchase receipt, transfer,
-  adjustment, exchange, reversal) is explained by its movements, and
-  `available = onHand − booked`.
+  adjustment, exchange, reversal) is explained by its movements. `AVAILABLE` is
+  the sole sellable bucket; physical on-hand is derived as `AVAILABLE + BOOKED`.
 - **Movement history is irreversible**: posted movements are never edited or
   deleted. Open purchases may be edited or cancelled under their quantity rules;
   posted transfers and adjustments are corrected only by compensating movements

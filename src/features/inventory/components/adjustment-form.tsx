@@ -31,7 +31,7 @@ type DraftLine = {
 
 function newLine(): DraftLine {
   // Row key only: React identity for the draft row, never sent to the server.
-  return { key: generateIdempotencyKey(), item: null, sourceBucket: 'NULL', destinationBucket: 'ON_HAND', quantity: '1' };
+  return { key: generateIdempotencyKey(), item: null, sourceBucket: 'NULL', destinationBucket: 'AVAILABLE', quantity: '1' };
 }
 
 /**

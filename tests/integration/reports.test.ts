@@ -331,17 +331,17 @@ describe('sales reports', () => {
 });
 
 describe('stock reports', () => {
-  it('reports physical stock as on hand plus booked and keeps sellable availability separate', async () => {
+  it('reports derived on-hand as Available plus Booked and keeps sellable availability separate', async () => {
     await makeOrder({ quantity: 3 });
     const result = await runReport(admin, 'current-stock', filters(), RANGE());
     const row = result!.table.rows.find((entry) => String(entry.sku).startsWith('RPT'));
     expect(row).toBeTruthy();
-    // An order books its units: they leave On hand and wait in Booked.
-    expect(row!.onHand).toBe(47);
+    // An order reserves from Available into Booked; derived on-hand stays 50.
+    expect(row!.onHand).toBe(50);
     expect(row!.booked).toBe(3);
-    expect(row!.currentStock).toBe(50);
-    expect(row!.available).toBe(44);
-    expect(result!.table.totals).toMatchObject({ onHand: 47, booked: 3, currentStock: 50, available: 44 });
+    expect(row!.available).toBe(47);
+    expect(result!.table.totals).toMatchObject({ onHand: 50, booked: 3, available: 47 });
+    expect(result!.table.columns.some((column) => column.label === 'Current stock')).toBe(false);
   });
 
   it('shows the ledger movement for the period', async () => {

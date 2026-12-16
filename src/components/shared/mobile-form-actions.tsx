@@ -30,7 +30,7 @@ export function MobileFormActions({ children, className }: { children: React.Rea
        * its own actions.
        */
       className={cn(
-        'fixed inset-x-0 z-40 flex items-center gap-2 border-t bg-background/95 px-4 py-2.5 shadow-[0_-8px_24px_-12px_rgba(0,0,0,0.2)] backdrop-blur supports-[backdrop-filter]:bg-background/85 lg:hidden',
+        'fixed inset-x-0 z-40 flex items-center gap-2 border-t border-border/80 bg-card/95 px-4 py-2.5 shadow-[0_-8px_24px_-12px_rgba(15,23,42,0.22)] backdrop-blur-xl supports-[backdrop-filter]:bg-card/85 lg:hidden',
         'bottom-[calc(4rem+env(safe-area-inset-bottom))] md:bottom-0 md:pb-[max(0.625rem,env(safe-area-inset-bottom))]',
         className,
       )}

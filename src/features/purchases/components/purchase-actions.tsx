@@ -14,7 +14,7 @@ import { cancelPurchaseAction, completePurchaseAction } from '@/features/purchas
  * Completing records every unit that never arrived as Lost in air — the only
  * honest way out of In air. Cancelling reverses every movement the purchase
  * wrote, so it is the path for an order that was placed by mistake; it is
- * refused once the received stock has left On hand.
+ * refused once the received stock has left Available.
  */
 export function PurchaseActions({
   purchaseId,

@@ -65,10 +65,6 @@ function check(name, ok, detail) {
   }
 }
 
-function has(body, needle, label) {
-  check(label ?? `contains "${needle}"`, body.includes(needle));
-}
-
 async function signIn(jar, email, password) {
   const res = await request('/api/auth/sign-in/email', {
     jar,
@@ -77,13 +73,6 @@ async function signIn(jar, email, password) {
     body: JSON.stringify({ email, password }),
   });
   check(`sign in as ${email}`, res.status === 200, `status ${res.status}`);
-}
-
-/** Server actions are posted to page URLs; we only need to prove the page serves the form. */
-async function pageHasForm(path, jar, marker) {
-  const body = await html(path, { jar });
-  has(body, marker, `${path} renders "${marker}"`);
-  return body;
 }
 
 const ADMIN_PAGES = [
@@ -98,6 +87,7 @@ const ADMIN_PAGES = [
   ['/transfers/new', 'Route'],
   ['/inventory', 'Inventory'],
   ['/inventory/adjustments', 'Adjustment'],
+  ['/inventory/racks', 'Store racks'],
   ['/payments', 'Payments'],
   ['/returns', 'Returns'],
   ['/customers', 'Customers'],
@@ -307,7 +297,7 @@ async function main() {
   // table used to render them as medium-weight grey text indistinguishable from
   // the data under them.
   check('order table headers are sticky', ordersList.includes('sticky top-0'));
-  check('order table headers are bold', /<th[^>]*font-semibold/.test(ordersList));
+  check('order table headers are bold', /<th[^>]*font-(?:semibold|bold)/.test(ordersList));
   check('order table headers are labelled in capitals', /<th[^>]*uppercase/.test(ordersList));
 
   // A pending order still shows the controls that act on its existence.
@@ -317,23 +307,27 @@ async function main() {
     const pendingDetail = await html(pendingHref.replace(/^href="/, '').replace(/"$/, ''), { jar: 'admin' });
     check('a pre-dispatch order offers cancellation', pendingDetail.includes('Cancel order'));
     check('a pre-dispatch order can have its items edited', pendingDetail.includes('Edit items'));
-    check('a pre-dispatch order can have its customer edited', pendingDetail.includes('Edit customer'));
-    check('the financial tab explains what is still owed', pendingDetail.includes('Still to collect'));
-    check('net collected is stated separately from gross', pendingDetail.includes('Net collected'));
-    check('the order states when it was placed', pendingDetail.includes('Placed'));
-    // The reported bug was "no highlighted date/time on the order page": the
-    // milestones existed only as small print inside other cards. They now sit in
-    // a labelled timeline band above the tabs.
-    check('the order dates sit in their own timeline band', pendingDetail.includes('aria-label="Order timeline"'));
-    check('the timeline names the placed stage', pendingDetail.includes('>Placed<'));
-    check('the timeline names the created stage', pendingDetail.includes('>Created<'));
-    check('the timeline prints a real date', /\d{1,2} [A-Z][a-z]{2} \d{4}/.test(pendingDetail));
+    // Customer, financial, and activity details are separate tabs. This HTTP-only
+    // smoke test checks the tab affordances in rendered HTML and the content wiring
+    // in the server page; the inactive tab bodies are not mounted until a browser
+    // activates them.
+    check('customer details have a dedicated tab', pendingDetail.includes('Customer &amp; Courier'));
+    check('the customer editor is wired into that tab', /<TabsContent value="customer-courier"[\s\S]*?<OrderCustomerEditor/.test(readFileSync('src/app/(dashboard)/orders/[id]/page.tsx', 'utf8')));
+    check('financial details have a dedicated tab', pendingDetail.includes('Financial Summary'));
+    const orderDetailSource = readFileSync('src/app/(dashboard)/orders/[id]/page.tsx', 'utf8');
+    check('paid amount and courier collection are shown as separate figures', orderDetailSource.includes('Total amount paid so far') && orderDetailSource.includes('Actual amount collected by the courier'));
+    check(
+      'the header distinguishes expected COD from actual collected amount',
+      pendingDetail.includes('Courier Collectable (COD)') && pendingDetail.includes('Amount the courier is expected to collect.') && pendingDetail.includes('Collected'),
+    );
+    check('the order timeline is grouped under Related Activity', pendingDetail.includes('Related Activity') && orderDetailSource.includes('<TabsContent value="related-activity"'));
+    check('the timeline records placed and created milestones', orderDetailSource.includes("{ label: 'Placed'") && orderDetailSource.includes("{ label: 'Created'"));
+    check('the order timeline includes a real placed or created date', /\d{1,2} [A-Z][a-z]{2} \d{4}/.test(pendingDetail));
     // Every copyable datum carries its own copy control beside it, not in a corner.
     check('the order code has a copy button beside it', pendingDetail.includes('Copy order code'));
-    check('the customer phone has a copy button beside it', pendingDetail.includes('Copy phone number'));
-    check('the delivery address has a copy button beside it', pendingDetail.includes('Copy delivery address'));
-    check('the courier payable amount is called out', pendingDetail.includes('Courier collects'));
-    check('returns and exchanges live in their own tab', pendingDetail.includes('Returns &amp; Exchanges'));
+    check('the customer phone has a copy control in its tab', orderDetailSource.includes('CopyButton value={order.customerPhone}'));
+    check('the delivery address has a copy control in its tab', orderDetailSource.includes('label="Delivery address"'));
+    check('returns and exchanges have separate tabs', pendingDetail.includes('Return &amp; Delivery') && pendingDetail.includes('Exchange History'));
     // Removing an item belongs in Edit items, not in a per-line "cancel" action.
     check('line actions no longer offer a per-line cancel', !pendingDetail.includes('Cancel this line'));
   }
@@ -384,6 +378,8 @@ async function main() {
 
   console.log('\nPermissions (staff)');
   await html('/orders', { jar: 'staff' });
+  const staffRacks = await html('/inventory/racks', { jar: 'staff' });
+  check('staff without rack permissions sees a clear no-access state', staffRacks.includes('No rack access'));
   const staffReports = await html('/reports', { jar: 'staff' });
   check('staff sees the no-access card, not a crash', staffReports.includes('access') || staffReports.includes('Reports'));
   const staffExport = await request('/api/reports/export?report=profit-and-loss&format=csv', { jar: 'staff' });
@@ -395,7 +391,8 @@ async function main() {
   const missingOrder = await html('/orders/does-not-exist', { jar: 'admin' });
   check('missing order shows the not-found screen', /couldn|not found/i.test(missingOrder));
   check('missing order does not show order UI', !missingOrder.includes('Payment summary'));
-  await html('/activity', { jar: 'staff' });
+  const staffActivity = await html('/activity', { jar: 'staff' });
+  check('staff without activity permission sees a clear no-access state', staffActivity.includes('No activity access'));
 
   console.log(`\n${pass} passed, ${failures.length} failed`);
   if (failures.length > 0) {

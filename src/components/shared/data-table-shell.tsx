@@ -27,6 +27,8 @@ export type Column<T> = {
   className?: string;
   align?: 'left' | 'right' | 'center';
   hideOnMobile?: boolean;
+  /** Hide this secondary field in compact operational rows and reveal it on expand. */
+  hideInCompact?: boolean;
   /**
    * Set on columns that own their own links or controls (a name that opens the
    * record, a checkbox, a row action). The shell then leaves the cell alone
@@ -90,6 +92,9 @@ export function DataTable<T>({
   mobileDisclosureClassName,
   mobileDisclosureOpenClassName,
   mobileCardRendersSelection,
+  compact = false,
+  compactDetail,
+  compactLabel,
 }: {
   columns: Column<T>[];
   rows: T[];
@@ -121,6 +126,12 @@ export function DataTable<T>({
   mobileDisclosureOpenClassName?: string;
   /** When true, the mobileCard renders its own selection control (no auto control). */
   mobileCardRendersSelection?: boolean;
+  /** Use condensed desktop rows with secondary columns revealed in an expander. */
+  compact?: boolean;
+  /** Optional grouped detail rendered below secondary columns in compact mode. */
+  compactDetail?: (row: T) => React.ReactNode;
+  /** A short record identifier for accessible expand/collapse controls. */
+  compactLabel?: (row: T) => string;
 }) {
   if (rows.length === 0) {
     const action =
@@ -139,21 +150,27 @@ export function DataTable<T>({
    * *identity* column, not that checkbox, is the useful one to pin while a
    * tablet scrolls the table sideways.
    */
-  const pinnedColumnIndex = columns.findIndex((column) => column.key !== 'select');
-  const selectionColumnIndex = columns.findIndex((column) => column.key === 'select');
+  const visibleColumns = compact ? columns.filter((column) => !column.hideInCompact) : columns;
+  const hasExpander = compact || Boolean(expandRow);
+  const pinnedColumnIndex = visibleColumns.findIndex((column) => column.key !== 'select');
+  const selectionColumnIndex = visibleColumns.findIndex((column) => column.key === 'select');
   const hasSelectionColumn = selectionColumnIndex >= 0;
-  const pinnedIdentityOffset = expandRow
-    ? hasSelectionColumn
-      ? 'md:left-[4.75rem]'
-      : 'md:left-9'
+  const pinnedIdentityOffset = hasExpander
+      ? hasSelectionColumn
+      ? 'md:left-20'
+      : 'md:left-10'
     : hasSelectionColumn
       ? 'md:left-10'
       : 'md:left-0';
-  const selectionOffset = expandRow ? 'md:left-9' : 'md:left-0';
+  const selectionOffset = hasExpander ? 'md:left-10' : 'md:left-0';
 
   return (
-    <div className={cn('overflow-hidden rounded-xl border bg-card', className)}>
-      {bulkBar ? <div className="border-b bg-muted/20 px-4 py-2">{bulkBar}</div> : null}
+    <div className={cn(
+      'overflow-hidden rounded-2xl border bg-card shadow-sm shadow-foreground/[0.025]',
+      compact && 'border-0 bg-transparent shadow-none md:overflow-hidden md:rounded-2xl md:border md:bg-card md:shadow-sm',
+      className,
+    )}>
+      {bulkBar ? <div className="border-b bg-muted/30 px-4 py-2.5">{bulkBar}</div> : null}
       {/* Desktop table — sticky header, always-visible horizontal scrollbar */}
       <div className="scrollbar-table hidden max-h-[calc(100dvh-22rem)] overflow-y-auto md:block">
         <Table>
@@ -167,8 +184,8 @@ export function DataTable<T>({
           >
             <TableRow className="bg-muted hover:bg-muted">
               {/* Keep the header aligned with the body's expander cell. */}
-              {expandRow ? <TableHead className="sticky left-0 z-30 w-9 bg-muted pr-0" aria-label="Expand" /> : null}
-              {columns.map((column, index) => (
+              {hasExpander ? <TableHead className="sticky left-0 z-30 w-10 bg-muted pr-1" aria-label="Expand" /> : null}
+              {visibleColumns.map((column, index) => (
                 <TableHead
                   key={column.key}
                   className={cn(
@@ -194,7 +211,7 @@ export function DataTable<T>({
               const rowKey = getRowKey(row);
               const cells = (
                 <>
-                  {columns.map((column, index) => (
+                  {visibleColumns.map((column, index) => (
                     <TableCell
                       key={column.key}
                       /*
@@ -222,19 +239,41 @@ export function DataTable<T>({
                 </>
               );
               /*
-               * Expanding is the only part of the table that needs state, so it
-               * lives in a small client component. The cells are rendered here,
-               * on the server: `Column.cell` is a function, and functions cannot
-               * cross into a client component.
+               * Compact detail is assembled here on the server. Only the
+               * disclosure state crosses into the tiny client row component;
+               * column renderers and feature logic remain server-side.
                */
-              if (expandRow) {
+              if (hasExpander) {
+                const compactColumns = compact ? columns.filter((column) => column.hideInCompact && column.key !== 'select') : [];
+                const detailSections: React.ReactNode[] = [];
+                if (compactColumns.length > 0) {
+                  detailSections.push(
+                    <dl key="compact-fields" className="grid gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
+                      {compactColumns.map((column) => (
+                        <div key={column.key} className="min-w-0 space-y-1">
+                          <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+                            {column.mobileLabel ?? column.header}
+                          </dt>
+                          <dd className={cn('min-w-0 break-words text-sm text-foreground', column.align === 'right' && 'tabular-nums')}>
+                            {column.cell(row)}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>,
+                  );
+                }
+                const customDetail = compactDetail?.(row);
+                if (customDetail) detailSections.push(<div key="custom-detail">{customDetail}</div>);
+                const expandedContent = expandRow?.content[rowKey];
+                if (expandedContent) detailSections.push(<div key="expanded-content" className="border-t border-border/70 pt-3">{expandedContent}</div>);
+                const detail = <div className="space-y-3">{detailSections}</div>;
                 return (
                   <ExpandableRowPair
                     key={rowKey}
                     cells={cells}
-                    detail={expandRow.content[rowKey]}
-                    label={expandRow.labels?.[rowKey] ?? 'row'}
-                    columnCount={columns.length + 1}
+                    detail={detail}
+                    label={compactLabel?.(row) ?? 'record'}
+                    columnCount={visibleColumns.length + 1}
                   />
                 );
               }
@@ -257,12 +296,12 @@ export function DataTable<T>({
        * card stays readable without hiding the underlying data; row selection
        * and expandable detail remain available on the card.
        */}
-      <div className={cn('md:hidden', mobileContainerClassName ?? 'divide-y')}>
+      <div className={cn('md:hidden', mobileContainerClassName ?? (compact ? 'space-y-2 p-1 sm:space-y-3' : 'divide-y'))}>
         {rows.map((row) => {
           const rowKey = getRowKey(row);
           const interactive = columns.some((column) => column.interactive || column.key === 'select');
           const selectionColumn = columns.find((column) => column.key === 'select');
-          const hiddenColumns = columns.filter((column) => column.hideOnMobile && column.key !== 'select');
+          const hiddenColumns = columns.filter((column) => (column.hideOnMobile || (compact && column.hideInCompact)) && column.key !== 'select');
           const hiddenDetails = hiddenColumns.length > 0 ? (
             <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
               {hiddenColumns.map((column) => (
@@ -273,11 +312,18 @@ export function DataTable<T>({
               ))}
             </dl>
           ) : null;
-          const expandedDetail = mobileExpandRow ? mobileExpandRow(row) : expandRow?.content[rowKey];
+          const rowExpansion = mobileExpandRow ? mobileExpandRow(row) : expandRow?.content[rowKey];
+          const customDetail = compactDetail?.(row);
+          const expandedSections = [rowExpansion, customDetail].filter(Boolean);
+          const expandedDetail = expandedSections.length > 0 ? (
+            <div className="space-y-3">
+              {expandedSections.map((section, index) => <div key={index}>{section}</div>)}
+            </div>
+          ) : null;
           const detail = hiddenDetails && expandedDetail ? (
             <div className="space-y-3">
               {hiddenDetails}
-              <div className="border-t pt-3">{expandedDetail}</div>
+              <div className="border-t border-border/70 pt-3">{expandedDetail}</div>
             </div>
           ) : hiddenDetails ?? expandedDetail;
           const detailLabel = mobileDetailLabel ? mobileDetailLabel(row) : (expandRow?.labels?.[rowKey] ?? (hiddenDetails ? 'More details' : 'Show details'));
@@ -293,7 +339,7 @@ export function DataTable<T>({
                */
               detail={detail}
               detailLabel={detailLabel}
-              className={mobileItemClassName}
+              className={mobileItemClassName ?? (compact ? 'overflow-hidden rounded-xl border bg-card shadow-sm shadow-foreground/[0.025]' : undefined)}
               disclosureClassName={mobileDisclosureClassName}
               disclosureOpenClassName={mobileDisclosureOpenClassName}
             >
@@ -307,7 +353,7 @@ export function DataTable<T>({
                   mobileCard(row)
                 )
               ) : (
-                <MobileColumns row={row} columns={columns} />
+                <MobileColumns row={row} columns={columns} compact={compact} />
               )}
             </MobileRow>
           );
@@ -320,13 +366,39 @@ export function DataTable<T>({
 
 export function TableSkeleton({ rows = 8, columns = 5 }: { rows?: number; columns?: number }) {
   return (
-    <div className="overflow-hidden rounded-xl border bg-card">
-      <div className="space-y-3 p-4">
+    <div className="overflow-hidden rounded-2xl border bg-card shadow-sm shadow-foreground/[0.025]">
+      <div className="hidden space-y-4 p-4 md:block">
+        <div className="flex items-center gap-4 border-b pb-3">
+          {Array.from({ length: columns }).map((_, colIndex) => (
+            <Skeleton key={colIndex} className={cn('h-3', colIndex === 0 ? 'w-32' : 'flex-1')} />
+          ))}
+        </div>
         {Array.from({ length: rows }).map((_, rowIndex) => (
           <div key={rowIndex} className="flex items-center gap-4">
             {Array.from({ length: columns }).map((__, colIndex) => (
               <Skeleton key={colIndex} className={cn('h-5', colIndex === 0 ? 'w-40' : 'flex-1')} />
             ))}
+          </div>
+        ))}
+      </div>
+      <div className="space-y-2 p-2 md:hidden">
+        {Array.from({ length: Math.min(rows, 6) }).map((_, rowIndex) => (
+          <div key={rowIndex} className="space-y-3 rounded-xl border p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 flex-1 space-y-2">
+                <Skeleton className="h-4 w-2/3" />
+                <Skeleton className="h-3 w-1/3" />
+              </div>
+              <Skeleton className="h-6 w-16 rounded-full" />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              {Array.from({ length: Math.max(2, Math.min(columns - 1, 4)) }).map((__, colIndex) => (
+                <div key={colIndex} className="space-y-1.5">
+                  <Skeleton className="h-2.5 w-12" />
+                  <Skeleton className="h-4 w-20" />
+                </div>
+              ))}
+            </div>
           </div>
         ))}
       </div>
@@ -399,15 +471,16 @@ function MobileSelectionControl<T>({ row, column }: { row: T; column: Column<T> 
  * label/value pairs. A cell that is empty renders nothing rather than a dash
  * with an orphaned label.
  */
-function MobileColumns<T>({ row, columns }: { row: T; columns: Column<T>[] }) {
+function MobileColumns<T>({ row, columns, compact }: { row: T; columns: Column<T>[]; compact: boolean }) {
   /*
    * The first cell that can carry the row's identity becomes the card header.
    * That is not always `columns[0]`: bulk selection sits first on some pages,
    * but it is a separate action and must remain reachable beside the identity.
    */
   const selection = columns.find((column) => column.key === 'select');
-  const identity = columns.find((column) => !column.hideOnMobile && column.key !== 'select') ?? columns.find((column) => column.key !== 'select');
-  const rest = columns.filter((column) => column !== identity && !column.hideOnMobile && column.key !== 'select');
+  const isHidden = (column: Column<T>) => column.hideOnMobile || (compact && column.hideInCompact);
+  const identity = columns.find((column) => !isHidden(column) && column.key !== 'select') ?? columns.find((column) => column.key !== 'select');
+  const rest = columns.filter((column) => column !== identity && !isHidden(column) && column.key !== 'select');
   return (
     <>
       <div className="flex min-w-0 items-start justify-between gap-2">

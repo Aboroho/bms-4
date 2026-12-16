@@ -226,7 +226,7 @@ export async function listOrderPickerProducts(params: {
       const hasStock = params.storeId
         ? product.variants.some((variant) => {
             if (!variant.stockItemId) return false;
-            return (availability?.get(variant.stockItemId)?.onHand ?? 0) > 0;
+            return (availability?.get(variant.stockItemId)?.available ?? 0) > 0;
           })
         : true;
       return params.availability === 'IN_STOCK' ? hasStock : !hasStock;

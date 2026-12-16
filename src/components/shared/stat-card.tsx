@@ -26,16 +26,23 @@ export function StatCard({
     destructive: 'text-destructive',
     info: 'text-info',
   }[tone];
+  const iconToneClass = {
+    default: 'bg-primary/10 text-primary',
+    success: 'bg-success/10 text-success',
+    warning: 'bg-warning/15 text-warning-foreground dark:text-warning',
+    destructive: 'bg-destructive/10 text-destructive',
+    info: 'bg-info/10 text-info',
+  }[tone];
   const content = (
-    <div className={cn('rounded-xl border bg-card p-4 shadow-sm transition-colors', href && 'hover:border-primary/40 hover:bg-accent/40', className)}>
+    <div className={cn('rounded-2xl border border-border/80 bg-card p-4 shadow-sm shadow-foreground/[0.025] transition-[border-color,box-shadow,transform]', href && 'hover:-translate-y-0.5 hover:border-primary/35 hover:shadow-md', className)}>
       <div className="flex items-center justify-between gap-2">
-        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
-        {Icon ? <Icon className="size-4 text-muted-foreground" aria-hidden /> : null}
+        <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">{label}</p>
+        {Icon ? <span className={cn('flex size-9 items-center justify-center rounded-xl', iconToneClass)}><Icon className="size-[18px]" aria-hidden /></span> : null}
       </div>
-      <p className={cn('mt-2 text-2xl font-semibold tabular', toneClass)}>{value}</p>
-      {hint ? <p className="mt-1 text-xs text-muted-foreground">{hint}</p> : null}
+      <p className={cn('mt-2.5 text-[1.75rem] font-bold leading-none tracking-tight tabular', toneClass)}>{value}</p>
+      {hint ? <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{hint}</p> : null}
     </div>
   );
-  if (href) return <Link href={href}>{content}</Link>;
+  if (href) return <Link href={href} className="block rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{content}</Link>;
   return content;
 }

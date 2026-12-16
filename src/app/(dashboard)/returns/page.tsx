@@ -82,7 +82,7 @@ export default async function ReturnsPage({ searchParams }: { searchParams: Prom
         </div>
       ),
     },
-    { key: 'reason', header: 'Reason', hideOnMobile: true, cell: (row) => <span className="text-sm">{REASON_LABELS[row.reasonKind] ?? row.reasonKind}</span> },
+    { key: 'reason', header: 'Reason', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="text-sm">{REASON_LABELS[row.reasonKind] ?? row.reasonKind}</span> },
     {
       key: 'quantity',
       header: 'Quantity',
@@ -135,6 +135,8 @@ export default async function ReturnsPage({ searchParams }: { searchParams: Prom
       <DataTable
         columns={columns}
         rows={rows}
+        compact
+        compactLabel={(row) => row.code}
         getRowKey={(row) => row.id}
         getRowHref={(row) => `/orders/${row.order.id}`}
         mobileCard={(row) => (

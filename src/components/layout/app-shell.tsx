@@ -2,11 +2,13 @@
 
 import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
+import Link from "next/link";
 import { Menu, Package2, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
 import { SidebarNav } from "@/components/layout/sidebar";
+import { NavIcon } from "@/components/layout/nav-icon";
 import { NavigationProgress } from "@/components/shared/navigation-progress";
 import { StoreSelect, Topbar } from "@/components/layout/topbar";
 import type { NavGroup } from "@/features/auth/navigation";
@@ -96,7 +98,7 @@ export function AppShell({
         {/* Desktop sidebar */}
         <aside
           className={cn(
-            "hidden shrink-0 border-r bg-sidebar text-sidebar-foreground transition-[width] duration-200 md:sticky md:top-0 md:flex md:h-dvh md:flex-col",
+            "hidden shrink-0 border-r border-sidebar-border bg-sidebar text-sidebar-foreground shadow-[4px_0_24px_-18px_rgba(15,23,42,0.14)] transition-[width] duration-200 md:sticky md:top-0 md:flex md:h-dvh md:flex-col motion-reduce:transition-none",
             collapsed ? "w-[72px]" : "w-[260px]",
           )}
         >
@@ -144,8 +146,8 @@ export function AppShell({
                   variant="ghost"
                   size="icon"
                   className="shrink-0 md:hidden"
-                  onClick={() => setMobileOpen(true)}
-                  aria-label="Open menu"
+                  onClick={() => setMobileOpen((open) => !open)}
+                  aria-label={mobileOpen ? "Close menu" : "Open menu"}
                   aria-expanded={mobileOpen}
                 >
                   <Menu className="size-5" aria-hidden />
@@ -183,13 +185,89 @@ export function AppShell({
           />
           <main
             id="main-content"
-            className="min-w-0 flex-1 px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-4 sm:px-6 sm:pt-6 md:pb-6"
+            className="min-w-0 flex-1 px-4 pb-[calc(5.25rem+env(safe-area-inset-bottom))] pt-5 sm:px-6 sm:pt-7 md:pb-8"
           >
             <div className="mx-auto w-full max-w-[1400px]">{children}</div>
           </main>
         </div>
       </div>
+      <MobileBottomNav groups={groups} pathname={pathname} onMenuClick={() => setMobileOpen((open) => !open)} menuOpen={mobileOpen} />
     </>
+  );
+}
+
+const BOTTOM_NAV_PRIORITY = [
+  { href: '/overview', label: 'Home' },
+  { href: '/orders', label: 'Orders' },
+  { href: '/inventory', label: 'Stock' },
+  { href: '/products', label: 'Products' },
+  { href: '/purchases', label: 'Buying' },
+  { href: '/customers', label: 'People' },
+  { href: '/payments', label: 'Payments' },
+  { href: '/reports', label: 'Reports' },
+] as const;
+
+function MobileBottomNav({
+  groups,
+  pathname,
+  onMenuClick,
+  menuOpen,
+}: {
+  groups: NavGroup[];
+  pathname: string;
+  onMenuClick: () => void;
+  menuOpen: boolean;
+}) {
+  const available = new Map(groups.flatMap((group) => group.items.map((item) => [item.href, item] as const)));
+  const items = BOTTOM_NAV_PRIORITY.flatMap((entry) => {
+    const item = available.get(entry.href);
+    return item ? [{ ...item, label: entry.label }] : [];
+  }).slice(0, 4);
+
+  return (
+    <nav
+      aria-label="Quick navigation"
+      className="fixed inset-x-0 bottom-0 z-40 border-t border-border/80 bg-card/95 px-2 pt-1 shadow-[0_-8px_28px_-18px_rgba(15,23,42,0.24)] backdrop-blur-xl supports-[backdrop-filter]:bg-card/85 pb-[max(0.25rem,env(safe-area-inset-bottom))] md:hidden"
+    >
+      <div
+        className="mx-auto grid w-full gap-1"
+        style={{
+          gridTemplateColumns: `repeat(${items.length + 1}, minmax(0, 1fr))`,
+          maxWidth: `${(items.length + 1) * 4.5}rem`,
+        }}
+      >
+        {items.map((item) => {
+          const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              aria-current={active ? 'page' : undefined}
+              className={cn(
+                'flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl px-1 py-1 text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                active ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground',
+              )}
+            >
+              <NavIcon name={item.icon} className="size-[18px]" />
+              <span className="max-w-full truncate">{item.label}</span>
+            </Link>
+          );
+        })}
+        <button
+          type="button"
+          onClick={onMenuClick}
+          aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+          aria-expanded={menuOpen}
+          className={cn(
+            'flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl px-1 py-1 text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            menuOpen ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground',
+          )}
+        >
+          <Menu className="size-[18px]" aria-hidden />
+          <span>Menu</span>
+        </button>
+      </div>
+    </nav>
   );
 }
 

@@ -80,7 +80,7 @@ export function Topbar({
   const [pending, startTransition] = React.useTransition();
 
   return (
-    <header className="sticky top-0 z-40 flex h-14 items-center gap-2 border-b bg-background/95 px-3 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:px-4">
+    <header className="sticky top-0 z-40 flex h-16 items-center gap-2 border-b border-border/80 bg-card/90 px-3 shadow-sm shadow-foreground/[0.02] backdrop-blur-xl supports-[backdrop-filter]:bg-card/80 sm:px-5">
       <React.Suspense fallback={null}>
         <RouteProgress />
       </React.Suspense>
