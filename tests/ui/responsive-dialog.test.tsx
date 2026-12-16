@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { MobileSnapDrawer } from '@/components/shared/mobile-snap-drawer';
@@ -68,6 +68,8 @@ describe('responsive dialog', () => {
     expect(scroll?.querySelector('.border-t')).toContainElement(screen.getByRole('button', { name: 'Save changes' }));
 
     const handle = screen.getByRole('button', { name: 'Expand drawer' });
+    expect(handle).toHaveClass('shrink-0', 'h-[max(1.75rem,calc(0.75rem+env(safe-area-inset-top)))]');
+    expect(handle.querySelector('[data-mobile-snap-grip]')).toHaveClass('h-1', 'w-10');
     expect(handle).toHaveAttribute('aria-expanded', 'false');
     await userEvent.setup().click(handle);
     await userEvent.setup().keyboard('{ArrowUp}');
@@ -79,8 +81,50 @@ describe('responsive dialog', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
-  it('expands with an upward handle swipe and closes with a downward handle swipe', async () => {
-    setViewport(390, 844);
+  it.each([
+    [320, 568],
+    [390, 844],
+    [430, 932],
+  ])('lets a slow handle drag follow the finger and settle at the nearest snap point at %ipx by %ipx', async (width, height) => {
+    setViewport(width, height);
+    render(
+      <MobileSnapDrawer open onOpenChange={() => {}} title="Filter records" initialSnap="peek">
+        <div className="min-h-[1000px]">Scrollable filters</div>
+      </MobileSnapDrawer>,
+    );
+
+    const drawer = await screen.findByRole('dialog');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 550));
+    });
+
+    const user = userEvent.setup();
+    const handle = screen.getByRole('button', { name: 'Expand drawer' });
+    await user.pointer([
+      { keys: '[TouchA>]', target: handle, coords: { x: 20, y: 240, pageX: 20, pageY: 240 } },
+      { pointerName: 'TouchA', target: handle, coords: { x: 20, y: 200, pageX: 20, pageY: 200 } },
+    ]);
+    expect(drawer).toHaveClass('vaul-dragging');
+    expect(drawer.style.transform).toContain('translate3d');
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 220));
+    });
+    await user.pointer([
+      { keys: '[/TouchA]', target: handle, coords: { x: 20, y: 200, pageX: 20, pageY: 200 } },
+    ]);
+
+    expect(screen.getByRole('button', { name: 'Expand drawer' })).toHaveAttribute('aria-expanded', 'false');
+    const transformY = Number(drawer.style.transform.split(',')[1]?.trim().replace('px', ''));
+    expect(transformY).toBeCloseTo(height * (1 - 0.62), 0);
+  });
+
+  it.each([
+    [320, 568],
+    [390, 844],
+    [430, 932],
+  ])('uses fast handle swipes to expand or hide at %ipx by %ipx', async (width, height) => {
+    setViewport(width, height);
     function DrawerHarness() {
       const [open, setOpen] = React.useState(true);
       return (
@@ -91,8 +135,7 @@ describe('responsive dialog', () => {
     }
     render(<DrawerHarness />);
 
-    await screen.findByRole('dialog');
-    // Vaul deliberately suppresses gestures during its first 500ms opening animation.
+    const drawer = await screen.findByRole('dialog');
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 550));
     });
@@ -104,16 +147,89 @@ describe('responsive dialog', () => {
         { keys: `[/${pointer}]`, target, coords: { x: 20, y: toY, pageX: 20, pageY: toY } },
       ]);
     };
-    let handle = screen.getByRole('button', { name: 'Expand drawer' });
-    await swipeHandle(handle, 240, 180);
-    handle = screen.getByRole('button', { name: 'Collapse drawer' });
-    expect(handle).toHaveAttribute('aria-expanded', 'true');
 
-    await swipeHandle(handle, 180, 240, 'TouchB');
-    await waitFor(() => expect(screen.getByRole('dialog')).toHaveAttribute('data-state', 'closed'));
+    await swipeHandle(screen.getByRole('button', { name: 'Expand drawer' }), 240, 170);
+    const expandedHandle = await screen.findByRole('button', { name: 'Collapse drawer' });
+    expect(expandedHandle).toHaveAttribute('aria-expanded', 'true');
+    await waitFor(() => {
+      const expandedY = Number(drawer.style.transform.split(',')[1]?.trim().replace('px', ''));
+      expect(expandedY).toBeCloseTo(height * 0.05, 0);
+    });
+
+    // Vaul guards a just-expanded snap point briefly so a settling gesture cannot close it.
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 550));
     });
+    await swipeHandle(expandedHandle, 170, 240, 'TouchB');
+    await waitFor(() => expect(drawer).toHaveAttribute('data-state', 'closed'));
+  });
+
+  it.each([
+    [320, 568],
+    [390, 844],
+    [430, 932],
+  ])('scrolls nested content first and hands boundary drags to the drawer at %ipx by %ipx', async (width, height) => {
+    setViewport(width, height);
+    function DrawerHarness() {
+      const [open, setOpen] = React.useState(true);
+      return (
+        <MobileSnapDrawer open={open} onOpenChange={setOpen} title="Filter records" initialSnap="peek">
+          <div data-testid="nested-scroll" className="h-32 overflow-y-auto">
+            <div className="h-[800px]">Nested scroll content</div>
+          </div>
+        </MobileSnapDrawer>
+      );
+    }
+    render(<DrawerHarness />);
+
+    const drawer = await screen.findByRole('dialog');
+    const scrollRegion = drawer.querySelector<HTMLElement>('[data-mobile-snap-scroll]');
+    const nestedScroll = screen.getByTestId('nested-scroll');
+    expect(scrollRegion).toHaveClass('mobile-snap-scroll', 'overflow-y-auto', 'overscroll-contain');
+    expect(scrollRegion).toHaveAttribute('data-vaul-no-drag');
+
+    let primaryScrollTop = 800;
+    let nestedScrollTop = 200;
+    Object.defineProperties(scrollRegion, {
+      scrollHeight: { configurable: true, value: 1200 },
+      clientHeight: { configurable: true, value: 400 },
+      scrollTop: { configurable: true, get: () => primaryScrollTop, set: (value: number) => { primaryScrollTop = value; } },
+    });
+    Object.defineProperties(nestedScroll, {
+      scrollHeight: { configurable: true, value: 500 },
+      clientHeight: { configurable: true, value: 100 },
+      scrollTop: { configurable: true, get: () => nestedScrollTop, set: (value: number) => { nestedScrollTop = value; } },
+    });
+
+    const swipe = (target: HTMLElement, fromY: number, toY: number, pointerId: number) => {
+      fireEvent.pointerDown(target, { pointerId, pointerType: 'touch', pageY: fromY, clientY: fromY });
+      fireEvent.pointerMove(target, { pointerId, pointerType: 'touch', pageY: toY, clientY: toY });
+      fireEvent.pointerUp(target, { pointerId, pointerType: 'touch', pageY: toY, clientY: toY });
+    };
+
+    // The inner region can still scroll, so its upward gesture must not resize the sheet.
+    swipe(nestedScroll, 220, 160, 1);
+    expect(screen.getByRole('button', { name: 'Expand drawer' })).toHaveAttribute('aria-expanded', 'false');
+
+    // Once both nested and outer scroll regions reach their lower boundary, an upward drag expands.
+    nestedScrollTop = 400;
+    swipe(nestedScroll, 220, 160, 2);
+    await screen.findByRole('button', { name: 'Collapse drawer' });
+
+    // A slow downward boundary drag collapses to the peek point rather than dismissing.
+    primaryScrollTop = 0;
+    nestedScrollTop = 0;
+    fireEvent.pointerDown(nestedScroll, { pointerId: 3, pointerType: 'touch', pageY: 200, clientY: 200 });
+    fireEvent.pointerMove(nestedScroll, { pointerId: 3, pointerType: 'touch', pageY: 260, clientY: 260 });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 160));
+    });
+    fireEvent.pointerUp(nestedScroll, { pointerId: 3, pointerType: 'touch', pageY: 260, clientY: 260 });
+    await screen.findByRole('button', { name: 'Expand drawer' });
+
+    // A fast downward boundary swipe dismisses from the peek point.
+    swipe(nestedScroll, 200, 260, 4);
+    await waitFor(() => expect(drawer).toHaveAttribute('data-state', 'closed'));
   });
 
   it('expands and scrolls a focused control into the visual keyboard viewport', async () => {
@@ -134,30 +250,57 @@ describe('responsive dialog', () => {
 
       await screen.findByRole('dialog');
       const input = screen.getByRole('textbox', { name: 'Keyboard field' });
-      vi.spyOn(input, 'getBoundingClientRect').mockReturnValue({
-        top: 600,
-        bottom: 640,
+      let fieldTop = 600;
+      vi.spyOn(input, 'getBoundingClientRect').mockImplementation(() => ({
+        top: fieldTop,
+        bottom: fieldTop + 40,
         left: 0,
         right: 240,
         width: 240,
         height: 40,
         x: 0,
-        y: 600,
+        y: fieldTop,
         toJSON: () => ({}),
+      }));
+      const scrollRegion = input.closest<HTMLElement>('[data-mobile-snap-scroll]');
+      if (scrollRegion) {
+        vi.spyOn(scrollRegion, 'getBoundingClientRect').mockImplementation(() => ({
+          top: visualViewport.offsetTop,
+          bottom: visualViewport.offsetTop + visualViewport.height,
+          left: 0,
+          right: 390,
+          width: 390,
+          height: visualViewport.height,
+          x: 0,
+          y: visualViewport.offsetTop,
+          toJSON: () => ({}),
+        }));
+      }
+      const scrollIntoView = vi.spyOn(input, 'scrollIntoView').mockImplementation(() => {
+        fieldTop = 200;
       });
-      const scrollIntoView = vi.spyOn(input, 'scrollIntoView');
 
       await user.click(input);
       await waitFor(() => expect(screen.getByRole('button', { name: 'Collapse drawer' })).toHaveAttribute('aria-expanded', 'true'));
-      await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
-      const firstScrollCount = scrollIntoView.mock.calls.length;
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
 
+      // Several keyboard-animation resize events settle without repeatedly scrolling the field.
       visualViewport.height = 250;
       await act(async () => {
         visualViewport.dispatchEvent(new Event('resize'));
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        visualViewport.dispatchEvent(new Event('resize'));
+        await new Promise((resolve) => setTimeout(resolve, 180));
       });
-      await waitFor(() => expect(scrollIntoView.mock.calls.length).toBeGreaterThan(firstScrollCount));
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+      // When the keyboard closes, the drawer returns to the snap point it had before focus.
+      visualViewport.height = 844;
+      await act(async () => {
+        visualViewport.dispatchEvent(new Event('resize'));
+        await new Promise((resolve) => setTimeout(resolve, 180));
+      });
+      expect(screen.getByRole('button', { name: 'Expand drawer' })).toHaveAttribute('aria-expanded', 'false');
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
     } finally {
       if (previousVisualViewport) Object.defineProperty(window, 'visualViewport', previousVisualViewport);
       else Reflect.deleteProperty(window, 'visualViewport');

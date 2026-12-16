@@ -125,7 +125,9 @@ describe('responsive layout', () => {
     expect(responsive).toContain('mobilePresentation === \'dialog\'');
     expect(responsive).toContain('flex max-h-[calc(100dvh-3rem)] flex-col gap-0 overflow-hidden');
     expect(responsive).toContain('pr-12 text-left');
-    expect(drawer).toContain('const snapPoints = [0.62, 1]');
+    expect(drawer).toContain('const PEEK_SNAP_POINT = 0.62');
+    expect(drawer).toContain('const EXPANDED_SNAP_POINT = 0.95');
+    expect(drawer).toContain('const MOBILE_SNAP_POINTS = [PEEK_SNAP_POINT, EXPANDED_SNAP_POINT]');
     expect(drawer).toContain('h-[100dvh] max-h-[100dvh]');
     expect(drawer).toContain('mobile-snap-scroll min-h-0 flex-1 overflow-y-auto');
     expect(drawer).toContain('env(safe-area-inset-top)');
@@ -133,7 +135,9 @@ describe('responsive layout', () => {
     expect(drawer).toContain('window.visualViewport');
     expect(drawer).toContain('repositionInputs');
     expect(drawer).toContain('handleOnly');
-    expect(drawer).toContain('onPointerUpCapture={onHandlePointerRelease}');
+    expect(drawer).toContain('finishHandleGesture(event)');
+    expect(drawer).toContain('onTouchEndCapture');
+    expect(drawer).toContain('data-vaul-no-drag');
     expect(drawer).toContain('autoFocus');
     expect(drawer).toContain('onHandleKeyDown');
     expect(drawer).not.toMatch(/sticky|position:\s*sticky/);
