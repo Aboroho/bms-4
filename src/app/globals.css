@@ -211,9 +211,28 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Mobile snap sheets keep all of their content in one scrollable flow. */
+.mobile-snap-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  scroll-padding-block: max(1rem, env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-bottom));
+  touch-action: pan-y;
+}
+
 /* Mobile controls need enough space to be reached reliably by a thumb. */
 @layer base {
   @media (max-width: 767px) {
+    .responsive-filter-search,
+    .responsive-filter-search form {
+      min-width: 0;
+      width: 100%;
+    }
+
+    .responsive-filter-search form > div {
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
     button:not([data-compact]):not([data-mobile-compact]):not([role="checkbox"]):not([role="radio"]):not([role="switch"]) {
       min-height: 2.75rem;
     }

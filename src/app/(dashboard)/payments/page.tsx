@@ -84,7 +84,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
     return search;
   };
 
-  const activeFilterCount = [status, method, provider, matching, discrepancy, createdFrom, createdTo, paidFrom, paidTo].filter(Boolean).length;
+  const activeFilterCount = [quick, status, method, provider, matching, discrepancy, createdFrom, createdTo, paidFrom, paidTo].filter(Boolean).length;
   const clearHref = quick ? `/payments?quick=${encodeURIComponent(quick)}` : '/payments';
   const quickHref = (key: string) => {
     const search = query({ quick: key || undefined, page: undefined });
@@ -196,7 +196,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
       />
 
       {/* Quick filters (spec 12.1) */}
-      <div className="scrollbar-thin -mx-1 flex gap-1 overflow-x-auto px-1 pb-1">
+      <div className="scrollbar-thin -mx-1 hidden gap-1 overflow-x-auto px-1 pb-1 md:flex">
         {QUICK_FILTERS.map((entry) => {
           const active = quick === entry.key;
           const count = quickCounts[entry.key || 'ALL'] ?? 0;
@@ -243,7 +243,11 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
         }
       >
         {q ? <input type="hidden" name="q" value={q} /> : null}
-        {quick ? <input type="hidden" name="quick" value={quick} /> : null}
+        <FilterField label="Quick view">
+          <select id="quick" name="quick" defaultValue={quick} className={`${filterInputClass()} w-full`}>
+            {QUICK_FILTERS.map((entry) => <option key={entry.key || 'all'} value={entry.key}>{entry.label}</option>)}
+          </select>
+        </FilterField>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <FilterField label="Status">
             <select id="status" name="status" defaultValue={status} className={`${filterInputClass()} w-full`}>

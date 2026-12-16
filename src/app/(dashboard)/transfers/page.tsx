@@ -3,6 +3,8 @@ import Link from 'next/link';
 import { ArrowLeftRight, ArrowRight, Plus } from 'lucide-react';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
+import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
+import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Pagination } from '@/components/shared/pagination';
 import { filterInputClass } from '@/components/shared/filters-bar';
@@ -107,7 +109,7 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
         breadcrumbs={[{ label: 'Catalog' }, { label: 'Transfers' }]}
         actions={
           canCreate ? (
-            <Button asChild>
+            <Button asChild className="hidden md:inline-flex">
               <Link href="/transfers/new">
                 <Plus className="size-4" /> New transfer
               </Link>
@@ -116,7 +118,7 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
         }
       />
 
-      <div className="scrollbar-thin -mx-1 flex gap-1 overflow-x-auto px-1 pb-1">
+      <div className="scrollbar-thin -mx-1 hidden gap-1 overflow-x-auto px-1 pb-1 md:flex">
         {STAGES.map((stage) => {
           const count = stage.key === 'ALL' ? total : (counts[stage.key] ?? 0);
           return (
@@ -136,21 +138,30 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
         })}
       </div>
 
-      <div className="flex flex-col gap-2 rounded-xl border bg-card p-3 sm:flex-row sm:items-center">
-        <form method="get" action="/transfers" className="flex w-full items-center gap-2">
-          {status !== 'ALL' ? <input type="hidden" name="status" value={status} /> : null}
-          <div className="relative min-w-0 flex-1">
-            <label htmlFor="q" className="sr-only">Search transfers</label>
-            <input id="q" name="q" defaultValue={q} placeholder="Search transfer no or store…" className={`${filterInputClass()} w-full`} />
-          </div>
-          <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
-          {q ? (
-            <Button asChild type="button" variant="ghost" size="sm" className="shrink-0">
-              <Link href={status !== 'ALL' ? `/transfers?status=${status}` : '/transfers'}>Clear</Link>
-            </Button>
-          ) : null}
-        </form>
-      </div>
+      <ResponsiveFilters
+        action="/transfers"
+        activeCount={status !== 'ALL' ? 1 : 0}
+        clearHref="/transfers"
+        title="Filter transfers"
+        description="Narrow the transfer history by status."
+        search={
+          <form method="get" action="/transfers" className="flex w-full items-center gap-2">
+            {status !== 'ALL' ? <input type="hidden" name="status" value={status} /> : null}
+            <div className="relative min-w-0 flex-1">
+              <label htmlFor="q" className="sr-only">Search transfers</label>
+              <input id="q" name="q" defaultValue={q} placeholder="Search transfer no or store…" className={`${filterInputClass()} w-full`} />
+            </div>
+            <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
+          </form>
+        }
+      >
+        {q ? <input type="hidden" name="q" value={q} /> : null}
+        <FilterField label="Status">
+          <select id="status" name="status" defaultValue={status} className={`${filterInputClass()} w-full`}>
+            {STAGES.map((stage) => <option key={stage.key} value={stage.key}>{stage.label}</option>)}
+          </select>
+        </FilterField>
+      </ResponsiveFilters>
 
       <DataTable
         columns={columns}
@@ -194,6 +205,7 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
         }
         footer={<Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={makeHref} />}
       />
+      <MobileCreateFab label="Create transfer" items={canCreate ? [{ href: '/transfers/new', label: 'New transfer' }] : []} />
     </div>
   );
 }

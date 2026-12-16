@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { Plus, Users } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
+import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Pagination } from '@/components/shared/pagination';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
@@ -131,7 +132,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
         breadcrumbs={[{ label: 'Customers' }]}
         actions={
           user.permissions.has('customers.create') || user.isAdministrator ? (
-            <Button asChild>
+            <Button asChild className="hidden md:inline-flex">
               <Link href="/customers/new">
                 <Plus className="size-4" /> Add customer
               </Link>
@@ -236,6 +237,10 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
           ) : undefined
         }
         footer={<Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={makeHref} />}
+      />
+      <MobileCreateFab
+        label="Create customer"
+        items={user.permissions.has('customers.create') || user.isAdministrator ? [{ href: '/customers/new', label: 'Add customer' }] : []}
       />
     </div>
   );

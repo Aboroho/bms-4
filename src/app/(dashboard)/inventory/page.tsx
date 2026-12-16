@@ -4,6 +4,7 @@ import { Boxes, Package } from 'lucide-react';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
+import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
 import { filterInputClass } from '@/components/shared/filters-bar';
 import { Pagination } from '@/components/shared/pagination';
@@ -91,7 +92,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   };
 
   const storeName = scopedStoreId ? (context.stores.find((store) => store.id === scopedStoreId)?.name ?? 'Store') : 'All stores';
-  const activeFilterCount = [categoryId, brandId, filterStatus && filterStatus !== 'ALL' ? filterStatus : '', storeFilterValue !== 'all' && context.isAllStores ? storeFilterValue : ''].filter(Boolean).length;
+  const activeFilterCount = [tab !== 'ALL' ? tab : '', categoryId, brandId, filterStatus && filterStatus !== 'ALL' ? filterStatus : '', storeFilterValue !== 'all' && context.isAllStores ? storeFilterValue : ''].filter(Boolean).length;
 
   const summaryCards: Array<{ label: string; value: number; hint?: string }> = [
     { label: 'On-hand units', value: summary.onHand },
@@ -122,12 +123,12 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
               <Link href="/inventory/adjustments">Adjustments</Link>
             </Button>
             {canAdjust ? (
-              <Button asChild size="sm">
+              <Button asChild size="sm" className="hidden md:inline-flex">
                 <Link href="/inventory/adjustments/new">Adjust Inventory</Link>
               </Button>
             ) : null}
             {canTransfer ? (
-              <Button asChild variant="outline" size="sm">
+              <Button asChild variant="outline" size="sm" className="hidden md:inline-flex">
                 <Link href="/transfers/new">Create Transfer</Link>
               </Button>
             ) : null}
@@ -146,7 +147,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
         ))}
       </div>
 
-      <div className="flex flex-wrap items-center gap-1">
+      <div className="scrollbar-thin -mx-1 hidden gap-1 overflow-x-auto px-1 pb-1 md:flex">
         {QUICK_FILTERS.map((filter) => {
           const active = tab === filter.value;
           const search = new URLSearchParams();
@@ -156,7 +157,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
           if (filter.value !== 'ALL') search.set('tab', filter.value);
           return (
             <Button key={filter.value} asChild size="sm" variant={active ? 'default' : 'ghost'}>
-              <Link href={`/inventory?${search.toString()}`}>{filter.label}</Link>
+              <Link href={`/inventory?${search.toString()}`} aria-current={active ? 'page' : undefined}>{filter.label}</Link>
             </Button>
           );
         })}
@@ -184,7 +185,11 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
         }
       >
         {q ? <input type="hidden" name="q" value={q} /> : null}
-        {tab !== 'ALL' ? <input type="hidden" name="tab" value={tab} /> : null}
+        <FilterField label="Quick stock view">
+          <select id="tab" name="tab" defaultValue={tab} className={`${filterInputClass()} w-full`}>
+            {QUICK_FILTERS.map((filter) => <option key={filter.value} value={filter.value}>{filter.label}</option>)}
+          </select>
+        </FilterField>
         <FilterField label="Store">
           <select id="store" name="store" defaultValue={storeFilterValue} className={`${filterInputClass()} w-full`}>
             {context.isAllStores ? <option value="all">All stores</option> : null}
@@ -257,6 +262,13 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
         <Package className="mr-1 inline size-3" />
         Low stock means the Available balance is above zero and at or below the variant&apos;s threshold. Normal movements cannot make a real bucket negative; a negative figure signals legacy or inconsistent data and should be reconciled.
       </p>
+      <MobileCreateFab
+        label="Create inventory record"
+        items={[
+          ...(canAdjust ? [{ href: '/inventory/adjustments/new', label: 'Adjust inventory' }] : []),
+          ...(canTransfer ? [{ href: '/transfers/new', label: 'Create transfer' }] : []),
+        ]}
+      />
     </div>
   );
 }

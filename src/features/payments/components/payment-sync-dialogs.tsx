@@ -7,6 +7,8 @@ import { AlertTriangle, CheckCircle2, CloudDownload, Loader2, RefreshCw } from '
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
+import { MobileCreateFabButton } from '@/components/shared/mobile-create-fab';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
@@ -221,21 +223,34 @@ export function AddPaymentDialog({ providers }: { providers: Provider[] }) {
 
   return (
     <>
-      <Button size="sm" onClick={() => setOpen(true)} disabled={providers.length === 0}>
+      <Button size="sm" onClick={() => setOpen(true)} disabled={providers.length === 0} className="hidden md:inline-flex">
         Add Payment
       </Button>
+      <MobileCreateFabButton label="Add courier payment" onClick={() => setOpen(true)} disabled={providers.length === 0} />
 
-      <Dialog open={open} onOpenChange={(next) => (next ? setOpen(true) : close())}>
-        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Add payment</DialogTitle>
-            <DialogDescription>
-              Enter the Steadfast payment ID. The payment totals and associated-order details are fetched from the courier API before they are saved.
-            </DialogDescription>
-          </DialogHeader>
-
-          {outcome ? (
+      <ResponsiveDialog
+        open={open}
+        onOpenChange={(next) => (next ? setOpen(true) : close())}
+        title="Add payment"
+        description="Enter the Steadfast payment ID. The payment totals and associated-order details are fetched from the courier API before they are saved."
+        footer={
+          <>
+            <Button variant="outline" onClick={close}>
+              {outcome ? 'Close' : 'Cancel'}
+            </Button>
+            {outcome ? (
+              <Button variant="secondary" onClick={() => setOutcome(null)}>
+                Add another
+              </Button>
+            ) : (
+              <Button onClick={save} loading={pending} disabled={pending || paymentId.trim().length === 0}>
+                Save
+              </Button>
+            )}
+          </>
+        }
+      >
+        {outcome ? (
             <div
               className={`space-y-1 rounded-md border p-3 text-sm ${outcome.verified ? 'border-success/40 bg-success/5' : 'border-warning/40 bg-warning/10'}`}
             >
@@ -286,22 +301,7 @@ export function AddPaymentDialog({ providers }: { providers: Provider[] }) {
             </div>
           )}
 
-          <DialogFooter>
-            <Button variant="outline" onClick={close}>
-              {outcome ? 'Close' : 'Cancel'}
-            </Button>
-            {outcome ? (
-              <Button variant="secondary" onClick={() => setOutcome(null)}>
-                Add another
-              </Button>
-            ) : (
-              <Button onClick={save} loading={pending} disabled={pending || paymentId.trim().length === 0}>
-                Save
-              </Button>
-            )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      </ResponsiveDialog>
     </>
   );
 }

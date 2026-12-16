@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { Plus, Truck } from 'lucide-react';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
+import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Pagination } from '@/components/shared/pagination';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
@@ -107,7 +108,7 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
         breadcrumbs={[{ label: 'Purchasing' }, { label: 'Purchases' }]}
         actions={
           user.permissions.has('purchases.create') || user.isAdministrator ? (
-            <Button asChild>
+            <Button asChild className="hidden md:inline-flex">
               <Link href="/purchases/new">
                 <Plus className="size-4" /> New purchase
               </Link>
@@ -197,6 +198,10 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
           ) : undefined
         }
         footer={<Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={makeHref} />}
+      />
+      <MobileCreateFab
+        label="Create purchase"
+        items={user.permissions.has('purchases.create') || user.isAdministrator ? [{ href: '/purchases/new', label: 'New purchase' }] : []}
       />
     </div>
   );

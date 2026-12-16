@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { Plus } from 'lucide-react';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
+import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Pagination } from '@/components/shared/pagination';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
@@ -103,7 +104,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
         breadcrumbs={[{ label: 'Catalog' }, { label: 'Products' }]}
         actions={
           user.permissions.has('products.create') || user.isAdministrator ? (
-            <Button asChild>
+            <Button asChild className="hidden md:inline-flex">
               <Link href="/products/new">
                 <Plus className="size-4" /> Add product
               </Link>
@@ -222,6 +223,10 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
       {!user.permissions.has('costs.view') && !user.isAdministrator ? (
         <p className="text-xs text-muted-foreground">Cost and valuation columns are hidden because your role lacks the costs.view permission.</p>
       ) : null}
+      <MobileCreateFab
+        label="Create product"
+        items={user.permissions.has('products.create') || user.isAdministrator ? [{ href: '/products/new', label: 'Add product' }] : []}
+      />
     </div>
   );
 }

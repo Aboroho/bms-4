@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { KeyRound, Pencil, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { MobileCreateFabButton } from '@/components/shared/mobile-create-fab';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -91,9 +92,12 @@ export function UserDialog({
   return (
     <>
       {mode === 'create' ? (
-        <Button onClick={() => setOpen(true)}>
-          <Plus className="size-4" /> Add staff
-        </Button>
+        <>
+          <Button onClick={() => setOpen(true)} className="hidden md:inline-flex">
+            <Plus className="size-4" /> Add staff
+          </Button>
+          <MobileCreateFabButton label="Add staff account" onClick={() => setOpen(true)} />
+        </>
       ) : (
         <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
           <Pencil className="size-3.5" /> Edit

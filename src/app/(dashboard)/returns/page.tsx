@@ -4,6 +4,7 @@ import { RotateCcw } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
+import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { filterInputClass } from '@/components/shared/filters-bar';
@@ -100,7 +101,7 @@ export default async function ReturnsPage({ searchParams }: { searchParams: Prom
         breadcrumbs={[{ label: 'Returns' }]}
       />
 
-      <div className="scrollbar-thin -mx-1 flex gap-1 overflow-x-auto px-1 pb-1">
+      <div className="scrollbar-thin -mx-1 hidden gap-1 overflow-x-auto px-1 pb-1 md:flex">
         {STAGES.map((stage) => (
           <Link
             key={stage.key}
@@ -116,21 +117,30 @@ export default async function ReturnsPage({ searchParams }: { searchParams: Prom
         ))}
       </div>
 
-      <div className="flex flex-col gap-2 rounded-xl border bg-card p-3 sm:flex-row sm:items-center">
-        <form method="get" action="/returns" className="flex w-full items-center gap-2">
-          {status !== 'ALL' ? <input type="hidden" name="status" value={status} /> : null}
-          <div className="relative min-w-0 flex-1">
-            <label htmlFor="q" className="sr-only">Search returns</label>
-            <input id="q" name="q" defaultValue={q} placeholder="Search return or order number…" className={`${filterInputClass()} w-full`} />
-          </div>
-          <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
-          {q ? (
-            <Button asChild type="button" variant="ghost" size="sm" className="shrink-0">
-              <Link href={status !== 'ALL' ? `/returns?status=${status}` : '/returns'}>Clear</Link>
-            </Button>
-          ) : null}
-        </form>
-      </div>
+      <ResponsiveFilters
+        action="/returns"
+        activeCount={status !== 'ALL' ? 1 : 0}
+        clearHref="/returns"
+        title="Filter returns"
+        description="Narrow return history by line status."
+        search={
+          <form method="get" action="/returns" className="flex w-full items-center gap-2">
+            {status !== 'ALL' ? <input type="hidden" name="status" value={status} /> : null}
+            <div className="relative min-w-0 flex-1">
+              <label htmlFor="q" className="sr-only">Search returns</label>
+              <input id="q" name="q" defaultValue={q} placeholder="Search return or order number…" className={`${filterInputClass()} w-full`} />
+            </div>
+            <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
+          </form>
+        }
+      >
+        {q ? <input type="hidden" name="q" value={q} /> : null}
+        <FilterField label="Status">
+          <select id="status" name="status" defaultValue={status} className={`${filterInputClass()} w-full`}>
+            {STAGES.map((stage) => <option key={stage.key} value={stage.key}>{stage.label}</option>)}
+          </select>
+        </FilterField>
+      </ResponsiveFilters>
 
       <DataTable
         columns={columns}

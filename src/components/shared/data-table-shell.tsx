@@ -83,6 +83,7 @@ export function DataTable<T>({
   className,
   footer,
   bulkBar,
+  hideBulkBarOnMobile = false,
   emptyClearHref,
   expandRow,
   mobileExpandRow,
@@ -92,6 +93,7 @@ export function DataTable<T>({
   mobileDisclosureClassName,
   mobileDisclosureOpenClassName,
   mobileCardRendersSelection,
+  hideSelectionOnMobile = false,
   compact = false,
   compactDetail,
   compactLabel,
@@ -109,6 +111,8 @@ export function DataTable<T>({
   footer?: React.ReactNode;
   /** Selection toolbar; rendered above the table when the page supports bulk actions. */
   bulkBar?: React.ReactNode;
+  /** Keep bulk-action controls desktop-only while retaining their desktop behavior. */
+  hideBulkBarOnMobile?: boolean;
   /**
    * What the empty state should offer when filters are the reason it is empty.
    * Pages pass `null` when nothing is filtered, so the "clear" link never shows
@@ -126,6 +130,8 @@ export function DataTable<T>({
   mobileDisclosureOpenClassName?: string;
   /** When true, the mobileCard renders its own selection control (no auto control). */
   mobileCardRendersSelection?: boolean;
+  /** Hide all row-selection controls on phone cards while retaining desktop selection. */
+  hideSelectionOnMobile?: boolean;
   /** Use condensed desktop rows with secondary columns revealed in an expander. */
   compact?: boolean;
   /** Optional grouped detail rendered below secondary columns in compact mode. */
@@ -170,7 +176,7 @@ export function DataTable<T>({
       compact && 'border-0 bg-transparent shadow-none md:overflow-hidden md:rounded-2xl md:border md:bg-card md:shadow-sm',
       className,
     )}>
-      {bulkBar ? <div className="border-b bg-muted/30 px-4 py-2.5">{bulkBar}</div> : null}
+      {bulkBar ? <div className={cn('border-b bg-muted/30 px-4 py-2.5', hideBulkBarOnMobile && 'hidden md:block')}>{bulkBar}</div> : null}
       {/* Desktop table — sticky header, always-visible horizontal scrollbar */}
       <div className="scrollbar-table hidden max-h-[calc(100dvh-22rem)] overflow-y-auto md:block">
         <Table>
@@ -300,7 +306,7 @@ export function DataTable<T>({
         {rows.map((row) => {
           const rowKey = getRowKey(row);
           const interactive = columns.some((column) => column.interactive || column.key === 'select');
-          const selectionColumn = columns.find((column) => column.key === 'select');
+          const selectionColumn = hideSelectionOnMobile ? undefined : columns.find((column) => column.key === 'select');
           const hiddenColumns = columns.filter((column) => (column.hideOnMobile || (compact && column.hideInCompact)) && column.key !== 'select');
           const hiddenDetails = hiddenColumns.length > 0 ? (
             <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
@@ -353,7 +359,7 @@ export function DataTable<T>({
                   mobileCard(row)
                 )
               ) : (
-                <MobileColumns row={row} columns={columns} compact={compact} />
+                <MobileColumns row={row} columns={columns} compact={compact} hideSelection={hideSelectionOnMobile} />
               )}
             </MobileRow>
           );
@@ -471,13 +477,13 @@ function MobileSelectionControl<T>({ row, column }: { row: T; column: Column<T> 
  * label/value pairs. A cell that is empty renders nothing rather than a dash
  * with an orphaned label.
  */
-function MobileColumns<T>({ row, columns, compact }: { row: T; columns: Column<T>[]; compact: boolean }) {
+function MobileColumns<T>({ row, columns, compact, hideSelection }: { row: T; columns: Column<T>[]; compact: boolean; hideSelection: boolean }) {
   /*
    * The first cell that can carry the row's identity becomes the card header.
    * That is not always `columns[0]`: bulk selection sits first on some pages,
    * but it is a separate action and must remain reachable beside the identity.
    */
-  const selection = columns.find((column) => column.key === 'select');
+  const selection = hideSelection ? undefined : columns.find((column) => column.key === 'select');
   const isHidden = (column: Column<T>) => column.hideOnMobile || (compact && column.hideInCompact);
   const identity = columns.find((column) => !isHidden(column) && column.key !== 'select') ?? columns.find((column) => column.key !== 'select');
   const rest = columns.filter((column) => column !== identity && !isHidden(column) && column.key !== 'select');

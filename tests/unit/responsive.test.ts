@@ -118,13 +118,25 @@ describe('responsive layout', () => {
     expect(sidebar).toContain('storeSwitcher?: React.ReactNode');
   });
 
-  it('uses the shared full-screen drawer for long, control-heavy forms', () => {
+  it('uses the shared snap drawer for long, control-heavy forms', () => {
     const responsive = read('src/components/shared/responsive-dialog.tsx');
-    expect(responsive).toContain('h-[100dvh]');
-    expect(responsive).toContain('min-h-0 flex-1 overflow-y-auto overscroll-contain');
+    const drawer = read('src/components/shared/mobile-snap-drawer.tsx');
+    expect(responsive).toContain('<MobileSnapDrawer');
+    expect(responsive).toContain('mobilePresentation === \'dialog\'');
     expect(responsive).toContain('flex max-h-[calc(100dvh-3rem)] flex-col gap-0 overflow-hidden');
     expect(responsive).toContain('pr-12 text-left');
-    expect(responsive).toContain('env(safe-area-inset-bottom)');
+    expect(drawer).toContain('const snapPoints = [0.62, 1]');
+    expect(drawer).toContain('h-[100dvh] max-h-[100dvh]');
+    expect(drawer).toContain('mobile-snap-scroll min-h-0 flex-1 overflow-y-auto');
+    expect(drawer).toContain('env(safe-area-inset-top)');
+    expect(drawer).toContain('env(safe-area-inset-bottom)');
+    expect(drawer).toContain('window.visualViewport');
+    expect(drawer).toContain('repositionInputs');
+    expect(drawer).toContain('handleOnly');
+    expect(drawer).toContain('onPointerUpCapture={onHandlePointerRelease}');
+    expect(drawer).toContain('autoFocus');
+    expect(drawer).toContain('onHandleKeyDown');
+    expect(drawer).not.toMatch(/sticky|position:\s*sticky/);
     for (const file of [
       'src/features/admin/components/role-editor.tsx',
       'src/features/courier/components/courier-panel.tsx',
@@ -136,6 +148,16 @@ describe('responsive layout', () => {
       expect(source, file).toContain('<ResponsiveDialog');
       expect(source, file).not.toContain('<DialogContent');
     }
+  });
+
+  it('puts report date, status and dimension filters in the shared responsive drawer', () => {
+    const reportFilters = read('src/features/reports/components/report-filters.tsx');
+    expect(reportFilters).toContain('<ResponsiveFilters');
+    expect(reportFilters).toContain('aria-label="Date range"');
+    expect(reportFilters).toContain('<FilterField label="From">');
+    expect(reportFilters).toContain('<FilterField label="To">');
+    expect(reportFilters).toContain('<FilterField key={key} label={REPORT_FILTER_LABELS[key]}>');
+    expect(reportFilters).not.toContain('<FiltersBar>');
   });
 
   it('uses a responsive drawer or full-screen dialog for every modal form', () => {

@@ -6,7 +6,7 @@ import Link from "next/link";
 import { Menu, Package2, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { SidebarNav } from "@/components/layout/sidebar";
 import { NavIcon } from "@/components/layout/nav-icon";
 import { NavigationProgress } from "@/components/shared/navigation-progress";
@@ -185,7 +185,7 @@ export function AppShell({
           />
           <main
             id="main-content"
-            className="min-w-0 flex-1 px-4 pb-[calc(5.25rem+env(safe-area-inset-bottom))] pt-5 sm:px-6 sm:pt-7 md:pb-8"
+            className="min-w-0 flex-1 px-4 pb-[calc(9rem+env(safe-area-inset-bottom))] pt-5 sm:px-6 sm:pt-7 md:pb-8"
           >
             <div className="mx-auto w-full max-w-[1400px]">{children}</div>
           </main>
@@ -271,8 +271,6 @@ function MobileBottomNav({
   );
 }
 
-const NAV_SNAP_POINTS: (number | string)[] = [0.55, 0.92];
-
 function MobileNavDrawer({
   open,
   onOpenChange,
@@ -288,29 +286,16 @@ function MobileNavDrawer({
   user: { name: string; roleName: string };
   storeSwitcher?: React.ReactNode;
 }) {
-  const [snap, setSnap] = React.useState<number | string | null>(NAV_SNAP_POINTS[1]);
-
-  React.useEffect(() => {
-    if (open) setSnap(NAV_SNAP_POINTS[1]);
-  }, [open]);
-
   return (
-    <Drawer
-      open={open}
-      onOpenChange={(next) => {
-        onOpenChange(next);
-        if (next) setSnap(NAV_SNAP_POINTS[1]);
-      }}
-      snapPoints={NAV_SNAP_POINTS}
-      activeSnapPoint={snap}
-      setActiveSnapPoint={setSnap}
-      fadeFromIndex={0}
-    >
-      <DrawerContent className="max-h-[96dvh]">
-        <DrawerHeader className="sr-only">
-          <DrawerTitle>Navigation</DrawerTitle>
-          <DrawerDescription>Browse the application sections.</DrawerDescription>
-        </DrawerHeader>
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent
+        side="left"
+        className="h-dvh w-[min(20rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)] gap-0 overflow-hidden border-r border-sidebar-border bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+      >
+        <SheetHeader className="sr-only">
+          <SheetTitle>Navigation</SheetTitle>
+          <SheetDescription>Browse the application sections.</SheetDescription>
+        </SheetHeader>
         <div className="min-h-0 flex-1 overflow-hidden">
           <SidebarNav
             groups={groups}
@@ -321,7 +306,7 @@ function MobileNavDrawer({
             storeSwitcher={storeSwitcher}
           />
         </div>
-      </DrawerContent>
-    </Drawer>
+      </SheetContent>
+    </Sheet>
   );
 }

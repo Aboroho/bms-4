@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { SlidersHorizontal } from 'lucide-react';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
+import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
 import { filterInputClass } from '@/components/shared/filters-bar';
@@ -171,9 +172,11 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
         description={`Correcting stock at ${storeName}. Every correction writes a ledger entry and an activity record — posted adjustments are never edited, only reversed.`}
         breadcrumbs={[{ label: 'Catalog' }, { label: 'Inventory', href: '/inventory' }, { label: 'Adjustments' }]}
         actions={
-          <Button asChild variant="outline" size="sm">
-            <a href="#new-adjustment">New adjustment</a>
-          </Button>
+          canAdjust ? (
+            <Button asChild variant="outline" size="sm" className="hidden md:inline-flex">
+              <a href="#new-adjustment">New adjustment</a>
+            </Button>
+          ) : undefined
         }
       />
 
@@ -276,6 +279,7 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
           footer={<Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={makeHref} />}
         />
       </div>
+      <MobileCreateFab label="Create stock adjustment" items={canAdjust ? [{ href: '#new-adjustment', label: 'New adjustment' }] : []} />
     </div>
   );
 }

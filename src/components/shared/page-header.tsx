@@ -26,7 +26,7 @@ export function PageHeader({
     <div className={cn('flex flex-col gap-4 border-b border-border/70 pb-5 sm:flex-row sm:items-end sm:justify-between sm:gap-6 sm:pb-6', className)}>
       <div className="min-w-0 space-y-1.5">
         {breadcrumbs && breadcrumbs.length > 0 ? (
-          <nav aria-label="Breadcrumb">
+          <nav aria-label="Breadcrumb" className="hidden md:block">
             <ol className="flex flex-wrap items-center gap-1 text-[11px] font-medium text-muted-foreground">
               {breadcrumbs.map((crumb, index) => (
                 <li key={`${crumb.label}-${index}`} className="flex items-center gap-1">

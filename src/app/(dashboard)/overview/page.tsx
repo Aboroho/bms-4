@@ -6,6 +6,7 @@ import { getOrderWarnings, getInventoryWarnings } from '@/lib/warnings';
 import { needsCourierSetup, isCourierDemoAllowed } from '@/integrations/courier';
 import { Info } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
+import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
 import { StatCard } from '@/components/shared/stat-card';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -57,7 +58,7 @@ export default async function OverviewPage() {
         description={`Operational snapshot for ${context.isAllStores ? 'all stores' : context.stores.find((s) => s.id === context.activeStoreId)?.name ?? 'your store'} · ${formatDateTime(new Date())}`}
         actions={
           user.permissions.has('orders.create') || user.isAdministrator ? (
-            <Button asChild>
+            <Button asChild className="hidden md:inline-flex">
               <Link href="/orders/new">
                 <ShoppingBag className="size-4" /> New order
               </Link>
@@ -169,6 +170,10 @@ export default async function OverviewPage() {
             ))}
         </CardContent>
       </Card>
+      <MobileCreateFab
+        label="Create order"
+        items={user.isAdministrator || user.permissions.has('orders.create') ? [{ href: '/orders/new', label: 'Create order' }] : []}
+      />
     </div>
   );
 }

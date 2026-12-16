@@ -54,6 +54,10 @@ function DrawerContent({
   );
 }
 
+function DrawerHandle({ className, ...props }: React.ComponentProps<typeof DrawerPrimitive.Handle>) {
+  return <DrawerPrimitive.Handle data-slot="drawer-handle" className={cn('mx-auto flex shrink-0 justify-center', className)} {...props} />;
+}
+
 function DrawerHeader({ className, ...props }: React.ComponentProps<'div'>) {
   return <div data-slot="drawer-header" className={cn('flex flex-col gap-1 p-4 text-left', className)} {...props} />;
 }
@@ -70,4 +74,4 @@ function DrawerDescription({ className, ...props }: React.ComponentProps<typeof 
   return <DrawerPrimitive.Description data-slot="drawer-description" className={cn('text-sm text-muted-foreground', className)} {...props} />;
 }
 
-export { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerOverlay, DrawerPortal, DrawerTitle, DrawerTrigger };
+export { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHandle, DrawerHeader, DrawerOverlay, DrawerPortal, DrawerTitle, DrawerTrigger };

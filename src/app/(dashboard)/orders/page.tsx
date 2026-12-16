@@ -4,6 +4,7 @@ import { AlertTriangle, Plus, ShoppingBag } from 'lucide-react';
 import type { OrderStatus, OrderLineStatus } from '@prisma/client';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
+import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { OrderListCard, rowTargets, rowWarnings } from '@/features/orders/components/order-list-card';
 import { OrderRowActions } from '@/features/orders/components/order-row-actions';
@@ -16,8 +17,8 @@ import { listOrders, orderStatusCountsFor, type OrderListRow } from '@/features/
 import { INTERNAL_STATUS_LABELS } from '@/features/orders/status';
 import { OrderBulkBar } from '@/features/orders/components/order-bulk-bar';
 import { OrderFilters } from '@/features/orders/components/order-filters';
-import { LINE_STATUS_FILTERS, STATUS_ORDER } from '@/features/orders/status-rules';
 import { StatusChips } from '@/features/orders/components/status-chips';
+import { LINE_STATUS_FILTERS, STATUS_ORDER } from '@/features/orders/status-rules';
 import { SendAllToCourier } from '@/features/orders/components/send-all-to-courier';
 import { CopyButton } from '@/components/shared/copy-button';
 import { courierConfigurationSummary } from '@/integrations/courier';
@@ -164,21 +165,12 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     return `/orders?${search.toString()}`;
   };
 
-  /*
-   * One status at a time. Chips used to append, so "Confirmed" then "Cancelled"
-   * narrowed to nothing — an empty list that looked like a bug rather than a
-   * filter. Picking the active chip again clears the filter.
-   */
   const toggleStatus = (status: OrderStatus) => {
     const next = statuses.includes(status) && statuses.length === 1 ? [] : [status];
-    const search = query({ status: next, page: undefined });
-    return `/orders?${search.toString()}`;
+    return `/orders?${query({ status: next }).toString()}`;
   };
 
-  const toggleFlag = (key: string) => {
-    const search = query({ flag: flag === key ? undefined : key, page: undefined });
-    return `/orders?${search.toString()}`;
-  };
+  const toggleFlag = (key: string) => `/orders?${query({ flag: flag === key ? undefined : key }).toString()}`;
 
   const columns: Column<OrderListRow>[] = [];
 
@@ -392,7 +384,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         breadcrumbs={[{ label: 'Orders' }]}
         actions={
           canCreate ? (
-            <Button asChild size="sm" className="h-9 gap-1.5 px-3 sm:h-10 sm:px-4">
+            <Button asChild size="sm" className="hidden h-9 gap-1.5 px-3 md:inline-flex sm:h-10 sm:px-4">
               <Link href="/orders/new">
                 <Plus className="size-4" /> Create Order
               </Link>
@@ -410,6 +402,9 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         settlement={settlement}
         preorderAvailability={preorderAvailability ?? ''}
         statuses={statuses}
+        statusCounts={totalsByStatus}
+        totalOrders={grandTotal}
+        flags={canSeeNeedsAttention ? FLAGS : []}
         lineStatus={lineStatus ?? ''}
         paymentStatus={paymentStatus}
         district={district}
@@ -417,12 +412,14 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         isExchange={isExchange ?? ''}
         flag={flag}
         couriers={couriers}
-        activeCount={[channel, settlement, preorderAvailability, paymentStatus, district, product, isExchange, courierProvider, lineStatus].filter(Boolean).length}
+        activeCount={
+          [channel, settlement, preorderAvailability, paymentStatus, district, product, isExchange, courierProvider, lineStatus, flag, from || to].filter(Boolean).length +
+          (statuses.length > 0 ? 1 : 0)
+        }
       />
 
-      {/* Persistent-warning toggles: operational alarms, not filters. */}
       {canSeeNeedsAttention ? (
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 [-webkit-overflow-scrolling:touch] md:flex-wrap md:overflow-visible md:pb-0">
+        <div className="hidden flex-wrap items-center gap-1.5 md:flex">
           <span className="shrink-0 text-[11px] font-medium text-muted-foreground">Needs attention:</span>
           {FLAGS.map((entry) => (
             <Link
@@ -433,22 +430,20 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
                 flag === entry.key ? 'border-warning bg-warning/15 text-warning-foreground' : 'bg-card hover:bg-accent',
               )}
             >
-              <AlertTriangle className="size-3" /> {entry.label}
+              <AlertTriangle className="size-3" aria-hidden="true" /> {entry.label}
             </Link>
           ))}
         </div>
       ) : null}
 
       <StatusChips
+        className="hidden md:flex"
         statuses={statuses}
         counts={totalsByStatus}
         total={grandTotal}
         labels={INTERNAL_STATUS_LABELS}
         hrefFor={(status) => {
-          if (!status) {
-            const search = query({ status: undefined, page: undefined });
-            return search.toString() ? `/orders?${search.toString()}` : '/orders';
-          }
+          if (!status) return `/orders?${query({ status: [] }).toString()}`;
           return toggleStatus(status);
         }}
       />
@@ -458,7 +453,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         it would act on rows that are not on screen.
       */}
       {canBookCourier && statuses.length === 1 && statuses[0] === 'CONFIRMED' ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-success/30 bg-success/5 px-3 py-2">
+        <div className="hidden flex-wrap items-center justify-between gap-2 rounded-lg border border-success/30 bg-success/5 px-3 py-2 md:flex">
           <p className="text-xs text-muted-foreground">
             Booking every confirmed order books each parcel and moves it to Ready to Dispatch.
           </p>
@@ -473,15 +468,16 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         compactLabel={(row) => row.code}
         getRowKey={(row) => row.id}
         className="rounded-none border-0 bg-transparent shadow-none md:overflow-hidden md:rounded-xl md:border md:bg-card"
-        mobileCardRendersSelection={true}
         mobileContainerClassName="space-y-3 p-2 sm:p-3"
         mobileItemClassName="overflow-hidden rounded-xl border bg-card shadow-sm"
         mobileDisclosureClassName="overflow-hidden rounded-xl border bg-card shadow-sm"
         mobileDisclosureOpenClassName="border-primary/25 shadow-md ring-1 ring-primary/10"
         mobileDetailLabel={(row) => `Show details for ${row.code}`}
         mobileCard={(row) => (
-          <OrderListCard row={row} canSelect={canBookCourier || canChangeStatus} />
+          <OrderListCard row={row} canSelect={false} />
         )}
+        hideBulkBarOnMobile
+        hideSelectionOnMobile
         bulkBar={
           <OrderBulkBar
             orderIds={rows.map((row) => row.id)}
@@ -513,6 +509,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         }
         footer={<Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={pageHref} />}
       />
+      <MobileCreateFab label="Create order" items={canCreate ? [{ href: '/orders/new', label: 'Create order' }] : []} />
     </div>
   );
 }
