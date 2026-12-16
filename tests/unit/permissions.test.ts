@@ -33,17 +33,27 @@ describe('permission catalogue', () => {
     expect(keys).not.toContain('orders.dispatch');
   });
 
-  it('defines rack viewing and management as separate non-admin permissions', () => {
-    expect(PERMISSIONS.find((permission) => permission.key === 'inventory.racks.view')).toMatchObject({ group: 'Inventory', adminOnly: false });
-    expect(PERMISSIONS.find((permission) => permission.key === 'inventory.racks.manage')).toMatchObject({ group: 'Inventory', adminOnly: false });
+  it('defines all rack capabilities as separate non-admin permissions', () => {
+    for (const key of [
+      'inventory.racks.view',
+      'inventory.racks.manage',
+      'inventory.racks.in',
+      'inventory.racks.out',
+      'inventory.racks.transfer',
+    ]) {
+      expect(PERMISSIONS.find((permission) => permission.key === key)).toMatchObject({ group: 'Inventory', adminOnly: false });
+    }
   });
 
-  it('shows the rack navigation entry for either rack permission', () => {
-    const hasRackLink = (permissions: string[]) =>
-      visibleGroups(permissions, false).flatMap((group) => group.items).some((item) => item.href === '/inventory/racks');
-    expect(hasRackLink(['inventory.racks.view'])).toBe(true);
-    expect(hasRackLink(['inventory.racks.manage'])).toBe(true);
-    expect(hasRackLink(['inventory.view'])).toBe(false);
+  it('shows only the rack navigation sections granted to each capability', () => {
+    const hasRackLink = (permissions: string[], href: string) =>
+      visibleGroups(permissions, false).flatMap((group) => group.items).some((item) => item.href === href);
+    expect(hasRackLink(['inventory.racks.view'], '/inventory/racks')).toBe(true);
+    expect(hasRackLink(['inventory.racks.manage'], '/inventory/racks')).toBe(true);
+    expect(hasRackLink(['inventory.racks.in'], '/inventory/racks/pending')).toBe(true);
+    expect(hasRackLink(['inventory.racks.out'], '/inventory/racks/pending')).toBe(true);
+    expect(hasRackLink(['inventory.racks.transfer'], '/inventory/racks/transfer')).toBe(true);
+    expect(hasRackLink(['inventory.view'], '/inventory/racks')).toBe(false);
   });
 
   it('evaluates permission sets and arrays', () => {

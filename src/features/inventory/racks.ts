@@ -1,7 +1,8 @@
 import 'server-only';
 
 import { randomUUID } from 'node:crypto';
-import { prisma, type Tx } from '@/lib/db';
+import { Prisma } from '@prisma/client';
+import { type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
 import {
   ConflictError,
@@ -22,9 +23,11 @@ type LockedRack = { id: string; storeId: string; number: number; version: number
 type LockedRackStock = { id: string; quantity: number; version: number };
 type LockedRackPending = { id: string; pendingIn: number; pendingOut: number; version: number };
 
-function requireRackManager(user: SessionUser): void {
-  if (!user.isAdministrator && !user.permissions.has('inventory.racks.manage')) {
-    throw new ForbiddenError('You need the "inventory.racks.manage" permission to change rack locations or quantities.');
+type RackPermission = 'inventory.racks.manage' | 'inventory.racks.in' | 'inventory.racks.out' | 'inventory.racks.transfer';
+
+function requireRackPermission(user: SessionUser, permission: RackPermission): void {
+  if (!user.isAdministrator && !user.permissions.has(permission)) {
+    throw new ForbiddenError(`You need the "${permission}" permission to perform this rack operation.`);
   }
 }
 
@@ -124,50 +127,11 @@ async function requireStockItem(tx: Tx, stockItemId: string): Promise<{ id: stri
   return item;
 }
 
-async function assertRackStockIncrease(
-  tx: Tx,
-  input: {
-    storeId: string;
-    stockItemId: string;
-    currentRackQuantity: number;
-    nextRackQuantity: number;
-    pending: LockedRackPending;
-    itemIsActive: boolean;
-  },
-): Promise<void> {
-  if (input.nextRackQuantity <= input.currentRackQuantity) return;
-  if (!input.itemIsActive) throw new ValidationError('Archived stock items cannot be assigned to a rack.');
-
-  const [rackRows, balances] = await Promise.all([
-    tx.$queryRaw<Array<{ id: string; quantity: number }>>`
-      SELECT rs.id, rs.quantity
-      FROM RackStock rs
-      INNER JOIN InventoryRack ir ON ir.id = rs.rackId
-      WHERE ir.storeId = ${input.storeId} AND rs.stockItemId = ${input.stockItemId}
-      ORDER BY rs.rackId
-      FOR UPDATE
-    `,
-    tx.inventoryBalance.findMany({
-      where: { storeId: input.storeId, stockItemId: input.stockItemId, bucket: { in: ['AVAILABLE', 'BOOKED'] } },
-      select: { quantity: true },
-    }),
-  ]);
-  const currentTotal = rackRows.reduce((total, row) => total + row.quantity, 0);
-  const nextTotal = currentTotal - input.currentRackQuantity + input.nextRackQuantity;
-  const onHand = balances.reduce((total, balance) => total + balance.quantity, 0);
-  // Pending rack-out stock is still physically in a rack until staff pull it.
-  // Pending rack-in is not counted as placed until the put-away is completed.
-  const maximumRackQuantity = onHand + input.pending.pendingOut;
-  if (nextTotal > maximumRackQuantity) {
-    throw new ConflictError(`Rack quantities cannot exceed On hand plus pending rack-out stock (${maximumRackQuantity} units).`);
-  }
-}
-
 export async function createRack(
   user: SessionUser,
   input: { storeId: string; number: number; idempotencyKey: string },
 ): Promise<{ id: string; number: number; version: number }> {
-  requireRackManager(user);
+  requireRackPermission(user, 'inventory.racks.manage');
   assertRackNumber(input.number);
   assertStoreAccess(user, input.storeId);
 
@@ -212,13 +176,17 @@ export async function renumberRack(
   user: SessionUser,
   input: { rackId: string; number: number; expectedVersion: number; idempotencyKey: string },
 ): Promise<{ id: string; number: number; version: number }> {
-  requireRackManager(user);
+  requireRackPermission(user, 'inventory.racks.manage');
   assertRackNumber(input.number);
 
   return withTransaction(async (tx) => {
     await reserveMutation(tx, input.idempotencyKey);
     const rack = await lockRack(tx, input.rackId, user);
     if (rack.version !== input.expectedVersion) throw new VersionConflictError('rack');
+    const stockRows = await tx.$queryRaw<Array<{ quantity: number }>>`
+      SELECT quantity FROM RackStock WHERE rackId = ${rack.id} AND quantity > 0 ORDER BY stockItemId FOR UPDATE
+    `;
+    if (stockRows.length > 0) throw new ConflictError('Only empty racks can be renumbered. Remove or relocate every item first.');
 
     if (rack.number === input.number) {
       await finishMutation(tx, input.idempotencyKey, rack.id);
@@ -264,7 +232,7 @@ export async function deleteRack(
   user: SessionUser,
   input: { rackId: string; expectedVersion: number; idempotencyKey: string },
 ): Promise<{ id: string }> {
-  requireRackManager(user);
+  requireRackPermission(user, 'inventory.racks.manage');
 
   return withTransaction(async (tx) => {
     await reserveMutation(tx, input.idempotencyKey);
@@ -296,75 +264,7 @@ export async function deleteRack(
   });
 }
 
-/** Sets the physical count directly; it never writes an inventory movement or bucket balance. */
-export async function setRackStock(
-  user: SessionUser,
-  input: { rackId: string; stockItemId: string; quantity: number; expectedVersion: number; idempotencyKey: string },
-): Promise<{ rackId: string; stockItemId: string; quantity: number; version: number; pendingInApplied: number; pendingOutApplied: number }> {
-  requireRackManager(user);
-  assertQuantity(input.quantity);
-
-  return withTransaction(async (tx) => {
-    await reserveMutation(tx, input.idempotencyKey);
-    const rack = await lockRack(tx, input.rackId, user);
-    const item = await requireStockItem(tx, input.stockItemId);
-    const pending = await lockRackPending(tx, rack.storeId, input.stockItemId);
-    const stock = await lockRackStock(tx, rack.id, input.stockItemId);
-    if (stock.version !== input.expectedVersion) throw new VersionConflictError('rack stock');
-    await assertRackStockIncrease(tx, {
-      storeId: rack.storeId,
-      stockItemId: input.stockItemId,
-      currentRackQuantity: stock.quantity,
-      nextRackQuantity: input.quantity,
-      pending,
-      itemIsActive: item.isActive,
-    });
-    const stockDelta = input.quantity - stock.quantity;
-    const pendingInApplied = stockDelta > 0 ? Math.min(pending.pendingIn, stockDelta) : 0;
-    const pendingOutApplied = stockDelta < 0 ? Math.min(pending.pendingOut, Math.abs(stockDelta)) : 0;
-
-    const updated = await tx.rackStock.updateMany({
-      where: { id: stock.id, version: input.expectedVersion },
-      data: { quantity: input.quantity, version: { increment: 1 }, updatedAt: new Date() },
-    });
-    if (updated.count !== 1) throw new VersionConflictError('rack stock');
-    if (pendingInApplied > 0 || pendingOutApplied > 0) {
-      const pendingUpdated = await tx.rackPending.updateMany({
-        where: {
-          id: pending.id,
-          version: pending.version,
-          ...(pendingInApplied > 0 ? { pendingIn: { gte: pendingInApplied } } : { pendingOut: { gte: pendingOutApplied } }),
-        },
-        data: {
-          ...(pendingInApplied > 0 ? { pendingIn: { decrement: pendingInApplied } } : { pendingOut: { decrement: pendingOutApplied } }),
-          version: { increment: 1 },
-          updatedAt: new Date(),
-        },
-      });
-      if (pendingUpdated.count !== 1) throw new VersionConflictError('pending rack task');
-    }
-    await touchRack(tx, rack.id, user);
-    await recordActivity(tx, user, {
-      module: 'inventory.racks',
-      action: 'RACK_STOCK_COUNT_SET',
-      entityType: 'InventoryRack',
-      entityId: rack.id,
-      entityRef: `Rack ${rack.number}`,
-      storeId: rack.storeId,
-    });
-    await finishMutation(tx, input.idempotencyKey, rack.id);
-    return {
-      rackId: rack.id,
-      stockItemId: input.stockItemId,
-      quantity: input.quantity,
-      version: stock.version + 1,
-      pendingInApplied,
-      pendingOutApplied,
-    };
-  });
-}
-
-/** Fulfils a pending put-away or pull-out task and updates both stored values atomically. */
+/** Completes one pending put-away or pull-out task without changing inventory buckets. */
 export async function applyRackTask(
   user: SessionUser,
   input: {
@@ -372,13 +272,16 @@ export async function applyRackTask(
     stockItemId: string;
     task: 'IN' | 'OUT';
     quantity: number;
-    expectedStockVersion: number;
+    expectedStockVersion?: number;
     expectedPendingVersion: number;
     idempotencyKey: string;
   },
-): Promise<{ rackId: string; stockItemId: string; task: 'IN' | 'OUT'; quantity: number }> {
-  requireRackManager(user);
+): Promise<{ rackId: string; stockItemId: string; task: 'IN' | 'OUT'; quantity: number; pendingVersion: number; pendingRemaining: number }> {
+  requireRackPermission(user, input.task === 'IN' ? 'inventory.racks.in' : 'inventory.racks.out');
   assertQuantity(input.quantity, false);
+  if (input.task === 'OUT' && input.expectedStockVersion === undefined) {
+    throw new ValidationError('A rack stock version is required before removing stock. Refresh the pending task and try again.');
+  }
 
   return withTransaction(async (tx) => {
     await reserveMutation(tx, input.idempotencyKey);
@@ -386,7 +289,7 @@ export async function applyRackTask(
     await requireStockItem(tx, input.stockItemId);
     const pending = await lockRackPending(tx, rack.storeId, input.stockItemId);
     const stock = await lockRackStock(tx, rack.id, input.stockItemId);
-    if (stock.version !== input.expectedStockVersion) throw new VersionConflictError('rack stock');
+    if (input.expectedStockVersion !== undefined && stock.version !== input.expectedStockVersion) throw new VersionConflictError('rack stock');
     if (pending.version !== input.expectedPendingVersion) throw new VersionConflictError('pending rack task');
 
     const pendingQuantity = input.task === 'IN' ? pending.pendingIn : pending.pendingOut;
@@ -402,7 +305,7 @@ export async function applyRackTask(
     const stockUpdated = await tx.rackStock.updateMany({
       where: {
         id: stock.id,
-        version: input.expectedStockVersion,
+        version: stock.version,
         ...(input.task === 'OUT' ? { quantity: { gte: input.quantity } } : {}),
       },
       data: { quantity: nextStockQuantity, version: { increment: 1 }, updatedAt: new Date() },
@@ -433,7 +336,218 @@ export async function applyRackTask(
       storeId: rack.storeId,
     });
     await finishMutation(tx, input.idempotencyKey, rack.id);
-    return { rackId: rack.id, stockItemId: input.stockItemId, task: input.task, quantity: input.quantity };
+    return {
+      rackId: rack.id,
+      stockItemId: input.stockItemId,
+      task: input.task,
+      quantity: input.quantity,
+      pendingVersion: pending.version + 1,
+      pendingRemaining: pendingQuantity - input.quantity,
+    };
+  });
+}
+
+export type RackOutPlanSnapshotRow = {
+  rackId: string;
+  quantity: number;
+  expectedRackQuantity: number;
+  expectedStockVersion: number;
+};
+
+/** Applies a previously-created Default out plan as one indivisible rack operation. */
+export async function applyRackOutPlan(
+  user: SessionUser,
+  input: {
+    storeId: string;
+    stockItemId: string;
+    expectedPendingVersion: number;
+    expectedPendingOut: number;
+    rows: RackOutPlanSnapshotRow[];
+    idempotencyKey: string;
+  },
+): Promise<{ stockItemId: string; applied: number; pendingOutRemaining: number }> {
+  requireRackPermission(user, 'inventory.racks.out');
+  assertQuantity(input.expectedPendingOut);
+  if (input.rows.length === 0) throw new ValidationError('There is no rack stock in this plan to remove.');
+  const rackIds = input.rows.map((row) => row.rackId);
+  if (new Set(rackIds).size !== rackIds.length) throw new ValidationError('A rack can appear only once in a pick plan.');
+  for (const row of input.rows) {
+    assertQuantity(row.quantity, false);
+    assertQuantity(row.expectedRackQuantity);
+    if (!Number.isSafeInteger(row.expectedStockVersion) || row.expectedStockVersion < 0) {
+      throw new ValidationError('The rack pick plan is invalid. Refresh and generate it again.');
+    }
+  }
+  const applied = input.rows.reduce((sum, row) => sum + row.quantity, 0);
+  if (applied > input.expectedPendingOut) throw new ValidationError('The pick plan exceeds the pending rack-out quantity.');
+
+  return withTransaction(async (tx) => {
+    await reserveMutation(tx, input.idempotencyKey);
+    await lockStore(tx, input.storeId, user);
+    const pending = await lockRackPending(tx, input.storeId, input.stockItemId);
+    if (pending.version !== input.expectedPendingVersion || pending.pendingOut !== input.expectedPendingOut) {
+      throw new ConflictError('Pending rack-out quantity changed after this plan was generated. Refresh and generate a new plan.');
+    }
+    const lockedRacks = await tx.$queryRaw<LockedRack[]>`
+      SELECT id, storeId, number, version FROM InventoryRack
+      WHERE storeId = ${input.storeId} AND id IN (${Prisma.join(rackIds)})
+      ORDER BY id FOR UPDATE
+    `;
+    if (lockedRacks.length !== rackIds.length) {
+      throw new ConflictError('A rack in this pick plan is no longer in the selected store. Refresh and generate a new plan.');
+    }
+    const racksById = new Map(lockedRacks.map((rack) => [rack.id, rack]));
+    const stocks = new Map<string, LockedRackStock>();
+    for (const rackId of [...rackIds].sort()) {
+      stocks.set(rackId, await lockRackStock(tx, rackId, input.stockItemId));
+    }
+    for (const row of input.rows) {
+      const stock = stocks.get(row.rackId)!;
+      if (stock.version !== row.expectedStockVersion || stock.quantity !== row.expectedRackQuantity) {
+        throw new ConflictError('Rack stock changed after this pick plan was generated. Refresh and generate a new plan.');
+      }
+      if (stock.quantity < row.quantity) {
+        throw new ConflictError(`Rack ${racksById.get(row.rackId)!.number} no longer has enough stock for this plan. Refresh and generate a new plan.`);
+      }
+    }
+
+    // Validate the entire fixed plan before making any write, then execute it in
+    // the exact order generated by planRackPick. No per-row re-sorting occurs.
+    for (const row of input.rows) {
+      const stock = stocks.get(row.rackId)!;
+      const updated = await tx.rackStock.updateMany({
+        where: { id: stock.id, version: row.expectedStockVersion, quantity: row.expectedRackQuantity },
+        data: { quantity: { decrement: row.quantity }, version: { increment: 1 }, updatedAt: new Date() },
+      });
+      if (updated.count !== 1) throw new VersionConflictError('rack stock');
+    }
+    const pendingUpdated = await tx.rackPending.updateMany({
+      where: { id: pending.id, version: input.expectedPendingVersion, pendingOut: { gte: applied } },
+      data: { pendingOut: { decrement: applied }, version: { increment: 1 }, updatedAt: new Date() },
+    });
+    if (pendingUpdated.count !== 1) throw new VersionConflictError('pending rack task');
+    for (const rackId of [...rackIds].sort()) await touchRack(tx, rackId, user);
+    await recordActivity(tx, user, {
+      module: 'inventory.racks',
+      action: 'RACK_OUT_PLAN_COMPLETED',
+      entityType: 'RackStock',
+      entityId: input.stockItemId,
+      entityRef: `Rack out ${applied} units`,
+      storeId: input.storeId,
+      afterData: { applied, racks: input.rows.map((row) => ({ rackId: row.rackId, quantity: row.quantity })) },
+    });
+    await finishMutation(tx, input.idempotencyKey, input.stockItemId);
+    return { stockItemId: input.stockItemId, applied, pendingOutRemaining: pending.pendingOut - applied };
+  });
+}
+
+export type RackTransferMove = {
+  stockItemId: string;
+  fromRackId: string;
+  toRackId: string;
+  quantity: number;
+  expectedRackAQuantity: number;
+  expectedRackAVersion: number;
+  expectedRackBQuantity: number;
+  expectedRackBVersion: number;
+};
+
+/** Moves a set of net rack-to-rack quantities under one store lock and transaction. */
+export async function transferRackStock(
+  user: SessionUser,
+  input: {
+    storeId: string;
+    rackAId: string;
+    rackBId: string;
+    moves: RackTransferMove[];
+    idempotencyKey: string;
+  },
+): Promise<{ movedVariants: number; movedUnits: number }> {
+  requireRackPermission(user, 'inventory.racks.transfer');
+  if (input.rackAId === input.rackBId) throw new ValidationError('Choose two different racks.');
+  if (input.moves.length === 0) throw new ValidationError('Stage at least one rack move before saving.');
+  const seen = new Set<string>();
+  for (const move of input.moves) {
+    assertQuantity(move.quantity, false);
+    assertQuantity(move.expectedRackAQuantity);
+    assertQuantity(move.expectedRackBQuantity);
+    if (![move.expectedRackAVersion, move.expectedRackBVersion].every((version) => Number.isSafeInteger(version) && version >= 0)) {
+      throw new ValidationError('A rack transfer snapshot is invalid. Refresh the page and stage the move again.');
+    }
+    if (seen.has(move.stockItemId)) throw new ValidationError('Each variant must have one net move.');
+    seen.add(move.stockItemId);
+    const isForward = move.fromRackId === input.rackAId && move.toRackId === input.rackBId;
+    const isReverse = move.fromRackId === input.rackBId && move.toRackId === input.rackAId;
+    if (!isForward && !isReverse) throw new ValidationError('Every move must be between the two selected racks.');
+  }
+
+  return withTransaction(async (tx) => {
+    await reserveMutation(tx, input.idempotencyKey);
+    await lockStore(tx, input.storeId, user);
+    const rackIds = [input.rackAId, input.rackBId].sort();
+    const racks = await tx.$queryRaw<LockedRack[]>`
+      SELECT id, storeId, number, version FROM InventoryRack
+      WHERE storeId = ${input.storeId} AND id IN (${Prisma.join(rackIds)})
+      ORDER BY id FOR UPDATE
+    `;
+    if (racks.length !== 2) throw new ConflictError('Both racks must belong to the selected store. Refresh the page and try again.');
+
+    const lockedStocks = new Map<string, LockedRackStock>();
+    for (const move of [...input.moves].sort((left, right) => left.stockItemId.localeCompare(right.stockItemId))) {
+      await requireStockItem(tx, move.stockItemId);
+      for (const rackId of [move.fromRackId, move.toRackId].sort()) {
+        const key = `${rackId}:${move.stockItemId}`;
+        if (!lockedStocks.has(key)) lockedStocks.set(key, await lockRackStock(tx, rackId, move.stockItemId));
+      }
+    }
+
+    for (const move of input.moves) {
+      const rackAStock = lockedStocks.get(`${input.rackAId}:${move.stockItemId}`)!;
+      const rackBStock = lockedStocks.get(`${input.rackBId}:${move.stockItemId}`)!;
+      if (
+        rackAStock.quantity !== move.expectedRackAQuantity || rackAStock.version !== move.expectedRackAVersion ||
+        rackBStock.quantity !== move.expectedRackBQuantity || rackBStock.version !== move.expectedRackBVersion
+      ) {
+        throw new ConflictError(`Rack stock for ${move.stockItemId} changed after this transfer was staged. Nothing was moved; refresh the quantities and stage it again.`);
+      }
+      const source = lockedStocks.get(`${move.fromRackId}:${move.stockItemId}`)!;
+      if (source.quantity < move.quantity) {
+        throw new ConflictError(`Only ${source.quantity} unit(s) remain in the source rack for ${move.stockItemId}. Nothing was moved; refresh the page.`);
+      }
+      const destination = lockedStocks.get(`${move.toRackId}:${move.stockItemId}`)!;
+      assertQuantity(destination.quantity + move.quantity);
+    }
+
+    for (const move of input.moves) {
+      const source = lockedStocks.get(`${move.fromRackId}:${move.stockItemId}`)!;
+      const destination = lockedStocks.get(`${move.toRackId}:${move.stockItemId}`)!;
+      const sourceUpdated = await tx.rackStock.updateMany({
+        where: { id: source.id, version: source.version, quantity: { gte: move.quantity } },
+        data: { quantity: { decrement: move.quantity }, version: { increment: 1 }, updatedAt: new Date() },
+      });
+      const destinationUpdated = await tx.rackStock.updateMany({
+        where: { id: destination.id, version: destination.version },
+        data: { quantity: { increment: move.quantity }, version: { increment: 1 }, updatedAt: new Date() },
+      });
+      if (sourceUpdated.count !== 1 || destinationUpdated.count !== 1) throw new VersionConflictError('rack stock');
+      // Reflect earlier moves if input contains distinct variants; each RackStock
+      // key is unique and every variant is represented once in a net move.
+    }
+
+    await touchRack(tx, input.rackAId, user);
+    await touchRack(tx, input.rackBId, user);
+    const movedUnits = input.moves.reduce((sum, move) => sum + move.quantity, 0);
+    await recordActivity(tx, user, {
+      module: 'inventory.racks',
+      action: 'RACK_TRANSFER_COMPLETED',
+      entityType: 'InventoryRack',
+      entityId: input.rackAId,
+      entityRef: `${movedUnits} units between racks`,
+      storeId: input.storeId,
+      afterData: { rackAId: input.rackAId, rackBId: input.rackBId, moves: input.moves },
+    });
+    await finishMutation(tx, input.idempotencyKey, input.rackAId);
+    return { movedVariants: input.moves.length, movedUnits };
   });
 }
 
@@ -444,79 +558,4 @@ function isUniqueConstraint(error: unknown): boolean {
       'code' in error &&
       (error as { code?: unknown }).code === 'P2002',
   );
-}
-
-/** Read model for one store's physical racks, pending tasks, and On hand item selector. */
-export async function getRackWorkspace(storeId: string) {
-  const store = await prisma.store.findUnique({
-    where: { id: storeId },
-    select: { id: true, name: true, isActive: true },
-  });
-  if (!store) throw new NotFoundError('Store');
-
-  const [racks, pending, items, balances] = await Promise.all([
-    prisma.inventoryRack.findMany({
-      where: { storeId },
-      orderBy: [{ number: 'asc' }, { id: 'asc' }],
-      select: {
-        id: true,
-        number: true,
-        version: true,
-        createdAt: true,
-        updatedAt: true,
-        updatedByName: true,
-        stockRows: {
-          orderBy: { stockItemId: 'asc' },
-          select: {
-            id: true,
-            stockItemId: true,
-            quantity: true,
-            version: true,
-            stockItem: { select: { sku: true, title: true, variantLabel: true, isActive: true } },
-          },
-        },
-      },
-    }),
-    prisma.rackPending.findMany({
-      where: { storeId, OR: [{ pendingIn: { gt: 0 } }, { pendingOut: { gt: 0 } }] },
-      orderBy: { stockItem: { title: 'asc' } },
-      select: {
-        stockItemId: true,
-        pendingIn: true,
-        pendingOut: true,
-        version: true,
-        stockItem: { select: { sku: true, title: true, variantLabel: true, isActive: true } },
-      },
-    }),
-    prisma.stockItem.findMany({
-      where: { isActive: true },
-      orderBy: [{ title: 'asc' }, { sku: 'asc' }],
-      select: { id: true, sku: true, title: true, variantLabel: true },
-    }),
-    prisma.inventoryBalance.findMany({
-      where: { storeId, bucket: { in: ['AVAILABLE', 'BOOKED'] } },
-      select: { stockItemId: true, bucket: true, quantity: true },
-    }),
-  ]);
-
-  const onHand = new Map<string, number>();
-  for (const balance of balances) {
-    onHand.set(balance.stockItemId, (onHand.get(balance.stockItemId) ?? 0) + balance.quantity);
-  }
-  const rackableItemIds = new Set<string>();
-  for (const rack of racks) {
-    for (const row of rack.stockRows) if (row.quantity > 0) rackableItemIds.add(row.stockItemId);
-  }
-  for (const row of pending) rackableItemIds.add(row.stockItemId);
-  const totalOnHand = [...onHand.values()].reduce((total, quantity) => total + quantity, 0);
-
-  return {
-    store: { id: store.id, name: store.name, isActive: store.isActive },
-    racks,
-    pending,
-    totalOnHand,
-    items: items
-      .filter((item) => (onHand.get(item.id) ?? 0) > 0 || rackableItemIds.has(item.id))
-      .map((item) => ({ ...item, onHand: onHand.get(item.id) ?? 0 })),
-  };
 }

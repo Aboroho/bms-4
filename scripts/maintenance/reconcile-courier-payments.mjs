@@ -1,9 +1,13 @@
-import 'dotenv/config';
+import { config } from 'dotenv';
 import mariadb from 'mariadb';
 
+config({ path: '.env.local' });
+config({ path: '.env' });
+
 /**
- * Backfills courier-payment provenance and enforces the single-active-order
- * invariant after Prisma has pushed the additive schema. Safe to rerun.
+ * Reconciles legacy courier-payment records against the current one-active-order
+ * policy. This is an optional operational repair tool, not part of fresh setup.
+ * It is safe to rerun after the current Prisma schema has been pushed.
  */
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error('DATABASE_URL is required to reconcile courier payments.');

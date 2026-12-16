@@ -40,10 +40,12 @@ demo-only.
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm test` | Vitest (unit + integration) |
 | `npm run test:unit` | Unit tests only |
-| `npm run test:integration` | Recreates `bms_test`, then runs the integration suite |
+| `npm run test:integration` | Prepares a test database without dropping it, then runs the integration suite; set `TEST_DB_RESET_CONFIRM` to the exact name to clear an existing test database |
 | `npm run test:e2e` | End-to-end smoke against a running server (`--base` to point elsewhere) |
-| `npm run db:migrate` / `db:reset` / `db:generate` | Prisma schema push / reset / client generation |
-| `npm run db:seed` | Re-runnable seed |
+| `npm run db:migrate` | Pushes the current Prisma schema and verifies database-only policy constraints |
+| `RESET_DATABASE_NAME=<name> npm run db:reset` | Clears every row in the confirmed database, preserves its database/schema, then pushes the current schema and runs the seed |
+| `npm run db:generate` | Generates the Prisma client |
+| `npm run db:seed` | Re-runnable current-policy seed |
 
 ## What is implemented
 
@@ -63,22 +65,37 @@ demo-only.
 ### Physical rack locations
 
 Racks are store-scoped locations for physical **On hand** stock only (Available +
-Booked). Each store can use its own positive integer rack numbers; a number is
-unique inside that store, leading-zero forms such as `007` are rejected, and a
-rack can be renumbered only to an unused number. Stock stays attached to the
-rack's internal ID when its displayed number changes. A rack can be deleted
-only when its stored quantities are all zero.
+Booked). Rack numbers are unique positive integers within a store; leading-zero
+forms such as `007` are rejected. New racks are empty, and only empty racks may
+be renumbered or deleted. Stock stays attached to a rack's internal ID when its
+displayed number changes.
 
-Rack stock and pending rack-in / rack-out quantities are stored directly, with
-row locking and idempotency/version checks. `inventory.racks.view` grants read
-access and `inventory.racks.manage` grants changes; both are included for the
-default Store Manager role. Rack work never creates an inventory movement or
-edits an inventory bucket. Conversely, an inventory movement never
-requires a rack to exist or have enough assigned stock. Movement-triggered rack
-work is applied in the same database transaction as the movement; users then
-complete the physical put-away or pull-out separately. The generic activity log
-records operation metadata but omits rack quantity deltas, so it is not a
-rack-movement ledger.
+Rack stock and pending rack-in / rack-out quantities are maintained in a
+separate physical projection, never as another inventory bucket or movement
+ledger. The invariant is **On hand = sum of rack stock + pending rack-in −
+pending rack-out**. Inventory boundary movements update pending work in the same
+transaction as the inventory ledger; completing rack-in/out adjusts rack stock
+and pending work atomically without changing inventory buckets.
+
+The Rack list provides searchable rack and variant views with lazy-loaded rack
+details. Pending rack-in is assigned partially to a staff-selected rack, with no
+automatic location recommendation. Rack-out can be processed partially or with
+a fixed **Default out** plan: positive-stock racks are picked by lowest quantity
+first, then lowest rack number. The plan is not recalculated at submission; any
+stale pending or rack-stock snapshot is rejected. Uncovered quantities remain
+pending and are reported as not yet racked. Read-only suggestions use that same
+planner for Ready-to-dispatch order lines, show shortfalls, and are suppressed
+while the variant has pending rack-in or rack-out work.
+
+Rack transfers stage net moves between two racks in one store, preserve staged
+moves while searching or paging, and validate all stock snapshots before one
+atomic save. Rack management, rack-in, rack-out, rack transfer, and rack stock / suggestion viewing have separate permissions:
+`inventory.racks.manage`, `inventory.racks.in`, `inventory.racks.out`,
+`inventory.racks.transfer`, and `inventory.racks.view`. The Store Manager role
+receives all five by default. Mutations are store-locked, idempotent, and use
+optimistic versions to provide clear stale-data feedback. Rack work does not
+require a rack to exist or have enough assigned stock before the related
+inventory movement can post.
 
 | Inventory movement shape | Default rack task |
 | --- | --- |
@@ -89,12 +106,7 @@ rack-movement ledger.
 | Outside On hand → outside On hand | No rack task |
 
 These triggers are based on the On hand boundary, so movements among any other
-buckets do not touch rack quantities or pending work. Completing rack-in adds
-the units to the selected rack and decreases pending rack-in; completing
-rack-out removes units from a selected rack and decreases pending rack-out.
-Setting a rack count also clears matching pending work up to the count change.
-Rack counts cannot exceed On hand plus units still awaiting rack-out. The rack
-and pending values update atomically, without touching inventory balances.
+buckets do not touch rack quantities or pending work.
 
 Every important mutation writes an `ActivityLog` entry (append-only, with reason
 and before/after snapshots), and any override of a business rule requires a
@@ -195,34 +207,9 @@ Exchange History contains only the direct previous order and direct replacement
 orders, in separate sections with linked quantities, statuses,
 receipt/disposition counts and links to open each order.
 
-`prisma/migrations/20261213120000_order_inventory_policy` is the policy
-migration: it replaces the fixed stock columns with the bucket ledger, moves the
-current unit cost from the product to the variant, and reworks purchases,
-transfers and adjustments to their document forms. It is destructive by design
-(old fixed-quantity columns and product-level costs cannot be mapped onto the new
-model automatically), so check the configured target database and the planned DDL
-before running it. `npm run db:reset` remains a destructive development/test
-utility and must not be used as a production schema migration.
+**Current database baseline.** `prisma/migrations/20261213160000_current_policy_baseline/migration.sql` is the complete initial DDL snapshot generated from the current `prisma/schema.prisma`, including the enums, document tables, physical racks, indexes, foreign keys, and typed movement-line CHECK. It is a bootstrap snapshot for a new empty database, not an incremental history; never apply it over existing tables. The supported `npm run db:migrate` path initializes or synchronizes the schema with Prisma `db push`, verifies the database-only inventory invariant, and reconciles legacy courier-payment rows when present. It does not replay the baseline file. Run `npm run db:seed` after schema setup to synchronize the current permission catalogue and roles, including all five rack capabilities for Store Manager, and create demo opening stock through the canonical inventory ledger.
 
-The courier-payment reconciliation migration has an explicit SQL equivalent in
-`prisma/migrations/20261215130000_courier_payment_reconciliation`. The supported
-repository rollout is `npm run db:migrate`: Prisma `db push` applies the additive
-schema and unique index, then the idempotent
-`scripts/migrations/reconcile-courier-payments.mjs` backfills verified received
-totals, resolves legacy duplicate active associations, recomputes payment
-allocation/unallocated balances, and populates the unique active-order key. Do not
-execute the SQL migration after `db push` has already created those schema
-objects. Before `db push`, the same rollout runs
-`scripts/migrations/replace-on-hand-with-available.mjs`: it adds the new enum
-value, relabels legacy `ON_HAND` balance and movement rows as `AVAILABLE` without
-changing quantities, then lets Prisma remove the old enum member. Existing
-`BOOKED` balances are preserved, so physical on-hand is derived as
-`AVAILABLE + BOOKED` after the rollout. The rack schema is additive; its direct
-DDL equivalent is `prisma/migrations/20261213140000_physical_store_racks` (do
-not apply it after `db push`). `npm run db:migrate` also runs
-`scripts/migrations/add-inventory-rack-permissions.mjs` after the schema push to
-upsert the rack permission catalogue entries and grant them to an existing
-Store Manager role. Fresh databases receive the same permissions from the seed.
+`npm run db:reset` is a data-only reset: it clears rows but preserves the database object and schema, synchronizes the current Prisma schema, and runs the current seed. It requires `RESET_DATABASE_NAME` to exactly match the configured target. Non-local targets additionally require `ALLOW_REMOTE_DATABASE_RESET=YES`; test database names require `ALLOW_TEST_DATABASE_RESET=YES`. This clears all application and migration-metadata rows and must never be used against production data.
 
 **Courier setup.** Settings → Courier stores credentials per provider. The
 effective courier is shown at the top of the screen; with nothing configured, a
@@ -248,9 +235,9 @@ host is unreachable:
 - `scripts/prisma-engine-shim.mjs` implements the schema-engine JSON-RPC protocol
   used by `prisma db push` / `migrate diff` (MySQL DDL generation, additive schema
   application, index reconciliation, FK ordering).
-- `scripts/with-engines.sh` wraps commands with those environment variables; the
-  npm scripts use it automatically and fall back to normal behaviour when the CDN
-  is reachable.
+- `scripts/with-engines.sh` wraps the repository's schema-push and schema-diff
+  commands with the shim. It is not a drop-in engine for Prisma's full
+  `migrate dev` / `migrate deploy` lifecycle.
 
 ## Testing
 
@@ -258,8 +245,9 @@ host is unreachable:
   matrix, pricing, and the form-schema contract (cleared inputs arrive as null).
 - `tests/integration` — real MySQL, one test file per area: catalogue, inventory,
   purchases, orders, transfers/adjustments, payments, administration, courier and
-  returns. `scripts/test-db.mjs` recreates the test database and applies the
-  schema before each run.
+  returns. `scripts/test-db.mjs` creates a missing test database or, after exact
+  `TEST_DB_RESET_CONFIRM` confirmation, clears rows from an existing test database
+  without dropping the database, then synchronizes the schema.
 
 Concurrency is covered by racing the same operation (concurrent sales, double
 dispatch, two simultaneous courier bookings, duplicate webhook deliveries) and

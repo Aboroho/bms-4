@@ -880,7 +880,6 @@ model Supplier {
 
   @@unique([name])
   @@index([isActive])
-  @@index([name])
 }
 
 model Purchase {

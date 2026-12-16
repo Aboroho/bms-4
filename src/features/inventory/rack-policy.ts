@@ -18,6 +18,63 @@ export type RackPendingDelta = {
 
 const ON_HAND_BUCKETS = new Set<BucketName>(['AVAILABLE', 'BOOKED']);
 
+export type RackPickCandidate = {
+  rackId: string;
+  rackNumber: number;
+  quantity: number;
+  version?: number;
+};
+
+export type RackPickRow = RackPickCandidate & { quantityToPick: number };
+
+export type RackPickPlan = {
+  requested: number;
+  planned: number;
+  shortfall: number;
+  rows: RackPickRow[];
+};
+
+/**
+ * The one deterministic pick policy shared by Default out and rack suggestions.
+ * Sort once by the smallest positive rack quantity, then rack number; consume
+ * that fixed order until the request is covered or physical rack stock runs out.
+ */
+export function stageRackTransferMove(
+  currentNet: number,
+  direction: 'A_TO_B' | 'B_TO_A',
+  quantity: number,
+  rackAQuantity: number,
+  rackBQuantity: number,
+): { ok: true; netQuantity: number } | { ok: false; netQuantity: number; error: string } {
+  if (![currentNet, quantity, rackAQuantity, rackBQuantity].every(Number.isSafeInteger) || quantity < 1 || rackAQuantity < 0 || rackBQuantity < 0) {
+    return { ok: false, netQuantity: currentNet, error: 'Enter a positive whole quantity.' };
+  }
+  const available = direction === 'A_TO_B' ? rackAQuantity - currentNet : rackBQuantity + currentNet;
+  if (quantity > available) {
+    return { ok: false, netQuantity: currentNet, error: `Only ${Math.max(0, available)} unit(s) are available on the source side.` };
+  }
+  return { ok: true, netQuantity: direction === 'A_TO_B' ? currentNet + quantity : currentNet - quantity };
+}
+
+export function planRackPick(requested: number, candidates: RackPickCandidate[]): RackPickPlan {
+  if (!Number.isSafeInteger(requested) || requested < 0) {
+    throw new Error('The rack pick quantity must be a non-negative whole number.');
+  }
+
+  let remaining = requested;
+  const rows: RackPickRow[] = [...candidates]
+    .filter((candidate) => Number.isSafeInteger(candidate.quantity) && candidate.quantity > 0)
+    .sort((left, right) => left.quantity - right.quantity || left.rackNumber - right.rackNumber || left.rackId.localeCompare(right.rackId))
+    .flatMap((candidate) => {
+      if (remaining === 0) return [];
+      const quantityToPick = Math.min(candidate.quantity, remaining);
+      remaining -= quantityToPick;
+      return [{ ...candidate, quantityToPick }];
+    });
+  const planned = requested - remaining;
+  return { requested, planned, shortfall: remaining, rows };
+}
+
 /**
  * Derive pending physical rack tasks from inventory movement shapes.
  * Available ↔ Booked inside one store stays On hand, while an On hand transfer

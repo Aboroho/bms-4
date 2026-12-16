@@ -156,7 +156,7 @@ beforeEach(async () => {
   await seedStockIn(prisma, { storeId, stockItemId, quantity: 20 });
 });
 
-describe('courier payment reconciliation migration', () => {
+describe('legacy courier payment reconciliation', () => {
   it('backfills verified totals and keeps one deterministic active association', async () => {
     const order = await deliveredOrder(1);
     const olderPayment = await recordCourierPayment(admin, paymentInput('700.00'));
@@ -191,7 +191,7 @@ describe('courier payment reconciliation migration', () => {
       ],
     });
 
-    execFileSync(process.execPath, ['scripts/migrations/reconcile-courier-payments.mjs'], { encoding: 'utf8' });
+    execFileSync(process.execPath, ['scripts/maintenance/reconcile-courier-payments.mjs'], { encoding: 'utf8' });
 
     const associations = await prisma.orderPaymentAssociation.findMany({
       where: { orderId: order.id },
@@ -218,7 +218,7 @@ describe('courier payment reconciliation migration', () => {
     expect(migratedNewerPayment.allocatedDeductions.toFixed(2)).toBe('0.00');
 
     // Re-running the migration script is a no-op for already-reconciled data.
-    execFileSync(process.execPath, ['scripts/migrations/reconcile-courier-payments.mjs'], { encoding: 'utf8' });
+    execFileSync(process.execPath, ['scripts/maintenance/reconcile-courier-payments.mjs'], { encoding: 'utf8' });
     expect(await prisma.orderPaymentAssociation.count({ where: { orderId: order.id, isActive: true } })).toBe(1);
   });
 });

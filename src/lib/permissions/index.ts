@@ -15,6 +15,9 @@ export type PermissionKey =
   | 'inventory.view'
   | 'inventory.racks.view'
   | 'inventory.racks.manage'
+  | 'inventory.racks.in'
+  | 'inventory.racks.out'
+  | 'inventory.racks.transfer'
   | 'inventory.adjust'
   | 'inventory.adjust.approve'
   | 'inventory.adjust.reverse'
@@ -104,8 +107,11 @@ export const PERMISSIONS: PermissionDefinition[] = [
 
   // Inventory
   { key: 'inventory.view', label: 'View inventory balances', group: 'Inventory', adminOnly: false },
-  { key: 'inventory.racks.view', label: 'View store rack locations & pending rack work', group: 'Inventory', adminOnly: false },
-  { key: 'inventory.racks.manage', label: 'Manage rack locations and physical rack quantities', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.racks.view', label: 'View rack stock and rack suggestions', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.racks.manage', label: 'Create, renumber and delete racks', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.racks.in', label: 'Move stock to racks (rack-in)', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.racks.out', label: 'Remove stock from racks (rack-out)', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.racks.transfer', label: 'Move stock between racks', group: 'Inventory', adminOnly: false },
   { key: 'inventory.adjust', label: 'Create & post inventory adjustments', group: 'Inventory', adminOnly: false },
   { key: 'inventory.adjust.approve', label: 'Approve inventory adjustments', group: 'Inventory', adminOnly: false },
   { key: 'inventory.adjust.reverse', label: 'Reverse posted inventory adjustments', group: 'Inventory', adminOnly: false },
@@ -171,7 +177,7 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'payments.sync', label: 'Sync courier payments', group: 'Payments', adminOnly: false },
   { key: 'payments.create', label: 'Enter payments manually', group: 'Payments', adminOnly: false },
   { key: 'payments.match', label: 'Match payments to orders', group: 'Payments', adminOnly: false },
-  
+
   // Insight
   { key: 'reports.view', label: 'View reports', group: 'Insight', adminOnly: false },
   { key: 'reports.export', label: 'Export reports & CSV', group: 'Insight', adminOnly: false },

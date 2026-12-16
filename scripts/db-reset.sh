@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# DESTRUCTIVE: drops the configured database, recreates it, applies the schema
-# and runs the development seed.
+# Destructive: clears every row from the explicitly confirmed database, keeps
+# the database itself, synchronizes the current schema, and loads the seed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-node scripts/db-reset.mjs
+node scripts/clear-database-data.mjs
 bash scripts/db-generate.sh
-bash scripts/with-engines.sh npx prisma db push --skip-generate --accept-data-loss
-node scripts/migrations/add-movement-line-check.mjs
-node scripts/migrations/reconcile-courier-payments.mjs
-npx tsx prisma/seed.ts
+node scripts/with-env.mjs bash scripts/with-engines.sh npx prisma db push --skip-generate --accept-data-loss
+node scripts/ensure-inventory-line-constraint.mjs
+node --conditions=react-server --import tsx prisma/seed.ts

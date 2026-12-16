@@ -14,8 +14,9 @@
  * parsing the Prisma schema with the schema parser WASM that ships in the
  * `prisma` npm package and emitting MySQL DDL itself.
  *
- * It is a development convenience only. On a machine with normal internet access
- * the real engine is used and migrations are created with `prisma migrate dev`.
+ * This is a limited development shim, not a full replacement for Prisma's
+ * migration lifecycle. The repository's supported database sync uses `db push`;
+ * do not use this shim for `prisma migrate deploy` or `prisma migrate dev`.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -180,11 +181,37 @@ function describe(dmmf) {
   return lines.join('\n');
 }
 
-function buildDdl(dmmf) {
+function schemaIndexes(schema, models) {
+  const byModel = new Map();
+  if (typeof schema !== 'string') return byModel;
+
+  // The schema parser's DMMF omits non-unique @@index declarations. Read
+  // those declarations from the Prisma schema so both `db push` and baseline
+  // SQL generation preserve the indexes used by queries.
+  const blocks = schema.matchAll(/^\s*model\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{([\s\S]*?^\s*\})/gm);
+  for (const [, modelName, body] of blocks) {
+    const model = models.find((candidate) => candidate.name === modelName);
+    if (!model) continue;
+    const tableName = model.dbName ?? modelName;
+    const parsed = [];
+    for (const match of body.matchAll(/@@index\s*\(\s*\[([^\]]+)\]\s*(?:,\s*([^)]*))?\)/g)) {
+      const fields = match[1].split(',').map((part) => part.trim().match(/^[A-Za-z_][A-Za-z0-9_]*/)?.[0]).filter(Boolean);
+      if (!fields.length) continue;
+      const mappedName = /\bmap\s*:\s*["']([^"']+)["']/.exec(match[2] ?? '')?.[1];
+      const name = mappedName ?? `idx_${tableName}_${fields.join('_')}`;
+      parsed.push({ fields, name: name.slice(0, 60) });
+    }
+    if (parsed.length) byModel.set(modelName, parsed);
+  }
+  return byModel;
+}
+
+function buildDdl(dmmf, schema) {
   const creates = [];
   const alters = [];
   const enums = new Map(dmmf.datamodel.enums.map((e) => [e.name, e]));
   const models = dmmf.datamodel.models;
+  const indexesByModel = schemaIndexes(schema, models);
   const modelNames = new Set(models.map((m) => m.name));
   const out = [];
 
@@ -232,16 +259,20 @@ function buildDdl(dmmf) {
     }
 
     const seenIndex = new Set();
-    for (const idx of model.indexes ?? []) {
-      const cols = idx.fields.map((f) => {
-        if (typeof f === 'string') return quoteId(f);
-        return quoteId(f.name);
+    const addIndex = (fields, name) => {
+      const cols = fields.map((fieldName) => {
+        const field = model.fields.find((candidate) => candidate.name === fieldName);
+        return quoteId(field?.dbName ?? fieldName);
       });
       const key = cols.join(',');
-      if (seenIndex.has(key)) continue;
+      if (seenIndex.has(key)) return;
       seenIndex.add(key);
-      indexes.push(cols);
+      indexes.push({ cols, name });
+    };
+    for (const idx of model.indexes ?? []) {
+      addIndex(idx.fields.map((field) => typeof field === 'string' ? field : field.name), idx.name);
     }
+    for (const idx of indexesByModel.get(model.name) ?? []) addIndex(idx.fields, idx.name);
 
     if (primaryKey) lines.push(`  PRIMARY KEY (${primaryKey.join(', ')})`);
 
@@ -254,9 +285,10 @@ function buildDdl(dmmf) {
       lines.push(`  UNIQUE INDEX ${quoteId(name.slice(0, 60))} (${u.join(', ')})`);
     }
     for (const idx of indexes) {
-      const name = `idx_${tableName}_${idx.map((c) => c.replace(/`/g, '')).join('_')}`.replace(/[^A-Za-z0-9_]/g, '');
-      if (seenUnique.has(idx.join(','))) continue;
-      lines.push(`  INDEX ${quoteId(name.slice(0, 60))} (${idx.join(', ')})`);
+      if (seenUnique.has(idx.cols.join(','))) continue;
+      const defaultName = `idx_${tableName}_${idx.cols.map((col) => col.replace(/`/g, '')).join('_')}`;
+      const name = (idx.name ?? defaultName).replace(/[^A-Za-z0-9_]/g, '');
+      lines.push(`  INDEX ${quoteId(name.slice(0, 60))} (${idx.cols.join(', ')})`);
     }
 
     creates.push(`CREATE TABLE ${quoteId(tableName)} (\n${lines.join(',\n')}\n) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`);
@@ -290,8 +322,8 @@ function buildDdl(dmmf) {
   return { creates, alters };
 }
 
-function buildTables(dmmf) {
-  const { creates, alters } = buildDdl(dmmf);
+function buildTables(dmmf, schema) {
+  const { creates, alters } = buildDdl(dmmf, schema);
   return [...creates, ...alters];
 }
 
@@ -341,6 +373,18 @@ function enumValues(sqlType) {
   return [...match[1].matchAll(/'((?:[^'\\]|\\.|'')*)'/g)].map((entry) => entry[1].replace(/''/g, "'").replace(/\\\\/g, '\\'));
 }
 
+function normalizeSqlType(type) {
+  const normalized = String(type).replace(/\s+/g, '').toLowerCase();
+  if (normalized === 'boolean' || normalized === 'bool' || normalized === 'tinyint(1)') return 'boolean';
+  if (/^int\(\d+\)$/.test(normalized) || normalized === 'integer') return 'int';
+  if (/^bigint\(\d+\)$/.test(normalized)) return 'bigint';
+  if (/^smallint\(\d+\)$/.test(normalized)) return 'smallint';
+  if (/^mediumint\(\d+\)$/.test(normalized)) return 'mediumint';
+  // MariaDB stores Prisma Json as LONGTEXT with JSON validation semantics.
+  if (normalized === 'json' || normalized === 'longtext') return 'json-or-longtext';
+  return normalized;
+}
+
 function isAdditiveEnumChange(currentType, desiredType) {
   const current = enumValues(currentType);
   const desired = enumValues(desiredType);
@@ -378,7 +422,7 @@ function dmmfColumns(dmmf) {
  * type change that would lose data is rejected exactly like `prisma db push`
  * without --accept-data-loss.
  */
-async function applySchema({ url, dmmf, acceptDataLoss }) {
+async function applySchema({ url, dmmf, schema, acceptDataLoss }) {
   const models = dmmfColumns(dmmf);
   const warnings = [];
   return withConnection(url, async (conn) => {
@@ -391,7 +435,7 @@ async function applySchema({ url, dmmf, acceptDataLoss }) {
       existing.get(r.TABLE_NAME).set(r.COLUMN_NAME, r);
     }
     const statements = [];
-    const { creates, alters } = buildDdl(dmmf);
+    const { creates, alters } = buildDdl(dmmf, schema);
     const createByTable = new Map();
     for (const create of creates) {
       const match = /^CREATE TABLE `([^`]+)`/.exec(create);
@@ -411,12 +455,32 @@ async function applySchema({ url, dmmf, acceptDataLoss }) {
         } else if (isAdditiveEnumChange(info.COLUMN_TYPE, definition.type)) {
           warnings.push(`Extended enum values for ${table}.${col}`);
           statements.push(`ALTER TABLE \`${table}\` MODIFY COLUMN \`${col}\` ${definition.type} ${nullable}${defaultSql};`);
-        } else if (definition.nullable && info.IS_NULLABLE === 'NO') {
-          // The old shim inferred nullability from the SQL type name (e.g.
-          // VARCHAR(80)), accidentally creating optional fields as NOT NULL.
-          // Widening to NULL is data-safe and keeps existing installs in sync.
-          warnings.push(`Made column ${table}.${col} nullable`);
-          statements.push(`ALTER TABLE \`${table}\` MODIFY COLUMN \`${col}\` ${definition.type} NULL${defaultSql};`);
+        } else {
+          const currentType = normalizeSqlType(info.COLUMN_TYPE);
+          const desiredType = normalizeSqlType(definition.type);
+          const typeChanged = currentType !== desiredType;
+          const nullableChanged = Boolean(definition.nullable) !== (info.IS_NULLABLE === 'YES');
+          if (!typeChanged && !nullableChanged) continue;
+
+          if (typeChanged) {
+            if (!acceptDataLoss) {
+              throw new Error(`Changing ${table}.${col} from ${info.COLUMN_TYPE} to ${definition.type} requires a confirmed data reset and --accept-data-loss.`);
+            }
+            const rowCount = await conn.query(`SELECT COUNT(*) AS total FROM \`${table}\``);
+            if (Number(rowCount[0]?.total ?? 0) > 0) {
+              throw new Error(`Cannot change ${table}.${col} while rows remain; clear database rows before applying the current-policy schema.`);
+            }
+          }
+          if (!definition.nullable && info.IS_NULLABLE === 'YES') {
+            const nullCount = await conn.query(`SELECT COUNT(*) AS total FROM \`${table}\` WHERE \`${col}\` IS NULL`);
+            if (Number(nullCount[0]?.total ?? 0) > 0) {
+              throw new Error(`Cannot make ${table}.${col} required while NULL values remain.`);
+            }
+          }
+
+          const action = typeChanged ? 'Changed' : definition.nullable ? 'Made nullable' : 'Made required';
+          warnings.push(`${action} column ${table}.${col}`);
+          statements.push(`ALTER TABLE \`${table}\` MODIFY COLUMN \`${col}\` ${definition.type} ${nullable}${defaultSql};`);
         }
       }
       for (const [col, info] of existingCols) {
@@ -609,6 +673,7 @@ async function main() {
           const warnings = await applySchema({
             url: resolveDatabaseUrl(req.params),
             dmmf,
+            schema,
             acceptDataLoss: req.params?.force ?? false,
           });
           respond(req, { executedSteps: 0, warnings });
@@ -619,13 +684,13 @@ async function main() {
           const schema = schemaText(req.params?.schema);
           const dmmf = parser.getDmmf(schema);
           const shadowUrl = req.params?.shadowDatabaseUrl ?? resolveDatabaseUrl(req.params);
-          const warnings = await applySchema({ url: shadowUrl, dmmf, acceptDataLoss: false });
+          const warnings = await applySchema({ url: shadowUrl, dmmf, schema, acceptDataLoss: false });
           if (!req.params?.draft) {
             const dirName = (req.params?.migrationName ?? 'migration').replace(/[^a-zA-Z0-9_-]/g, '_');
             const baseDir = req.params?.migrationsDirectoryPath ?? path.join(process.cwd(), 'prisma', 'migrations');
             const dir = path.join(baseDir, dirName);
             fs.mkdirSync(dir, { recursive: true });
-            fs.writeFileSync(path.join(dir, 'migration.sql'), buildTables(dmmf).join('\n'));
+            fs.writeFileSync(path.join(dir, 'migration.sql'), buildTables(dmmf, schema).join('\n'));
           }
           respond(req, { generatedMigrationName: req.params?.migrationName ?? null, warnings });
           continue;
@@ -654,7 +719,7 @@ async function main() {
         if (req.method === 'diff') {
           const schema = diff(req.params);
           const dmmf = parser.getDmmf(schema);
-          const script = buildTables(dmmf).join('\n');
+          const script = buildTables(dmmf, schema).join('\n');
           if (req.params?.script) {
             // Mirrors the real engine: SQL script is delivered as a `print`
             // notification so the CLI writes it to stdout (or --output).

@@ -1,19 +1,22 @@
 /**
- * Development seed: roles + permissions, an administrator, stores, a realistic
- * catalogue (Regular and Variant products) and stock. Safe to re-run — all
- * writes are upserts keyed by natural identifiers. Run through `npm run db:seed`:
- * its React server condition keeps the `server-only` inventory ledger available
- * to this Node script without bypassing the canonical movement writer.
+ * Current-policy development seed: roles + permissions, administrator/staff,
+ * stores, catalogue, and opening stock. Safe to re-run: natural-key records are
+ * upserted and system-role grants are reconciled exactly to current permissions.
+ * `npm run db:seed` supplies the React server condition so opening stock uses
+ * the canonical inventory-ledger writer.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { PrismaMariaDb } from '@prisma/adapter-mariadb';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { hashPassword } from 'better-auth/crypto';
+import { config } from 'dotenv';
 import { PERMISSIONS } from '../src/lib/permissions';
-import { applyMovements } from '../src/features/inventory/service';
 
-const url = process.env.DATABASE_URL!;
+config({ path: '.env.local' });
+config({ path: '.env' });
+const url = process.env.DATABASE_URL;
+if (!url) throw new Error('DATABASE_URL is required to seed the current policy.');
 const parsed = new URL(url);
 const prisma = new PrismaClient({
   adapter: new PrismaMariaDb({
@@ -28,7 +31,28 @@ const prisma = new PrismaClient({
 
 const DEC = (v: string | number) => v.toString();
 
+async function synchronizeRolePermissions(roleId: string, keys: string[]) {
+  const permissions = await prisma.permission.findMany({
+    where: { key: { in: keys } },
+    select: { id: true, key: true },
+  });
+  const found = new Set(permissions.map((permission) => permission.key));
+  const missing = keys.filter((key) => !found.has(key));
+  if (missing.length) throw new Error(`Cannot seed role ${roleId}; missing permission keys: ${missing.join(', ')}`);
+
+  await prisma.$transaction(async (tx) => {
+    await tx.rolePermission.deleteMany({ where: { roleId } });
+    if (permissions.length) {
+      await tx.rolePermission.createMany({
+        data: permissions.map((permission) => ({ roleId, permissionId: permission.id })),
+        skipDuplicates: true,
+      });
+    }
+  });
+}
+
 async function main() {
+  const { applyMovements } = await import('../src/features/inventory/service');
   console.log('• permissions');
   for (const permission of PERMISSIONS) {
     await prisma.permission.upsert({
@@ -37,39 +61,30 @@ async function main() {
       update: { label: permission.label, group: permission.group, adminOnly: permission.adminOnly },
     });
   }
-  // Retire the pre-granular delivery permission and revoke it from every role.
-  // The foreign key cascades role grants; the new granular keys are seeded below.
-  await prisma.permission.deleteMany({ where: { key: 'orders.dispatch' } });
+  // Remove retired permission keys after the current catalogue has been upserted.
+  await prisma.permission.deleteMany({ where: { key: { in: ['orders.dispatch', 'orders.status_override'] } } });
 
   console.log('• roles');
   const adminRole = await prisma.role.upsert({
     where: { name: 'Administrator' },
     create: { name: 'Administrator', description: 'Full access to every module and store.', isSystem: true, isAdministrator: true },
-    update: { isSystem: true, isAdministrator: true },
+    update: { description: 'Full access to every module and store.', isSystem: true, isAdministrator: true },
   });
-  const allPermissions = await prisma.permission.findMany({ select: { id: true } });
-  for (const permission of allPermissions) {
-    await prisma.rolePermission.upsert({
-      where: { roleId_permissionId: { roleId: adminRole.id, permissionId: permission.id } },
-      create: { roleId: adminRole.id, permissionId: permission.id },
-      update: {},
-    });
-  }
+  await synchronizeRolePermissions(adminRole.id, PERMISSIONS.map((permission) => permission.key));
 
-  const managerKeys = PERMISSIONS.filter((p) => !p.adminOnly && p.key !== 'orders.status.override').map((p) => p.key);
+  const managerKeys = PERMISSIONS.filter((permission) => !permission.adminOnly && permission.key !== 'orders.status.override').map((permission) => permission.key);
+  const rackPermissionKeys = [
+    'inventory.racks.view', 'inventory.racks.manage', 'inventory.racks.in', 'inventory.racks.out', 'inventory.racks.transfer',
+  ];
+  if (!rackPermissionKeys.every((key) => managerKeys.includes(key as (typeof managerKeys)[number]))) {
+    throw new Error('Store Manager seed permissions must include all five current rack capabilities.');
+  }
   const managerRole = await prisma.role.upsert({
     where: { name: 'Store Manager' },
-    create: { name: 'Store Manager', description: 'Runs day-to-day store operations without administrator overrides.' },
-    update: {},
+    create: { name: 'Store Manager', description: 'Runs day-to-day store operations without administrator overrides.', isSystem: true },
+    update: { description: 'Runs day-to-day store operations without administrator overrides.', isSystem: true, isAdministrator: false },
   });
-  const managerPermissions = await prisma.permission.findMany({ where: { key: { in: managerKeys } } });
-  for (const permission of managerPermissions) {
-    await prisma.rolePermission.upsert({
-      where: { roleId_permissionId: { roleId: managerRole.id, permissionId: permission.id } },
-      create: { roleId: managerRole.id, permissionId: permission.id },
-      update: {},
-    });
-  }
+  await synchronizeRolePermissions(managerRole.id, managerKeys);
 
   // Order Staff correct the orders they take, so they hold orders.edit (spec
   // 7.7). Dispatch and courier outcomes use the current granular permissions;
@@ -81,17 +96,10 @@ async function main() {
   ];
   const staffRole = await prisma.role.upsert({
     where: { name: 'Order Staff' },
-    create: { name: 'Order Staff', description: 'Processes orders, courier results, and dispatch handovers.' },
-    update: { description: 'Processes orders, courier results, and dispatch handovers.' },
+    create: { name: 'Order Staff', description: 'Processes orders, courier results, and dispatch handovers.', isSystem: true },
+    update: { description: 'Processes orders, courier results, and dispatch handovers.', isSystem: true, isAdministrator: false },
   });
-  const staffPermissions = await prisma.permission.findMany({ where: { key: { in: staffKeys } } });
-  for (const permission of staffPermissions) {
-    await prisma.rolePermission.upsert({
-      where: { roleId_permissionId: { roleId: staffRole.id, permissionId: permission.id } },
-      create: { roleId: staffRole.id, permissionId: permission.id },
-      update: {},
-    });
-  }
+  await synchronizeRolePermissions(staffRole.id, staffKeys);
 
   console.log('• stores');
   const mainStore = await prisma.store.upsert({
@@ -116,7 +124,7 @@ async function main() {
   const password = 'Admin@12345';
   const existing = await prisma.user.findUnique({ where: { email } });
   if (!existing) {
-    const userId = crypto.randomUUID().replace(/-/g, '');
+    const userId = randomUUID().replace(/-/g, '');
     await prisma.user.create({
       data: {
         id: userId,
@@ -138,8 +146,12 @@ async function main() {
     });
     console.log(`  created administrator ${email} / ${password}`);
   } else {
+    await prisma.user.update({
+      where: { id: existing.id },
+      data: { roleId: adminRole.id, primaryStoreId: existing.primaryStoreId ?? mainStore.id },
+    });
     await prisma.userStore.createMany({
-      data: stores.map((s) => ({ userId: existing.id, storeId: s.id, isPrimary: s.id === existing.primaryStoreId })),
+      data: stores.map((store) => ({ userId: existing.id, storeId: store.id, isPrimary: store.id === (existing.primaryStoreId ?? mainStore.id) })),
       skipDuplicates: true,
     });
   }
@@ -163,6 +175,18 @@ async function main() {
   }
   const staffRecord = await prisma.user.findUnique({ where: { email: 'staff@bms.local' } });
   if (staffRecord) {
+    await prisma.user.update({
+      where: { id: staffRecord.id },
+      data: { roleId: staffRole.id, primaryStoreId: staffRecord.primaryStoreId ?? outletStore.id },
+    });
+    await prisma.userStore.createMany({
+      data: [outletStore, mainStore].map((store) => ({
+        userId: staffRecord.id,
+        storeId: store.id,
+        isPrimary: store.id === (staffRecord.primaryStoreId ?? outletStore.id),
+      })),
+      skipDuplicates: true,
+    });
     const employee = await prisma.employee.findFirst({ where: { userId: staffRecord.id } });
     if (!employee) {
       await prisma.employee.create({
