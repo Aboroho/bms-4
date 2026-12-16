@@ -118,29 +118,29 @@ describe('responsive layout', () => {
     expect(sidebar).toContain('storeSwitcher?: React.ReactNode');
   });
 
-  it('uses the shared snap drawer for long, control-heavy forms', () => {
+  it('uses the shared Draggable Bottom Sheet for long, control-heavy forms', () => {
     const responsive = read('src/components/shared/responsive-dialog.tsx');
-    const drawer = read('src/components/shared/mobile-snap-drawer.tsx');
-    expect(responsive).toContain('<MobileSnapDrawer');
+    const sheet = read('src/components/shared/draggable-bottom-sheet.tsx');
+    expect(responsive).toContain('<DraggableBottomSheet');
     expect(responsive).toContain('mobilePresentation === \'dialog\'');
+    expect(responsive).toContain("mobilePresentation = 'bottom-sheet'");
     expect(responsive).toContain('flex max-h-[calc(100dvh-3rem)] flex-col gap-0 overflow-hidden');
     expect(responsive).toContain('pr-12 text-left');
-    expect(drawer).toContain('const PEEK_SNAP_POINT = 0.62');
-    expect(drawer).toContain('const EXPANDED_SNAP_POINT = 0.95');
-    expect(drawer).toContain('const MOBILE_SNAP_POINTS = [PEEK_SNAP_POINT, EXPANDED_SNAP_POINT]');
-    expect(drawer).toContain('h-[100dvh] max-h-[100dvh]');
-    expect(drawer).toContain('mobile-snap-scroll min-h-0 flex-1 overflow-y-auto');
-    expect(drawer).toContain('env(safe-area-inset-top)');
-    expect(drawer).toContain('env(safe-area-inset-bottom)');
-    expect(drawer).toContain('window.visualViewport');
-    expect(drawer).toContain('repositionInputs');
-    expect(drawer).toContain('handleOnly');
-    expect(drawer).toContain('finishHandleGesture(event)');
-    expect(drawer).toContain('onTouchEndCapture');
-    expect(drawer).toContain('data-vaul-no-drag');
-    expect(drawer).toContain('autoFocus');
-    expect(drawer).toContain('onHandleKeyDown');
-    expect(drawer).not.toMatch(/sticky|position:\s*sticky/);
+    expect(sheet).toContain('const MINIMUM_HEIGHT_RATIO = 0.4');
+    expect(sheet).toContain('const FULL_HEIGHT_THRESHOLD_RATIO = 0.85');
+    expect(sheet).toContain("const SHEET_TRANSITION =");
+    expect(sheet).toContain('draggable-bottom-sheet-scroll min-h-0 flex-1 overflow-y-auto');
+    expect(sheet).toContain('env(safe-area-inset-top)');
+    expect(sheet).toContain('env(safe-area-inset-bottom)');
+    expect(sheet).toContain('window.visualViewport');
+    expect(sheet).toContain('repositionInputs={false}');
+    expect(sheet).toContain('handleOnly');
+    expect(sheet).toContain('finishGesture');
+    expect(sheet).toContain("addEventListener('touchmove', touchMove, { capture: true, passive: false })");
+    expect(sheet).toContain('autoFocus');
+    expect(sheet).toContain('onHandleKeyDown');
+    expect(sheet).not.toMatch(/snapPoints|activeSnapPoint/);
+    expect(sheet).not.toMatch(/sticky|position:\s*sticky/);
     for (const file of [
       'src/features/admin/components/role-editor.tsx',
       'src/features/courier/components/courier-panel.tsx',

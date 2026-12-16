@@ -63,19 +63,20 @@ describe('responsive list filters', () => {
     await user.click(trigger);
     const drawer = await screen.findByRole('dialog');
     expect(screen.getByRole('heading', { name: 'Filter records' })).toBeInTheDocument();
-    expect(drawer).toHaveAttribute('data-vaul-snap-points', 'true');
+    expect(drawer).toHaveAttribute('data-draggable-bottom-sheet');
+    expect(drawer).toHaveAttribute('data-vaul-snap-points', 'false');
 
-    const scroll = drawer.querySelector('[data-mobile-snap-scroll]');
-    expect(scroll).toHaveClass('mobile-snap-scroll', 'overflow-y-auto');
+    const scroll = drawer.querySelector('[data-draggable-bottom-sheet-scroll]');
+    expect(scroll).toHaveClass('draggable-bottom-sheet-scroll', 'overflow-y-auto');
     expect(scroll).toHaveClass('pb-[max(1.25rem,env(safe-area-inset-bottom))]');
     expect(screen.getByRole('combobox', { name: 'Status' })).toHaveValue('OPEN');
     expect(scroll).toContainElement(screen.getByRole('link', { name: 'Reset filters' }));
     expect(scroll).toContainElement(screen.getByRole('button', { name: 'Apply filters' }));
 
-    const handle = screen.getByRole('button', { name: 'Expand drawer' });
+    const handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
     handle.focus();
     await user.keyboard('{ArrowUp}');
-    expect(screen.getByRole('button', { name: 'Collapse drawer' })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: 'Collapse bottom sheet' })).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('keeps drawer filter fields and actions in the same GET form', async () => {

@@ -211,8 +211,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Mobile snap sheets keep all of their content in one scrollable flow. */
-.mobile-snap-scroll {
+/* Draggable Bottom Sheets keep all content below the fixed handle scrollable. */
+.draggable-bottom-sheet-scroll {
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
   scroll-padding-block: max(1rem, env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-bottom));

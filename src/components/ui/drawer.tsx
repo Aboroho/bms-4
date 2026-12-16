@@ -30,16 +30,15 @@ function DrawerOverlay({ className, ...props }: React.ComponentProps<typeof Draw
   );
 }
 
-function DrawerContent({
-  className,
-  children,
-  showHandle = true,
-  ...props
-}: React.ComponentProps<typeof DrawerPrimitive.Content> & { showHandle?: boolean }) {
+const DrawerContent = React.forwardRef<
+  React.ElementRef<typeof DrawerPrimitive.Content>,
+  React.ComponentPropsWithoutRef<typeof DrawerPrimitive.Content> & { showHandle?: boolean }
+>(function DrawerContent({ className, children, showHandle = true, ...props }, ref) {
   return (
     <DrawerPortal>
       <DrawerOverlay />
       <DrawerPrimitive.Content
+        ref={ref}
         data-slot="drawer-content"
         className={cn(
           'fixed inset-x-0 bottom-0 z-50 mt-24 flex h-auto max-h-[96dvh] flex-col rounded-t-3xl border border-border bg-card text-card-foreground shadow-2xl shadow-black/15 outline-none',
@@ -52,7 +51,7 @@ function DrawerContent({
       </DrawerPrimitive.Content>
     </DrawerPortal>
   );
-}
+});
 
 function DrawerHandle({ className, ...props }: React.ComponentProps<typeof DrawerPrimitive.Handle>) {
   return <DrawerPrimitive.Handle data-slot="drawer-handle" className={cn('mx-auto flex shrink-0 justify-center', className)} {...props} />;

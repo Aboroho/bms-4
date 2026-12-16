@@ -110,7 +110,7 @@ export function AppShell({
           />
         </aside>
 
-        {/* Mobile navigation drawer (snap drawer). */}
+        {/* Mobile side navigation sheet. */}
         <MobileNavDrawer
           open={mobileOpen}
           onOpenChange={setMobileOpen}

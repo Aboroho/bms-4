@@ -3,10 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
-import { MobileSnapDrawer } from '@/components/shared/mobile-snap-drawer';
+import { DraggableBottomSheet } from '@/components/shared/draggable-bottom-sheet';
 import { Button } from '@/components/ui/button';
 
 const MOBILE_QUERY = '(max-width: 767px)';
+const PARTIAL_HEIGHT_RATIO = 0.62;
+const MINIMUM_HEIGHT_RATIO = 0.4;
 
 function setViewport(width: number, height = 800) {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
@@ -24,6 +26,59 @@ function setViewport(width: number, height = 800) {
   });
 }
 
+function sheetHeight(sheet: HTMLElement) {
+  return Number.parseFloat(sheet.style.height);
+}
+
+function pointerDown(target: HTMLElement, pointerId: number, y: number) {
+  fireEvent.pointerDown(target, {
+    pointerId,
+    pointerType: 'touch',
+    button: 0,
+    pageX: 20,
+    clientX: 20,
+    pageY: y,
+    clientY: y,
+  });
+}
+
+function pointerMove(target: HTMLElement, pointerId: number, y: number) {
+  fireEvent.pointerMove(target, {
+    pointerId,
+    pointerType: 'touch',
+    pageX: 20,
+    clientX: 20,
+    pageY: y,
+    clientY: y,
+  });
+}
+
+function pointerUp(target: HTMLElement, pointerId: number, y: number) {
+  fireEvent.pointerUp(target, {
+    pointerId,
+    pointerType: 'touch',
+    pageX: 20,
+    clientX: 20,
+    pageY: y,
+    clientY: y,
+  });
+}
+
+function dispatchTouch(target: HTMLElement, type: 'touchstart' | 'touchmove' | 'touchend', y: number, identifier = 1) {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  const touch = { identifier, pageX: 20, clientX: 20, pageY: y, clientY: y };
+  Object.defineProperty(event, 'changedTouches', { value: [touch] });
+  Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : [touch] });
+  target.dispatchEvent(event);
+  return event;
+}
+
+async function pauseForGesture(milliseconds = 180) {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, milliseconds));
+  });
+}
+
 beforeEach(() => setViewport(390, 844));
 afterEach(() => {
   cleanup();
@@ -35,7 +90,7 @@ describe('responsive dialog', () => {
     [320, 568],
     [390, 844],
     [430, 932],
-  ])('uses the shared, scrollable snap drawer at %ipx by %ipx', async (width, height) => {
+  ])('uses the shared Draggable Bottom Sheet at %ipx by %ipx', async (width, height) => {
     const onOpenChange = vi.fn();
     setViewport(width, height);
     render(
@@ -56,28 +111,33 @@ describe('responsive dialog', () => {
       </ResponsiveDialog>,
     );
 
-    const drawer = await screen.findByRole('dialog');
-    expect(drawer).toHaveClass('h-[100dvh]', 'max-h-[100dvh]', 'overflow-hidden', 'rounded-t-3xl');
-    expect(drawer).toHaveAttribute('data-vaul-snap-points', 'true');
+    const sheet = await screen.findByRole('dialog');
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height * PARTIAL_HEIGHT_RATIO, 0));
+    expect(sheet).toHaveAttribute('data-draggable-bottom-sheet');
+    expect(sheet).toHaveAttribute('data-vaul-snap-points', 'false');
+    expect(sheet).toHaveClass('overflow-hidden', 'rounded-t-3xl');
     expect(screen.getByRole('heading', { name: 'Edit customer' })).toBeInTheDocument();
     expect(screen.getByLabelText('Customer note')).toHaveValue('Call before delivery');
 
-    const scroll = drawer.querySelector('[data-mobile-snap-scroll]');
-    expect(scroll).toHaveClass('mobile-snap-scroll', 'min-h-0', 'flex-1', 'overflow-y-auto');
+    const scroll = sheet.querySelector('[data-draggable-bottom-sheet-scroll]');
+    expect(scroll).toHaveClass('draggable-bottom-sheet-scroll', 'min-h-0', 'flex-1', 'overflow-y-auto');
     expect(scroll).toHaveClass('pb-[max(1.25rem,env(safe-area-inset-bottom))]');
     expect(scroll?.querySelector('.border-t')).toContainElement(screen.getByRole('button', { name: 'Save changes' }));
 
-    const handle = screen.getByRole('button', { name: 'Expand drawer' });
-    expect(handle).toHaveClass('shrink-0', 'h-[max(1.75rem,calc(0.75rem+env(safe-area-inset-top)))]');
-    expect(handle.querySelector('[data-mobile-snap-grip]')).toHaveClass('h-1', 'w-10');
+    const handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
+    expect(handle).toHaveClass('shrink-0', 'border-0', 'bg-transparent');
+    expect(handle.querySelector('span')).toHaveClass('h-1', 'w-10', 'rounded-full');
     expect(handle).toHaveAttribute('aria-expanded', 'false');
-    await userEvent.setup().click(handle);
-    await userEvent.setup().keyboard('{ArrowUp}');
-    expect(screen.getByRole('button', { name: 'Collapse drawer' })).toHaveAttribute('aria-expanded', 'true');
-    await userEvent.setup().keyboard('{ArrowDown}');
-    expect(screen.getByRole('button', { name: 'Expand drawer' })).toHaveAttribute('aria-expanded', 'false');
 
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Save changes' }));
+    const user = userEvent.setup();
+    await user.click(handle);
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height, 0));
+    expect(screen.getByRole('button', { name: 'Collapse bottom sheet' })).toHaveAttribute('aria-expanded', 'true');
+    await user.keyboard('{ArrowDown}');
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height * MINIMUM_HEIGHT_RATIO, 0));
+    expect(screen.getByRole('button', { name: 'Expand bottom sheet' })).toHaveAttribute('aria-expanded', 'false');
+
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
@@ -85,112 +145,164 @@ describe('responsive dialog', () => {
     [320, 568],
     [390, 844],
     [430, 932],
-  ])('lets a slow handle drag follow the finger and settle at the nearest snap point at %ipx by %ipx', async (width, height) => {
+  ])('keeps a slow handle release at its exact intermediate height at %ipx by %ipx', async (width, height) => {
     setViewport(width, height);
     render(
-      <MobileSnapDrawer open onOpenChange={() => {}} title="Filter records" initialSnap="peek">
+      <DraggableBottomSheet open onOpenChange={() => {}} title="Filter records">
         <div className="min-h-[1000px]">Scrollable filters</div>
-      </MobileSnapDrawer>,
+      </DraggableBottomSheet>,
     );
 
-    const drawer = await screen.findByRole('dialog');
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 550));
-    });
+    const sheet = await screen.findByRole('dialog');
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height * PARTIAL_HEIGHT_RATIO, 0));
+    const handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
+    const startY = 260;
+    const delta = Math.round(height * 0.08);
 
-    const user = userEvent.setup();
-    const handle = screen.getByRole('button', { name: 'Expand drawer' });
-    await user.pointer([
-      { keys: '[TouchA>]', target: handle, coords: { x: 20, y: 240, pageX: 20, pageY: 240 } },
-      { pointerName: 'TouchA', target: handle, coords: { x: 20, y: 200, pageX: 20, pageY: 200 } },
-    ]);
-    expect(drawer).toHaveClass('vaul-dragging');
-    expect(drawer.style.transform).toContain('translate3d');
+    pointerDown(handle, 1, startY);
+    pointerMove(handle, 1, startY - delta);
+    expect(sheetHeight(sheet)).toBeCloseTo(height * PARTIAL_HEIGHT_RATIO + delta, 0);
+    await pauseForGesture(220);
+    pointerUp(handle, 1, startY - delta);
 
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 220));
-    });
-    await user.pointer([
-      { keys: '[/TouchA]', target: handle, coords: { x: 20, y: 200, pageX: 20, pageY: 200 } },
-    ]);
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height * PARTIAL_HEIGHT_RATIO + delta, 0));
+    expect(sheetHeight(sheet)).toBeGreaterThan(height * MINIMUM_HEIGHT_RATIO);
+    expect(sheetHeight(sheet)).toBeLessThan(height * 0.85);
+    expect(screen.getByRole('button', { name: 'Expand bottom sheet' })).toHaveAttribute('aria-expanded', 'false');
+  });
 
-    expect(screen.getByRole('button', { name: 'Expand drawer' })).toHaveAttribute('aria-expanded', 'false');
-    const transformY = Number(drawer.style.transform.split(',')[1]?.trim().replace('px', ''));
-    expect(transformY).toBeCloseTo(height * (1 - 0.62), 0);
+  it('uses non-passive touch handling to resize directly from the handle', async () => {
+    setViewport(390, 844);
+    render(
+      <DraggableBottomSheet open onOpenChange={() => {}} title="Touch surface">
+        <div data-testid="touch-scroll" className="h-32 overflow-y-auto">
+          <div className="h-[600px]">Touch content</div>
+        </div>
+      </DraggableBottomSheet>,
+    );
+
+    const sheet = await screen.findByRole('dialog');
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844 * PARTIAL_HEIGHT_RATIO, 0));
+    const handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
+    dispatchTouch(handle, 'touchstart', 260);
+    const move = dispatchTouch(handle, 'touchmove', 200);
+    expect(move.defaultPrevented).toBe(true);
+    await pauseForGesture(220);
+    dispatchTouch(handle, 'touchend', 200);
+
+    expect(sheetHeight(sheet)).toBeCloseTo(844 * PARTIAL_HEIGHT_RATIO + 60, 0);
+  });
+
+  it('smoothly settles a slow release above 85 percent at full height', async () => {
+    setViewport(390, 844);
+    render(
+      <DraggableBottomSheet open onOpenChange={() => {}} title="Filter records">
+        <div className="min-h-[1000px]">Scrollable filters</div>
+      </DraggableBottomSheet>,
+    );
+
+    const sheet = await screen.findByRole('dialog');
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844 * PARTIAL_HEIGHT_RATIO, 0));
+    const handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
+    pointerDown(handle, 2, 260);
+    pointerMove(handle, 2, 260 - Math.round(844 * 0.25));
+    await pauseForGesture(220);
+    pointerUp(handle, 2, 260 - Math.round(844 * 0.25));
+
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844, 0));
+    expect(screen.getByRole('button', { name: 'Collapse bottom sheet' })).toHaveAttribute('aria-expanded', 'true');
   });
 
   it.each([
     [320, 568],
     [390, 844],
     [430, 932],
-  ])('uses fast handle swipes to expand or hide at %ipx by %ipx', async (width, height) => {
+  ])('expands on a fast upward swipe and dismisses on a fast downward swipe at %ipx by %ipx', async (width, height) => {
     setViewport(width, height);
-    function DrawerHarness() {
+    function SheetHarness() {
       const [open, setOpen] = React.useState(true);
       return (
-        <MobileSnapDrawer open={open} onOpenChange={setOpen} title="Filter records" initialSnap="peek">
+        <DraggableBottomSheet open={open} onOpenChange={setOpen} title="Filter records">
           <div className="min-h-[1000px]">Scrollable filters</div>
-        </MobileSnapDrawer>
+        </DraggableBottomSheet>
       );
     }
-    render(<DrawerHarness />);
+    render(<SheetHarness />);
 
-    const drawer = await screen.findByRole('dialog');
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 550));
-    });
-    const user = userEvent.setup();
-    const swipeHandle = async (target: HTMLElement, fromY: number, toY: number, pointer = 'TouchA') => {
-      await user.pointer([
-        { keys: `[${pointer}>]`, target, coords: { x: 20, y: fromY, pageX: 20, pageY: fromY } },
-        { target, coords: { x: 20, y: toY, pageX: 20, pageY: toY } },
-        { keys: `[/${pointer}]`, target, coords: { x: 20, y: toY, pageX: 20, pageY: toY } },
-      ]);
-    };
+    const sheet = await screen.findByRole('dialog');
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height * PARTIAL_HEIGHT_RATIO, 0));
+    let handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
+    pointerDown(handle, 3, 260);
+    pointerMove(handle, 3, 180);
+    pointerUp(handle, 3, 180);
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height, 0));
 
-    await swipeHandle(screen.getByRole('button', { name: 'Expand drawer' }), 240, 170);
-    const expandedHandle = await screen.findByRole('button', { name: 'Collapse drawer' });
-    expect(expandedHandle).toHaveAttribute('aria-expanded', 'true');
-    await waitFor(() => {
-      const expandedY = Number(drawer.style.transform.split(',')[1]?.trim().replace('px', ''));
-      expect(expandedY).toBeCloseTo(height * 0.05, 0);
-    });
+    handle = screen.getByRole('button', { name: 'Collapse bottom sheet' });
+    pointerDown(handle, 4, 180);
+    pointerMove(handle, 4, 260);
+    pointerUp(handle, 4, 260);
+    await waitFor(() => expect(sheet).toHaveAttribute('data-state', 'closed'));
+  });
 
-    // Vaul guards a just-expanded snap point briefly so a settling gesture cannot close it.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 550));
-    });
-    await swipeHandle(expandedHandle, 170, 240, 'TouchB');
-    await waitFor(() => expect(drawer).toHaveAttribute('data-state', 'closed'));
+  it('resists a slow pull below 40 percent, then dismisses without settling under the minimum', async () => {
+    setViewport(390, 844);
+    function SheetHarness() {
+      const [open, setOpen] = React.useState(true);
+      return (
+        <DraggableBottomSheet open={open} onOpenChange={setOpen} title="Filter records">
+          <div className="min-h-[1000px]">Scrollable filters</div>
+        </DraggableBottomSheet>
+      );
+    }
+    render(<SheetHarness />);
+
+    const sheet = await screen.findByRole('dialog');
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844 * PARTIAL_HEIGHT_RATIO, 0));
+    const handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
+    const startY = 260;
+    const minimumDelta = 844 * (PARTIAL_HEIGHT_RATIO - MINIMUM_HEIGHT_RATIO) - 0.25;
+    pointerDown(handle, 5, startY);
+    pointerMove(handle, 5, startY + minimumDelta);
+    await pauseForGesture(380);
+    pointerUp(handle, 5, startY + minimumDelta);
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844 * MINIMUM_HEIGHT_RATIO, 0));
+    expect(sheet).toHaveAttribute('data-state', 'open');
+
+    const beyondMinimumY = 340;
+    pointerDown(handle, 6, beyondMinimumY);
+    pointerMove(handle, 6, beyondMinimumY + 30);
+    expect(sheetHeight(sheet)).toBeCloseTo(844 * MINIMUM_HEIGHT_RATIO, 0);
+    expect(Number.parseFloat(sheet.style.transform.match(/,\s*(-?[\d.]+)px/)?.[1] ?? '0')).toBeGreaterThan(0);
+    await pauseForGesture(220);
+    pointerUp(handle, 6, beyondMinimumY + 30);
+    await waitFor(() => expect(sheet).toHaveAttribute('data-state', 'closed'));
   });
 
   it.each([
     [320, 568],
-    [390, 844],
     [430, 932],
-  ])('scrolls nested content first and hands boundary drags to the drawer at %ipx by %ipx', async (width, height) => {
+  ])('scrolls nested content before handing slow boundary drags to the sheet at %ipx by %ipx', async (width, height) => {
     setViewport(width, height);
-    function DrawerHarness() {
+    function SheetHarness() {
       const [open, setOpen] = React.useState(true);
       return (
-        <MobileSnapDrawer open={open} onOpenChange={setOpen} title="Filter records" initialSnap="peek">
+        <DraggableBottomSheet open={open} onOpenChange={setOpen} title="Filter records">
           <div data-testid="nested-scroll" className="h-32 overflow-y-auto">
             <div className="h-[800px]">Nested scroll content</div>
           </div>
-        </MobileSnapDrawer>
+        </DraggableBottomSheet>
       );
     }
-    render(<DrawerHarness />);
+    render(<SheetHarness />);
 
-    const drawer = await screen.findByRole('dialog');
-    const scrollRegion = drawer.querySelector<HTMLElement>('[data-mobile-snap-scroll]');
+    const sheet = await screen.findByRole('dialog');
+    const primaryScroll = sheet.querySelector<HTMLElement>('[data-draggable-bottom-sheet-scroll]');
     const nestedScroll = screen.getByTestId('nested-scroll');
-    expect(scrollRegion).toHaveClass('mobile-snap-scroll', 'overflow-y-auto', 'overscroll-contain');
-    expect(scrollRegion).toHaveAttribute('data-vaul-no-drag');
+    expect(primaryScroll).toHaveClass('draggable-bottom-sheet-scroll', 'overflow-y-auto', 'overscroll-contain');
 
     let primaryScrollTop = 800;
     let nestedScrollTop = 200;
-    Object.defineProperties(scrollRegion, {
+    Object.defineProperties(primaryScroll, {
       scrollHeight: { configurable: true, value: 1200 },
       clientHeight: { configurable: true, value: 400 },
       scrollTop: { configurable: true, get: () => primaryScrollTop, set: (value: number) => { primaryScrollTop = value; } },
@@ -201,56 +313,85 @@ describe('responsive dialog', () => {
       scrollTop: { configurable: true, get: () => nestedScrollTop, set: (value: number) => { nestedScrollTop = value; } },
     });
 
-    const swipe = (target: HTMLElement, fromY: number, toY: number, pointerId: number) => {
-      fireEvent.pointerDown(target, { pointerId, pointerType: 'touch', pageY: fromY, clientY: fromY });
-      fireEvent.pointerMove(target, { pointerId, pointerType: 'touch', pageY: toY, clientY: toY });
-      fireEvent.pointerUp(target, { pointerId, pointerType: 'touch', pageY: toY, clientY: toY });
-    };
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(height * PARTIAL_HEIGHT_RATIO, 0));
+    const startHeight = sheetHeight(sheet);
+    pointerDown(nestedScroll, 6, 220);
+    pointerMove(nestedScroll, 6, 160);
+    pointerUp(nestedScroll, 6, 160);
+    expect(sheetHeight(sheet)).toBeCloseTo(startHeight, 0);
 
-    // The inner region can still scroll, so its upward gesture must not resize the sheet.
-    swipe(nestedScroll, 220, 160, 1);
-    expect(screen.getByRole('button', { name: 'Expand drawer' })).toHaveAttribute('aria-expanded', 'false');
-
-    // Once both nested and outer scroll regions reach their lower boundary, an upward drag expands.
     nestedScrollTop = 400;
-    swipe(nestedScroll, 220, 160, 2);
-    await screen.findByRole('button', { name: 'Collapse drawer' });
+    pointerDown(nestedScroll, 7, 220);
+    pointerMove(nestedScroll, 7, 160);
+    await pauseForGesture(220);
+    pointerUp(nestedScroll, 7, 160);
+    expect(sheetHeight(sheet)).toBeCloseTo(startHeight + 60, 0);
 
-    // A slow downward boundary drag collapses to the peek point rather than dismissing.
+    // At the top boundary, a downward drag also resizes continuously rather than fighting scroll.
     primaryScrollTop = 0;
     nestedScrollTop = 0;
-    fireEvent.pointerDown(nestedScroll, { pointerId: 3, pointerType: 'touch', pageY: 200, clientY: 200 });
-    fireEvent.pointerMove(nestedScroll, { pointerId: 3, pointerType: 'touch', pageY: 260, clientY: 260 });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 160));
-    });
-    fireEvent.pointerUp(nestedScroll, { pointerId: 3, pointerType: 'touch', pageY: 260, clientY: 260 });
-    await screen.findByRole('button', { name: 'Expand drawer' });
-
-    // A fast downward boundary swipe dismisses from the peek point.
-    swipe(nestedScroll, 200, 260, 4);
-    await waitFor(() => expect(drawer).toHaveAttribute('data-state', 'closed'));
+    pointerDown(nestedScroll, 8, 220);
+    pointerMove(nestedScroll, 8, 260);
+    await pauseForGesture(220);
+    pointerUp(nestedScroll, 8, 260);
+    expect(sheetHeight(sheet)).toBeCloseTo(startHeight + 20, 0);
   });
 
-  it('expands and scrolls a focused control into the visual keyboard viewport', async () => {
+  it('hands a fast downward boundary swipe from nested content to dismissal', async () => {
+    setViewport(390, 844);
+    function SheetHarness() {
+      const [open, setOpen] = React.useState(true);
+      return (
+        <DraggableBottomSheet open={open} onOpenChange={setOpen} title="Filter records">
+          <div data-testid="nested-scroll" className="h-32 overflow-y-auto">
+            <div className="h-[800px]">Nested scroll content</div>
+          </div>
+        </DraggableBottomSheet>
+      );
+    }
+    render(<SheetHarness />);
+
+    const sheet = await screen.findByRole('dialog');
+    const primaryScroll = sheet.querySelector<HTMLElement>('[data-draggable-bottom-sheet-scroll]');
+    const nestedScroll = screen.getByTestId('nested-scroll');
+    Object.defineProperties(primaryScroll, {
+      scrollHeight: { configurable: true, value: 1200 },
+      clientHeight: { configurable: true, value: 400 },
+      scrollTop: { configurable: true, value: 0, writable: true },
+    });
+    Object.defineProperties(nestedScroll, {
+      scrollHeight: { configurable: true, value: 500 },
+      clientHeight: { configurable: true, value: 100 },
+      scrollTop: { configurable: true, value: 0, writable: true },
+    });
+
+    pointerDown(nestedScroll, 9, 220);
+    pointerMove(nestedScroll, 9, 300);
+    pointerUp(nestedScroll, 9, 300);
+    await waitFor(() => expect(sheet).toHaveAttribute('data-state', 'closed'));
+  });
+
+  it('expands above the visible keyboard viewport, reveals the focused field once, and restores its exact prior height', async () => {
     setViewport(390, 844);
     const previousVisualViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
-    const visualViewport = Object.assign(new EventTarget(), { height: 320, offsetTop: 24 });
+    const visualViewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0 });
     Object.defineProperty(window, 'visualViewport', { configurable: true, value: visualViewport });
     const user = userEvent.setup();
 
     try {
       render(
-        <MobileSnapDrawer open onOpenChange={() => {}} title="Edit details" initialSnap="peek">
+        <DraggableBottomSheet open onOpenChange={() => {}} title="Edit details">
           <div className="min-h-[1400px]">
             <input aria-label="Keyboard field" />
           </div>
-        </MobileSnapDrawer>,
+        </DraggableBottomSheet>,
       );
 
-      await screen.findByRole('dialog');
+      const sheet = await screen.findByRole('dialog');
+      await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844 * PARTIAL_HEIGHT_RATIO, 0));
+      const priorHeight = sheetHeight(sheet);
       const input = screen.getByRole('textbox', { name: 'Keyboard field' });
-      let fieldTop = 600;
+      let fieldTop = 800;
       vi.spyOn(input, 'getBoundingClientRect').mockImplementation(() => ({
         top: fieldTop,
         bottom: fieldTop + 40,
@@ -262,7 +403,7 @@ describe('responsive dialog', () => {
         y: fieldTop,
         toJSON: () => ({}),
       }));
-      const scrollRegion = input.closest<HTMLElement>('[data-mobile-snap-scroll]');
+      const scrollRegion = input.closest<HTMLElement>('[data-draggable-bottom-sheet-scroll]');
       if (scrollRegion) {
         vi.spyOn(scrollRegion, 'getBoundingClientRect').mockImplementation(() => ({
           top: visualViewport.offsetTop,
@@ -277,30 +418,47 @@ describe('responsive dialog', () => {
         }));
       }
       const scrollIntoView = vi.spyOn(input, 'scrollIntoView').mockImplementation(() => {
-        fieldTop = 200;
+        fieldTop = 240;
       });
 
       await user.click(input);
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Collapse drawer' })).toHaveAttribute('aria-expanded', 'true'));
-      await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
+      visualViewport.height = 320;
+      visualViewport.offsetTop = 24;
+      await act(async () => {
+        visualViewport.dispatchEvent(new Event('resize'));
+        await new Promise((resolve) => setTimeout(resolve, 280));
+      });
+      expect(sheetHeight(sheet)).toBeCloseTo(320, 0);
+      expect(sheet.style.top).toBe('24px');
+      expect(sheet.style.bottom).toBe('auto');
+      expect(screen.getByRole('button', { name: 'Collapse bottom sheet' })).toHaveAttribute('aria-expanded', 'true');
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
 
-      // Several keyboard-animation resize events settle without repeatedly scrolling the field.
       visualViewport.height = 250;
       await act(async () => {
         visualViewport.dispatchEvent(new Event('resize'));
         visualViewport.dispatchEvent(new Event('resize'));
-        await new Promise((resolve) => setTimeout(resolve, 180));
+        await new Promise((resolve) => setTimeout(resolve, 80));
       });
+      expect(sheetHeight(sheet)).toBeCloseTo(250, 0);
       expect(scrollIntoView).toHaveBeenCalledTimes(1);
 
-      // When the keyboard closes, the drawer returns to the snap point it had before focus.
       visualViewport.height = 844;
+      visualViewport.offsetTop = 0;
       await act(async () => {
         visualViewport.dispatchEvent(new Event('resize'));
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      });
+      await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(priorHeight, 0));
+      expect(sheet.style.top).toBe('auto');
+      expect(sheet.style.bottom).toBe('0px');
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+      input.blur();
+      await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 180));
       });
-      expect(screen.getByRole('button', { name: 'Expand drawer' })).toHaveAttribute('aria-expanded', 'false');
-      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(sheetHeight(sheet)).toBeCloseTo(priorHeight, 0);
     } finally {
       if (previousVisualViewport) Object.defineProperty(window, 'visualViewport', previousVisualViewport);
       else Reflect.deleteProperty(window, 'visualViewport');

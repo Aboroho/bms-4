@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { MobileSnapDrawer } from '@/components/shared/mobile-snap-drawer';
+import { DraggableBottomSheet } from '@/components/shared/draggable-bottom-sheet';
 import { cn } from '@/lib/utils';
 
 /** Client-side mobile breakpoint used by responsive dialogs and list filters. */
@@ -19,10 +19,10 @@ export function useIsMobile(query = '(max-width: 767px)'): boolean {
 }
 
 /**
- * One dialog definition, two presentations. Mobile forms use the shared snap
- * drawer: its handle owns gestures, its body scrolls as one surface, and field
- * focus expands it above the virtual keyboard. Header and actions intentionally
- * stay in that scroll flow instead of being pinned.
+ * One dialog definition, two presentations. Mobile forms use the shared
+ * Draggable Bottom Sheet: its fixed handle owns resizing gestures, its content
+ * scrolls as one surface, and field focus expands it above the virtual keyboard.
+ * Header and actions intentionally stay in that scroll flow instead of being pinned.
  */
 export function ResponsiveDialog({
   open,
@@ -34,7 +34,7 @@ export function ResponsiveDialog({
   className,
   contentClassName,
   maxWidth = 'max-w-lg',
-  mobilePresentation = 'drawer',
+  mobilePresentation = 'bottom-sheet',
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -45,18 +45,18 @@ export function ResponsiveDialog({
   className?: string;
   contentClassName?: string;
   maxWidth?: string;
-  mobilePresentation?: 'drawer' | 'dialog';
+  mobilePresentation?: 'bottom-sheet' | 'dialog';
 }) {
   const isMobile = useIsMobile();
 
   if (isMobile) {
     return (
-      <MobileSnapDrawer
+      <DraggableBottomSheet
         open={open}
         onOpenChange={onOpenChange}
         title={title}
         description={description}
-        initialSnap="peek"
+        initialHeight="partial"
         className={cn(mobilePresentation === 'dialog' && 'rounded-t-2xl', className)}
         scrollClassName={cn('px-4', mobilePresentation === 'dialog' && 'pt-3', contentClassName)}
       >
@@ -68,7 +68,7 @@ export function ResponsiveDialog({
             </div>
           ) : null}
         </div>
-      </MobileSnapDrawer>
+      </DraggableBottomSheet>
     );
   }
 

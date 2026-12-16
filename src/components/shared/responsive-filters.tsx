@@ -14,14 +14,14 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
-import { MobileSnapDrawer } from "@/components/shared/mobile-snap-drawer";
+import { DraggableBottomSheet } from "@/components/shared/draggable-bottom-sheet";
 import { useIsMobile } from "@/components/shared/responsive-dialog";
 import { cn } from "@/lib/utils";
 
 /**
  * Shared list filter surface. On phones, the search field and icon-only filter
  * trigger stay in one compact row; every filter and both actions live in a
- * full-height, scrollable snap drawer. Desktop keeps its right-side sheet.
+ * Draggable Bottom Sheet. Desktop keeps its right-side sheet.
  */
 export function ResponsiveFilters({
   action,
@@ -88,12 +88,12 @@ export function ResponsiveFilters({
       {isMobile ? (
         <>
           {renderTrigger(() => setOpen(true))}
-          <MobileSnapDrawer
+          <DraggableBottomSheet
             open={open}
             onOpenChange={setOpen}
             title={title}
             description={description}
-            initialSnap="peek"
+            initialHeight="partial"
           >
             <form method="get" action={action} className="space-y-4" onSubmit={() => setOpen(false)}>
               {children}
@@ -104,7 +104,7 @@ export function ResponsiveFilters({
                 <Button type="submit" className="w-full">Apply filters</Button>
               </div>
             </form>
-          </MobileSnapDrawer>
+          </DraggableBottomSheet>
         </>
       ) : (
         <Sheet open={open} onOpenChange={setOpen}>

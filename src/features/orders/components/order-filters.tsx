@@ -10,7 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { DateRangeFilter } from '@/components/shared/date-range-filter';
 import { FilterField } from '@/components/shared/responsive-filters';
-import { MobileSnapDrawer } from '@/components/shared/mobile-snap-drawer';
+import { DraggableBottomSheet } from '@/components/shared/draggable-bottom-sheet';
 import { useIsMobile } from '@/components/shared/responsive-dialog';
 import { filterInputClass } from '@/components/shared/filters-bar';
 import { LINE_STATUS_FILTERS, LINE_STATUS_LABELS, STATUS_ORDER } from '@/features/orders/status-rules';
@@ -280,7 +280,7 @@ export function OrderFilters({
       {isMobile ? (
         <>
           {filterTrigger}
-          <MobileSnapDrawer open={open} onOpenChange={setOpen} title={FILTER_TITLE} description={FILTER_DESCRIPTION} initialSnap="peek">
+          <DraggableBottomSheet open={open} onOpenChange={setOpen} title={FILTER_TITLE} description={FILTER_DESCRIPTION} initialHeight="partial">
             <form
               id={formId}
               method="get"
@@ -295,7 +295,7 @@ export function OrderFilters({
               {filterFields}
               <div className="border-t border-border/80 pt-4">{filterActions}</div>
             </form>
-          </MobileSnapDrawer>
+          </DraggableBottomSheet>
         </>
       ) : (
         <Sheet open={open} onOpenChange={setOpen}>
