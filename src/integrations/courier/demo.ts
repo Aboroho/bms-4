@@ -34,6 +34,12 @@ const DEMO_TRANSIT_MINUTES = 5;
 
 type DemoOutcome = CourierProviderStatus | 'stuck';
 
+const DEMO_STATUSES = new Set<CourierProviderStatus>(['booked', 'in_transit', 'delivered', 'partial_delivered', 'returned', 'cancelled', 'unknown']);
+
+function isDemoStatus(value: string): value is CourierProviderStatus {
+  return DEMO_STATUSES.has(value as CourierProviderStatus);
+}
+
 // Weights: a realistic mix so demos see mostly deliveries, some returns.
 const OUTCOMES: DemoOutcome[] = ['delivered', 'delivered', 'delivered', 'delivered', 'delivered', 'delivered', 'partial_delivered', 'returned', 'returned', 'stuck'];
 
@@ -118,13 +124,29 @@ export const demoProvider: CourierProvider = {
     docsUrl: null,
     description: 'Walks parcels through booked → in transit → delivered/returned on a scripted clock. Development builds only — never offered in production.',
     credentialFields: [
-      { key: 'apiKey', label: 'Demo API key', hint: 'Anything, e.g. demo-key — it only marks the account as configured.' },
-      { key: 'secretKey', label: 'Demo webhook secret', hint: 'Leave empty to use the built-in demo secret.' },
+      { key: 'apiKey', label: 'Demo API key', hint: 'Anything, e.g. demo-key — it only marks the account as configured.', secret: true },
     ],
+    capabilities: ['booking', 'cancellation', 'tracking', 'webhooks', 'connectionTest', 'payments'],
   },
 
   isConfigured(credentials) {
     return Boolean(credentials.apiKey && credentials.apiKey.trim().length > 0);
+  },
+
+  environmentCredentials() {
+    return isCourierDemoAllowed() ? { apiKey: 'demo-key', webhookSecret: DEMO_SECRET } : {};
+  },
+
+  async testConnection() {
+    return { ok: true, message: 'The demo courier simulator is available.' };
+  },
+
+  webhookConfigured() {
+    return isCourierDemoAllowed();
+  },
+
+  normalizePaymentId(paymentId) {
+    return paymentId.trim();
   },
 
   async book(_credentials: CourierCredentials, request: CourierBookingRequest): Promise<CourierBookingResult> {
@@ -201,9 +223,41 @@ export const demoProvider: CourierProvider = {
       invoice: typeof body.invoice === 'string' ? body.invoice : null,
       trackingCode,
       status: rawStatus,
+      normalizedStatus: isDemoStatus(rawStatus) ? rawStatus : 'unknown',
       note: typeof body.note === 'string' ? body.note : null,
       occurredAt: typeof body.occurredAt === 'string' ? body.occurredAt : null,
       payload,
+    };
+  },
+
+  sanitizeWebhookEvent(event, credentials) {
+    const secrets = [credentials.apiKey, credentials.secretKey, credentials.baseUrl, credentials.webhookSecret, credentials.paymentApiPath, ...Object.values(credentials.fields ?? {})]
+      .filter((value): value is string => Boolean(value));
+    const redactString = (value: string | null) => value === null
+      ? null
+      : secrets.reduce((text, secret) => text.split(secret).join('[REDACTED]'), value);
+    const redact = (value: unknown): unknown => {
+      if (typeof value === 'string') return redactString(value);
+      if (Array.isArray(value)) return value.map(redact);
+      if (!value || typeof value !== 'object') return value;
+      return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, entry]) => [
+        redactString(key) ?? '[REDACTED]',
+        /api[-_]?key|secret|authorization|token|password/i.test(key) ? '[REDACTED]' : redact(entry),
+      ]));
+    };
+    const normalizedStatus = redactString(event.normalizedStatus);
+    return {
+      ...event,
+      providerEventId: redactString(event.providerEventId) ?? 'unknown',
+      eventType: redactString(event.eventType) ?? 'unknown',
+      consignmentId: redactString(event.consignmentId),
+      invoice: redactString(event.invoice),
+      trackingCode: redactString(event.trackingCode),
+      status: redactString(event.status),
+      normalizedStatus: normalizedStatus === null ? null : isDemoStatus(normalizedStatus) ? normalizedStatus : 'unknown',
+      note: redactString(event.note),
+      occurredAt: redactString(event.occurredAt),
+      payload: redact(event.payload),
     };
   },
 

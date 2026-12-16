@@ -3,12 +3,13 @@ import { createHmac } from 'node:crypto';
 import {
   CourierIntegrationError,
   normalizeSteadfastPaymentId,
+  normalizeSteadfastStatus,
   parseFraudCheck,
   sanitizeSteadfastPayload,
   steadfastProvider,
 } from '@/integrations/courier/steadfast';
 import type { CourierBookingRequest, CourierCredentials } from '@/integrations/courier/types';
-import { normalizeProviderStatus } from '@/integrations/courier/status-map';
+import { demoProvider } from '@/integrations/courier/demo';
 
 const credentials: CourierCredentials = {
   apiKey: 'api-secret-123',
@@ -50,6 +51,20 @@ afterEach(() => {
   else mutableEnv.NODE_ENV = originalNodeEnv;
   if (originalApiBaseUrl === undefined) delete mutableEnv.STEADFAST_API_BASE_URL;
   else mutableEnv.STEADFAST_API_BASE_URL = originalApiBaseUrl;
+});
+
+describe('Steadfast connection test', () => {
+  it('checks the authenticated account endpoint rather than the unauthenticated public ping', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ balance: '250.00' }));
+    await expect(steadfastProvider.testConnection(credentials)).resolves.toMatchObject({
+      ok: true,
+      message: expect.stringContaining('credentials are valid'),
+    });
+    const [url, init] = vi.mocked(fetch).mock.calls[0]!;
+    expect(url).toBe('https://steadfast.example/api/v1/get_balance');
+    expect(new Headers(init?.headers).get('Api-Key')).toBe(credentials.apiKey);
+    expect(new Headers(init?.headers).get('Secret-Key')).toBe(credentials.secretKey);
+  });
 });
 
 describe('Steadfast booking adapter', () => {
@@ -115,13 +130,15 @@ describe('Steadfast booking adapter', () => {
   it('sanitizes both secret-like fields and literal short secrets in retained data', () => {
     const safe = sanitizeSteadfastPayload({
       token: 'visible-token',
-      note: `payload includes ${credentials.webhookSecret}`,
+      note: `payload includes ${credentials.webhookSecret} and ${credentials.baseUrl}`,
+      url: credentials.baseUrl,
       [credentials.apiKey!]: 'sensitive-key-name',
     }, credentials);
     expect(JSON.stringify(safe)).not.toContain(credentials.apiKey);
     expect(JSON.stringify(safe)).not.toContain(credentials.secretKey);
     expect(JSON.stringify(safe)).not.toContain(credentials.webhookSecret);
-    expect(safe).toMatchObject({ token: '[REDACTED]' });
+    expect(JSON.stringify(safe)).not.toContain(credentials.baseUrl);
+    expect(safe).toMatchObject({ token: '[REDACTED]', url: '[REDACTED]' });
   });
 
   it('redacts provider error details and only exposes recognized provider error codes', async () => {
@@ -148,6 +165,32 @@ describe('Steadfast booking adapter', () => {
   });
 });
 
+describe('demo webhook sanitation', () => {
+  it('redacts dynamic credential values and secret-like payload keys before audit storage', () => {
+    const demoCredentials: CourierCredentials = {
+      apiKey: 'demo-private-key',
+      secretKey: null,
+      baseUrl: null,
+      webhookSecret: 'demo-webhook-secret',
+      fields: { customToken: 'provider-token-123' },
+    };
+    const event = demoProvider.parseWebhook!({
+      trackingCode: 'DEMO-1',
+      status: 'in_transit',
+      eventId: 'demo-event-1',
+      apiKey: 'demo-private-key',
+      'provider-token-123': 'credential used as an object key',
+      note: 'token provider-token-123',
+    })!;
+    const sanitized = demoProvider.sanitizeWebhookEvent!(event, demoCredentials);
+
+    expect(JSON.stringify(sanitized.payload)).not.toContain('demo-private-key');
+    expect(JSON.stringify(sanitized.payload)).not.toContain('provider-token-123');
+    expect(sanitized.note).toBe('token [REDACTED]');
+    expect(sanitized.payload).toMatchObject({ apiKey: '[REDACTED]', note: 'token [REDACTED]' });
+  });
+});
+
 describe('Steadfast webhook authentication and parsing', () => {
   it('requires the shared bearer token and a timing-safe HMAC of the exact body', () => {
     const rawBody = '{"event_id":"event-1","tracking_code":"SF-1"}';
@@ -168,8 +211,12 @@ describe('Steadfast webhook authentication and parsing', () => {
       invoice: 'ORD-8',
       trackingCode: 'SF-8',
       status: 'delivered',
+      normalizedStatus: 'delivered',
     });
     expect(first?.providerEventId).toBe(second?.providerEventId);
+
+    const approvalPending = steadfastProvider.parseWebhook({ ...payload, status: 'delivered_approval_pending' });
+    expect(approvalPending).toMatchObject({ status: 'delivered_approval_pending', normalizedStatus: 'unknown' });
   });
 });
 
@@ -250,11 +297,11 @@ describe('Steadfast payment adapter', () => {
 
 describe('courier status normalization', () => {
   it('never turns approval-pending outcomes into completed deliveries', () => {
-    expect(normalizeProviderStatus('delivered_approval_pending')).toBe('unknown');
-    expect(normalizeProviderStatus('partial_delivered_approval_pending')).toBe('unknown');
-    expect(normalizeProviderStatus('cancelled_approval_pending')).toBe('unknown');
-    expect(normalizeProviderStatus('delivery processing')).toBe('in_transit');
-    expect(normalizeProviderStatus('cancelled_return_received')).toBe('returned');
+    expect(normalizeSteadfastStatus('delivered_approval_pending')).toBe('unknown');
+    expect(normalizeSteadfastStatus('partial_delivered_approval_pending')).toBe('unknown');
+    expect(normalizeSteadfastStatus('cancelled_approval_pending')).toBe('unknown');
+    expect(normalizeSteadfastStatus('delivery processing')).toBe('in_transit');
+    expect(normalizeSteadfastStatus('cancelled_return_received')).toBe('returned');
   });
 });
 

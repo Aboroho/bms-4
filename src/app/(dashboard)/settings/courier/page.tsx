@@ -19,7 +19,7 @@ export default async function CourierSettingsPage() {
     <div className="space-y-5">
       <PageHeader
         title="Courier settings"
-        description="Configure server-side Steadfast credentials, review authenticated courier events, and reconcile courier statements through Payments."
+        description="Configure registered courier integrations, test their connections, review authenticated webhook events, and reconcile statements through Payments."
         breadcrumbs={[{ label: 'Administration' }, { label: 'Courier settings' }]}
       />
       <SectionTabs
@@ -36,11 +36,10 @@ export default async function CourierSettingsPage() {
       />
 
       <CourierSettings
-        providers={settings.providers.map((entry) => ({ provider: entry.provider, account: entry.account, configured: entry.configured, effective: entry.effective, isActive: entry.isActive, isDefault: entry.isDefault, webhookConfigured: entry.webhookConfigured }))}
+        providers={settings.providers.map((entry) => ({ provider: entry.provider, account: entry.account, configured: entry.configured, effective: entry.effective, isActive: entry.isActive, isDefault: entry.isDefault, webhookConfigured: entry.webhookConfigured, supportsPayments: entry.supportsPayments }))}
         effective={settings.effective}
         demoAllowed={settings.demoAllowed}
         webhookPath={settings.webhookPath}
-        demoWebhookSecret={settings.demoWebhookSecret}
       />
 
       {settings.demoAllowed ? (

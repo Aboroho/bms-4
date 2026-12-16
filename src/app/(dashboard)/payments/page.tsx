@@ -12,7 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { AddPaymentDialog, PaymentWarningChips, SyncPaymentsDialog } from '@/features/payments/components/payment-sync-dialogs';
 import { listCourierPayments, paymentProviders, paymentQuickCounts, paymentWarnings, type PaymentRow } from '@/features/payments/service';
-import { availableProviders } from '@/integrations/courier';
+import { availableProviders, providerSupportsPayments } from '@/integrations/courier';
 import { formatMoney } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
 import { cn } from '@/lib/utils';
@@ -74,7 +74,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
   const paymentProvidersForDialogs = availableProviders().map((entry) => ({
     id: entry.info.id,
     name: entry.info.name,
-    supportsPayments: Boolean(entry.fetchPayment),
+    supportsPayments: providerSupportsPayments(entry),
   }));
 
   const query = (overrides: Record<string, string | undefined>) => {

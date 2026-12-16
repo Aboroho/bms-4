@@ -8,12 +8,14 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
 
 /**
  * The engine build is vendored (see README-mysql-wasm.md); it is optional so
  * that a checkout without it still type-checks and unit-tests.
  */
+const require = createRequire(import.meta.url);
+
 async function loadCreateMariaDB() {
   const dir = process.env.MARIA_DB_WASM_DIR
     ?? path.join(process.cwd(), 'vendor', 'mariadb-wasm');
@@ -23,8 +25,11 @@ async function loadCreateMariaDB() {
       `Embedded MariaDB build not found at ${entry}. Run \`npm run db:wasm:fetch\`.`,
     );
   }
-  const mariaDbModule = await import(pathToFileURL(entry).href);
-  return mariaDbModule.default;
+  // The vendored Emscripten bundle is a UMD/CommonJS script which uses require
+  // and __dirname. Loading it as ESM triggers Node's ambiguous module-format
+  // detection on Node 22, so require it explicitly from this ESM wrapper.
+  const mariaDbModule = require(entry);
+  return mariaDbModule.default ?? mariaDbModule;
 }
 
 const narrow = (value) => {
@@ -182,7 +187,7 @@ export async function openEngine({ datadir, log = () => {} }) {
   const executeNow = (handle, sql) => execute(handle, sql);
 
   return {
-    module,
+    module: mariaDbModule,
     execute,
     escapeString,
     serverVersion: () => fn.serverInfo(0) || '11.4.0-MariaDB',

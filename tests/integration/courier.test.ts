@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
@@ -17,6 +18,7 @@ import {
 } from '@/features/courier/service';
 import { demoWebhookPayload, demoWebhookSignature, demoTrackingAt } from '@/integrations/courier/demo';
 import { toCourierStatus } from '@/integrations/courier/status-map';
+import { decryptCourierSecret, isEncryptedCourierSecret } from '@/lib/courier-credentials';
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;
@@ -149,9 +151,12 @@ describe('courier credentials', () => {
       webhookSecret: null,
     });
     const stored = await prisma.courierAccount.findUniqueOrThrow({ where: { provider: 'steadfast' } });
-    expect(stored.apiKey).toBe('real-api-key-1234');
-    expect(stored.secretKey).toBe('real-secret-5678');
-    expect(stored.webhookSecret).toBe('hook-secret');
+    expect(isEncryptedCourierSecret(stored.apiKey)).toBe(true);
+    expect(isEncryptedCourierSecret(stored.secretKey)).toBe(true);
+    expect(isEncryptedCourierSecret(stored.webhookSecret)).toBe(true);
+    expect(decryptCourierSecret(stored.apiKey)).toBe('real-api-key-1234');
+    expect(decryptCourierSecret(stored.secretKey)).toBe('real-secret-5678');
+    expect(decryptCourierSecret(stored.webhookSecret)).toBe('hook-secret');
   });
 
   it('refuses an active Steadfast account without both keys, and keeps a single default', async () => {
@@ -364,8 +369,12 @@ describe('webhooks', () => {
     await prisma.order.update({ where: { id: order.id }, data: { status: 'CONFIRMED' } });
     const { trackingCode } = await bookConsignment(admin, bookInput(order.id));
 
-    const body = demoWebhookPayload(trackingCode!, 'delivered', 'Delivered to the customer', new Date().toISOString());
-    const first = await processCourierWebhook({ provider: 'demo', ...signedDemoRequest(body) });
+    const body = {
+      ...demoWebhookPayload(trackingCode!, 'delivered', 'Delivered to the customer', new Date().toISOString()),
+      apiKey: 'demo-key',
+    };
+    const signed = signedDemoRequest(body);
+    const first = await processCourierWebhook({ provider: 'demo', ...signed });
     expect(first).toMatchObject({ accepted: true, duplicate: false });
 
     const second = await processCourierWebhook({ provider: 'demo', ...signedDemoRequest(body) });
@@ -373,6 +382,10 @@ describe('webhooks', () => {
 
     expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).courierStatus).toBe('DELIVERED');
     expect(await prisma.courierEvent.count({ where: { provider: 'demo' } })).toBe(1);
+    const event = await prisma.courierEvent.findFirstOrThrow({ where: { provider: 'demo' } });
+    expect(JSON.stringify(event.payload)).not.toContain('demo-key');
+    expect(event.payload).toMatchObject({ apiKey: '[REDACTED]' });
+    expect(event.rawBodyHash).toBe(createHash('sha256').update(signed.rawBody, 'utf8').digest('hex'));
   });
 
   it('collects the payable balance, not the amount the form asked for', async () => {

@@ -38,6 +38,10 @@ describe('form schemas accept cleared fields', () => {
         webhookSecret: null,
       }).success,
     ).toBe(true);
+    const settings = courierAccountSchema.parse({ provider: 'steadfast', isActive: false, isDefault: false });
+    expect(settings.apiKey).toBeUndefined();
+    expect(settings.providerFields).toEqual({});
+    expect(courierAccountSchema.parse({ provider: 'steadfast', apiKey: '' }).apiKey).toBeNull();
 
     const manual = manualTrackingSchema.safeParse({ orderId: 'order-1', trackingCode: 'TRK-1', consignmentId: null, note: null, reason: 'Carrier issued this tracking code' });
     expect(manual.success).toBe(true);

@@ -10,8 +10,8 @@ import { dec, money, sum } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 import type { SessionUser } from '@/lib/auth/session';
 import type { CourierPaymentInput } from '@/features/payments/schemas';
-import { getProvider, providerCredentials } from '@/integrations/courier';
-import { normalizeSteadfastPaymentId } from '@/integrations/courier/steadfast';
+import { getProvider, providerCredentials, providerSupportsPayments } from '@/integrations/courier';
+import { fetchCourierPayment as fetchPaymentFromAdapter, listCourierPaymentSummaries, normalizeCourierPaymentId } from '@/integrations/courier/service';
 import type { CourierCredentials, CourierPaymentConsignment, CourierPaymentSnapshot, CourierPaymentSummary, CourierProvider } from '@/integrations/courier/types';
 import { recalculateOrderProfitLoss } from '@/features/orders/line-service';
 
@@ -513,7 +513,7 @@ async function paymentProviderFor(providerId: string): Promise<{
   return {
     provider,
     credentials: providerCredentials(account, normalizedProviderId),
-    supportsPayments: Boolean(provider.listPayments && provider.fetchPayment),
+    supportsPayments: providerSupportsPayments(provider),
   };
 }
 
@@ -541,8 +541,7 @@ export function isValidCourierConsignmentId(value: string | null | undefined): b
 }
 
 function canonicalPaymentId(providerId: string, value: string): string {
-  const trimmed = value.trim();
-  return providerId === 'steadfast' ? normalizeSteadfastPaymentId(trimmed) : trimmed;
+  return normalizeCourierPaymentId(getProvider(providerId), value);
 }
 
 function normalizedIdentifier(value: unknown): string | null {
@@ -1019,7 +1018,7 @@ async function upsertPaymentFromProvider(
 export async function syncCourierPayments(user: SessionUser, providerId: string): Promise<SyncPaymentsResult> {
   providerId = providerId.trim().toLowerCase();
   const { provider, credentials, supportsPayments } = await paymentProviderFor(providerId);
-  if (!supportsPayments || !provider.listPayments || !provider.fetchPayment) {
+  if (!supportsPayments) {
     throw new DomainError(`${provider.info.name} does not expose a payment API.`, 'NO_PAYMENT_API');
   }
   if (!provider.isConfigured(credentials)) {
@@ -1028,7 +1027,7 @@ export async function syncCourierPayments(user: SessionUser, providerId: string)
 
   let summaries: CourierPaymentSummary[];
   try {
-    summaries = await provider.listPayments(credentials);
+    summaries = await listCourierPaymentSummaries(provider, credentials);
     if (!Array.isArray(summaries)) throw new Error('The courier returned an invalid payment list.');
   } catch (error) {
     throw new DomainError(
@@ -1053,7 +1052,7 @@ export async function syncCourierPayments(user: SessionUser, providerId: string)
     }
     seenIds.add(canonicalId);
     try {
-      const snapshot = await provider.fetchPayment(credentials, requestedId);
+      const snapshot = await fetchPaymentFromAdapter(provider, credentials, requestedId);
       snapshots.push(validatePaymentSnapshot(providerId, snapshot, canonicalId));
     } catch (error) {
       failed.push({ reference: canonicalId, reason: error instanceof Error ? error.message : 'Unknown error' });
@@ -1116,13 +1115,13 @@ export async function importCourierPayment(
   let snapshot: CourierPaymentSnapshot | null = null;
   let failure: string | null = null;
 
-  if (!supportsPayments || !provider.fetchPayment) {
+  if (!supportsPayments) {
     failure = `${provider.info.name} does not expose a payment API.`;
   } else if (!provider.isConfigured(credentials)) {
     failure = `${provider.info.name} is not configured yet.`;
   } else {
     try {
-      snapshot = validatePaymentSnapshot(provider.info.id, await provider.fetchPayment(credentials, requestedId), requestedId);
+      snapshot = validatePaymentSnapshot(provider.info.id, await fetchPaymentFromAdapter(provider, credentials, requestedId), requestedId);
     } catch (error) {
       failure = error instanceof Error ? error.message : 'The courier could not be reached.';
     }
@@ -1190,12 +1189,12 @@ export async function verifyCourierPayment(user: SessionUser, paymentId: string)
   const payment = await prisma.courierPayment.findUnique({ where: { id: paymentId }, select: { id: true, provider: true, paymentId: true } });
   if (!payment) throw new NotFoundError('Courier payment');
   const { provider, credentials, supportsPayments } = await paymentProviderFor(payment.provider);
-  if (!supportsPayments || !provider.fetchPayment) throw new DomainError(`${provider.info.name} does not expose a payment API.`, 'NO_PAYMENT_API');
+  if (!supportsPayments) throw new DomainError(`${provider.info.name} does not expose a payment API.`, 'NO_PAYMENT_API');
   if (!provider.isConfigured(credentials)) throw new ValidationError(`${provider.info.name} is not configured yet.`);
   const requestedId = canonicalPaymentId(provider.info.id, payment.paymentId);
   let snapshot: CourierPaymentSnapshot;
   try {
-    snapshot = await provider.fetchPayment(credentials, requestedId);
+    snapshot = await fetchPaymentFromAdapter(provider, credentials, requestedId);
   } catch (error) {
     throw new DomainError(`Could not verify with ${provider.info.name}: ${error instanceof Error ? error.message : 'unknown error'}. Nothing was changed.`, 'COURIER_UNAVAILABLE');
   }
@@ -1218,13 +1217,13 @@ export async function resyncCourierPayment(
   const payment = await prisma.courierPayment.findUnique({ where: { id: paymentId }, select: { id: true, provider: true, paymentId: true } });
   if (!payment) throw new NotFoundError('Courier payment');
   const { provider, credentials, supportsPayments } = await paymentProviderFor(payment.provider);
-  if (!supportsPayments || !provider.fetchPayment) throw new DomainError(`${provider.info.name} does not expose a payment API.`, 'NO_PAYMENT_API');
+  if (!supportsPayments) throw new DomainError(`${provider.info.name} does not expose a payment API.`, 'NO_PAYMENT_API');
   if (!provider.isConfigured(credentials)) throw new ValidationError(`${provider.info.name} is not configured yet.`);
   const requestedId = canonicalPaymentId(provider.info.id, payment.paymentId);
 
   let snapshot: CourierPaymentSnapshot;
   try {
-    snapshot = await provider.fetchPayment(credentials, requestedId);
+    snapshot = await fetchPaymentFromAdapter(provider, credentials, requestedId);
   } catch (error) {
     throw new DomainError(`Could not resync with ${provider.info.name}: ${error instanceof Error ? error.message : 'unknown error'}. Nothing was changed.`, 'COURIER_UNAVAILABLE');
   }

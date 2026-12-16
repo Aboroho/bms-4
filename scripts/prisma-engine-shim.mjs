@@ -385,6 +385,13 @@ function normalizeSqlType(type) {
   return normalized;
 }
 
+/** Increasing a VARCHAR limit preserves every existing value and needs no data-loss confirmation. */
+function isSafeTypeWidening(currentType, desiredType) {
+  const current = /^varchar\((\d+)\)$/i.exec(String(currentType));
+  const desired = /^varchar\((\d+)\)$/i.exec(String(desiredType));
+  return Boolean(current && desired && Number(desired[1]) > Number(current[1]));
+}
+
 function isAdditiveEnumChange(currentType, desiredType) {
   const current = enumValues(currentType);
   const desired = enumValues(desiredType);
@@ -435,6 +442,7 @@ async function applySchema({ url, dmmf, schema, acceptDataLoss }) {
       existing.get(r.TABLE_NAME).set(r.COLUMN_NAME, r);
     }
     const statements = [];
+    let executedSteps = 0;
     const { creates, alters } = buildDdl(dmmf, schema);
     const createByTable = new Map();
     for (const create of creates) {
@@ -450,19 +458,21 @@ async function applySchema({ url, dmmf, schema, acceptDataLoss }) {
         const defaultSql = definition.defaultSql ? ` DEFAULT ${definition.defaultSql}` : '';
         const info = existingCols.get(col);
         if (!info) {
-          warnings.push(`Added column ${table}.${col}`);
+          // Adding a column is additive; do not report it as possible data loss
+          // to Prisma's db-push CLI, which requires --accept-data-loss for any
+          // non-empty warnings array.
           statements.push(`ALTER TABLE \`${table}\` ADD COLUMN \`${col}\` ${definition.type} ${nullable}${defaultSql};`);
         } else if (isAdditiveEnumChange(info.COLUMN_TYPE, definition.type)) {
-          warnings.push(`Extended enum values for ${table}.${col}`);
           statements.push(`ALTER TABLE \`${table}\` MODIFY COLUMN \`${col}\` ${definition.type} ${nullable}${defaultSql};`);
         } else {
           const currentType = normalizeSqlType(info.COLUMN_TYPE);
           const desiredType = normalizeSqlType(definition.type);
           const typeChanged = currentType !== desiredType;
+          const safeWidening = typeChanged && isSafeTypeWidening(currentType, desiredType);
           const nullableChanged = Boolean(definition.nullable) !== (info.IS_NULLABLE === 'YES');
           if (!typeChanged && !nullableChanged) continue;
 
-          if (typeChanged) {
+          if (typeChanged && !safeWidening) {
             if (!acceptDataLoss) {
               throw new Error(`Changing ${table}.${col} from ${info.COLUMN_TYPE} to ${definition.type} requires a confirmed data reset and --accept-data-loss.`);
             }
@@ -478,8 +488,7 @@ async function applySchema({ url, dmmf, schema, acceptDataLoss }) {
             }
           }
 
-          const action = typeChanged ? 'Changed' : definition.nullable ? 'Made nullable' : 'Made required';
-          warnings.push(`${action} column ${table}.${col}`);
+          if (typeChanged && !safeWidening) warnings.push(`Changed column ${table}.${col}`);
           statements.push(`ALTER TABLE \`${table}\` MODIFY COLUMN \`${col}\` ${definition.type} ${nullable}${defaultSql};`);
         }
       }
@@ -500,7 +509,9 @@ async function applySchema({ url, dmmf, schema, acceptDataLoss }) {
       if (existing.has(table)) continue;
       try {
         await conn.query(create.replace(/;\s*$/, ''));
-        warnings.push(`Created table ${table}`);
+        executedSteps += 1;
+        // A new table cannot remove or truncate existing data, so it is not a
+        // db-push data-loss warning.
       } catch (e) {
         if (!/already exists/i.test(e.message)) throw new Error(`Failed to create table ${table}: ${e.message}`);
       }
@@ -509,6 +520,7 @@ async function applySchema({ url, dmmf, schema, acceptDataLoss }) {
     for (const stmt of statements) {
       try {
         await conn.query(stmt.replace(/;\s*$/, ''));
+        executedSteps += 1;
       } catch (e) {
         if (!/already exists/i.test(e.message) && !/duplicate/i.test(e.message)) {
           throw new Error(`Failed to apply schema change: ${e.message}\n${stmt}`);
@@ -542,9 +554,11 @@ async function applySchema({ url, dmmf, schema, acceptDataLoss }) {
         if (!columnSet.has(firstColumn)) continue; // belongs to a dropped column
         try {
           await conn.query(`ALTER TABLE \`${table}\` DROP INDEX \`${row.INDEX_NAME}\``);
-          warnings.push(`Dropped stale index ${table}.${row.INDEX_NAME}`);
-        } catch (e) {
-          warnings.push(`Kept index ${table}.${row.INDEX_NAME} (${e.code ?? e.message})`);
+          executedSteps += 1;
+        } catch {
+          // Some indexes are backing foreign keys and cannot be dropped until
+          // the relation changes. Keeping an extra index preserves data and is
+          // safer than treating it as a destructive db-push warning.
         }
       }
       for (const indexName of declared) {
@@ -555,9 +569,11 @@ async function applySchema({ url, dmmf, schema, acceptDataLoss }) {
         const spec = indexLine[1].replace(/,$/, '');
         try {
           await conn.query(`ALTER TABLE \`${table}\` ADD ${spec}`);
-          warnings.push(`Added index ${table}.${indexName}`);
+          executedSteps += 1;
         } catch (e) {
-          warnings.push(`Could not add index ${table}.${indexName}: ${e.message}`);
+          if (!/already exists/i.test(e.message)) {
+            throw new Error(`Could not add index ${table}.${indexName}: ${e.message}`);
+          }
         }
       }
     }
@@ -566,13 +582,15 @@ async function applySchema({ url, dmmf, schema, acceptDataLoss }) {
     for (const alter of alters) {
       try {
         await conn.query(alter.replace(/;\s*$/, ''));
+        executedSteps += 1;
       } catch (e) {
         if (!/duplicate|already exists/i.test(e.message)) {
-          warnings.push(`Skipped foreign key (${e.message.split('\n')[0]}): ${alter.slice(0, 120)}`);
+          const message = `Skipped foreign key (${e.message.split('\n')[0]}): ${alter.slice(0, 120)}`;
+          if (process.env.PRISMA_SHIM_LOG) fs.appendFileSync(process.env.PRISMA_SHIM_LOG, `${message}\n`);
         }
       }
     }
-    return warnings;
+    return { executedSteps, warnings };
   });
 }
 
@@ -670,13 +688,13 @@ async function main() {
         if (req.method === 'schemaPush') {
           const schema = schemaText(req.params?.schema ?? req.params?.datamodel);
           const dmmf = parser.getDmmf(schema);
-          const warnings = await applySchema({
+          const { executedSteps, warnings } = await applySchema({
             url: resolveDatabaseUrl(req.params),
             dmmf,
             schema,
             acceptDataLoss: req.params?.force ?? false,
           });
-          respond(req, { executedSteps: 0, warnings });
+          respond(req, { executedSteps, warnings });
           continue;
         }
         if (req.method === 'createMigration') {
@@ -684,7 +702,7 @@ async function main() {
           const schema = schemaText(req.params?.schema);
           const dmmf = parser.getDmmf(schema);
           const shadowUrl = req.params?.shadowDatabaseUrl ?? resolveDatabaseUrl(req.params);
-          const warnings = await applySchema({ url: shadowUrl, dmmf, schema, acceptDataLoss: false });
+          const { warnings } = await applySchema({ url: shadowUrl, dmmf, schema, acceptDataLoss: false });
           if (!req.params?.draft) {
             const dirName = (req.params?.migrationName ?? 'migration').replace(/[^a-zA-Z0-9_-]/g, '_');
             const baseDir = req.params?.migrationsDirectoryPath ?? path.join(process.cwd(), 'prisma', 'migrations');

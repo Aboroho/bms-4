@@ -1328,19 +1328,22 @@ model Refund {
 // ---------------------------------------------------------------------------
 
 model CourierAccount {
-  id             String   @id @default(cuid())
-  provider       String   @unique @db.VarChar(40)
-  isActive       Boolean  @default(false)
-  isDefault      Boolean  @default(false)
-  apiKey         String?  @db.VarChar(500)
-  secretKey      String?  @db.VarChar(500)
-  baseUrl        String?  @db.VarChar(300)
-  webhookUrl     String?  @db.VarChar(300)
-  webhookSecret  String?  @db.VarChar(300)
+  id              String   @id @default(cuid())
+  provider        String   @unique @db.VarChar(40)
+  isActive        Boolean  @default(false)
+  isDefault       Boolean  @default(false)
+  /// AES-256-GCM envelopes are longer than their plaintext source values.
+  apiKey          String?  @db.VarChar(1000)
+  secretKey       String?  @db.VarChar(1000)
+  baseUrl         String?  @db.VarChar(1000)
+  webhookUrl      String?  @db.VarChar(300)
+  webhookSecret   String?  @db.VarChar(1000)
+  /// Extra provider-declared settings; secret values are encrypted individually.
+  providerFields  Json?
   /// Provider-relative path of the payment-report endpoint (spec 12.2). Empty
   /// means the adapter's default; null means the courier has no payment API.
-  paymentApiPath String?  @db.VarChar(300)
-  metadata       Json?
+  paymentApiPath  String?  @db.VarChar(1000)
+  metadata        Json?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 }
@@ -1378,7 +1381,9 @@ model CourierEvent {
   order            Order?    @relation(fields: [orderId], references: [id])
   eventType        String    @db.VarChar(60)
   normalizedStatus String?   @db.VarChar(40)
+  /// Provider payload after adapter-owned credential redaction; rawBodyHash fingerprints the signed bytes.
   payload          Json
+  rawBodyHash      String?   @db.VarChar(64)
   processingResult String?   @db.VarChar(500)
   processed        Boolean   @default(false)
   signatureValid   Boolean   @default(true)

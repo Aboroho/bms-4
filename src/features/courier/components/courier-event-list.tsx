@@ -21,6 +21,7 @@ export type CourierEventListItem = {
   processedAt: string | null;
   order: { id: string; code: string } | null;
   payload: unknown;
+  rawBodyHash: string | null;
 };
 
 export function CourierEventList({ events }: { events: CourierEventListItem[] }) {
@@ -70,6 +71,7 @@ export function CourierEventList({ events }: { events: CourierEventListItem[] })
           <div className="mt-3 space-y-2 border-t pt-2">
             <p className="text-muted-foreground">{event.processingResult ?? 'Processing did not finish; the event is retained for review.'}</p>
             <p className="break-all font-mono text-[10px] text-muted-foreground">Provider event ID: {event.providerEventId}</p>
+            {event.rawBodyHash ? <p className="break-all font-mono text-[10px] text-muted-foreground">Signed body SHA-256: {event.rawBodyHash}</p> : null}
             <pre className="max-h-72 overflow-auto rounded bg-muted/50 p-2 text-[10px] leading-relaxed">{JSON.stringify(event.payload, null, 2)}</pre>
             {!event.processed && event.signatureValid && (event.processingResult === null || event.processingResult.startsWith('Unmatched:')) ? (
               <Button type="button" size="sm" variant="outline" onClick={() => void retry(event.id)} loading={pendingId === event.id} disabled={pendingId !== null}>

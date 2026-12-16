@@ -3,56 +3,65 @@
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { FlaskConical, Save, Trash2, Webhook } from 'lucide-react';
+import { FlaskConical, PlugZap, Save, Trash2, Webhook } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { clearCourierAccountAction, saveCourierAccountAction } from '@/features/courier/actions';
+import { clearCourierAccountAction, saveCourierAccountAction, testCourierConnectionAction } from '@/features/courier/actions';
+
+type CredentialField = {
+  key: string;
+  label: string;
+  hint?: string;
+  placeholder?: string;
+  secret?: boolean;
+  required?: boolean;
+  inputType?: 'text' | 'password' | 'url';
+  maxLength?: number;
+};
 
 type ProviderInfo = {
   id: string;
   name: string;
   docsUrl: string | null;
   description: string;
-  credentialFields: Array<{ key: 'apiKey' | 'secretKey' | 'baseUrl'; label: string; hint?: string; secret?: boolean }>;
+  credentialFields: CredentialField[];
+  capabilities: string[];
 };
 
 type AccountView = {
   provider: string;
   isActive: boolean;
   isDefault: boolean;
-  apiKey: string | null;
-  secretKey: string | null;
-  baseUrl: string | null;
   webhookUrl: string | null;
-  webhookSecret: string | null;
+  fields: Record<string, string | null>;
 } | null;
 
-type ProviderState = { provider: ProviderInfo; account: AccountView; configured: boolean; effective: boolean; isActive: boolean; isDefault: boolean; webhookConfigured: boolean };
+type ProviderState = {
+  provider: ProviderInfo;
+  account: AccountView;
+  configured: boolean;
+  effective: boolean;
+  isActive: boolean;
+  isDefault: boolean;
+  webhookConfigured: boolean;
+  supportsPayments: boolean;
+};
 
-/**
- * Courier account settings.
- *
- * A provider is used when it is active *and* fully configured. If nothing real is
- * configured, development builds fall back to the demo simulator — the banner at
- * the top always says which courier an order will actually use, so it is never a
- * guess.
- */
+/** Provider-neutral settings for every adapter registered in code. */
 export function CourierSettings({
   providers,
   effective,
   demoAllowed,
   webhookPath,
-  demoWebhookSecret,
 }: {
   providers: ProviderState[];
   effective: { provider: string; name: string; source: string } | null;
   demoAllowed: boolean;
   webhookPath: string;
-  demoWebhookSecret: string | null;
 }) {
   const needsSetup = !effective || effective.source === 'demo';
   return (
@@ -63,63 +72,75 @@ export function CourierSettings({
           <div className="min-w-0 flex-1 space-y-1">
             {effective ? (
               <p>
-                Orders will be booked with <strong>{effective.name}</strong>
-                {effective.source === 'demo' ? ' — the demo simulator, because no live courier is configured.' : '.'}
+                New orders use <strong>{effective.name}</strong>
+                {effective.source === 'demo' ? ' — the development simulator, because no live provider is configured.' : '.'}
               </p>
             ) : (
-              <p>No courier is configured and the demo simulator is disabled, so booking an order will be refused.</p>
+              <p>No courier is configured and the simulator is disabled, so booking an order will be refused.</p>
             )}
             {needsSetup ? (
               <p className="text-xs text-muted-foreground">
-                Add Steadfast credentials below to go live. While they are missing, orders fall back to the demo courier
-                {demoAllowed ? '' : ' (and would do so only in development)'}.
+                Configure one or more registered providers below, then choose the default for new bookings.
+                {demoAllowed ? ' Development builds can fall back to the simulator.' : ''}
               </p>
             ) : null}
-            <p className="font-mono text-[11px] text-muted-foreground">Webhook endpoint: {webhookPath}/&lt;provider&gt;</p>
+            <p className="font-mono text-[11px] text-muted-foreground">Webhook endpoint pattern: {webhookPath}/&lt;provider&gt;</p>
           </div>
         </CardContent>
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-2">
         {providers.map((state) => (
-          <ProviderCard key={state.provider.id} state={state} demoAllowed={demoAllowed} demoWebhookSecret={demoWebhookSecret} />
+          <ProviderCard key={state.provider.id} state={state} demoAllowed={demoAllowed} />
         ))}
       </div>
     </div>
   );
 }
 
-function ProviderCard({ state, demoAllowed, demoWebhookSecret }: { state: ProviderState; demoAllowed: boolean; demoWebhookSecret: string | null }) {
+const CORE_FIELDS = new Set(['apiKey', 'secretKey', 'baseUrl', 'webhookSecret', 'paymentApiPath']);
+const LEGACY_SECRET_FIELDS = new Set(['apiKey', 'secretKey', 'webhookSecret']);
+
+function ProviderCard({ state, demoAllowed }: { state: ProviderState; demoAllowed: boolean }) {
   const router = useRouter();
   const { provider, account } = state;
   const isDemo = provider.id === 'demo';
   const disabled = isDemo && !demoAllowed;
+  const canBook = provider.capabilities.includes('booking');
   const [isActive, setIsActive] = React.useState(state.isActive);
   const [isDefault, setIsDefault] = React.useState(state.isDefault);
-  const [apiKey, setApiKey] = React.useState('');
-  const [secretKey, setSecretKey] = React.useState('');
-  const [baseUrl, setBaseUrl] = React.useState(account?.baseUrl ?? '');
-  const [webhookSecret, setWebhookSecret] = React.useState('');
+  const [fieldValues, setFieldValues] = React.useState<Record<string, string>>({});
   const [pending, startTransition] = React.useTransition();
+  const [testing, setTesting] = React.useState(false);
+
+  React.useEffect(() => {
+    setIsActive(state.isActive);
+    setIsDefault(state.isDefault);
+    setFieldValues({});
+  }, [state.isActive, state.isDefault, state.account]);
 
   const save = (event: React.FormEvent) => {
     event.preventDefault();
+    const entered = Object.fromEntries(provider.credentialFields.map((field) => [
+      field.key,
+      fieldValues[field.key] ?? (field.secret || LEGACY_SECRET_FIELDS.has(field.key) ? '' : account?.fields[field.key] ?? ''),
+    ]));
     startTransition(async () => {
       const result = await saveCourierAccountAction({
-        provider: provider.id as 'steadfast' | 'demo' | 'manual',
+        provider: provider.id,
         isActive,
         isDefault,
-        apiKey,
-        secretKey,
-        baseUrl,
+        apiKey: entered.apiKey,
+        secretKey: entered.secretKey,
+        baseUrl: entered.baseUrl,
+        webhookSecret: entered.webhookSecret,
+        paymentApiPath: entered.paymentApiPath,
         webhookUrl: account?.webhookUrl ?? null,
-        webhookSecret,
+        providerFields: Object.fromEntries(Object.entries(entered).filter(([key]) => !CORE_FIELDS.has(key))),
       });
       if (result.ok) {
         toast.success(`${provider.name} settings saved.`);
-        setApiKey('');
-        setSecretKey('');
-        setWebhookSecret('');
+        setFieldValues({});
         router.refresh();
       } else {
         toast.error(result.fieldErrors ? Object.values(result.fieldErrors).flat()[0] ?? result.error : result.error);
@@ -129,15 +150,27 @@ function ProviderCard({ state, demoAllowed, demoWebhookSecret }: { state: Provid
 
   const clear = () => {
     startTransition(async () => {
-      const result = await clearCourierAccountAction({ provider: provider.id as 'steadfast' | 'demo' | 'manual' });
+      const result = await clearCourierAccountAction({ provider: provider.id });
       if (result.ok) {
         toast.success(`${provider.name} account removed.`);
         setIsActive(false);
         setIsDefault(false);
+        setFieldValues({});
         router.refresh();
       } else {
         toast.error(result.error);
       }
+    });
+  };
+
+  const testConnection = () => {
+    setTesting(true);
+    startTransition(async () => {
+      const result = await testCourierConnectionAction({ provider: provider.id });
+      if (result.ok) toast.success(result.data.message);
+      else toast.error(result.error);
+      setTesting(false);
+      router.refresh();
     });
   };
 
@@ -150,7 +183,7 @@ function ProviderCard({ state, demoAllowed, demoWebhookSecret }: { state: Provid
           {state.effective ? <Badge variant="success">In use</Badge> : null}
           {disabled ? <Badge variant="muted">Development only</Badge> : null}
           {account && !state.configured && isActive ? <Badge variant="warning">Incomplete</Badge> : null}
-          {provider.id === 'steadfast' && !state.webhookConfigured ? <Badge variant="warning">Webhook not configured</Badge> : null}
+          {provider.capabilities.includes('webhooks') && !state.webhookConfigured ? <Badge variant="warning">Webhook not configured</Badge> : null}
         </CardTitle>
         <CardDescription>{provider.description}</CardDescription>
       </CardHeader>
@@ -159,78 +192,58 @@ function ProviderCard({ state, demoAllowed, demoWebhookSecret }: { state: Provid
           {provider.credentialFields.map((field) => (
             <div key={field.key} className="space-y-1.5">
               <Label htmlFor={`${provider.id}-${field.key}`} className="text-xs">
-                {field.label}
+                {field.label}{field.required ? ' *' : ''}
               </Label>
               <Input
                 id={`${provider.id}-${field.key}`}
-                type={field.secret ? 'password' : 'text'}
-                value={
-                  field.key === 'apiKey' ? apiKey : field.key === 'secretKey' ? secretKey : baseUrl
-                }
-                onChange={(event) => {
-                  if (field.key === 'apiKey') setApiKey(event.target.value);
-                  else if (field.key === 'secretKey') setSecretKey(event.target.value);
-                  else setBaseUrl(event.target.value);
-                }}
-                disabled={disabled || pending}
-                placeholder={
-                  field.key === 'apiKey'
-                    ? (account?.apiKey ?? 'Paste the API key')
-                    : field.key === 'secretKey'
-                      ? (account?.secretKey ?? 'Paste the secret key')
-                      : (field.hint ?? 'Optional')
-                }
+                type={field.secret || LEGACY_SECRET_FIELDS.has(field.key) ? 'password' : field.inputType ?? 'text'}
+                value={fieldValues[field.key] ?? (field.secret || LEGACY_SECRET_FIELDS.has(field.key) ? '' : account?.fields[field.key] ?? '')}
+                onChange={(event) => setFieldValues((current) => ({ ...current, [field.key]: event.target.value }))}
+                disabled={disabled || pending || testing}
+                placeholder={account?.fields[field.key] ?? field.placeholder ?? (field.secret ? 'Stored securely; leave blank to keep the current value' : field.hint ?? 'Optional')}
+                maxLength={field.maxLength}
                 autoComplete="off"
               />
               {field.hint ? <p className="text-[11px] text-muted-foreground">{field.hint}</p> : null}
             </div>
           ))}
 
-          <div className="space-y-1.5">
-            <Label htmlFor={`${provider.id}-webhook`} className="text-xs">
-              Webhook secret
-            </Label>
-            <Input
-              id={`${provider.id}-webhook`}
-              type="password"
-              value={webhookSecret}
-              onChange={(event) => setWebhookSecret(event.target.value)}
-              disabled={disabled || pending}
-              placeholder={account?.webhookSecret ?? (isDemo ? 'Uses the built-in demo secret' : 'Shared secret the courier sends')}
-              autoComplete="off"
-            />
-            <p className="text-[11px] text-muted-foreground">
-              {isDemo
-                ? 'The simulator signs events with this secret. The demo default is shown on the simulation panel below.'
-                : 'This is separate from the API key and secret. Configure the same webhook token with Steadfast, or set STEADFAST_WEBHOOK_TOKEN on the server.'}
-            </p>
-          </div>
+          {state.supportsPayments ? (
+            <div className="rounded-md border bg-muted/30 p-2 text-[11px] text-muted-foreground">
+              This provider exposes payment statements to the existing reconciliation workflow.
+            </div>
+          ) : null}
 
-          <div className="rounded-md border bg-muted/30 p-2 text-[11px] text-muted-foreground">
-            Payment statements use Steadfast&apos;s documented <code>/payments</code> and <code>/payments/&lt;id&gt;</code> endpoints and feed the existing Payments reconciliation workflow.
-          </div>
-
+          {!canBook ? <p className="text-[11px] text-muted-foreground">This provider cannot create courier bookings. Record external/manual parcels from the order instead.</p> : null}
           <div className="flex flex-wrap items-center gap-4 pt-1">
             <label className="flex items-center gap-2 text-xs">
-              <Checkbox checked={isActive} onCheckedChange={(checked) => setIsActive(checked === true)} disabled={disabled || pending} />
+              <Checkbox checked={isActive} onCheckedChange={(checked) => {
+                const active = checked === true;
+                setIsActive(active);
+                if (!active) setIsDefault(false);
+              }} disabled={disabled || pending || testing || !canBook} />
               Active
             </label>
             <label className="flex items-center gap-2 text-xs">
-              <Checkbox checked={isDefault} onCheckedChange={(checked) => setIsDefault(checked === true)} disabled={disabled || pending} />
-              Default courier for new bookings
+              <Checkbox checked={isDefault} onCheckedChange={(checked) => setIsDefault(checked === true)} disabled={disabled || pending || testing || !canBook || !isActive} />
+              Default for new bookings
             </label>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <Button type="submit" size="sm" loading={pending} disabled={disabled || pending}>
+            <Button type="submit" size="sm" loading={pending && !testing} disabled={disabled || pending || testing}>
               <Save className="size-3.5" /> Save
             </Button>
+            {provider.capabilities.includes('connectionTest') ? (
+              <Button type="button" size="sm" variant="outline" onClick={testConnection} loading={testing} disabled={disabled || pending || testing || !state.configured}>
+                <PlugZap className="size-3.5" /> Test connection
+              </Button>
+            ) : null}
             {account ? (
-              <Button type="button" size="sm" variant="ghost" onClick={clear} disabled={pending}>
+              <Button type="button" size="sm" variant="ghost" onClick={clear} disabled={pending || testing}>
                 <Trash2 className="size-3.5" /> Remove
               </Button>
             ) : null}
-            {isDemo && demoWebhookSecret ? <span className="text-[11px] text-muted-foreground">Demo secret: <code>{demoWebhookSecret}</code></span> : null}
           </div>
         </form>
       </CardContent>

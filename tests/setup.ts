@@ -3,6 +3,9 @@ import { config } from 'dotenv';
 config({ path: '.env.test' });
 config({ path: '.env' });
 
+// Test-only key; production deployments must provide a separately generated key.
+process.env.COURIER_CREDENTIALS_ENCRYPTION_KEY ??= '7c91e54a0d2b638f4a1c9e73b508d62a7f3e91c4b60d825a1e7f439c02b56d8a';
+
 // The setup script can safely direct Vitest at an isolated named test database
 // while retaining the credentials and host from .env.test.
 if (process.env.TEST_DB_NAME && process.env.DATABASE_URL) {

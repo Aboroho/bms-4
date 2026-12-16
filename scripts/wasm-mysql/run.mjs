@@ -1,19 +1,18 @@
 #!/usr/bin/env node
 /**
- * Entry point that makes the embedded MariaDB (WebAssembly) build importable.
+ * Starts the offline MariaDB (WebAssembly) wire server.
  *
- * `mariadb-wasm` is not published to npm, so the build is vendored under
- * `vendor/mariadb-wasm/` (see README-mysql-wasm.md). Its ESM bundle imports
- * `./mariadb.wasm`; Node only hands `.wasm` to the WebAssembly loader when the
- * import is flagged, so this installs a tiny resolve hook that appends a query
- * string to `.wasm` specifiers, then runs the server.
+ * `mariadb-wasm` is vendored under `vendor/mariadb-wasm/`. Its Emscripten
+ * bundle is UMD/CommonJS and loads the adjacent `.wasm` file through Node's
+ * filesystem APIs; `engine.mjs` loads it explicitly with `createRequire`.
+ * No custom WebAssembly module loader is needed.
  *
  *   node scripts/wasm-mysql/run.mjs --port 3306
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const vendored = process.env.MARIA_DB_WASM_DIR ?? path.join(here, '..', '..', 'vendor', 'mariadb-wasm');
@@ -26,16 +25,7 @@ if (!fs.existsSync(path.join(vendored, 'dist', 'mariadb.js'))) {
   process.exit(1);
 }
 
-const hookPath = path.join(here, 'wasm-resolve.mjs');
-fs.writeFileSync(hookPath, `export async function resolve(specifier, context, next) {
-  // Appending a query marks the import so Node's loader treats it as WebAssembly.
-  return next(specifier.endsWith('.wasm') ? \`\${specifier}?module\` : specifier, context);
-}
-`, 'utf8');
-
 const child = spawn(process.execPath, [
-  '--experimental-wasm-modules',
-  '--import', pathToFileURL(hookPath).href,
   path.join(here, 'main.mjs'),
   ...process.argv.slice(2),
 ], {

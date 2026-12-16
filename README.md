@@ -57,7 +57,7 @@ demo-only.
 | **Customers** | Phone lookup that tolerates shared numbers and never merges; archive instead of delete when orders exist. |
 | **Orders** | Creation with live pricing preview and stock reservation. After dispatch, the internal header is re-derived transactionally from persisted line quantities (`Partially delivered`, `Partially exchanged`, or `Mixed outcomes`); bulk actions are blocked when quantities are ambiguous. Courier and settlement remain independent dimensions. Optimistic concurrency (`version`), idempotency keys, and dedicated workflow transitions. |
 | **Returns** | Return & Delivery is the single quantity-status and physical-receipt workspace. Split-quantity status history records actor, time, quantity, status and reason; physical receipt dispositions stock through the ledger without deleting prior events. Refunds are managed only in Customer & Courier and capped at collected money unless a reasoned override is approved. Exchanges create a normal editable replacement order atomically with the direct links and source-quantity status changes. |
-| **Courier** | Provider interface with a live Steadfast adapter and a built-in demo simulator. Booking, cancel, status sync and webhooks from the order page; service-level permission/store checks and audited reasons protect restricted changes. Authenticated duplicate webhooks are idempotent, and stale/conflicting reports are retained without replacing the current courier status or changing internal line outcomes. The demo runs in development builds only and is the automatic fallback when no real courier is configured. |
+| **Courier** | Registry-backed adapters declare credential fields and capabilities; booking, cancellation, tracking, webhook, payment and operational calls are capability-checked. Provider settings are generated from those declarations, and stored API/webhook secrets use AES-256-GCM encryption. Authenticated webhooks are deduplicated, retain redacted payloads plus a signed-body hash, and preserve stale or unknown reports for review without changing internal line outcomes. The Steadfast adapter is live; the demo simulator is development-only. |
 | **Payments** | Courier settlement batches with the courier's own charges kept separate, order matching (partial matches allowed), reversals, unmatched-amount tracking. |
 | **Reports** | Date-windowed order book, daily value chart, courier success rate, stock value, profitability behind `reports.profit`, CSV export. |
 | **Administration** | Staff accounts, roles with a grouped permission picker, employee directory, catalogue vocabulary, general settings, append-only activity log. |
@@ -211,14 +211,26 @@ receipt/disposition counts and links to open each order.
 
 `npm run db:reset` is a data-only reset: it clears rows but preserves the database object and schema, synchronizes the current Prisma schema, and runs the current seed. It requires `RESET_DATABASE_NAME` to exactly match the configured target. Non-local targets additionally require `ALLOW_REMOTE_DATABASE_RESET=YES`; test database names require `ALLOW_TEST_DATABASE_RESET=YES`. This clears all application and migration-metadata rows and must never be used against production data.
 
-**Courier setup.** Settings → Courier stores credentials per provider. The
-effective courier is shown at the top of the screen; with nothing configured, a
-development build uses the demo simulator automatically. In production nothing is
-faked — booking refuses until a real account is active. Steadfast can also be
-configured with server-only `STEADFAST_API_KEY`, `STEADFAST_SECRET_KEY`, and
-`STEADFAST_WEBHOOK_TOKEN` environment variables; these override the stored
-values and are never sent to the browser. `STEADFAST_API_BASE_URL` is optional
-(the adapter defaults to Steadfast's production API URL).
+**Courier setup.** Settings → Courier lists the providers registered in
+`src/integrations/courier`; each adapter declares its credential fields and
+capabilities. The effective courier is shown at the top of the screen; with
+nothing live configured, a development build uses the demo simulator
+automatically. In production nothing is faked — booking refuses until a real
+provider is active. Steadfast can also be configured with server-only
+`STEADFAST_API_KEY`, `STEADFAST_SECRET_KEY`, `STEADFAST_WEBHOOK_TOKEN`, and
+`STEADFAST_API_BASE_URL` environment variables; these override stored values
+and are never sent to the browser.
+
+Stored courier API keys, webhook secrets, and provider-declared secret fields
+are encrypted with AES-256-GCM. Before configuring stored credentials or deploying,
+set a stable `COURIER_CREDENTIALS_ENCRYPTION_KEY` (generate one with
+`openssl rand -hex 32`) and back it up outside the database. Losing the key
+makes stored credentials unrecoverable. After the updated schema is applied, run
+`npm run courier:encrypt-credentials` once against the target database to
+re-encrypt legacy plaintext credentials; the command is safe to rerun. Production
+refuses to use legacy plaintext credentials, so complete this step before
+cutting over. The encryption key is independent of the database and must not be
+committed or shared with the browser.
 
 **Permissions.** Explicit permission keys (`src/lib/permissions`) are enforced in
 server actions, services, page loads and route handlers. Administrator-only keys
@@ -234,7 +246,7 @@ host is unreachable:
   `PRISMA_QUERY_ENGINE_LIBRARY`.
 - `scripts/prisma-engine-shim.mjs` implements the schema-engine JSON-RPC protocol
   used by `prisma db push` / `migrate diff` (MySQL DDL generation, additive schema
-  application, index reconciliation, FK ordering).
+  application, safe `VARCHAR` widening, index reconciliation, FK ordering).
 - `scripts/with-engines.sh` wraps the repository's schema-push and schema-diff
   commands with the shim. It is not a drop-in engine for Prisma's full
   `migrate dev` / `migrate deploy` lifecycle.
@@ -242,7 +254,8 @@ host is unreachable:
 ## Testing
 
 - `tests/unit` — money, dates, phone normalisation, permissions, order status
-  matrix, pricing, and the form-schema contract (cleared inputs arrive as null).
+  matrix, pricing, courier adapters/capabilities, credential encryption, and the
+  form-schema contract (cleared inputs arrive as null).
 - `tests/integration` — real MySQL, one test file per area: catalogue, inventory,
   purchases, orders, transfers/adjustments, payments, administration, courier and
   returns. `scripts/test-db.mjs` creates a missing test database or, after exact
