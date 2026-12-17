@@ -20,7 +20,7 @@ export type InvoiceLineItem = {
 export type OrderInvoiceViewModel = {
   orderId: string;
   code: string;
-  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER';
+  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER' | 'WEBSITE';
   createdAt: string;
   orderDate: string;
   store: { name: string; address: string | null; phone: string | null; code: string };
@@ -42,7 +42,7 @@ export type OrderInvoiceViewModel = {
   changeAmount: string;
   courierCollectableAmount: string;
   isInStore: boolean;
-  internalStatus: string;
+  status: string;
   paymentStatus: string;
 };
 
@@ -59,7 +59,7 @@ export async function buildOrderInvoiceViewModel(orderId: string): Promise<Order
       channel: true,
       createdAt: true,
       orderDate: true,
-      internalStatus: true,
+      status: true,
       customerName: true,
       customerPhone: true,
       customerAltPhone: true,
@@ -163,7 +163,7 @@ export async function buildOrderInvoiceViewModel(orderId: string): Promise<Order
     changeAmount: change.greaterThan(0) ? moneyStr(change) : '0.00',
     courierCollectableAmount: moneyStr(courierCollectable),
     isInStore,
-    internalStatus: order.internalStatus,
+    status: order.status,
     paymentStatus,
   };
 }

@@ -1,194 +1,359 @@
 import 'server-only';
 
+import type { InventoryBucket } from '@prisma/client';
 import { prisma } from '@/lib/db';
-import { DomainError } from '@/lib/errors';
-import type { MovementType, StockBucket } from '@prisma/client';
+import { BUCKET_LABELS, MOVEMENT_TYPE_LABELS } from '@/features/inventory/types';
 
 /**
- * Variant movement history (spec 4.2). Rows are the immutable ledger: nothing
- * here can be edited or deleted, a mistake is corrected by a further movement.
+ * Inventory movement history and reconciliation (policy §5.3, §17).
  *
- * Reservation and Reservation Release rows do not change on-hand, so they are
- * hidden unless the reader explicitly turns them on.
+ * The ledger is append-only; these helpers only read it. Everything is paginated
+ * and server-filtered so a variant with years of history never lands in the
+ * browser in one query.
  */
-const RESERVATION_TYPES: MovementType[] = ['RESERVATION', 'RESERVATION_RELEASE'];
 
-/** Spec 4.2 movement type labels, in the ledger's own vocabulary. */
-export const MOVEMENT_LABELS: Record<MovementType, string> = {
-  PURCHASE_RECEIPT: 'Purchase Receipt',
-  SALE: 'Order Dispatch',
-  SALE_RETURN: 'Sale Return',
-  RETURN_RECEIPT: 'Return Receipt',
-  INSPECTION_RESTOCK: 'Inspection Restock',
-  INSPECTION_DAMAGE: 'Inspection Damaged',
-  ADJUSTMENT_IN: 'Adjustment',
-  ADJUSTMENT_OUT: 'Adjustment',
-  DAMAGE_WRITE_OFF: 'Damaged Write-off',
-  TRANSFER_OUT: 'Transfer Out',
-  TRANSFER_IN: 'Transfer In',
-  RESERVATION: 'Reservation',
-  RESERVATION_RELEASE: 'Reservation Release',
-  EXCHANGE_OUT: 'Exchange Receipt',
-  EXCHANGE_GOODS_RECEIVED: 'Exchange Goods Received',
-  DELIVERY_REVERSAL: 'Return/Exchange Delivery Reversal',
+/** Labels used by the movement screens; kept next to the read model. */
+export const MOVEMENT_LABELS = MOVEMENT_TYPE_LABELS;
+export { BUCKET_LABELS };
+
+export type MovementFilters = {
+  storeId?: string | null;
+  /** Optional allowlist when the caller can see several stores at once. */
+  storeIds?: string[];
+  stockItemId?: string | null;
+  bucket?: string | null;
+  movementType?: string | null;
+  referenceType?: string | null;
+  referenceId?: string | null;
+  q?: string;
+  page: number;
+  pageSize: number;
 };
 
-export const BUCKET_LABELS: Record<StockBucket, string> = {
-  SELLABLE: 'On-hand',
-  PENDING_INSPECTION: 'Pending Inspection',
-  DAMAGED: 'Damaged',
+export type Movement = Awaited<ReturnType<typeof listMovements>>['rows'][number];
+
+/**
+ * The document line a movement came from, ready to link (policy §2.2: "from any
+ * movement open the document line"). Exactly one typed line id is set.
+ */
+export type MovementLineLink = {
+  kind: 'ORDER' | 'PURCHASE' | 'ADJUSTMENT' | 'TRANSFER';
+  lineId: string;
+  label: string;
+  href: string;
 };
 
+const MOVEMENT_LINE_SELECT = {
+  orderLineId: true,
+  orderLine: { select: { orderId: true, order: { select: { code: true } } } },
+  purchaseLineId: true,
+  purchaseLine: { select: { purchaseId: true, snapshotSku: true, purchase: { select: { code: true } } } },
+  receiptLineId: true,
+  receiptLine: { select: { snapshotSku: true, receipt: { select: { id: true, code: true, purchaseId: true, purchase: { select: { code: true } } } } } },
+  adjustmentLineId: true,
+  adjustmentLine: { select: { adjustmentId: true, adjustment: { select: { code: true } } } },
+  transferLineId: true,
+  transferLine: { select: { transferId: true, snapshotSku: true, transfer: { select: { code: true } } } },
+} as const;
+
+type MovementLineSource = {
+  orderLineId: string | null;
+  orderLine: { orderId: string; order: { code: string } } | null;
+  purchaseLineId: string | null;
+  purchaseLine: { purchaseId: string; snapshotSku: string; purchase: { code: string } } | null;
+  receiptLineId: string | null;
+  receiptLine: {
+    snapshotSku: string;
+    receipt: { id: string; code: string; purchaseId: string; purchase: { code: string } };
+  } | null;
+  adjustmentLineId: string | null;
+  adjustmentLine: { adjustmentId: string; adjustment: { code: string } } | null;
+  transferLineId: string | null;
+  transferLine: { transferId: string; snapshotSku: string; transfer: { code: string } } | null;
+};
+
+export function movementLineLink(row: MovementLineSource | null | undefined): MovementLineLink | null {
+  if (!row) return null;
+  if (row.orderLineId && row.orderLine) {
+    return { kind: 'ORDER', lineId: row.orderLineId, label: row.orderLine.order.code, href: `/orders/${row.orderLine.orderId}` };
+  }
+  if (row.receiptLineId && row.receiptLine) {
+    return {
+      kind: 'PURCHASE',
+      lineId: row.receiptLineId,
+      label: `${row.receiptLine.receipt.purchase.code} · ${row.receiptLine.receipt.code}`,
+      href: `/purchases/${row.receiptLine.receipt.purchaseId}`,
+    };
+  }
+  if (row.purchaseLineId && row.purchaseLine) {
+    return { kind: 'PURCHASE', lineId: row.purchaseLineId, label: row.purchaseLine.purchase.code, href: `/purchases/${row.purchaseLine.purchaseId}` };
+  }
+  if (row.adjustmentLineId && row.adjustmentLine) {
+    return { kind: 'ADJUSTMENT', lineId: row.adjustmentLineId, label: row.adjustmentLine.adjustment.code, href: `/inventory/adjustments?adjustment=${row.adjustmentLine.adjustmentId}` };
+  }
+  if (row.transferLineId && row.transferLine) {
+    return { kind: 'TRANSFER', lineId: row.transferLineId, label: row.transferLine.transfer.code, href: `/transfers/${row.transferLine.transferId}` };
+  }
+  return null;
+}
+
+/** Signature the movement screens call: `(filters)` (bucket list + actor optional). */
+export type MovementListFilters = MovementFilters & {
+  bucket?: string | InventoryBucket | null;
+  actorId?: string | null;
+  includeReservations?: boolean;
+};
+
+export async function listMovements(filters: MovementFilters & { actorId?: string | null }) {
+  if (!filters.storeId && filters.storeIds?.length === 0) return { rows: [], total: 0 };
+  const conditions: Record<string, unknown>[] = [];
+  if (filters.stockItemId) conditions.push({ stockItemId: filters.stockItemId });
+  if (filters.storeId) {
+    conditions.push({ OR: [{ sourceStoreId: filters.storeId }, { destinationStoreId: filters.storeId }] });
+  } else if (filters.storeIds) {
+    conditions.push({ OR: [{ sourceStoreId: { in: filters.storeIds } }, { destinationStoreId: { in: filters.storeIds } }] });
+  }
+  if (filters.bucket) conditions.push({ OR: [{ sourceBucket: filters.bucket }, { destinationBucket: filters.bucket }] });
+  if (filters.movementType) conditions.push({ movementType: filters.movementType });
+  if (filters.referenceType) conditions.push({ referenceType: filters.referenceType });
+  if (filters.referenceId) conditions.push({ referenceId: filters.referenceId });
+  if (filters.actorId) conditions.push({ actorId: filters.actorId });
+  if (filters.q) {
+    conditions.push({
+      OR: [
+        { referenceNumber: { contains: filters.q, mode: 'insensitive' } },
+        { reason: { contains: filters.q, mode: 'insensitive' } },
+        { stockItem: { is: { sku: { contains: filters.q, mode: 'insensitive' } } } },
+        { stockItem: { is: { title: { contains: filters.q, mode: 'insensitive' } } } },
+      ],
+    });
+  }
+  const where = conditions.length > 0 ? { AND: conditions } : {};
+
+  const [rows, total] = await Promise.all([
+    prisma.inventoryMovement.findMany({
+      where,
+      skip: (filters.page - 1) * filters.pageSize,
+      take: filters.pageSize,
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        quantity: true,
+        sourceBucket: true,
+        destinationBucket: true,
+        movementType: true,
+        referenceType: true,
+        referenceId: true,
+        referenceNumber: true,
+        reason: true,
+        actorName: true,
+        isSystem: true,
+        reversesMovementId: true,
+        operationId: true,
+        createdAt: true,
+        ...MOVEMENT_LINE_SELECT,
+        sourceStore: { select: { id: true, name: true } },
+        destinationStore: { select: { id: true, name: true } },
+        stockItem: { select: { id: true, sku: true, title: true, variantLabel: true } },
+      },
+    }),
+    prisma.inventoryMovement.count({ where }),
+  ]);
+  return { rows, total };
+}
+
+/** The stock item, its product and current labels, for the movement drill-down header. */
 export async function getMovementContext(stockItemId: string) {
-  const stockItem = await prisma.stockItem.findUnique({
+  const item = await prisma.stockItem.findUnique({
     where: { id: stockItemId },
     select: {
       id: true,
       sku: true,
       title: true,
       variantLabel: true,
-      averageCost: true,
+      imageUrl: true,
       productId: true,
+      product: { select: { title: true, baseSku: true, primaryImage: true } },
       variant: {
         select: {
-          purchaseCost: true,
+          label: true,
+          cost: true,
           attributes: { select: { attributeValue: { select: { value: true } } } },
-          product: { select: { title: true } },
         },
       },
-      product: { select: { title: true } },
-      stockBalances: {
-        select: { onHand: true, reserved: true, pendingInspection: true, damaged: true, storeId: true },
-      },
     },
   });
-  if (!stockItem) throw new DomainError('Stock item not found.', 'NOT_FOUND');
-
-  const inTransit = await prisma.transferLine.aggregate({
-    where: { stockItemId, transfer: { status: 'IN_TRANSIT' } },
-    _sum: { quantity: true },
-  });
-
-  const totals = stockItem.stockBalances.reduce(
-    (acc, balance) => ({
-      onHand: acc.onHand + balance.onHand,
-      reserved: acc.reserved + balance.reserved,
-      pendingInspection: acc.pendingInspection + balance.pendingInspection,
-      damaged: acc.damaged + balance.damaged,
-    }),
-    { onHand: 0, reserved: 0, pendingInspection: 0, damaged: 0 },
-  );
-
+  if (!item) return null;
   return {
-    id: stockItem.id,
-    productId: stockItem.productId,
-    // A regular product has no variant row, so fall back to the product title.
-    productTitle: stockItem.variant?.product.title ?? stockItem.product.title,
-    variantLabel: stockItem.variantLabel,
-    sku: stockItem.sku,
-    attributes: stockItem.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
-    purchaseCost: stockItem.variant?.purchaseCost ?? null,
-    averageCost: stockItem.averageCost,
-    balances: {
-      onHand: totals.onHand,
-      reserved: totals.reserved,
-      available: totals.onHand - totals.reserved,
-      pendingInspection: totals.pendingInspection,
-      damaged: totals.damaged,
-      inTransit: inTransit._sum.quantity ?? 0,
-    },
+    stockItemId: item.id,
+    sku: item.sku,
+    title: item.title,
+    variantLabel: item.variant?.label ?? item.variantLabel,
+    attributes: item.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
+    imageUrl: item.imageUrl ?? item.product.primaryImage,
+    productId: item.productId,
+    productTitle: item.product.title,
+    baseSku: item.product.baseSku,
+    unitCost: item.variant?.cost ?? null,
   };
 }
 
-export async function listMovements(params: {
-  stockItemId: string;
-  storeId?: string;
-  bucket?: string;
-  movementType?: string;
-  from?: string;
-  to?: string;
-  actorId?: string;
-  includeReservations: boolean;
-  page: number;
-  pageSize: number;
-}) {
-  const where = {
-    stockItemId: params.stockItemId,
-    ...(params.storeId ? { storeId: params.storeId } : {}),
-    ...(params.bucket ? { bucket: params.bucket as StockBucket } : {}),
-    ...(params.movementType ? { movementType: params.movementType as MovementType } : {}),
-    ...(params.actorId ? { actorId: params.actorId } : {}),
-    ...(params.from || params.to
-      ? {
-          createdAt: {
-            ...(params.from ? { gte: new Date(`${params.from}T00:00:00.000Z`) } : {}),
-            ...(params.to ? { lte: new Date(`${params.to}T23:59:59.999Z`) } : {}),
-          },
-        }
-      : {}),
-    ...(params.includeReservations ? {} : { movementType: params.movementType ? (params.movementType as MovementType) : { notIn: RESERVATION_TYPES } }),
-  };
-
-  const [rows, total] = await Promise.all([
-    prisma.inventoryMovement.findMany({
-      where,
-      skip: (params.page - 1) * params.pageSize,
-      take: params.pageSize,
-      orderBy: { createdAt: 'desc' },
-      select: {
-        id: true,
-        bucket: true,
-        quantity: true,
-        balanceAfter: true,
-        movementType: true,
-        referenceType: true,
-        referenceId: true,
-        referenceNumber: true,
-        reason: true,
-        note: true,
-        actorName: true,
-        createdAt: true,
-        store: { select: { name: true } },
-      },
-    }),
-    prisma.inventoryMovement.count({ where }),
-  ]);
-
-  // Resolve a link target for each reference so the table can point at the
-  // order, purchase, transfer or adjustment that caused the movement.
-  const links = new Map<string, string>();
-  for (const row of rows) {
-    if (!row.referenceId || !row.referenceType) continue;
-    const prefix =
-      row.referenceType === 'Order'
-        ? '/orders/'
-        : row.referenceType === 'Purchase'
-          ? '/purchases/'
-          : row.referenceType === 'Transfer'
-            ? '/transfers/'
-            : row.referenceType === 'InventoryAdjustment'
-              ? '/inventory/adjustments/'
-              : null;
-    if (prefix) links.set(row.id, `${prefix}${row.referenceId}`);
-  }
-
-  return {
-    rows: rows.map((row) => ({ ...row, href: links.get(row.id) ?? null })),
-    total,
-  };
+/** Distinct actors that appear in one variant's ledger, for the filter. */
+export async function movementActors(stockItemId: string, storeId?: string | null, storeIds?: string[]) {
+  if (!storeId && storeIds?.length === 0) return [];
+  const storeScope = storeId
+    ? { OR: [{ sourceStoreId: storeId }, { destinationStoreId: storeId }] }
+    : storeIds
+      ? { OR: [{ sourceStoreId: { in: storeIds } }, { destinationStoreId: { in: storeIds } }] }
+      : {};
+  const rows = await prisma.inventoryMovement.groupBy({
+    by: ['actorId', 'actorName'],
+    where: {
+      stockItemId,
+      actorId: { not: null },
+      ...storeScope,
+    },
+  });
+  return rows
+    .filter((row) => row.actorId)
+    .map((row) => ({ id: row.actorId!, name: row.actorName ?? 'Staff' }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Stores offered by the movement filters. */
+/** Stores a movement can be filtered by. */
 export async function movementStoreOptions() {
   return prisma.store.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true } });
 }
 
-/** Distinct actors seen on this item, for the User filter. */
-export async function movementActors(stockItemId: string) {
-  const rows = await prisma.inventoryMovement.findMany({
-    where: { stockItemId, actorId: { not: null } },
-    distinct: ['actorId'],
-    select: { actorId: true, actorName: true },
+/** Per-variant history used by the inventory drill-down. */
+export async function recentMovements(stockItemId: string, take = 15, storeId?: string | null) {
+  return prisma.inventoryMovement.findMany({
+    where: {
+      stockItemId,
+      ...(storeId ? { OR: [{ sourceStoreId: storeId }, { destinationStoreId: storeId }] } : {}),
+    },
+    orderBy: { createdAt: 'desc' },
+    take,
+    select: {
+      id: true,
+      quantity: true,
+      sourceBucket: true,
+      destinationBucket: true,
+      movementType: true,
+      referenceType: true,
+      referenceId: true,
+      referenceNumber: true,
+      sourceStore: { select: { name: true } },
+      destinationStore: { select: { name: true } },
+      createdAt: true,
+    },
   });
-  return rows.filter((row): row is { actorId: string; actorName: string | null } => Boolean(row.actorId));
+}
+
+/**
+ * Compares every balance against the ledger that produced it.
+ *
+ * Position is the sum of everything that entered a bucket minus everything that
+ * left it. A non-zero difference means a balance was written without a movement
+ * (or the contrary), which the movement service forbids — so any finding is a
+ * real integrity incident and must be investigated, never "corrected" silently.
+ */
+export type ReconciliationRow = {
+  stockItemId: string;
+  sku: string;
+  title: string;
+  bucket: string;
+  storeId: string | null;
+  storeName: string | null;
+  balance: number;
+  ledger: number;
+  difference: number;
+};
+
+export async function reconcileInventory(options: { storeId?: string | null; limit?: number } = {}) {
+  /*
+   * Policy §6: reconciliation compares stored balances with the movement sums.
+   * Null never enters the comparison, because it is a black hole with no balance
+   * to check: every Null-side leg is simply the counterpart of a real one.
+   */
+  const [balances, inbound, outbound] = await Promise.all([
+    prisma.inventoryBalance.findMany({
+      where: {
+        bucket: { not: 'NULL' },
+        ...(options.storeId ? { storeId: options.storeId } : {}),
+      },
+      select: {
+        stockItemId: true,
+        bucket: true,
+        storeId: true,
+        quantity: true,
+        store: { select: { name: true } },
+        stockItem: { select: { sku: true, title: true } },
+      },
+      take: options.limit ?? 5000,
+    }),
+    prisma.inventoryMovement.groupBy({
+      by: ['stockItemId', 'destinationBucket', 'destinationStoreId'],
+      where: {
+        destinationBucket: { not: 'NULL' },
+        ...(options.storeId ? { destinationStoreId: options.storeId } : {}),
+      },
+      _sum: { quantity: true },
+    }),
+    prisma.inventoryMovement.groupBy({
+      by: ['stockItemId', 'sourceBucket', 'sourceStoreId'],
+      where: {
+        sourceBucket: { not: 'NULL' },
+        ...(options.storeId ? { sourceStoreId: options.storeId } : {}),
+      },
+      _sum: { quantity: true },
+    }),
+  ]);
+
+  const position = new Map<string, number>();
+  const key = (stockItemId: string, bucket: string, storeId: string | null) => `${stockItemId}|${bucket}|${storeId ?? ''}`;
+  for (const row of inbound) {
+    const k = key(row.stockItemId, row.destinationBucket, row.destinationStoreId);
+    position.set(k, (position.get(k) ?? 0) + (row._sum.quantity ?? 0));
+  }
+  for (const row of outbound) {
+    const k = key(row.stockItemId, row.sourceBucket, row.sourceStoreId);
+    position.set(k, (position.get(k) ?? 0) - (row._sum.quantity ?? 0));
+  }
+
+  const rows: ReconciliationRow[] = [];
+  for (const balance of balances) {
+    const ledger = position.get(key(balance.stockItemId, balance.bucket, balance.storeId)) ?? 0;
+    if (ledger !== balance.quantity) {
+      rows.push({
+        stockItemId: balance.stockItemId,
+        sku: balance.stockItem.sku,
+        title: balance.stockItem.title,
+        bucket: balance.bucket,
+        storeId: balance.storeId,
+        storeName: balance.store?.name ?? null,
+        balance: balance.quantity,
+        ledger,
+        difference: balance.quantity - ledger,
+      });
+    }
+  }
+  const balanceKeys = new Set(balances.map((balance) => key(balance.stockItemId, balance.bucket, balance.storeId)));
+  for (const [k, ledger] of position) {
+    if (balanceKeys.has(k) || ledger === 0) continue;
+    const [stockItemId, bucket, storeId] = k.split('|');
+    rows.push({
+      stockItemId: stockItemId!,
+      sku: '—',
+      title: 'Variant has ledger history but no balance row',
+      bucket: bucket!,
+      storeId: storeId || null,
+      storeName: null,
+      balance: 0,
+      ledger,
+      difference: -ledger,
+    });
+  }
+  const limit = Math.max(0, options.limit ?? 5000);
+  return { checked: balances.length, mismatchCount: rows.length, mismatches: rows.slice(0, limit), truncated: rows.length > limit };
 }

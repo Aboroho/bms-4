@@ -49,7 +49,7 @@ export const createOrderAddressSchema = z.object({
 
 export const createOrderSchema = createOrderAddressSchema.extend({
   storeId: z.string().min(1, 'Choose a store'),
-  channel: z.enum(['FACEBOOK', 'IN_STORE', 'OTHER']),
+  channel: z.enum(['FACEBOOK', 'IN_STORE', 'OTHER', 'WEBSITE']),
   orderDate: dateInput,
   customerId: z.string().optional().nullable(),
   /*
@@ -133,7 +133,8 @@ export const recordLineStatusChangesSchema = z.object({
   changes: z.array(z.object({
     orderLineId: z.string().min(1),
     quantity: positiveInt,
-    status: z.enum(['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED']),
+    status: z.enum(['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'LOST']),
+    physicallyReceivedAndInspected: z.boolean().default(false),
   })).min(1).max(100).refine(
     (changes) => new Set(changes.map((change) => change.orderLineId)).size === changes.length,
     'The same order line may only appear once.',
@@ -147,10 +148,18 @@ export const transitionOrderLineAllocationSchema = z.object({
   expectedVersion: z.coerce.number().int().min(0),
   idempotencyKey: z.string().min(8).max(120),
   quantity: positiveInt,
-  targetStatus: z.enum(['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'EXCHANGED', 'DAMAGED']),
+  targetStatus: z.enum(['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST']),
   storeId: z.string().trim().min(1).nullish().transform((value) => value || null),
+  physicallyReceivedAndInspected: z.boolean().default(false),
   reason: optionalText(500),
   note: optionalText(500),
+});
+
+/** Recording the physical handover of the parcel (order-level dispatch). */
+export const markOrderDispatchedSchema = z.object({
+  orderId: z.string().min(1),
+  note: optionalText(500),
+  idempotencyKey,
 });
 
 export const resolveDeliveryAttentionSchema = z.object({

@@ -39,7 +39,7 @@ import { generateIdempotencyKey } from '@/lib/utils';
 
 const formSchema = z.object({
   storeId: z.string().min(1, 'Choose a store'),
-  channel: z.enum(['FACEBOOK', 'IN_STORE', 'OTHER']),
+  channel: z.enum(['FACEBOOK', 'IN_STORE', 'OTHER', 'WEBSITE']),
   orderDate: z.string().min(1),
   deliveryCharge: z.string(),
   orderDiscountType: z.enum(['FIXED', 'PERCENT']),
@@ -54,6 +54,7 @@ const CHANNELS = [
   { value: 'FACEBOOK', label: 'Facebook' },
   { value: 'IN_STORE', label: 'In store' },
   { value: 'OTHER', label: 'Other' },
+  { value: 'WEBSITE', label: 'Website' },
 ] as const;
 
 export type ExchangeContext = {
@@ -77,7 +78,7 @@ export type ExchangeContext = {
     upazila: string;
     note: string;
   };
-  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER';
+  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER' | 'WEBSITE';
   storeId: string;
 };
 
@@ -86,7 +87,7 @@ export type OrderFormInitial = {
   code: string;
   expectedVersion: number;
   orderDate: string;
-  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER';
+  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER' | 'WEBSITE';
   deliveryCharge: string;
   orderDiscountType: 'FIXED' | 'PERCENT' | null;
   orderDiscountValue: string;
@@ -113,6 +114,7 @@ export function OrderForm({
   categories = [],
   brands = [],
   canPrintInvoice = false,
+  requiresEditReason = false,
 }: {
   stores: Array<{ id: string; name: string }>;
   activeStoreId: string;
@@ -124,9 +126,12 @@ export function OrderForm({
   brands?: Array<{ id: string; name: string }>;
   /** Shows the in-store "Create & Print Invoice" action when permitted. */
   canPrintInvoice?: boolean;
+  /** Restricted lifecycle edits must carry an audit reason. */
+  requiresEditReason?: boolean;
 }) {
   const router = useRouter();
   const isEdit = Boolean(initial);
+  const [editReason, setEditReason] = React.useState('');
   const [lines, setLines] = React.useState<OrderDraftLine[]>(initial?.lines ?? []);
   // Spec 10.2: the exchange form starts empty — the new items are chosen here.
   const exchangeDefaults = exchange
@@ -333,19 +338,19 @@ export function OrderForm({
   const handleScanAdd = (item: ScannedVariantResult) => {
     // Always record the live availability from the scan lookup.
     setAvailable((current) => ({ ...current, [item.stockItemId]: item.available }));
-    const onHand = item.available;
+    const availableUnits = item.available;
     const existingLine = lines.find((line) => line.key === item.variantId);
 
-    if (inStore && onHand <= 0) {
+    if (inStore && availableUnits <= 0) {
       return { ok: false as const, message: `${item.sku} is out of stock at this store and cannot be sold in-store.` };
     }
     const nextQty = (existingLine ? Number(existingLine.quantity) || 0 : 0) + 1;
-    if (inStore && nextQty > onHand) {
-      return { ok: false as const, message: `Only ${onHand} available for ${item.sku} at this store. Quantity not increased.` };
+    if (inStore && nextQty > availableUnits) {
+      return { ok: false as const, message: `Only ${availableUnits} available for ${item.sku} at this store. Quantity not increased.` };
     }
 
     if (existingLine) {
-      const nextLines = lines.map((line) => line.key === item.variantId ? { ...line, quantity: String(nextQty), available: onHand } : line);
+      const nextLines = lines.map((line) => line.key === item.variantId ? { ...line, quantity: String(nextQty), available: availableUnits } : line);
       setLines(nextLines);
       setPicked((current) => {
         const exists = current.find((p) => p.variantId === item.variantId);
@@ -365,8 +370,8 @@ export function OrderForm({
         }];
       });
       setErrors((previous) => ({ ...previous, lines: '' }));
-      if (!inStore && nextQty > onHand) {
-        const shortBy = nextQty - Math.max(onHand, 0);
+      if (!inStore && nextQty > availableUnits) {
+        const shortBy = nextQty - Math.max(availableUnits, 0);
         return { ok: true as const, tone: 'warning' as const, message: `${item.sku} quantity increased to ${nextQty}. Short by ${shortBy} at this store — order will require pre-order handling.` };
       }
       return { ok: true as const, tone: 'success' as const, message: `${item.sku} quantity increased to ${nextQty}.` };
@@ -380,7 +385,7 @@ export function OrderForm({
       variantLabel: item.variantLabel,
       imageUrl: item.imageUrl,
       chips: [],
-      available: onHand,
+      available: availableUnits,
       listPrice: item.listPrice,
       quantity: '1',
       unitPrice: item.unitPrice,
@@ -402,7 +407,7 @@ export function OrderForm({
     }]);
     setErrors((previous) => ({ ...previous, lines: '' }));
 
-    if (!inStore && onHand <= 0) {
+    if (!inStore && availableUnits <= 0) {
       return { ok: true as const, tone: 'warning' as const, message: `${item.sku} added. No stock available at this store — this line will be short.` };
     }
     return { ok: true as const, tone: 'success' as const, message: `${item.sku} added to order.` };
@@ -520,6 +525,12 @@ export function OrderForm({
   const sendOrder = async (values: FormValues) => {
     const intent = intentRef.current;
     setServerError(null);
+    if (initial && requiresEditReason && editReason.trim().length < 5) {
+      const message = 'A reason of at least 5 characters is required for this restricted order edit.';
+      setServerError(message);
+      toast.error(message);
+      return;
+    }
     if (!validate()) return;
     if (totals.customerCollectable.lessThan(0)) {
       setServerError('Discounts cannot make the order total negative.');
@@ -663,6 +674,7 @@ export function OrderForm({
     initial
       ? updateOrderAction({
           ...shared,
+          reason: requiresEditReason ? editReason.trim() : null,
           orderId: initial.orderId,
           expectedVersion: initial.expectedVersion,
           idempotencyKey: `${idempotencyKey}-edit-${initial.expectedVersion}`,
@@ -757,8 +769,8 @@ export function OrderForm({
      * happen before any branch, not inside one.
      */
     event.preventDefault();
-    // In-store orders deduct stock immediately, so they get a confirmation step
-    // listing exactly what is leaving the shelf (spec 7.4 F).
+    // An in-store order posts its Available → Complete movement at save time, so it
+    // gets a confirmation step listing exactly what is being sold (spec 7.4 F).
     if (inStore && !isEdit && !inStoreConfirmed) {
       if (validate()) setShowInStoreDialog(true);
       return;
@@ -862,12 +874,16 @@ export function OrderForm({
               </Select>
             </FormField>
             <FormField id="channel" label="Channel" required>
-              <Select value={form.watch('channel')} onValueChange={(value) => form.setValue('channel', value as FormValues['channel'])}>
+              <Select
+                value={form.watch('channel')}
+                onValueChange={(value) => form.setValue('channel', value as FormValues['channel'])}
+                disabled={initial?.channel === 'WEBSITE' || exchange?.channel === 'WEBSITE'}
+              >
                 <SelectTrigger id="channel">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {CHANNELS.map((channel) => (
+                  {CHANNELS.filter((channel) => channel.value !== 'WEBSITE' || initial?.channel === 'WEBSITE' || exchange?.channel === 'WEBSITE').map((channel) => (
                     <SelectItem key={channel.value} value={channel.value}>
                       {channel.label}
                     </SelectItem>
@@ -1018,7 +1034,7 @@ export function OrderForm({
             )}
             {inStore ? (
               <p className="text-xs text-muted-foreground">
-                In-store sales are limited to available stock and are marked Delivered and fully paid on save.
+                An in-store sale is limited to the stored Available quantity at this store. On save the units move straight from Available to Complete and the order is marked Delivered and fully paid.
               </p>
             ) : null}
             {errors.lines ? (
@@ -1064,7 +1080,11 @@ export function OrderForm({
               <span className="tabular-nums">−{formatMoney(totals.lineDiscountTotal)}</span>
             </div>
             {!inStore ? (
-              <FormField id="deliveryCharge" label="Delivery charge (৳)">
+              <FormField
+                id="deliveryCharge"
+                label="Delivery charge (৳)"
+                hint="Billed to the customer and added to their amount due. Courier delivery charges are tracked separately."
+              >
                 <Input id="deliveryCharge" inputMode="decimal" className="text-right tabular-nums" {...form.register('deliveryCharge')} />
               </FormField>
             ) : null}
@@ -1136,6 +1156,18 @@ export function OrderForm({
                 ) : null}
               </>
             )}
+            {isEdit && requiresEditReason ? (
+              <FormField id="editReason" label="Reason for restricted edit" required hint="Recorded with the order edit for audit. Enter at least 5 characters.">
+                <Textarea
+                  id="editReason"
+                  rows={2}
+                  maxLength={500}
+                  value={editReason}
+                  onChange={(event) => setEditReason(event.target.value)}
+                  required
+                />
+              </FormField>
+            ) : null}
             <FormField id="internalNote" label="Internal note" hint="Visible to staff only.">
               <Textarea id="internalNote" rows={2} {...form.register('internalNote')} />
             </FormField>
@@ -1162,7 +1194,7 @@ export function OrderForm({
                   : 'Create & Print Invoice'}
               </Button>
             ) : null}
-            <Button type="submit" variant={inStore && !isEdit && !exchange && canPrintInvoice ? 'secondary' : 'default'} loading={(pending || checkingPending) && submitIntent === 'save'} onClick={() => chooseIntent('save')} disabled={pending || checkingPending}>
+            <Button type="submit" variant={inStore && !isEdit && !exchange && canPrintInvoice ? 'secondary' : 'default'} loading={(pending || checkingPending) && submitIntent === 'save'} onClick={() => chooseIntent('save')} disabled={pending || checkingPending || (isEdit && requiresEditReason && editReason.trim().length < 5)}>
               {!pending && !checkingPending ? <ShoppingBag className="size-4" /> : null}{' '}
               {pending || checkingPending
                 ? checkingPending
@@ -1237,7 +1269,7 @@ export function OrderForm({
           type="submit"
           loading={(pending || checkingPending) && (inStore && !isEdit && !exchange && canPrintInvoice ? submitIntent === 'save-print' : submitIntent === 'save')}
           onClick={() => chooseIntent(inStore && !isEdit && !exchange && canPrintInvoice ? 'save-print' : 'save')}
-          disabled={pending || checkingPending}
+          disabled={pending || checkingPending || (isEdit && requiresEditReason && editReason.trim().length < 5)}
           className="min-w-0 flex-1"
         >
           {!pending && !checkingPending ? (inStore && !isEdit && !exchange && canPrintInvoice ? <Printer className="size-4" /> : <ShoppingBag className="size-4" />) : null}{' '}
@@ -1274,7 +1306,7 @@ export function OrderForm({
                 <div className="min-w-0">
                   <p className="font-mono text-sm font-medium">{order.code}</p>
                   <p className="text-xs text-muted-foreground">
-                    {INTERNAL_STATUS_LABELS[order.internalStatus as keyof typeof INTERNAL_STATUS_LABELS] ?? order.internalStatus} ·{' '}
+                    {INTERNAL_STATUS_LABELS[order.status as keyof typeof INTERNAL_STATUS_LABELS] ?? order.status} ·{' '}
                     {formatMoney(order.total)} · {order.storeName} · {order.customerName}
                   </p>
                 </div>

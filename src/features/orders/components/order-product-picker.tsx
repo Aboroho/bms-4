@@ -71,7 +71,7 @@ export function OrderProductPicker({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   storeId: string | null;
-  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER';
+  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER' | 'WEBSITE';
   lines: PickedOrderLine[];
   onLinesChange: (lines: PickedOrderLine[]) => void;
   categories: Array<{ id: string; name: string }>;
@@ -226,30 +226,30 @@ export function OrderProductPicker({
       toast.error(`${variant.sku} has no stock item and cannot be ordered.`);
       return;
     }
-    const onHand = available[variant.stockItemId] ?? 0;
+    const availableUnits = available[variant.stockItemId] ?? 0;
     /*
      * Counter stock cannot go negative, so an in-store sale of something that is
-     * not on the shelf is refused rather than quietly oversold.
+     * no Available stock is refused rather than quietly oversold.
      */
-    if (inStore && onHand <= 0) {
+    if (inStore && availableUnits <= 0) {
       toast.error(`${variant.sku} is out of stock at this store, so it cannot be sold in-store.`);
       return;
     }
     const existing = lines.find((line) => line.variantId === variant.id);
     const nextQuantity = (existing?.quantity ?? 0) + 1;
-    if (inStore && nextQuantity > onHand) {
-      toast.error(`Only ${onHand} of ${variant.sku} in stock at this store.`);
+    if (inStore && nextQuantity > availableUnits) {
+      toast.error(`Only ${availableUnits} of ${variant.sku} available at this store.`);
       return;
     }
     // `available[id] === undefined` means the figure has not arrived; reserving
     // happens on the server, which is authoritative, so no claim is made here.
-    if (available[variant.stockItemId] !== undefined && nextQuantity > onHand) {
+    if (available[variant.stockItemId] !== undefined && nextQuantity > availableUnits) {
       // Online: allowed, but the whole order sits on hold until the units land.
       // Say so once per line rather than once per click.
       if (!existing) {
-        const shortBy = nextQuantity - Math.max(onHand, 0);
+        const shortBy = nextQuantity - Math.max(availableUnits, 0);
         toast.warning(
-          `${variant.sku}: ${onHand <= 0 ? 'no stock at this store' : `only ${onHand} available`} — short by ${shortBy}. The whole order will wait until ${shortBy === 1 ? 'it arrives' : 'they arrive'}.`,
+          `${variant.sku}: ${availableUnits <= 0 ? 'no stock at this store' : `only ${availableUnits} available`} — short by ${shortBy}. The whole order will wait until ${shortBy === 1 ? 'it arrives' : 'they arrive'}.`,
         );
       }
     }
@@ -286,7 +286,7 @@ export function OrderProductPicker({
 
   const totalUnits = lines.reduce((total, line) => total + line.quantity, 0);
   /*
-   * Lines that exceed what is on the shelf at this store. A line whose stock has
+   * Lines that exceed Available stock at this store. A line whose stock has
    * not been reported yet is not counted: it is unknown, not short, and treating
    * unknown as zero is what made the whole order look like a pre-order.
    */
@@ -301,7 +301,7 @@ export function OrderProductPicker({
    */
   const title = 'Add products';
   const description = inStore
-    ? 'In-store orders deduct stock at the counter. Anything short of the shelf quantity is flagged for you.'
+    ? 'A counter sale hands the goods over immediately: the units leave Available at save time. Anything beyond the sellable quantity is flagged before you can save.'
     : 'Choose a product, pick one value per attribute, then add the exact variant. Out-of-stock lines are taken as pre-orders.';
 
   const body =
@@ -317,7 +317,9 @@ export function OrderProductPicker({
           <button
             type="button"
             onClick={() => setPanelOpen((value) => !value)}
-            className="flex w-full items-center justify-between px-4 py-2 text-sm md:px-6"
+            aria-expanded={panelOpen}
+            aria-controls={panelOpen ? 'order-picker-selected-items' : undefined}
+            className="flex min-h-12 w-full items-center justify-between px-4 py-2.5 text-sm transition-colors hover:bg-primary/[0.035] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring md:px-6"
           >
             <span className="font-medium">
               Selected items
@@ -332,12 +334,12 @@ export function OrderProductPicker({
             )}
           </button>
           {panelOpen ? (
-            <div className="max-h-44 space-y-1 overflow-y-auto px-4 pb-3 md:px-6">
+            <div id="order-picker-selected-items" className="max-h-44 space-y-1 overflow-y-auto px-4 pb-3 md:px-6">
               {lines.length === 0 ? (
                 <p className="text-xs text-muted-foreground">Nothing selected yet.</p>
               ) : (
                 lines.map((line) => (
-                  <div key={line.variantId} className="flex items-center gap-2 rounded-md border bg-background p-1.5">
+                  <div key={line.variantId} className="flex items-center gap-2 rounded-xl border border-border/80 bg-background p-2">
                     {line.imageUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img loading="lazy" decoding="async" src={line.imageUrl} alt="" className="size-9 shrink-0 rounded border object-cover" />
@@ -483,12 +485,13 @@ export function OrderProductPicker({
                 const resolvedAvailable = resolved?.stockItemId ? available[resolved.stockItemId] : undefined;
                 const singleVariant = product$.axes.length === 0 ? product$.variants[0] : null;
                 return (
-                  <li key={product.id} className="rounded-lg border">
+                  <li key={product.id} className="overflow-hidden rounded-xl border border-border/80 bg-card shadow-sm shadow-foreground/[0.02]">
                     <button
                       type="button"
                       onClick={() => toggleProduct(product$)}
-                      className="flex w-full items-center gap-3 p-2 text-left"
+                      className="group flex min-h-16 w-full items-center gap-3 p-3 text-left transition-colors hover:bg-primary/[0.035] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                       aria-expanded={isOpen}
+                      aria-controls={isOpen ? `order-picker-product-${product.id}` : undefined}
                     >
                       {product.imageUrl ? (
                         // eslint-disable-next-line @next/next/no-img-element
@@ -509,11 +512,11 @@ export function OrderProductPicker({
                               : ''}
                         </span>
                       </span>
-                      <ChevronDown className={cn('size-4 shrink-0 text-muted-foreground transition-transform', isOpen && 'rotate-180')} />
+                      <ChevronDown className={cn('size-4 shrink-0 text-muted-foreground transition-[transform,color] group-hover:text-primary', isOpen && 'rotate-180 text-primary')} />
                     </button>
 
                     {isOpen ? (
-                      <div className="space-y-3 border-t p-3">
+                      <div id={`order-picker-product-${product.id}`} className="space-y-3 border-t border-border/70 bg-muted/20 p-4 sm:p-5">
                         {singleVariant ? (
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="text-xs text-muted-foreground">
@@ -564,8 +567,8 @@ export function OrderProductPicker({
                                           }))
                                         }
                                         className={cn(
-                                          'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs transition-colors',
-                                          isPicked ? 'border-primary bg-primary text-primary-foreground' : 'hover:bg-accent',
+                                          'inline-flex min-h-9 items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                                          isPicked ? 'border-primary bg-primary text-primary-foreground' : 'bg-background hover:border-primary/35 hover:bg-primary/[0.04]',
                                           !reachable && 'cursor-not-allowed opacity-40',
                                         )}
                                       >
@@ -654,7 +657,7 @@ export function OrderProductPicker({
               <span className="font-medium">
                 {shortLineCount} {shortLineCount === 1 ? 'line is' : 'lines are'} beyond available stock.
               </span>{' '}
-              The order will be saved on hold as a pre-order and cannot be confirmed until the units arrive.
+              The order is saved as a Pre-order: no units are booked, and it cannot advance until the stock arrives.
             </p>
           </div>
         ) : null}
@@ -740,7 +743,7 @@ export function StockHint({ available, inStore, requested = 1 }: { available: nu
     if (inStore) {
       return (
         <Badge variant="destructive" className="ml-2 text-[10px]">
-          {available <= 0 ? 'Out of stock' : `Only ${available} on the shelf`}
+          {available <= 0 ? 'Out of stock' : `Only ${available} available`}
         </Badge>
       );
     }

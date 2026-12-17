@@ -23,11 +23,11 @@ export function PageHeader({
   descriptionClassName?: string;
 }) {
   return (
-    <div className={cn('flex flex-col gap-3 pb-5 sm:flex-row sm:items-start sm:justify-between', className)}>
+    <div className={cn('flex flex-col gap-4 border-b border-border/70 pb-5 sm:flex-row sm:items-end sm:justify-between sm:gap-6 sm:pb-6', className)}>
       <div className="min-w-0 space-y-1.5">
         {breadcrumbs && breadcrumbs.length > 0 ? (
-          <nav aria-label="Breadcrumb">
-            <ol className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+          <nav aria-label="Breadcrumb" className="hidden md:block">
+            <ol className="flex flex-wrap items-center gap-1 text-[11px] font-medium text-muted-foreground">
               {breadcrumbs.map((crumb, index) => (
                 <li key={`${crumb.label}-${index}`} className="flex items-center gap-1">
                   {index > 0 ? <ChevronRight className="size-3" aria-hidden /> : null}
@@ -46,10 +46,10 @@ export function PageHeader({
           </nav>
         ) : null}
         <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{title}</h1>
+          <h1 className="text-[1.65rem] font-bold leading-tight tracking-[-0.035em] text-foreground sm:text-3xl">{title}</h1>
           {badge}
         </div>
-        {description ? <p className={cn("max-w-3xl text-sm text-muted-foreground", descriptionClassName)}>{description}</p> : null}
+        {description ? <p className={cn("max-w-3xl text-sm leading-relaxed text-muted-foreground", descriptionClassName)}>{description}</p> : null}
       </div>
       {actions ? <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">{actions}</div> : null}
     </div>

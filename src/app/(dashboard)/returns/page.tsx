@@ -4,8 +4,8 @@ import { RotateCcw } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
+import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
 import { StatusBadge } from '@/components/shared/status-badge';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { filterInputClass } from '@/components/shared/filters-bar';
 import { listReturns } from '@/features/returns/service';
@@ -14,17 +14,18 @@ import { cn } from '@/lib/utils';
 
 export const metadata: Metadata = { title: 'Returns & exchanges' };
 
+/**
+ * A return is a line-status quantity now (§8–§12): there is no receipt
+ * sub-table and no inspection lifecycle, so the stages mirror the line statuses
+ * a returned quantity can occupy.
+ */
 const STAGES = [
   { key: 'ALL', label: 'All' },
-  { key: 'RETURN_PROCESSING', label: 'Expected / in transit' },
-  { key: 'PARTIALLY_RECEIVED', label: 'Partly received' },
-  { key: 'RECEIVED', label: 'Received' },
-  { key: 'RESTOCKED', label: 'Restocked' },
+  { key: 'RETURN_PROCESSING', label: 'In transit' },
+  { key: 'RETURNED', label: 'Restocked' },
   { key: 'DAMAGED', label: 'Damaged' },
-  // Legacy records remain searchable while their previous inspection history is retained.
-  { key: 'PENDING_INSPECTION', label: 'Legacy pending' },
-  { key: 'PARTIALLY_INSPECTED', label: 'Legacy partial' },
-  { key: 'INSPECTED', label: 'Legacy inspected' },
+  { key: 'LOST', label: 'Lost' },
+  { key: 'CANCELLED', label: 'Cancelled' },
 ];
 
 const REASON_LABELS: Record<string, string> = {
@@ -37,12 +38,12 @@ const REASON_LABELS: Record<string, string> = {
 };
 
 export default async function ReturnsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  await requirePermission('returns.manage');
+  const user = await requirePermission('returns.manage');
   const params = await searchParams;
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
   const status = first('status') || 'ALL';
   const q = first('q');
-  const rows = await listReturns({ status, q });
+  const rows = await listReturns(user, { status, q });
 
   const columns: Column<(typeof rows)[number]>[] = [
     {
@@ -82,18 +83,12 @@ export default async function ReturnsPage({ searchParams }: { searchParams: Prom
         </div>
       ),
     },
-    { key: 'reason', header: 'Reason', hideOnMobile: true, cell: (row) => <span className="text-sm">{REASON_LABELS[row.reasonKind] ?? row.reasonKind}</span> },
+    { key: 'reason', header: 'Reason', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="text-sm">{REASON_LABELS[row.reasonKind] ?? row.reasonKind}</span> },
     {
-      key: 'stock',
-      header: 'Expected · received · outstanding',
-      align: 'center',
-      cell: (row) => (
-        <div className="space-y-1 text-xs tabular-nums">
-          <p>{row.quantity} · {row.received} · <span className={row.outstanding ? 'text-warning-foreground dark:text-warning' : 'text-muted-foreground'}>{row.outstanding} left</span></p>
-          <p><Badge variant="success">restocked {row.restockedQuantity}</Badge> <Badge variant="destructive">damaged {row.damagedQuantity}</Badge></p>
-          {row.dispositionOutstanding > 0 ? <p className="text-warning-foreground dark:text-warning">legacy disposition pending {row.dispositionOutstanding}</p> : null}
-        </div>
-      ),
+      key: 'quantity',
+      header: 'Quantity',
+      align: 'right',
+      cell: (row) => <span className="text-sm font-medium tabular-nums">{row.quantity}</span>,
     },
     { key: 'status', header: 'Status', cell: (row) => <StatusBadge status={row.status} /> },
   ];
@@ -102,11 +97,11 @@ export default async function ReturnsPage({ searchParams }: { searchParams: Prom
     <div className="space-y-4">
       <PageHeader
         title="Returns & exchanges"
-        description="Track expected and received quantities, disposition returned units immediately, and record refunds separately."
+        description="Returned quantities move through the order line's statuses; refunds are separate money documents."
         breadcrumbs={[{ label: 'Returns' }]}
       />
 
-      <div className="scrollbar-thin -mx-1 flex gap-1 overflow-x-auto px-1 pb-1">
+      <div className="scrollbar-thin -mx-1 hidden gap-1 overflow-x-auto px-1 pb-1 md:flex">
         {STAGES.map((stage) => (
           <Link
             key={stage.key}
@@ -122,25 +117,36 @@ export default async function ReturnsPage({ searchParams }: { searchParams: Prom
         ))}
       </div>
 
-      <div className="flex flex-col gap-2 rounded-xl border bg-card p-3 sm:flex-row sm:items-center">
-        <form method="get" action="/returns" className="flex w-full items-center gap-2">
-          {status !== 'ALL' ? <input type="hidden" name="status" value={status} /> : null}
-          <div className="relative min-w-0 flex-1">
-            <label htmlFor="q" className="sr-only">Search returns</label>
-            <input id="q" name="q" defaultValue={q} placeholder="Search return or order number…" className={`${filterInputClass()} w-full`} />
-          </div>
-          <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
-          {q ? (
-            <Button asChild type="button" variant="ghost" size="sm" className="shrink-0">
-              <Link href={status !== 'ALL' ? `/returns?status=${status}` : '/returns'}>Clear</Link>
-            </Button>
-          ) : null}
-        </form>
-      </div>
+      <ResponsiveFilters defaultHeight={0.52}
+        action="/returns"
+        activeCount={status !== 'ALL' ? 1 : 0}
+        clearHref="/returns"
+        title="Filter returns"
+        description="Narrow return history by line status."
+        search={
+          <form method="get" action="/returns" className="flex w-full items-center gap-2">
+            {status !== 'ALL' ? <input type="hidden" name="status" value={status} /> : null}
+            <div className="relative min-w-0 flex-1">
+              <label htmlFor="q" className="sr-only">Search returns</label>
+              <input id="q" name="q" defaultValue={q} placeholder="Search return or order number…" className={`${filterInputClass()} w-full`} />
+            </div>
+            <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
+          </form>
+        }
+      >
+        {q ? <input type="hidden" name="q" value={q} /> : null}
+        <FilterField label="Status">
+          <select id="status" name="status" defaultValue={status} className={`${filterInputClass()} w-full`}>
+            {STAGES.map((stage) => <option key={stage.key} value={stage.key}>{stage.label}</option>)}
+          </select>
+        </FilterField>
+      </ResponsiveFilters>
 
       <DataTable
         columns={columns}
         rows={rows}
+        compact
+        compactLabel={(row) => row.code}
         getRowKey={(row) => row.id}
         getRowHref={(row) => `/orders/${row.order.id}`}
         mobileCard={(row) => (
@@ -157,8 +163,8 @@ export default async function ReturnsPage({ searchParams }: { searchParams: Prom
             <p className="truncate text-sm">{row.orderLine.productTitle}{row.orderLine.variantLabel ? ` · ${row.orderLine.variantLabel}` : ''}</p>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
               <span className="tabular-nums">Qty {row.quantity}</span>
-              <span className="tabular-nums">Received {row.received}</span>
-              <span className={cn('tabular-nums', row.outstanding > 0 ? 'text-warning-foreground dark:text-warning' : '')}>{row.outstanding} left</span>
+              <span>{REASON_LABELS[row.reasonKind] ?? row.reasonKind}</span>
+              <span>{row.orderLine.status.replaceAll('_', ' ').toLowerCase()}</span>
             </div>
             <p className="text-[11px] text-muted-foreground">{formatDateTime(row.createdAt)}</p>
           </div>

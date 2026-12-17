@@ -99,7 +99,7 @@ export function StatusBadge({
   className?: string;
 }) {
   return (
-    <Badge variant={tone ?? statusTone(status)} className={cn('font-medium', className)}>
+    <Badge variant={tone ?? statusTone(status)} className={cn('rounded-full px-2.5 py-1 font-semibold leading-none tracking-[-0.01em]', className)}>
       {label ?? statusLabel(status)}
     </Badge>
   );

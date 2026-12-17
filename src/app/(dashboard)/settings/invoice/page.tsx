@@ -14,7 +14,7 @@ export default async function InvoiceSettingsPage() {
     <div className="space-y-5">
       <PageHeader
         title="Invoice printing settings"
-        description="Configure thermal and normal invoice layouts, margins, fonts, logo, and footer text."
+        description="Configure thermal and normal invoices, courier label dimensions, margins, fonts, logo, and footer text."
         breadcrumbs={[{ label: 'Administration' }, { label: 'Invoice settings' }]}
       />
       <SectionTabs

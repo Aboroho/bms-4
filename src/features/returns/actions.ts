@@ -48,7 +48,7 @@ export const createExchangeOrderAction = guardedAction(
 
 export const cancelExchangeAction = guardedAction(
   {
-    permissions: ['exchanges.manage'],
+    permissions: ['exchanges.manage', 'orders.cancel'],
     schema: cancelExchangeSchema,
     module: 'exchanges',
     action: 'CANCEL',
@@ -57,13 +57,14 @@ export const cancelExchangeAction = guardedAction(
   async ({ input, user }) => {
     const result = await cancelExchange(user, input.exchangeLinkId, input.reason);
     orderRefresh(result.orderId);
+    orderRefresh(result.exchangeOrderId);
     return { id: input.exchangeLinkId, orderId: result.orderId };
   },
 );
 
 /** Return receipt and disposition are saved together before this action succeeds. */
 export const markReturnedAction = guardedAction(
-  { permissions: ['returns.manage'], schema: markReturnedSchema, module: 'returns', action: 'RECEIVE_AND_DISPOSITION', entityType: 'ReturnEntry' },
+  { permissions: ['returns.outcome'], schema: markReturnedSchema, module: 'returns', action: 'RETURN_OUTCOME', entityType: 'Order' },
   async ({ input, user }) => {
     const result = await markReturned(user, input);
     orderRefresh(result.orderId);
@@ -71,10 +72,10 @@ export const markReturnedAction = guardedAction(
   },
 );
 
-/** Spec 10.4: cancelling the replacement hands the units back to Delivered. */
+/** Exchange cancellation releases the replacement reservation and restores every pending original link. */
 export const cancelExchangeOrderAction = guardedAction(
   {
-    permissions: ['exchanges.manage'],
+    permissions: ['exchanges.manage', 'orders.cancel'],
     schema: cancelExchangeOrderSchema,
     module: 'exchanges',
     action: 'CANCEL_ORDER',
@@ -99,7 +100,8 @@ export const receiveExchangeGoodsAction = guardedAction(
   },
   async ({ input, user }) => {
     const result = await receiveExchangeGoods(user, input);
-    for (const relatedOrderId of result.relatedOrderIds) orderRefresh(relatedOrderId);
-    return result;
+    orderRefresh(result.orderId);
+    orderRefresh(result.exchangeOrderId);
+    return { orderId: result.orderId, units: result.units };
   },
 );

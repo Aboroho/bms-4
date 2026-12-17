@@ -12,8 +12,9 @@ import { cancelExchangeOrderAction } from '@/features/returns/actions';
 /**
  * Cancel an exchange order (spec 10.4).
  *
- * Cancelling before delivery hands the linked original quantities back to
- * Delivered. Once any original goods have been received and dispositioned, the
+ * Cancelling before dispatch releases replacement reservations and hands the
+ * linked original quantities back to Delivered. A courier booking is preserved
+ * and must be cancelled separately. Once original goods have been received, the
  * exchange is final and cancellation is blocked.
  */
 export function CancelExchangeOrderButton({ exchangeOrderId, orderCode }: { exchangeOrderId: string; orderCode: string }) {
@@ -28,7 +29,7 @@ export function CancelExchangeOrderButton({ exchangeOrderId, orderCode }: { exch
     startTransition(async () => {
       const result = await cancelExchangeOrderAction({ exchangeOrderId, reason });
       if (result.ok) {
-        toast.success(`${orderCode} cancelled — the original units are Delivered again.`);
+        toast.success(`${orderCode} cancelled — replacement stock was released and linked originals are Delivered again.`);
         setOpen(false);
         router.refresh();
       } else {
@@ -42,11 +43,11 @@ export function CancelExchangeOrderButton({ exchangeOrderId, orderCode }: { exch
       <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
         <X className="size-4" /> Cancel exchange
       </Button>
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.58}
         open={open}
         onOpenChange={setOpen}
         title={`Cancel ${orderCode}?`}
-        description="The linked original quantities return to Delivered. Cancellation is unavailable after any original goods have been received and dispositioned."
+        description="Replacement reservations will be released and pending linked original quantities will return to Delivered. Any courier booking is left active for separate cancellation. This workflow is unavailable after replacement dispatch or original-goods receipt."
         footer={
           <>
             <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>

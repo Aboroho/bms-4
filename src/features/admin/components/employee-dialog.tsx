@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { Pencil, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { MobileCreateFabButton } from '@/components/shared/mobile-create-fab';
 import { Dialog, DialogTrigger } from '@/components/ui/dialog';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Input } from '@/components/ui/input';
@@ -78,23 +79,30 @@ export function EmployeeDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogTrigger asChild>
-          {mode === 'create' ? (
-            <Button>
-              <Plus className="size-4" /> Add employee
-            </Button>
-          ) : (
+        {mode === 'create' ? (
+          <>
+            <DialogTrigger asChild>
+              <Button className="hidden md:inline-flex">
+                <Plus className="size-4" /> Add employee
+              </Button>
+            </DialogTrigger>
+            <DialogTrigger asChild>
+              <MobileCreateFabButton label="Add employee" />
+            </DialogTrigger>
+          </>
+        ) : (
+          <DialogTrigger asChild>
             <Button size="sm" variant="ghost">
               <Pencil className="size-3.5" /> Edit
             </Button>
-          )}
-        </DialogTrigger>
+          </DialogTrigger>
+        )}
       </Dialog>
       {/*
        * Eleven fields and a date input: on a phone this has to be the bottom
        * drawer, where the footer stays reachable above the keyboard.
        */}
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.64}
         open={open}
         onOpenChange={setOpen}
         title={mode === 'create' ? 'Add an employee' : `Edit ${employee?.name}`}

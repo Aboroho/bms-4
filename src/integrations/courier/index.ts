@@ -1,14 +1,18 @@
 import 'server-only';
 
+import type { CourierAccount } from '@prisma/client';
 import { prisma } from '@/lib/db';
+import { DomainError } from '@/lib/errors';
+import { decryptCourierSecret, isEncryptedCourierSecret } from '@/lib/courier-credentials';
 import { demoProvider, isCourierDemoAllowed } from '@/integrations/courier/demo';
 import { steadfastProvider } from '@/integrations/courier/steadfast';
-import type { CourierCredentials, CourierProvider, CourierProviderId } from '@/integrations/courier/types';
+import type { CourierCapability, CourierCredentials, CourierProvider, CourierProviderId } from '@/integrations/courier/types';
 
 export type { CourierProviderId, CourierCredentials };
 export { isCourierDemoAllowed };
 
-const PROVIDERS: Record<CourierProviderId, CourierProvider> = {
+/** Executable adapter code is registered here; provider implementations never come from database data. */
+const PROVIDERS: Record<string, CourierProvider> = {
   steadfast: steadfastProvider,
   demo: demoProvider,
   manual: {
@@ -16,82 +20,154 @@ const PROVIDERS: Record<CourierProviderId, CourierProvider> = {
       id: 'manual',
       name: 'Manual / other courier',
       docsUrl: null,
-      description: 'Book with any courier yourself and paste the tracking code. No API call is made.',
+      description: 'Book with any courier yourself and paste the tracking code. No remote API call is made.',
       credentialFields: [],
+      capabilities: [],
     },
     isConfigured: () => true,
-    async book() {
-      throw new Error('The manual provider does not book parcels — record the tracking code on the order instead.');
-    },
-    async cancel() {
-      return { cancelled: true, detail: 'Manual consignment marked cancelled in the system only.', responsePayload: null };
-    },
-    async track() {
-      throw new Error('The manual provider cannot poll a courier.');
-    },
-    verifyWebhook: () => false,
-    parseWebhook: () => null,
   },
 };
 
-/** Providers that may be chosen in settings or on an order right now. */
+const CAPABILITY_METHODS: Record<CourierCapability, string[]> = {
+  booking: ['book'],
+  bulkBooking: ['bookBulk'],
+  cancellation: ['cancel'],
+  tracking: ['track'],
+  webhooks: ['verifyWebhook', 'parseWebhook', 'sanitizeWebhookEvent'],
+  connectionTest: ['testConnection'],
+  payments: ['listPayments', 'fetchPayment'],
+  fraudCheck: ['fraudCheck'],
+  balance: ['getBalance'],
+  parcelStates: ['getParcelStates', 'getParcelsByState'],
+  statistics: ['getStats'],
+  pickups: ['createPickupRequest'],
+  returns: ['createReturnRequest', 'getReturnRequests', 'getReturnRequest'],
+  policeStations: ['getPoliceStations'],
+};
+
+/** Providers that may be selected in settings or on an order right now. */
 export function availableProviders(): CourierProvider[] {
   return Object.values(PROVIDERS).filter((provider) => provider.info.id !== 'demo' || isCourierDemoAllowed());
 }
 
+export function getRegisteredProviderForMaintenance(id: string): CourierProvider {
+  const provider = Object.hasOwn(PROVIDERS, id) ? PROVIDERS[id] : undefined;
+  if (!provider) throw new DomainError(`Unknown courier provider "${id}".`, 'UNKNOWN_COURIER_PROVIDER');
+  return provider;
+}
+
 export function getProvider(id: string): CourierProvider {
-  const provider = PROVIDERS[id as CourierProviderId];
-  if (!provider) throw new Error(`Unknown courier provider "${id}".`);
+  const provider = getRegisteredProviderForMaintenance(id);
   if (provider.info.id === 'demo' && !isCourierDemoAllowed()) {
-    throw new Error('The demo courier is only available in development builds.');
+    throw new DomainError('The demo courier is only available in development builds.', 'COURIER_PROVIDER_UNAVAILABLE');
   }
   return provider;
 }
 
-export function providerCredentials(
-  row:
-    | { provider?: string; apiKey: string | null; secretKey: string | null; baseUrl: string | null; webhookSecret: string | null; paymentApiPath?: string | null }
-    | null
-    | undefined,
-  providerId?: string,
-): CourierCredentials {
-  const isSteadfast = (providerId ?? row?.provider) === 'steadfast';
-  // Environment values are optional secure server-side overrides. They make
-  // rotation possible without code changes; the settings screen never receives
-  // these unmasked values.
-  return {
-    apiKey: (isSteadfast ? process.env.STEADFAST_API_KEY?.trim() : null) || row?.apiKey || null,
-    secretKey: (isSteadfast ? process.env.STEADFAST_SECRET_KEY?.trim() : null) || row?.secretKey || null,
-    baseUrl: (isSteadfast ? process.env.STEADFAST_API_BASE_URL?.trim() : null) || row?.baseUrl || null,
-    webhookSecret: (isSteadfast ? process.env.STEADFAST_WEBHOOK_TOKEN?.trim() : null) || row?.webhookSecret || null,
-    paymentApiPath: row?.paymentApiPath ?? null,
-  };
+/** Capability metadata and implementation must agree before an operation is exposed or called. */
+export function hasCourierCapability(provider: CourierProvider, capability: CourierCapability): boolean {
+  if (!provider.info.capabilities.includes(capability)) return false;
+  const methods = CAPABILITY_METHODS[capability];
+  const adapter = provider as unknown as Record<string, unknown>;
+  return methods.every((method) => typeof adapter[method] === 'function');
 }
 
-function steadfastEnvironmentConfigured(): boolean {
-  return Boolean(process.env.STEADFAST_API_KEY?.trim() && process.env.STEADFAST_SECRET_KEY?.trim());
+export function providerSupportsPayments(provider: CourierProvider): boolean {
+  return hasCourierCapability(provider, 'payments');
+}
+
+function bookableProviderIds(): Set<string> {
+  return new Set(availableProviders().filter((provider) => hasCourierCapability(provider, 'booking')).map((provider) => provider.info.id));
+}
+
+type CourierAccountCredentials = Pick<
+  CourierAccount,
+  'provider' | 'apiKey' | 'secretKey' | 'baseUrl' | 'webhookSecret' | 'paymentApiPath' | 'providerFields'
+>;
+
+const LEGACY_SECRET_FIELDS = new Set(['apiKey', 'secretKey', 'webhookSecret']);
+const LEGACY_COLUMNS = new Set(['apiKey', 'secretKey', 'baseUrl', 'webhookSecret', 'paymentApiPath']);
+
+function providerFields(value: unknown): Record<string, string | null> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const fields: Record<string, string | null> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof entry === 'string' || entry === null) fields[key] = entry;
+  }
+  return fields;
+}
+
+function storedField(row: CourierAccountCredentials | null | undefined, key: string): string | null {
+  if (!row) return null;
+  if (key === 'apiKey' || key === 'secretKey' || key === 'baseUrl' || key === 'webhookSecret' || key === 'paymentApiPath') {
+    return row[key];
+  }
+  return providerFields(row.providerFields)[key] ?? null;
+}
+
+function readCredential(row: CourierAccountCredentials | null | undefined, key: string, secret?: boolean): string | null {
+  const stored = storedField(row, key);
+  if (stored === null || stored === '') return null;
+  const isSecret = secret === true || LEGACY_SECRET_FIELDS.has(key);
+  if (isSecret && !isEncryptedCourierSecret(stored)) {
+    throw new DomainError('Stored courier credentials must be encrypted. Set COURIER_CREDENTIALS_ENCRYPTION_KEY and save the credentials again in Settings.', 'COURIER_CREDENTIALS_NOT_ENCRYPTED');
+  }
+  return isSecret ? decryptCourierSecret(stored) : stored;
+}
+
+/**
+ * Resolve credentials for server-side use. Provider environment overrides are
+ * declared by the adapter; settings and application services do not branch on
+ * vendor names to assemble API keys.
+ */
+export function providerCredentials(
+  row: CourierAccountCredentials | null | undefined,
+  providerId?: string,
+): CourierCredentials {
+  const id = providerId ?? row?.provider;
+  if (!id) throw new DomainError('A courier provider ID is required to resolve credentials.', 'COURIER_PROVIDER_REQUIRED');
+  const provider = getProvider(id);
+  const environment = provider.environmentCredentials?.() ?? {};
+  const fieldDeclarations = new Map(provider.info.credentialFields.map((field) => [field.key, field]));
+  const read = (key: string) => readCredential(row, key, fieldDeclarations.get(key)?.secret);
+  const environmentValue = (key: keyof CourierCredentials, stored: string | null) => {
+    const configured = environment[key];
+    return typeof configured === 'string' && configured.trim() ? configured.trim() : stored;
+  };
+
+  const dynamicFields: Record<string, string | null> = {};
+  for (const field of provider.info.credentialFields) {
+    if (LEGACY_COLUMNS.has(field.key)) continue;
+    const envValue = environment.fields?.[field.key];
+    dynamicFields[field.key] = envValue?.trim() ? envValue.trim() : read(field.key);
+  }
+  for (const [key, value] of Object.entries(environment.fields ?? {})) {
+    if (!fieldDeclarations.has(key) || LEGACY_COLUMNS.has(key)) continue;
+    if (!(key in dynamicFields)) dynamicFields[key] = value?.trim() || read(key);
+  }
+
+  return {
+    apiKey: environmentValue('apiKey', read('apiKey')),
+    secretKey: environmentValue('secretKey', read('secretKey')),
+    baseUrl: environmentValue('baseUrl', read('baseUrl')),
+    webhookSecret: environmentValue('webhookSecret', read('webhookSecret')),
+    paymentApiPath: environmentValue('paymentApiPath', read('paymentApiPath')),
+    fields: dynamicFields,
+  };
 }
 
 export type ResolvedCourier = {
   provider: CourierProvider;
   credentials: CourierCredentials;
   accountId: string | null;
-  /** How the provider was chosen — surfaced in the UI so it is never a mystery. */
+  /** How the provider was chosen — surfaced in the UI so the choice is explicit. */
   source: 'order' | 'default' | 'demo';
   configured: boolean;
 };
 
 /**
- * Chooses the courier for an order.
- *
- *   1. the provider already pinned on the order (a consignment or metadata),
- *   2. the default active account in courier settings,
- *   3. the demo simulator — but only in development builds, and only when no real
- *      courier is configured. In production this returns null and booking is
- *      refused rather than silently using a fake courier.
- *
- * The demo fallback is what lets a fresh install exercise the courier flow
- * without any credentials.
+ * Choose the provider already pinned to the order, then the active default,
+ * then a configured provider from environment settings, then development demo.
  */
 export async function resolveCourierForOrder(orderId?: string): Promise<ResolvedCourier | null> {
   if (orderId) {
@@ -103,15 +179,14 @@ export async function resolveCourierForOrder(orderId?: string): Promise<Resolved
     if (pinned) {
       const account = await prisma.courierAccount.findUnique({ where: { provider: pinned } });
       const provider = getProvider(pinned);
-      // A demo order stays bookable/trackable even if the demo account row was
-      // never saved: the simulator needs no real credentials to be consistent.
-      const credentials = provider.info.id === 'demo' && isCourierDemoAllowed() ? demoCredentials(account) : providerCredentials(account, provider.info.id);
+      const credentials = providerCredentials(account, provider.info.id);
       return { provider, credentials, accountId: account?.id ?? null, source: 'order', configured: provider.isConfigured(credentials) };
     }
   }
 
   const accounts = await prisma.courierAccount.findMany({ where: { isActive: true } });
-  const realAccounts = accounts.filter((account) => account.provider !== 'demo');
+  const bookingProviders = bookableProviderIds();
+  const realAccounts = accounts.filter((account) => account.provider !== 'demo' && bookingProviders.has(account.provider));
   const preferred = realAccounts.find((account) => account.isDefault) ?? realAccounts[0];
   if (preferred) {
     const provider = getProvider(preferred.provider);
@@ -119,54 +194,54 @@ export async function resolveCourierForOrder(orderId?: string): Promise<Resolved
     return { provider, credentials, accountId: preferred.id, source: 'default', configured: provider.isConfigured(credentials) };
   }
 
-  if (steadfastEnvironmentConfigured()) {
-    const provider = getProvider('steadfast');
-    const credentials = providerCredentials(null, 'steadfast');
-    return { provider, credentials, accountId: null, source: 'default', configured: provider.isConfigured(credentials) };
+  for (const provider of availableProviders()) {
+    if (provider.info.id === 'demo' || provider.info.id === 'manual' || !hasCourierCapability(provider, 'booking')) continue;
+    const credentials = providerCredentials(null, provider.info.id);
+    if (provider.isConfigured(credentials)) {
+      return { provider, credentials, accountId: null, source: 'default', configured: true };
+    }
   }
 
-  const demoAccount = accounts.find((account) => account.provider === 'demo');
   if (isCourierDemoAllowed()) {
-    return {
-      provider: demoProvider,
-      credentials: demoCredentials(demoAccount ?? null),
-      accountId: demoAccount?.id ?? null,
-      source: 'demo',
-      configured: true,
-    };
+    const provider = getProvider('demo');
+    const demoAccount = accounts.find((account) => account.provider === 'demo') ?? null;
+    const credentials = providerCredentials(demoAccount, 'demo');
+    return { provider, credentials, accountId: demoAccount?.id ?? null, source: 'demo', configured: provider.isConfigured(credentials) };
   }
   return null;
 }
 
-/** Demo credentials always resolve in development: the simulator's key is a marker, not a secret. */
-function demoCredentials(account: { apiKey: string | null; secretKey: string | null; baseUrl: string | null; webhookSecret: string | null } | null): CourierCredentials {
-  const credentials = providerCredentials(account);
-  return { ...credentials, apiKey: credentials.apiKey ?? 'demo-key' };
-}
-
 function providerFromMetadata(metadata: unknown): string | null {
-  if (!metadata || typeof metadata !== 'object') return null;
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
   const value = (metadata as Record<string, unknown>).courierProvider;
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
-/** Summary for the settings panel and order pages. */
+/** Safe configuration summary used by settings and order pages. */
 export async function courierConfigurationSummary() {
   const accounts = await prisma.courierAccount.findMany({ orderBy: { provider: 'asc' } });
   const byProvider = new Map(accounts.map((account) => [account.provider, account]));
   const resolved = await resolveCourierForOrder();
+  const bookingProviders = bookableProviderIds();
+  const hasActiveRealAccount = accounts.some((entry) => entry.isActive && entry.provider !== 'demo' && bookingProviders.has(entry.provider));
+
   return availableProviders().map((provider) => {
     const account = byProvider.get(provider.info.id) ?? null;
     const credentials = providerCredentials(account, provider.info.id);
-    const environmentConfigured = provider.info.id === 'steadfast' && steadfastEnvironmentConfigured();
-    const isActive = Boolean(account?.isActive || environmentConfigured);
-    const isDefault = Boolean(account?.isDefault || (environmentConfigured && !accounts.some((entry) => entry.provider !== 'demo' && entry.isActive)));
+    const environmentCredentials = providerCredentials(null, provider.info.id);
+    const environmentConfigured = provider.info.id !== 'demo' && provider.info.id !== 'manual' && provider.isConfigured(environmentCredentials);
+    const canBook = hasCourierCapability(provider, 'booking');
+    const isActive = canBook && Boolean(account?.isActive || environmentConfigured);
+    const isDefault = canBook && Boolean((account?.isDefault && account.isActive) || (environmentConfigured && !hasActiveRealAccount));
+    const providerInfo = {
+      ...provider.info,
+      capabilities: provider.info.capabilities.filter((capability) => hasCourierCapability(provider, capability)),
+    };
     return {
-      provider: provider.info,
+      provider: providerInfo,
       account,
-      /** Payment sync requires both the documented list and detail operations. */
-      supportsPayments: Boolean(provider.listPayments && provider.fetchPayment),
-      webhookConfigured: provider.info.id === 'demo' ? isCourierDemoAllowed() : Boolean(credentials.webhookSecret),
+      supportsPayments: providerSupportsPayments(provider),
+      webhookConfigured: hasCourierCapability(provider, 'webhooks') && (provider.webhookConfigured?.(credentials) ?? provider.isConfigured(credentials)),
       configured: provider.isConfigured(credentials),
       isActive,
       isDefault,
@@ -175,8 +250,12 @@ export async function courierConfigurationSummary() {
   });
 }
 
-/** True when nothing real is configured, so the demo is the effective courier. */
+/** True when no live courier account or provider environment configuration exists. */
 export async function needsCourierSetup(): Promise<boolean> {
   const accounts = await prisma.courierAccount.findMany({ where: { isActive: true } });
-  return !accounts.some((account) => account.provider !== 'demo') && !steadfastEnvironmentConfigured();
+  const bookingProviders = bookableProviderIds();
+  if (accounts.some((account) => account.provider !== 'demo' && bookingProviders.has(account.provider))) return false;
+  return !availableProviders().some((provider) =>
+    provider.info.id !== 'demo' && hasCourierCapability(provider, 'booking') && provider.isConfigured(providerCredentials(null, provider.info.id)),
+  );
 }

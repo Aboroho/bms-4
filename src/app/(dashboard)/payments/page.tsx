@@ -12,7 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { AddPaymentDialog, PaymentWarningChips, SyncPaymentsDialog } from '@/features/payments/components/payment-sync-dialogs';
 import { listCourierPayments, paymentProviders, paymentQuickCounts, paymentWarnings, type PaymentRow } from '@/features/payments/service';
-import { availableProviders } from '@/integrations/courier';
+import { availableProviders, providerSupportsPayments } from '@/integrations/courier';
 import { formatMoney } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
 import { cn } from '@/lib/utils';
@@ -31,6 +31,18 @@ const QUICK_FILTERS: Array<{ key: string; label: string }> = [
 ];
 
 const METHODS = ['Bank transfer', 'Cash', 'Cheque', 'Adjustment'];
+
+function receivedTotalSource(row: PaymentRow): string {
+  if (row.apiTotalReceived === null) {
+    return row.totalReceivedOverride !== null || row.amount.greaterThan(0) ? 'Manual entry' : 'Not reported';
+  }
+  return row.totalReceivedOverride !== null ? 'Staff override' : 'Courier API';
+}
+
+function collectedTotalSource(row: PaymentRow): string {
+  if (row.totalCollectedOverride !== null) return 'Staff override';
+  return row.apiTotalCollected !== null ? 'Courier API' : 'Not reported';
+}
 
 export default async function CourierPaymentsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requirePermission('payments.view');
@@ -62,7 +74,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
   const paymentProvidersForDialogs = availableProviders().map((entry) => ({
     id: entry.info.id,
     name: entry.info.name,
-    supportsPayments: Boolean(entry.fetchPayment),
+    supportsPayments: providerSupportsPayments(entry),
   }));
 
   const query = (overrides: Record<string, string | undefined>) => {
@@ -72,7 +84,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
     return search;
   };
 
-  const activeFilterCount = [status, method, provider, matching, discrepancy, createdFrom, createdTo, paidFrom, paidTo].filter(Boolean).length;
+  const activeFilterCount = [quick, status, method, provider, matching, discrepancy, createdFrom, createdTo, paidFrom, paidTo].filter(Boolean).length;
   const clearHref = quick ? `/payments?quick=${encodeURIComponent(quick)}` : '/payments';
   const quickHref = (key: string) => {
     const search = query({ quick: key || undefined, page: undefined });
@@ -97,23 +109,54 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
         </div>
       ),
     },
-    { key: 'amount', header: 'Amount', align: 'right', cell: (row) => <span className="font-medium tabular-nums">{formatMoney(row.amount)}</span> },
-    { key: 'method', header: 'Payment method', hideOnMobile: true, cell: (row) => <span className="text-sm">{row.method ?? '—'}</span> },
-    { key: 'due', header: 'Due bills', align: 'right', hideOnMobile: true, cell: (row) => <span className="tabular-nums">{row.dueBills ?? '—'}</span> },
-    { key: 'paidBills', header: 'Paid bills', align: 'right', hideOnMobile: true, cell: (row) => <span className="tabular-nums">{row.paidBills ?? '—'}</span> },
     {
-      key: 'charges',
-      header: 'Charges',
+      key: 'collected',
+      header: 'Total collected',
       align: 'right',
       hideOnMobile: true,
+      hideInCompact: true,
+      cell: (row) => {
+        const value = row.totalCollectedOverride ?? row.apiTotalCollected;
+        const source = collectedTotalSource(row);
+        return (
+          <div className="text-right tabular-nums">
+            <span className="font-medium">{value === null ? '—' : formatMoney(value)}</span>
+            <span className="block text-[10px] text-muted-foreground">{source}</span>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'received',
+      header: 'Total received',
+      align: 'right',
+      cell: (row) => {
+        const source = receivedTotalSource(row);
+        return (
+          <div className="text-right tabular-nums">
+            <span className="font-medium">{formatMoney(row.amount)}</span>
+            <span className="block text-[10px] text-muted-foreground">{source}</span>
+          </div>
+        );
+      },
+    },
+    { key: 'method', header: 'Payment method', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="text-sm">{row.method ?? '—'}</span> },
+    { key: 'due', header: 'Due bills', align: 'right', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="tabular-nums">{row.dueBills ?? '—'}</span> },
+    { key: 'paidBills', header: 'Paid bills', align: 'right', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="tabular-nums">{row.paidBills ?? '—'}</span> },
+    {
+      key: 'charges',
+      header: 'Courier charges',
+      align: 'right',
+      hideOnMobile: true,
+      hideInCompact: true,
       cell: (row) => {
         const charges = Number(row.deliveryCharge ?? 0) + Number(row.codCharge ?? 0) + Number(row.otherCharge ?? 0) + Number(row.returnCharge ?? 0);
         return <span className="tabular-nums text-muted-foreground">{charges > 0 ? formatMoney(charges) : '—'}</span>;
       },
     },
     { key: 'status', header: 'Status', cell: (row) => <StatusBadge status={row.status} /> },
-    { key: 'created', header: 'Created date', hideOnMobile: true, cell: (row) => <span className="text-xs">{formatDate(row.createdAt)}</span> },
-    { key: 'paid', header: 'Paid date', hideOnMobile: true, cell: (row) => <span className="text-xs">{row.paidAt ? formatDate(row.paidAt) : '—'}</span> },
+    { key: 'created', header: 'Created date', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="text-xs">{formatDate(row.createdAt)}</span> },
+    { key: 'paid', header: 'Paid date', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="text-xs">{row.paidAt ? formatDate(row.paidAt) : '—'}</span> },
     { key: 'orders', header: 'Orders', align: 'right', cell: (row) => <span className="tabular-nums">{row._count.associations}</span> },
     { key: 'warnings', header: 'Warnings', cell: (row) => <PaymentWarningChips warnings={paymentWarnings(row)} /> },
     {
@@ -153,7 +196,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
       />
 
       {/* Quick filters (spec 12.1) */}
-      <div className="scrollbar-thin -mx-1 flex gap-1 overflow-x-auto px-1 pb-1">
+      <div className="scrollbar-thin -mx-1 hidden gap-1 overflow-x-auto px-1 pb-1 md:flex">
         {QUICK_FILTERS.map((entry) => {
           const active = quick === entry.key;
           const count = quickCounts[entry.key || 'ALL'] ?? 0;
@@ -173,7 +216,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
         })}
       </div>
 
-      <ResponsiveFilters
+      <ResponsiveFilters defaultHeight={0.68}
         action="/payments"
         activeCount={activeFilterCount}
         clearHref={clearHref}
@@ -200,7 +243,11 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
         }
       >
         {q ? <input type="hidden" name="q" value={q} /> : null}
-        {quick ? <input type="hidden" name="quick" value={quick} /> : null}
+        <FilterField label="Quick view">
+          <select id="quick" name="quick" defaultValue={quick} className={`${filterInputClass()} w-full`}>
+            {QUICK_FILTERS.map((entry) => <option key={entry.key || 'all'} value={entry.key}>{entry.label}</option>)}
+          </select>
+        </FilterField>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <FilterField label="Status">
             <select id="status" name="status" defaultValue={status} className={`${filterInputClass()} w-full`}>
@@ -274,9 +321,14 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
       <DataTable
         columns={columns}
         rows={rows}
+        compact
+        compactLabel={(row) => row.paymentId}
         getRowKey={(row) => row.id}
         mobileCard={(row) => {
           const warnings = paymentWarnings(row);
+          const totalCollected = row.totalCollectedOverride ?? row.apiTotalCollected;
+          const collectedSource = collectedTotalSource(row);
+          const receivedSource = receivedTotalSource(row);
           return (
             <div className="space-y-2">
               <div className="flex items-start justify-between gap-3">
@@ -287,7 +339,10 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
                   <p className="mt-0.5 text-xs text-muted-foreground">{row.provider}</p>
                 </div>
                 <div className="shrink-0 text-right">
-                  <p className="text-sm font-semibold tabular-nums">{formatMoney(row.amount)}</p>
+                  <p className="text-sm font-semibold tabular-nums">Received {formatMoney(row.amount)}</p>
+                  <p className="text-[10px] text-muted-foreground">{receivedSource}</p>
+                  <p className="mt-1 text-xs tabular-nums text-muted-foreground">Collected {totalCollected === null ? '—' : formatMoney(totalCollected)}</p>
+                  <p className="text-[10px] text-muted-foreground">{collectedSource}</p>
                   <div className="mt-1"><StatusBadge status={row.status} /></div>
                 </div>
               </div>

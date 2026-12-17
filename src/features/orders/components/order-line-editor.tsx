@@ -167,7 +167,7 @@ export function OrderLineEditor({
         <Pencil className="size-3.5" /> Edit items
       </Button>
 
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.78}
         open={open}
         onOpenChange={setOpen}
         title="Edit items"
@@ -297,6 +297,7 @@ export function OrderLineEditor({
             {!inStore ? (
               <label className="space-y-1 text-xs">
                 <span className="font-medium">Delivery charge (৳)</span>
+                <span className="block text-[10px] text-muted-foreground">Billed to the customer; courier charges are recorded separately.</span>
                 <Input
                   value={delivery}
                   inputMode="decimal"
@@ -341,7 +342,7 @@ export function OrderLineEditor({
               </div>
             ) : null}
             <div className="flex justify-between">
-              <span className="text-muted-foreground">Delivery</span>
+              <span className="text-muted-foreground">Delivery charge</span>
               <span className="tabular-nums">{formatMoney(totals.deliveryCharge)}</span>
             </div>
             <div className="flex justify-between border-t pt-1 font-semibold">
@@ -359,7 +360,7 @@ export function OrderLineEditor({
           {!inStore ? (
             <p className="flex items-start gap-1.5 text-[11px] text-muted-foreground">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
-              Lines added beyond available stock become pre-orders; the order stays on hold until the units arrive.
+              Lines added beyond available stock make the order a pre-order: nothing is booked until the units arrive, and it cannot advance to dispatch while a line is short.
             </p>
           ) : null}
         </div>

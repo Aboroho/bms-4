@@ -1,155 +1,602 @@
 import 'server-only';
 
+import { randomUUID } from 'node:crypto';
+
 import { prisma, type Tx } from '@/lib/db';
-import { availableOf, lockStockBalances } from '@/lib/db-utils';
 import { DomainError, ValidationError } from '@/lib/errors';
-import type { MovementTypeName, StockBucketName, StockMovementInput, StockMutationContext } from '@/features/inventory/types';
+import { EMPTY_AVAILABILITY, type Availability } from '@/features/inventory/availability';
+import {
+  BUCKET_LABELS,
+  BUCKET_SCOPE,
+  MOVEMENT_PRESETS,
+  REFERENCE_TYPES,
+  isBalancingBucket,
+  type AppliedMovement,
+  type BucketName,
+  type BucketRef,
+  type MovementContext,
+  type MovementInput,
+} from '@/features/inventory/types';
+import { rackPendingDeltas } from '@/features/inventory/rack-policy';
 
 /**
- * Single write path for stock. Every operation that changes a balance — sale,
- * return, purchase receipt, transfer, adjustment, reservation — goes through
- * `applyStockMovements`, which
+ * Single write path for stock (policy §5.2–§5.3).
  *
- *  1. locks the affected balance rows in a deterministic order (deadlock-free),
- *  2. re-validates availability inside the transaction,
- *  3. updates the bucket and appends an immutable ledger row in the same commit.
+ * Every operation that changes a quantity — order reservation, dispatch,
+ * delivery, return, exchange, purchase, transfer, adjustment — goes through
+ * `applyMovements`, which
  *
- * Balances can only be changed together with a movement row, so the ledger can
- * always be replayed to reproduce the current balance.
+ *  1. validates the bucket pair and normalises the store scope,
+ *  2. inserts balance rows for every touched key and locks them with
+ *     `SELECT … FOR UPDATE` in a deterministic order (deadlock-free),
+ *  3. refuses a source bucket that does not hold enough quantity,
+ *  4. updates both balances and appends the immutable ledger row in the same
+ *     transaction the caller opened.
+ *
+ * Balances are only ever written together with a movement row, so the ledger can
+ * always be replayed to reproduce every current balance and `reconcileInventory`
+ * can prove it.
  */
-const BUCKET_FIELD: Record<StockBucketName, 'onHand' | 'damaged' | 'pendingInspection'> = {
-  SELLABLE: 'onHand',
-  DAMAGED: 'damaged',
-  PENDING_INSPECTION: 'pendingInspection',
-};
 
-export type AppliedMovement = {
-  stockItemId: string;
-  storeId: string;
-  bucket: StockBucketName;
-  quantity: number;
-  balanceAfter: number;
-};
-
-export async function applyStockMovements(
-  tx: Tx,
-  movements: StockMovementInput[],
-  context: StockMutationContext = {},
-): Promise<AppliedMovement[]> {
-  if (movements.length === 0) return [];
-  const balances = await lockStockBalances(
-    tx,
-    movements.map((movement) => ({ stockItemId: movement.stockItemId, storeId: movement.storeId })),
-  );
-
-  const applied: AppliedMovement[] = [];
-  for (const movement of movements) {
-    if (!Number.isInteger(movement.quantity)) {
-      throw new ValidationError('Stock quantities must be whole numbers.');
-    }
-    const key = `${movement.stockItemId}:${movement.storeId}`;
-    const balance = balances.get(key);
-    if (!balance) throw new DomainError('Stock balance row could not be locked. Please retry.', 'STOCK_LOCK');
-
-    const isReservation = movement.type === 'RESERVATION' || movement.type === 'RESERVATION_RELEASE';
-    if (movement.bucket === 'SELLABLE' && !isReservation && movement.quantity < 0) {
-      const available = availableOf(balance);
-      if (available + movement.quantity < 0 && !movement.allowNegative) {
-        throw new DomainError(
-          `Not enough available stock for this item${context.referenceLabel ? ` in ${context.referenceLabel}` : ''}. Available: ${available}, required: ${Math.abs(movement.quantity)}.`,
-          'INSUFFICIENT_STOCK',
-        );
-      }
-    }
-
-    let balanceAfter: number;
-    if (isReservation) {
-      const reserved = balance.reserved + movement.quantity;
-      if (reserved < 0) throw new DomainError('Reservation release exceeds reserved quantity.', 'INVALID_RESERVATION');
-      /*
-       * Reserving more than is on the shelf is allowed when the caller says so.
-       * A pre-order is precisely that promise: the customer has ordered goods
-       * that have not arrived, and the reservation records how many are owed.
-       * Without this, creating an under-stocked order failed outright — which
-       * made the automatic pre-order unreachable and left the availability
-       * figure negative (on hand minus reserved) for everything else.
-       *
-       * The order-level consequences are unchanged: an over-reserved order cannot
-       * be confirmed until the stock actually exists (stockShortagesFor).
-       */
-      if (reserved > balance.onHand && !movement.allowNegative) {
-        throw new DomainError('Cannot reserve more than on-hand stock.', 'INVALID_RESERVATION');
-      }
-      await tx.inventoryStockBalance.update({
-        where: { id: balance.id },
-        data: { reserved, version: { increment: 1 } },
-      });
-      balance.reserved = reserved;
-      balanceAfter = balance.onHand - reserved;
-    } else {
-      const field = BUCKET_FIELD[movement.bucket];
-      const next = balance[field] + movement.quantity;
-      if (next < 0 && !movement.allowNegative) {
-        throw new DomainError('This operation would make stock negative.', 'NEGATIVE_STOCK');
-      }
-      await tx.inventoryStockBalance.update({
-        where: { id: balance.id },
-        data: { [field]: next, version: { increment: 1 } },
-      });
-      balance[field] = next;
-      balanceAfter = next;
-    }
-
-    await tx.inventoryMovement.create({
-      data: {
-        stockItemId: movement.stockItemId,
-        storeId: movement.storeId,
-        bucket: movement.bucket,
-        quantity: movement.quantity,
-        balanceAfter,
-        movementType: movement.type as MovementTypeName,
-        referenceType: movement.referenceType ?? null,
-        referenceId: movement.referenceId ?? null,
-        referenceNumber: movement.referenceNumber ?? null,
-        reason: movement.reason ?? null,
-        note: movement.note ?? null,
-        actorId: context.actorId ?? null,
-        actorName: context.actorName ?? null,
-      },
-    });
-    applied.push({ stockItemId: movement.stockItemId, storeId: movement.storeId, bucket: movement.bucket, quantity: movement.quantity, balanceAfter });
-  }
-  return applied;
+function balanceKey(ref: BucketRef): string {
+  return `${ref.stockItemId}:${ref.bucket}:${ref.storeId ?? ''}`;
 }
 
-/** Reads on-hand/reserved/available for a set of stock items in one store. */
-export async function getAvailability(
-  storeId: string,
-  stockItemIds: string[],
-): Promise<Map<string, { onHand: number; reserved: number; available: number; damaged: number; pendingInspection: number }>> {
-  if (stockItemIds.length === 0) return new Map();
-  const rows = await prisma.inventoryStockBalance.findMany({
-    where: { storeId, stockItemId: { in: stockItemIds } },
-    select: { stockItemId: true, onHand: true, reserved: true, pendingInspection: true, damaged: true },
-  });
-  const result = new Map<string, { onHand: number; reserved: number; available: number; damaged: number; pendingInspection: number }>();
-  for (const id of stockItemIds) {
-    const row = rows.find((candidate) => candidate.stockItemId === id);
-    result.set(id, {
-      onHand: row?.onHand ?? 0,
-      reserved: row?.reserved ?? 0,
-      available: (row?.onHand ?? 0) - (row?.reserved ?? 0),
-      damaged: row?.damaged ?? 0,
-      pendingInspection: row?.pendingInspection ?? 0,
-    });
+/** A store-specific bucket needs a store; a business-wide bucket must not have one. */
+function normalizeRef(ref: BucketRef, side: 'source' | 'destination'): BucketRef {
+  const scope = BUCKET_SCOPE[ref.bucket];
+  if (!scope) throw new ValidationError(`Unknown inventory bucket ${String(ref.bucket)}.`);
+  // Null has no balance and therefore no store; every counted bucket is per store.
+  if (scope === 'none') {
+    return { stockItemId: ref.stockItemId, bucket: ref.bucket, storeId: null };
+  }
+  if (!ref.storeId) {
+    throw new DomainError(`The ${side} bucket ${BUCKET_LABELS[ref.bucket]} must belong to a store.`, 'BUCKET_STORE_REQUIRED');
+  }
+  return { stockItemId: ref.stockItemId, bucket: ref.bucket, storeId: ref.storeId };
+}
+
+/** The line reference columns, one per document type (policy §2.2). */
+function lineRefs(input: MovementInput): {
+  orderLineId: string | null;
+  purchaseLineId: string | null;
+  receiptLineId: string | null;
+  adjustmentLineId: string | null;
+  transferLineId: string | null;
+} {
+  const refs = {
+    orderLineId: input.orderLineId ?? null,
+    purchaseLineId: input.purchaseLineId ?? null,
+    receiptLineId: input.receiptLineId ?? null,
+    adjustmentLineId: input.adjustmentLineId ?? null,
+    transferLineId: input.transferLineId ?? null,
+  };
+  const filled = Object.entries(refs).filter(([, id]) => Boolean(id));
+  const otherPurchaseReferences = [refs.orderLineId, refs.adjustmentLineId, refs.transferLineId].some(Boolean);
+  const validPurchaseReference = input.referenceType === 'PURCHASE' &&
+    !otherPurchaseReferences &&
+    Boolean(refs.purchaseLineId || refs.receiptLineId) &&
+    (!refs.receiptLineId || Boolean(refs.purchaseLineId));
+  const expected = {
+    ORDER: 'orderLineId',
+    PURCHASE: null,
+    ADJUSTMENT: 'adjustmentLineId',
+    TRANSFER: 'transferLineId',
+  }[input.referenceType];
+  if (
+    input.referenceType === 'PURCHASE'
+      ? !validPurchaseReference || filled.length > 2
+      : filled.length !== 1 || filled[0]?.[0] !== expected
+  ) {
+    throw new ValidationError(
+      input.referenceType === 'PURCHASE'
+        ? 'A purchase movement must reference its purchase line and may also reference the receipt line.'
+        : `A ${input.referenceType.toLowerCase()} movement must reference exactly one matching document line.`,
+    );
+  }
+  return refs;
+}
+
+/**
+ * Locks (creating when missing) the balance rows for the given keys.
+ *
+ * Rows are identified by the natural key — (stock item, bucket, store) — and
+ * never by `id`. `id` is a Prisma cuid, so a row written by any other path (the
+ * seed, a migration backfill, a fixture) exists with an id this module did not
+ * choose; looking it up by a synthesised id would silently miss the row and
+ * report a lock failure while the balance sat there unsued. Lookup by the
+ * unique index finds the row whoever created it.
+ *
+ * `INSERT .. ON CONFLICT DO NOTHING` keeps this race-free without a
+ * read-then-write gap: a concurrent transaction inserting the same key is
+ * ignored, and the following `SELECT … FOR UPDATE` waits for that transaction.
+ */
+async function lockBalances(
+  tx: Tx,
+  keys: Array<{ stockItemId: string; bucket: BucketName; storeId: string | null }>,
+): Promise<Map<string, { id: string; quantity: number }>> {
+  const unique = new Map<string, { stockItemId: string; bucket: BucketName; storeId: string | null }>();
+  for (const key of keys) unique.set(balanceKey(key), key);
+  const ordered = [...unique.entries()].sort(([a], [b]) => a.localeCompare(b));
+
+  for (const [, ref] of ordered) {
+    await tx.$executeRaw`
+      INSERT INTO "InventoryBalance" ("id", "stockItemId", "storeId", "bucket", "quantity", "version", "updatedAt")
+      VALUES (${randomUUID().replace(/-/g, '')}, ${ref.stockItemId}, ${ref.storeId}, ${String(ref.bucket)}, 0, 0, CURRENT_TIMESTAMP(3))
+      ON CONFLICT ("stockItemId", "bucket", "storeId") DO NOTHING
+    `;
+  }
+
+  const result = new Map<string, { id: string; quantity: number }>();
+  for (const [key, ref] of ordered) {
+    // The business-wide buckets carry no store, so they need a dedicated
+    // IS NULL predicate (`= NULL` never matches a row in SQL).
+    const rows = ref.storeId
+      ? await tx.$queryRaw<Array<{ id: string; quantity: number }>>`
+          SELECT "id", "quantity" FROM "InventoryBalance"
+          WHERE "stockItemId" = ${ref.stockItemId} AND "bucket" = ${String(ref.bucket)} AND "storeId" = ${ref.storeId}
+          FOR UPDATE
+        `
+      : await tx.$queryRaw<Array<{ id: string; quantity: number }>>`
+          SELECT "id", "quantity" FROM "InventoryBalance"
+          WHERE "stockItemId" = ${ref.stockItemId} AND "bucket" = ${String(ref.bucket)} AND "storeId" IS NULL
+          FOR UPDATE
+        `;
+    if (!rows[0]) throw new DomainError('An inventory balance row could not be locked. Please retry.', 'BALANCE_LOCK');
+    result.set(key, rows[0]);
   }
   return result;
 }
 
-export async function getBalanceList(storeId: string, stockItemIds: string[]) {
-  if (stockItemIds.length === 0) return [];
-  return prisma.inventoryStockBalance.findMany({
-    where: { storeId, stockItemId: { in: stockItemIds } },
-    select: { stockItemId: true, onHand: true, reserved: true, damaged: true, pendingInspection: true },
+async function writeBalance(tx: Tx, id: string, quantity: number): Promise<void> {
+  await tx.inventoryBalance.update({
+    where: { id },
+    data: { quantity, version: { increment: 1 } },
   });
 }
+
+/**
+ * Applies a set of movements atomically inside the caller's transaction.
+ * Rejects any movement whose source bucket does not hold the quantity.
+ */
+/** The typed line reference for a movement, by document kind (policy §2.2). */
+export function lineReferenceFor(
+  kind: 'ORDER' | 'PURCHASE' | 'ADJUSTMENT' | 'TRANSFER',
+  lineId: string,
+): Pick<MovementInput, 'orderLineId' | 'purchaseLineId' | 'adjustmentLineId' | 'transferLineId'> {
+  switch (kind) {
+    case 'ORDER': return { orderLineId: lineId };
+    case 'PURCHASE': return { purchaseLineId: lineId };
+    case 'ADJUSTMENT': return { adjustmentLineId: lineId };
+    case 'TRANSFER': return { transferLineId: lineId };
+  }
+}
+
+type NormalizedMovement = {
+  movement: MovementInput;
+  source: BucketRef;
+  destination: BucketRef;
+};
+
+type MovementSimulation = {
+  balances: Map<string, { id: string; quantity: number }>;
+  running: Map<string, number>;
+  movementSnapshots: Array<{ sourceAfter: number; destinationAfter: number }>;
+};
+
+/**
+ * Updates the separate pending rack projection while the inventory movement
+ * transaction already holds its balance locks.
+ */
+async function updateRackPending(tx: Tx, normalized: NormalizedMovement[]): Promise<void> {
+  const deltas = rackPendingDeltas(normalized.map(({ movement, source, destination }) => ({
+    stockItemId: movement.stockItemId,
+    sourceBucket: source.bucket,
+    destinationBucket: destination.bucket,
+    sourceStoreId: source.storeId ?? null,
+    destinationStoreId: destination.storeId ?? null,
+    quantity: movement.quantity,
+  })));
+
+  for (const delta of deltas) {
+    await tx.$executeRaw`
+      INSERT INTO "RackPending" ("id", "storeId", "stockItemId", "pendingIn", "pendingOut", "version", "createdAt", "updatedAt")
+      VALUES (${randomUUID().replace(/-/g, '')}, ${delta.storeId}, ${delta.stockItemId}, 0, 0, 0, CURRENT_TIMESTAMP(3), CURRENT_TIMESTAMP(3))
+      ON CONFLICT ("storeId", "stockItemId") DO NOTHING
+    `;
+    const rows = await tx.$queryRaw<Array<{ id: string; pendingIn: number; pendingOut: number; version: number }>>`
+      SELECT "id", "pendingIn", "pendingOut", "version" FROM "RackPending"
+      WHERE "storeId" = ${delta.storeId} AND "stockItemId" = ${delta.stockItemId}
+      FOR UPDATE
+    `;
+    const pending = rows[0];
+    if (!pending) throw new DomainError('The pending rack task could not be locked. Please retry.', 'RACK_PENDING_LOCK');
+    if (pending.pendingIn + delta.pendingIn > 2_147_483_647 || pending.pendingOut + delta.pendingOut > 2_147_483_647) {
+      throw new DomainError('Pending rack quantity is too large to store.', 'RACK_PENDING_LIMIT');
+    }
+    const updated = await tx.rackPending.updateMany({
+      where: { id: pending.id, version: pending.version },
+      data: {
+        pendingIn: { increment: delta.pendingIn },
+        pendingOut: { increment: delta.pendingOut },
+        version: { increment: 1 },
+        updatedAt: new Date(),
+      },
+    });
+    if (updated.count !== 1) throw new DomainError('The pending rack task changed while it was being updated. Please retry.', 'RACK_PENDING_LOCK');
+  }
+}
+
+/** Validate and normalize the movement shape before touching balances. */
+function normalizeMovements(movements: MovementInput[]): NormalizedMovement[] {
+  return movements.map((movement) => {
+    if (!Number.isInteger(movement.quantity) || movement.quantity <= 0) {
+      throw new ValidationError('Inventory movement quantities must be whole positive numbers.');
+    }
+    /*
+     * Policy §4.2: a transfer is one self-balancing movement whose two sides are
+     * the same bucket at two different stores. Any other movement must change
+     * bucket, because moving within one bucket at one store would be a no-op that
+     * still writes a ledger row.
+     */
+    const sameBucket = movement.sourceBucket === movement.destinationBucket;
+    const betweenStores =
+      movement.sourceBucket === 'AVAILABLE' &&
+      movement.destinationBucket === 'AVAILABLE' &&
+      (movement.sourceStoreId ?? null) !== (movement.destinationStoreId ?? null);
+    if (sameBucket && !betweenStores) {
+      throw new ValidationError('A movement needs two different buckets, or the same bucket at two different stores.');
+    }
+    if (!movement.referenceType || !movement.referenceId) {
+      throw new DomainError('Every inventory movement must reference the document that produced it.', 'MOVEMENT_REFERENCE_REQUIRED');
+    }
+    if (!REFERENCE_TYPES.includes(movement.referenceType)) {
+      throw new ValidationError(`Unknown movement reference type ${movement.referenceType}.`);
+    }
+    if (movement.sourceBucket === 'NULL' && movement.destinationBucket === 'NULL') {
+      throw new ValidationError('A movement needs at least one real bucket.');
+    }
+    // Validate the typed document-line FK before any balance or document writes.
+    lineRefs(movement);
+    const source = normalizeRef(
+      { stockItemId: movement.stockItemId, bucket: movement.sourceBucket, storeId: movement.sourceStoreId ?? null },
+      'source',
+    );
+    const destination = normalizeRef(
+      { stockItemId: movement.stockItemId, bucket: movement.destinationBucket, storeId: movement.destinationStoreId ?? null },
+      'destination',
+    );
+    return { movement, source, destination };
+  });
+}
+
+/**
+ * Locks every balance in stable order and simulates all legs as one batch.
+ * Both the dry-run and the write path use this so their stock checks agree.
+ */
+async function simulateMovements(
+  tx: Tx,
+  normalized: NormalizedMovement[],
+  context: MovementContext,
+): Promise<MovementSimulation> {
+  /*
+   * Null is a black hole: it holds no quantity and has no balance row, so a
+   * movement touching it only locks the real side (policy §1). Every other
+   * bucket is a per-store balance that must be locked before it is read.
+   */
+  const counted: Array<{ stockItemId: string; bucket: BucketName; storeId: string | null }> = normalized.flatMap((entry) => [
+    entry.source.bucket === 'NULL' ? null : { stockItemId: entry.source.stockItemId, bucket: entry.source.bucket, storeId: entry.source.storeId ?? null },
+    entry.destination.bucket === 'NULL' ? null : { stockItemId: entry.destination.stockItemId, bucket: entry.destination.bucket, storeId: entry.destination.storeId ?? null },
+  ]).filter((ref): ref is NonNullable<typeof ref> => ref !== null);
+  const balances = await lockBalances(tx, counted);
+
+  const running = new Map<string, number>();
+  const current = (ref: BucketRef) => {
+    if (ref.bucket === 'NULL') return 0;
+    const key = balanceKey(ref);
+    const cached = running.get(key);
+    if (cached !== undefined) return cached;
+    const row = balances.get(key);
+    if (!row) throw new DomainError('An inventory balance row could not be locked. Please retry.', 'BALANCE_LOCK');
+    running.set(key, row.quantity);
+    return row.quantity;
+  };
+  const movementSnapshots: Array<{ sourceAfter: number; destinationAfter: number }> = [];
+
+  // Apply movements in their declared order. This lets a later leg consume a
+  // quantity credited by an earlier leg in the same atomic batch, while still
+  // checking every source before it can be overdrawn and recording each result.
+  for (const { movement, source, destination } of normalized) {
+    const sourceBefore = current(source);
+    const destinationBefore = current(destination);
+    const sourceAfter = sourceBefore - movement.quantity;
+    const destinationAfter = destinationBefore + movement.quantity;
+
+    // Null is the balancing bucket: it absorbs whatever the business declares
+    // into or removes from stock, so it is allowed to go negative. Every other
+    // bucket holds real units and must not be overdrawn.
+    if (sourceAfter < 0 && !isBalancingBucket(source.bucket)) {
+      throw new DomainError(
+        `Not enough stock in ${BUCKET_LABELS[source.bucket]} for this item${context.referenceLabel ? ` on ${context.referenceLabel}` : ''}. Available: ${Math.max(0, sourceBefore)}, required: ${movement.quantity}.`,
+        'INSUFFICIENT_STOCK',
+      );
+    }
+
+    if (source.bucket !== 'NULL') running.set(balanceKey(source), sourceAfter);
+    if (destination.bucket !== 'NULL') running.set(balanceKey(destination), destinationAfter);
+    movementSnapshots.push({
+      sourceAfter: source.bucket === 'NULL' ? 0 : sourceAfter,
+      destinationAfter: destination.bucket === 'NULL' ? 0 : destinationAfter,
+    });
+  }
+
+  return { balances, running, movementSnapshots };
+}
+
+/**
+ * Checks stock and locks its balances without posting movements. Workflow
+ * services use this before changing document rows, so an insufficient-stock
+ * rejection cannot leave partial statuses on storage engines without rollback.
+ */
+export async function validateMovements(
+  tx: Tx,
+  movements: MovementInput[],
+  context: MovementContext = {},
+): Promise<void> {
+  if (movements.length === 0) return;
+  await simulateMovements(tx, normalizeMovements(movements), context);
+}
+
+/**
+ * Applies a set of movements atomically inside the caller's transaction.
+ * Rejects any movement whose source bucket does not hold the quantity.
+ */
+export async function applyMovements(
+  tx: Tx,
+  movements: MovementInput[],
+  context: MovementContext = {},
+): Promise<AppliedMovement[]> {
+  if (movements.length === 0) return [];
+
+  const normalized = normalizeMovements(movements);
+  const { balances, running, movementSnapshots } = await simulateMovements(tx, normalized, context);
+
+  // Rack work is a separate stored projection, but inventory movements can
+  // create its pending in/out quantities inside the same atomic transaction.
+  // They never change RackStock and never require a rack to exist.
+  await updateRackPending(tx, normalized);
+
+  for (const [key, quantity] of running) {
+    const row = balances.get(key);
+    if (!row || row.quantity === quantity) continue;
+    await writeBalance(tx, row.id, quantity);
+  }
+  /* A Null balance row is never created: the bucket has no quantity (§1). */
+
+  /*
+   * Every movement of one call belongs to one operation, and the whole call
+   * carries one idempotency key so a retry cannot duplicate the ledger (policy
+   * §2.1, §6). The caller may supply either; they default to a fresh id and to
+   * no key (ordinary, one-shot user actions do not need one).
+   */
+  const operationId = normalized[0]?.movement.operationId ?? randomUUID();
+  const applied: AppliedMovement[] = [];
+  for (const [index, { movement, source, destination }] of normalized.entries()) {
+    const { sourceAfter, destinationAfter } = movementSnapshots[index]!;
+    const refs = lineRefs(movement);
+    const created = await tx.inventoryMovement.create({
+      data: {
+        stockItemId: movement.stockItemId,
+        sourceBucket: movement.sourceBucket,
+        destinationBucket: movement.destinationBucket,
+        sourceStoreId: source.storeId ?? null,
+        destinationStoreId: destination.storeId ?? null,
+        quantity: movement.quantity,
+        movementType: movement.type,
+        referenceType: movement.referenceType,
+        referenceId: movement.referenceId.slice(0, 60),
+        referenceNumber: movement.referenceNumber ?? null,
+        ...refs,
+        operationId,
+        idempotencyKey: movement.idempotencyKey ?? null,
+        reason: movement.reason ?? null,
+        reversesMovementId: movement.reversesMovementId ?? null,
+        actorId: context.actorId ?? null,
+        actorName: context.actorName ?? null,
+        isSystem: context.isSystem ?? !context.actorId,
+        sourceAfter: source.bucket === 'NULL' ? null : sourceAfter,
+        destinationAfter: destination.bucket === 'NULL' ? null : destinationAfter,
+        metadata: (movement.metadata ?? undefined) as never,
+      },
+      select: { id: true },
+    });
+    applied.push({
+      movementId: created.id,
+      operationId,
+      stockItemId: movement.stockItemId,
+      sourceBucket: movement.sourceBucket,
+      destinationBucket: movement.destinationBucket,
+      sourceStoreId: source.storeId ?? null,
+      destinationStoreId: destination.storeId ?? null,
+      quantity: movement.quantity,
+      sourceAfter,
+      destinationAfter,
+    });
+  }
+  return applied;
+}
+
+/**
+ * Posts the compensating movements for a set of already-applied movements.
+ * Used by every reversal path (transfer, adjustment, exchange cancellation).
+ */
+export async function reverseMovements(
+  tx: Tx,
+  movements: Array<{
+    id: string;
+    stockItemId: string;
+    sourceBucket: BucketName;
+    destinationBucket: BucketName;
+    sourceStoreId: string | null;
+    destinationStoreId: string | null;
+    quantity: number;
+    /** The original initiator, carried over so the reversal stays traceable (§2.2). */
+    referenceType: string;
+    referenceId: string;
+    referenceNumber?: string | null;
+    orderLineId?: string | null;
+    purchaseLineId?: string | null;
+    receiptLineId?: string | null;
+    adjustmentLineId?: string | null;
+    transferLineId?: string | null;
+  }>,
+  input: {
+    reason: string;
+    type?: MovementInput['type'];
+    /** Overrides the original line reference (adjustment reversals create their own lines). */
+    adjustmentLineId?: string | null;
+    operationId?: string | null;
+  },
+  context: MovementContext = {},
+): Promise<AppliedMovement[]> {
+  /*
+   * Policy §2.2: a reversal keeps the same initiator reference as the original
+   * and points at it through `reversesMovementId`. The reversal reference stays
+   * on the document that caused the movement, so opening the purchase or the
+   * adjustment from a reversal row still lands on the real document.
+   */
+  return applyMovements(
+    tx,
+    movements.map((movement) => ({
+      stockItemId: movement.stockItemId,
+      sourceBucket: movement.destinationBucket,
+      destinationBucket: movement.sourceBucket,
+      sourceStoreId: movement.destinationStoreId,
+      destinationStoreId: movement.sourceStoreId,
+      quantity: movement.quantity,
+      type: input.type ?? 'REVERSAL',
+      referenceType: movement.referenceType as MovementInput['referenceType'],
+      referenceId: movement.referenceId,
+      referenceNumber: movement.referenceNumber ?? null,
+      orderLineId: movement.orderLineId ?? null,
+      purchaseLineId: movement.purchaseLineId ?? null,
+      receiptLineId: movement.receiptLineId ?? null,
+      adjustmentLineId: input.adjustmentLineId !== undefined ? input.adjustmentLineId : (movement.adjustmentLineId ?? null),
+      transferLineId: movement.transferLineId ?? null,
+      reason: input.reason,
+      reversesMovementId: movement.id,
+      operationId: input.operationId ?? null,
+    })),
+    context,
+  );
+}
+
+/** One bucket's current quantity for a variant (0 when no row exists). */
+export async function bucketQuantity(ref: BucketRef): Promise<number> {
+  const normalized = normalizeRef(ref, 'source');
+  const row = await prisma.inventoryBalance.findFirst({
+    where: { stockItemId: normalized.stockItemId, bucket: normalized.bucket, storeId: normalized.storeId ?? null },
+    select: { quantity: true },
+  });
+  return row?.quantity ?? 0;
+}
+
+export type StockSnapshot = {
+  onHand: number;
+  booked: number;
+  available: number;
+  damaged: number;
+  incomingTransit: number;
+  outgoingTransit: number;
+  complete: number;
+  lost: number;
+  inAir: number;
+  lostInAir: number;
+};
+
+export type { Availability };
+
+/** Reads the store buckets for a set of variants in one store, in one query. */
+export async function getAvailability(storeId: string, stockItemIds: string[]): Promise<Map<string, Availability>> {
+  const result = new Map<string, Availability>();
+  if (stockItemIds.length === 0) return result;
+  const rows = await prisma.inventoryBalance.findMany({
+    where: {
+      stockItemId: { in: stockItemIds },
+      storeId,
+      bucket: { in: ['AVAILABLE', 'BOOKED', 'DAMAGED', 'INCOMING_TRANSIT', 'OUTGOING_TRANSIT', 'COMPLETE', 'LOST'] },
+    },
+    select: { stockItemId: true, bucket: true, quantity: true },
+  });
+  for (const id of stockItemIds) result.set(id, { ...EMPTY_AVAILABILITY });
+  for (const row of rows) {
+    const entry = result.get(row.stockItemId)!;
+    if (row.bucket === 'AVAILABLE') entry.available = row.quantity;
+    if (row.bucket === 'BOOKED') entry.booked = row.quantity;
+    if (row.bucket === 'DAMAGED') entry.damaged = row.quantity;
+    if (row.bucket === 'INCOMING_TRANSIT') entry.incomingTransit = row.quantity;
+    if (row.bucket === 'OUTGOING_TRANSIT') entry.outgoingTransit = row.quantity;
+    if (row.bucket === 'COMPLETE') entry.complete = row.quantity;
+    if (row.bucket === 'LOST') entry.lost = row.quantity;
+  }
+  for (const entry of result.values()) entry.onHand = entry.available + entry.booked;
+  return result;
+}
+
+/**
+ * Purchasing buckets for a set of variants in one store.
+ *
+ * In air and Lost in air belong to the store that ordered the goods (policy §1,
+ * §3.2), so a variant can be shipped by one store and still in air at another.
+ * Null has no balance and is therefore never returned.
+ */
+export async function getPurchasingAvailability(
+  storeId: string,
+  stockItemIds: string[],
+): Promise<Map<string, { inAir: number; lostInAir: number }>> {
+  const result = new Map<string, { inAir: number; lostInAir: number }>();
+  if (stockItemIds.length === 0) return result;
+  for (const id of stockItemIds) result.set(id, { inAir: 0, lostInAir: 0 });
+  const rows = await prisma.inventoryBalance.findMany({
+    where: { stockItemId: { in: stockItemIds }, storeId, bucket: { in: ['IN_AIR', 'LOST_IN_AIR'] } },
+    select: { stockItemId: true, bucket: true, quantity: true },
+  });
+  for (const row of rows) {
+    const entry = result.get(row.stockItemId)!;
+    if (row.bucket === 'IN_AIR') entry.inAir = row.quantity;
+    if (row.bucket === 'LOST_IN_AIR') entry.lostInAir = row.quantity;
+  }
+  return result;
+}
+
+/**
+ * In air / Lost in air are store-owned buckets. With `storeId`, this returns
+ * one store's totals; without it, it sums the stores represented by the caller's
+ * query scope. It does not enforce access control itself. Null has no balance.
+ */
+export async function getInAirTotals(
+  stockItemIds: string[],
+  storeId?: string | null,
+  storeIds?: string[],
+): Promise<Map<string, { inAir: number; lostInAir: number }>> {
+  const result = new Map<string, { inAir: number; lostInAir: number }>();
+  if (stockItemIds.length === 0) return result;
+  for (const id of stockItemIds) result.set(id, { inAir: 0, lostInAir: 0 });
+  if (!storeId && storeIds?.length === 0) return result;
+  const rows = await prisma.inventoryBalance.findMany({
+    where: {
+      stockItemId: { in: stockItemIds },
+      bucket: { in: ['IN_AIR', 'LOST_IN_AIR'] },
+      ...(storeId ? { storeId } : storeIds ? { storeId: { in: storeIds } } : {}),
+    },
+    select: { stockItemId: true, bucket: true, quantity: true },
+  });
+  for (const row of rows) {
+    const entry = result.get(row.stockItemId)!;
+    if (row.bucket === 'IN_AIR') entry.inAir += row.quantity;
+    if (row.bucket === 'LOST_IN_AIR') entry.lostInAir += row.quantity;
+  }
+  return result;
+}
+
+export { MOVEMENT_PRESETS, BUCKET_LABELS, BUCKET_SCOPE };

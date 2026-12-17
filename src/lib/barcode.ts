@@ -54,9 +54,9 @@ export function assertValidEan13(value: string): void {
 /**
  * Allocates the next barcode value using a monotonic DB sequence row.
  *
- * Uses MySQL LAST_INSERT_ID(counter+1) in a single atomic statement so concurrent
- * transactions never observe the same counter value. Must run inside the same
- * transaction that creates the variant so assignment is committed atomically.
+ * Uses PostgreSQL's atomic INSERT .. ON CONFLICT .. RETURNING operation so
+ * concurrent transactions never observe the same counter value. Must run inside
+ * the same transaction that creates the variant so assignment commits atomically.
  */
 export async function allocateVariantBarcode(
   tx: DbClient,
@@ -71,14 +71,14 @@ export async function allocateVariantBarcode(
   if (seqDigits < 1) throw new Error('Barcode prefix is too long.');
   const max = 10 ** seqDigits - 1;
 
-  // Atomic increment-or-create. LAST_INSERT_ID(expr) stores expr as the
-  // connection's LAST_INSERT_ID value; selecting it returns the allocated counter.
-  await tx.$executeRaw`
-    INSERT INTO \`BarcodeSequence\` (\`id\`, \`counter\`)
-    VALUES (${sequenceName}, LAST_INSERT_ID(1))
-    ON DUPLICATE KEY UPDATE \`counter\` = LAST_INSERT_ID(\`counter\` + 1)
+  // Insert the first value or atomically increment the existing row. RETURNING
+  // returns the allocated value while the row lock is still held by this tx.
+  const rows = await tx.$queryRaw<Array<{ counter: number | bigint }>>`
+    INSERT INTO "BarcodeSequence" AS sequence ("id", "counter")
+    VALUES (${sequenceName}, 1)
+    ON CONFLICT ("id") DO UPDATE SET "counter" = sequence."counter" + 1
+    RETURNING sequence."counter" AS "counter"
   `;
-  const rows = await tx.$queryRaw<Array<{ counter: number | bigint }>>`SELECT LAST_INSERT_ID() AS \`counter\``;
   const raw = rows[0]?.counter;
   const counter = typeof raw === 'bigint' ? Number(raw) : Number(raw);
   if (!Number.isInteger(counter) || counter < 1 || counter > max) {

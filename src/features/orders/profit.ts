@@ -11,8 +11,11 @@ type ProfitOrder = {
   channel: string;
   collectedAmount: Prisma.Decimal | null;
   amountPaid: Prisma.Decimal | null;
+  deliveryCharge: Prisma.Decimal;
   courierDeductionDelivery: Prisma.Decimal | null;
   courierDeductionCod: Prisma.Decimal | null;
+  courierDeductionOther: Prisma.Decimal | null;
+  courierDeductionReturn: Prisma.Decimal | null;
   refundedAmount: Prisma.Decimal | null;
   lines: ProfitOrderLine[];
 };
@@ -24,9 +27,11 @@ export type OrderProfitSnapshot = {
   resolvedLineItemCost: Prisma.Decimal;
   /**
    * Profit/loss amount when resolved; null when unresolved.
-   * Formula: Courier Collected + Paid So Far - Courier Delivery Charge - Courier COD Charge - Resolved Line-Item Cost - Refunded Amount
+   * Formula: Courier Collected + Paid So Far - customer delivery charge (when delivered) - all courier deductions - Resolved Line-Item Cost - Refunded Amount
    */
   profitLossAmount: Prisma.Decimal | null;
+  /** Customer-facing delivery charge recognized as a cost only when an online order was delivered. */
+  customerDeliveryCharge: Prisma.Decimal;
   /** Actual amount collected by the courier (or 0 for in-store). */
   courierCollected: Prisma.Decimal;
   /** Total customer payments received (advance / direct payment). */
@@ -41,6 +46,8 @@ const RESOLVED_LINE_OUTCOMES = new Set(['DELIVERED', 'RETURNED', 'EXCHANGED', 'D
  * Definitions follow the Financial Summary spec:
  * - Courier Collected: actual amount collected by the courier.
  * - Paid So Far: total customer payments received.
+ * - Customer delivery charge: recognized only when an online order has delivered lines.
+ * - Courier charges: delivery, COD, other, and return amounts reported for the order.
  * - Resolved Line-Item Cost: inventory cost of line-item quantities whose
  *   outcomes are delivered, returned, exchanged, or damaged.
  *
@@ -62,24 +69,29 @@ export function computeOrderProfitSnapshot(order: ProfitOrder): OrderProfitSnaps
     if (!RESOLVED_LINE_OUTCOMES.has(line.status)) return sum;
     return sum.plus(dec(line.productCostSnapshot ?? 0).mul(line.quantity));
   }, dec(0));
+  const hasDeliveredLines = order.lines.some((line) => line.status === 'DELIVERED' || line.status === 'EXCHANGED');
+  const customerDeliveryCharge = !isInStore && hasDeliveredLines ? dec(order.deliveryCharge) : dec(0);
 
   if (!resolved) {
     return {
       resolved: false,
       resolvedLineItemCost: money(resolvedLineItemCost),
       profitLossAmount: null,
+      customerDeliveryCharge: money(customerDeliveryCharge),
       courierCollected: money(courierCollected),
       paidSoFar: money(paidSoFar),
     };
   }
 
-  const courierDeliveryCharge = dec(order.courierDeductionDelivery ?? 0);
-  const courierCodCharge = dec(order.courierDeductionCod ?? 0);
+  const courierCharges = dec(order.courierDeductionDelivery ?? 0)
+    .plus(dec(order.courierDeductionCod ?? 0))
+    .plus(dec(order.courierDeductionOther ?? 0))
+    .plus(dec(order.courierDeductionReturn ?? 0));
   const refundedAmount = dec(order.refundedAmount ?? 0);
   const profitLossAmount = courierCollected
     .plus(paidSoFar)
-    .minus(courierDeliveryCharge)
-    .minus(courierCodCharge)
+    .minus(customerDeliveryCharge)
+    .minus(courierCharges)
     .minus(resolvedLineItemCost)
     .minus(refundedAmount);
 
@@ -87,6 +99,7 @@ export function computeOrderProfitSnapshot(order: ProfitOrder): OrderProfitSnaps
     resolved: true,
     resolvedLineItemCost: money(resolvedLineItemCost),
     profitLossAmount: money(profitLossAmount),
+    customerDeliveryCharge: money(customerDeliveryCharge),
     courierCollected: money(courierCollected),
     paidSoFar: money(paidSoFar),
   };

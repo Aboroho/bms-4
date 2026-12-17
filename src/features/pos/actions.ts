@@ -11,6 +11,8 @@ import { priceTagSettingsSchema, PRICE_TAG_SETTINGS_KEY } from '@/features/pos/p
 import { invoiceSettingsSchema, INVOICE_SETTINGS_KEY } from '@/features/pos/invoice-settings';
 import { isValidEan13 } from '@/lib/barcode';
 import { buildOrderInvoiceViewModel } from '@/features/pos/invoice';
+import { loadCourierInvoicePrintRows, searchCourierInvoiceOrders } from '@/features/pos/courier-invoice';
+import { getInvoiceSettings } from '@/features/pos/queries';
 
 export const savePriceTagSettingsAction = guardedAction(
   { permissions: ['pos.settings'], schema: priceTagSettingsSchema, module: 'settings', action: 'UPDATE_PRICE_TAG_SETTINGS', entityType: 'AppSetting' },
@@ -46,7 +48,13 @@ export const saveInvoiceSettingsAction = guardedAction(
       action: 'INVOICE_SETTINGS_UPDATED',
       entityType: 'AppSetting',
       entityRef: INVOICE_SETTINGS_KEY,
-      afterData: { businessName: input.businessName, thermalPaperWidthMm: input.thermalPaperWidthMm, normalPaperSize: input.normalPaperSize },
+      afterData: {
+        businessName: input.businessName,
+        thermalPaperWidthMm: input.thermalPaperWidthMm,
+        normalPaperSize: input.normalPaperSize,
+        courierLabelWidthMm: input.courierLabelWidthMm,
+        courierLabelHeightMm: input.courierLabelHeightMm,
+      },
     });
     revalidatePath('/settings/invoice');
     revalidatePath('/orders');
@@ -140,11 +148,12 @@ export const scanBarcodeAction = guardedAction(
     const store = await prisma.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true } });
     if (!store || !store.isActive) throw new ValidationError('Selected store is not available.');
 
-    const balance = await prisma.inventoryStockBalance.findUnique({
-      where: { stockItemId_storeId: { stockItemId: stockItem.id, storeId: input.storeId } },
-      select: { onHand: true, reserved: true },
+    // Available is a stored sellable bucket; Booked units are not sellable.
+    const availableBalance = await prisma.inventoryBalance.findUnique({
+      where: { stockItemId_bucket_storeId: { stockItemId: stockItem.id, storeId: input.storeId, bucket: 'AVAILABLE' } },
+      select: { quantity: true },
     });
-    const available = Math.max(0, (balance?.onHand ?? 0) - (balance?.reserved ?? 0));
+    const available = Math.max(0, availableBalance?.quantity ?? 0);
 
     const variantLabel = stockItem.variant?.label ?? stockItem.variantLabel ?? null;
     const imageUrl = stockItem.variant?.imageUrl ?? stockItem.imageUrl ?? stockItem.product.primaryImage ?? null;
@@ -180,6 +189,29 @@ export const getOrderInvoiceAction = guardedAction(
   },
 );
 
+const courierInvoiceSearchSchema = z.object({
+  query: z.string().trim().max(120).default(''),
+  storeId: z.string().trim().max(191).default(''),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+});
+
+export const searchCourierInvoiceOrdersAction = guardedAction(
+  { permissions: ['orders.view', 'invoices.print'], schema: courierInvoiceSearchSchema, module: 'orders', action: 'COURIER_INVOICE_SEARCH', entityType: 'Order' },
+  async ({ input, user }) => searchCourierInvoiceOrders(user, { ...input, storeId: input.storeId || null }),
+);
+
+const courierInvoicePrintBatchSchema = z.object({
+  orderIds: z.array(z.string().trim().min(1).max(191)).min(1).max(25),
+});
+
+export const loadCourierInvoicePrintBatchAction = guardedAction(
+  { permissions: ['orders.view', 'invoices.print'], schema: courierInvoicePrintBatchSchema, module: 'orders', action: 'COURIER_INVOICE_BULK_PRINT', entityType: 'Order' },
+  async ({ input, user }) => {
+    const settings = await getInvoiceSettings();
+    return loadCourierInvoicePrintRows(input.orderIds, user, settings.businessName);
+  },
+);
+
 const priceTagSearchSchema = z.object({
   q: z.string().trim().max(120).optional().default(''),
   page: z.coerce.number().int().min(1).max(200).default(1),
@@ -209,12 +241,12 @@ export const searchPriceTagVariantsAction = guardedAction(
       ...(q
         ? {
             OR: [
-              { sku: { contains: q } },
-              { barcode: { contains: q } },
-              { title: { contains: q } },
-              { variantLabel: { contains: q } },
-              { product: { is: { title: { contains: q } } } },
-              { product: { is: { baseSku: { contains: q } } } },
+              { sku: { contains: q, mode: 'insensitive' } },
+              { barcode: { contains: q, mode: 'insensitive' } },
+              { title: { contains: q, mode: 'insensitive' } },
+              { variantLabel: { contains: q, mode: 'insensitive' } },
+              { product: { is: { title: { contains: q, mode: 'insensitive' } } } },
+              { product: { is: { baseSku: { contains: q, mode: 'insensitive' } } } },
             ],
           }
         : {}),

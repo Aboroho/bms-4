@@ -10,7 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { prisma } from '@/lib/db';
 import { businessDayRange, parseBusinessDate, startOfBusinessDay } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
-import { reportBySlug, type ReportRangePreset } from '@/features/reports/catalogue';
+import { REPORT_STOCK_STATUS_OPTIONS, reportBySlug, type ReportRangePreset } from '@/features/reports/catalogue';
 import { runReport, type ReportFilters } from '@/features/reports/engine';
 import { reportExportQuery } from '@/features/reports/query';
 import { ReportNav } from '@/features/reports/components/report-nav';
@@ -117,7 +117,8 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
 
   const [options, recent] = await Promise.all([filterOptions(storeIds), recentExports(user.id)]);
 
-  const canExport = user.isAdministrator || user.permissions.has('reports.export');
+  const canExport =
+    result !== null && (user.isAdministrator || user.permissions.has('reports.export'));
   const exportQuery = reportExportQuery({ from: range.from, to: range.to, preset: range.preset, store: storeFilterValue, filters });
 
   return (
@@ -149,6 +150,8 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
               <h2 className="text-lg font-semibold tracking-tight">{requested.title}</h2>
               <Badge variant="outline">{requested.category}</Badge>
               {requested.needsProfit ? <Badge variant="warning">reports.profit</Badge> : null}
+              {requested.needsCosts ? <Badge variant="warning">costs.view</Badge> : null}
+              {requested.needsMovements ? <Badge variant="warning">inventory.movements.view</Badge> : null}
             </div>
             <p className="text-sm text-muted-foreground">{requested.description}</p>
           </div>
@@ -163,7 +166,11 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
                 <p className="max-w-md text-xs text-muted-foreground">
                   {requested.needsProfit
                     ? 'Profit and loss needs the reports.profit permission. Ask an administrator to grant it if you need this figure.'
-                    : 'Your role does not allow running this report.'}
+                    : requested.needsCosts
+                      ? 'This report contains purchase-cost information and needs the costs.view permission. Ask an administrator to grant it if you need these figures.'
+                      : requested.needsMovements
+                        ? 'This report uses the stock movement ledger and needs the inventory.movements.view permission. Ask an administrator to grant it if you need this report.'
+                        : 'Your role does not allow running this report.'}
                 </p>
               </CardContent>
             </Card>
@@ -255,29 +262,17 @@ async function filterOptions(storeIds: string[] | null): Promise<FilterOptions> 
     categories: categories.map((category) => ({ value: category.id, label: category.name })),
     brands: brands.map((brand) => ({ value: brand.id, label: brand.name })),
     statuses: Object.entries(INTERNAL_STATUS_LABELS).map(([value, label]) => ({ value, label: String(label) })),
-    stockStatuses: [
-      { value: 'LOW', label: 'Low stock' },
-      { value: 'OUT', label: 'Out of stock' },
-      { value: 'RESERVED', label: 'Has reservations' },
-      { value: 'PENDING_INSPECTION', label: 'Pending inspection' },
-      { value: 'DAMAGED', label: 'Has damaged units' },
-    ],
+    stockStatuses: REPORT_STOCK_STATUS_OPTIONS.map((option) => ({ ...option })),
     movementTypes: [
+      'PURCHASE_ORDER',
       'PURCHASE_RECEIPT',
-      'SALE',
-      'SALE_RETURN',
-      'RETURN_RECEIPT',
-      'INSPECTION_RESTOCK',
-      'INSPECTION_DAMAGE',
-      'ADJUSTMENT_IN',
-      'ADJUSTMENT_OUT',
-      'DAMAGE_WRITE_OFF',
-      'TRANSFER_OUT',
-      'TRANSFER_IN',
-      'RESERVATION',
-      'RESERVATION_RELEASE',
-      'EXCHANGE_OUT',
-      'EXCHANGE_GOODS_RECEIVED',
+      'PURCHASE_COMPLETION',
+      'INVENTORY_TRANSFER',
+      'INVENTORY_ADJUSTMENT',
+      'ORDER_STATUS',
+      'EXCHANGE',
+      'REVERSAL',
+      'REFERENCE_STOCK',
     ].map((value) => ({ value, label: value.replaceAll('_', ' ').toLowerCase() })),
     suppliers: suppliers.map((supplier) => ({ value: supplier.id, label: supplier.name })),
     couriers: couriers.map((courier) => ({ value: courier.provider, label: courier.provider })),

@@ -3,7 +3,7 @@
 // All timestamps are stored in UTC and rendered in Asia/Dhaka.
 
 datasource db {
-  provider = "mysql"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
@@ -22,6 +22,11 @@ enum RecordStatus {
   ARCHIVED
 }
 
+enum EcommerceCatalogMode {
+  ALL_ACTIVE
+  SELECTED
+}
+
 enum StoreType {
   STORE
   WAREHOUSE
@@ -36,55 +41,50 @@ enum OrderChannel {
   FACEBOOK
   IN_STORE
   OTHER
+  WEBSITE
 }
 
-enum OrderInternalStatus {
+enum OrderStatus {
   PENDING
+  CONFIRMED
   PRE_ORDER
   ON_HOLD
-  CONFIRMED
   READY_TO_DISPATCH
   DISPATCHED
   DELIVERED
-  PARTIALLY_DELIVERED
   RETURN_PROCESSING
-  RETURNED
-  DAMAGED
   EXCHANGE_PROCESSING
-  PARTIALLY_EXCHANGED
+  RETURNED
   EXCHANGED
-  MIXED
+  DAMAGED
+  LOST
   CANCELLED
+  PD_PROCESSING
+  PX_PROCESSING
+  PARTIALLY_EXCHANGED
+  PARTIALLY_DELIVERED
+  MIXED
 }
 
+/// Quantity-level line status (supply-chain policy §7.1). One line row holds exactly one status.
 enum OrderLineStatus {
   PENDING
+  CONFIRMED
   PRE_ORDER
   ON_HOLD
-  CONFIRMED
   READY_TO_DISPATCH
   DISPATCHED
   DELIVERED
   RETURN_PROCESSING
-  RETURNED
-  DAMAGED
   EXCHANGE_PROCESSING
+  RETURNED
   EXCHANGED
+  DAMAGED
+  LOST
   CANCELLED
 }
 
-enum InspectionStatus {
-  NOT_REQUIRED
-  PENDING
-  PARTIALLY_INSPECTED
-  INSPECTED
-}
-
-enum InspectionOutcome {
-  RESTOCKED
-  DAMAGED
-}
-
+/// Courier reporting is its own dimension, never an order status.
 enum CourierStatus {
   NOT_BOOKED
   BOOKED
@@ -103,18 +103,18 @@ enum SettlementStatus {
   SETTLED
 }
 
+/// Purchase lifecycle (policy §10). Ordered = received + pending + lost on every line.
 enum PurchaseStatus {
   PENDING
   PARTIALLY_RECEIVED
-  RECEIVED
+  COMPLETE
   CANCELLED
 }
 
+/// Transfers post immediately (policy §11); the only other state is its reversal.
 enum TransferStatus {
-  DRAFT
-  IN_TRANSIT
-  RECEIVED
-  CANCELLED
+  POSTED
+  REVERSED
 }
 
 enum PaymentStatus {
@@ -125,29 +125,37 @@ enum PaymentStatus {
   CANCELLED_PAYMENT
 }
 
-enum StockBucket {
-  SELLABLE
+/// The nine inventory buckets of policy §5.1.
+enum InventoryBucket {
+  NULL
+  IN_AIR
+  LOST_IN_AIR
+  AVAILABLE
+  BOOKED
+  INCOMING_TRANSIT
+  OUTGOING_TRANSIT
   DAMAGED
-  PENDING_INSPECTION
+  COMPLETE
+  LOST
 }
 
-enum MovementType {
+/// Why a movement row exists. The ledger itself is append-only.
+enum InventoryMovementType {
+  PURCHASE_ORDER
   PURCHASE_RECEIPT
-  SALE
-  SALE_RETURN
-  RETURN_RECEIPT
-  INSPECTION_RESTOCK
-  INSPECTION_DAMAGE
-  ADJUSTMENT_IN
-  ADJUSTMENT_OUT
-  DAMAGE_WRITE_OFF
-  TRANSFER_OUT
-  TRANSFER_IN
-  RESERVATION
-  RESERVATION_RELEASE
-  EXCHANGE_OUT
-  EXCHANGE_GOODS_RECEIVED
-  DELIVERY_REVERSAL
+  PURCHASE_COMPLETION
+  INVENTORY_TRANSFER
+  INVENTORY_ADJUSTMENT
+  ORDER_STATUS
+  EXCHANGE
+  REVERSAL
+  REFERENCE_STOCK
+}
+
+enum InventoryAdjustmentStatus {
+  DRAFT
+  POSTED
+  REVERSED
 }
 
 enum AdjustmentReasonKind {
@@ -156,6 +164,7 @@ enum AdjustmentReasonKind {
   FOUND
   SAMPLE_GIFT
   WRITE_OFF
+  DAMAGE_RECOVERY
   OTHER
 }
 
@@ -167,14 +176,8 @@ enum RefundMethod {
   OTHER
 }
 
-enum RefundReasonKind {
-  RETURNED_ITEM
-  PRICE_ADJUSTMENT
-  EXCHANGE_SETTLEMENT
-  EXCHANGE_GOODS_NOT_RETURNED
-  OTHER
-}
-
+/// Why a returned unit came back. Distinct from the stock-reason taxonomy on
+/// adjustments: these describe the customer's situation, not the stock effect.
 enum ReturnReasonKind {
   CUSTOMER_REJECTED
   WRONG_SIZE
@@ -184,14 +187,12 @@ enum ReturnReasonKind {
   OTHER
 }
 
-enum InspectionOutcomeLine {
-  RESTOCKED
-  DAMAGED
-}
-
-enum ReceiptDisposition {
-  RESTOCKED
-  DAMAGED
+enum RefundReasonKind {
+  RETURNED_ITEM
+  PRICE_ADJUSTMENT
+  EXCHANGE_SETTLEMENT
+  EXCHANGE_GOODS_NOT_RETURNED
+  OTHER
 }
 
 enum NotificationSeverity {
@@ -206,46 +207,34 @@ enum CourierSyncStatus {
   RESOLVED
 }
 
-enum ExchangeLinkStatus {
-  PROCESSING
-  EXCHANGED
-  CANCELLED
-  RECEIVED_BACK
-}
-
-enum CostChangeSource {
-  MANUAL
-  INITIAL
-  PURCHASE
-}
-
 // ---------------------------------------------------------------------------
 // Access control
 // ---------------------------------------------------------------------------
 
 model User {
-  id            String       @id @default(cuid())
-  name          String       @db.VarChar(150)
-  email         String       @unique @db.VarChar(191)
-  username      String       @unique @db.VarChar(60)
-  phone         String?      @db.VarChar(30)
-  image         String?      @db.VarChar(500)
-  emailVerified Boolean      @default(false)
-  isActive      Boolean      @default(true)
-  mustChangePassword Boolean  @default(false)
-  themePreference String?    @db.VarChar(20)
-  lastLoginAt   DateTime?
-  roleId        String
-  role          Role         @relation(fields: [roleId], references: [id])
-  primaryStoreId String?
-  primaryStore  Store?       @relation("UserPrimaryStore", fields: [primaryStoreId], references: [id])
-  stores        UserStore[]
-  sessions      Session[]
-  accounts      Account[]
-  employee      Employee?
-  metadata      Json?
-  createdAt     DateTime     @default(now())
-  updatedAt     DateTime     @updatedAt
+  id                 String      @id @default(cuid())
+  name               String      @db.VarChar(150)
+  email              String      @unique @db.VarChar(191)
+  username           String      @unique @db.VarChar(60)
+  phone              String?     @db.VarChar(30)
+  image              String?     @db.VarChar(500)
+  emailVerified      Boolean     @default(false)
+  isActive           Boolean     @default(true)
+  mustChangePassword Boolean     @default(false)
+  themePreference    String?     @db.VarChar(20)
+  lastLoginAt        DateTime? @db.Timestamptz(3)
+  roleId             String
+  role               Role        @relation(fields: [roleId], references: [id])
+  primaryStoreId     String?
+  primaryStore       Store?      @relation("UserPrimaryStore", fields: [primaryStoreId], references: [id])
+  stores             UserStore[]
+  sessions           Session[]
+  accounts           Account[]
+  employee           Employee?
+  updatedInventoryRacks InventoryRack[] @relation("InventoryRackUpdatedBy")
+  metadata           Json?
+  createdAt          DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime    @updatedAt @db.Timestamptz(3)
 
   @@index([roleId])
   @@index([isActive])
@@ -256,11 +245,11 @@ model Session {
   token     String   @unique @db.VarChar(191)
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  expiresAt DateTime
+  expiresAt DateTime @db.Timestamptz(3)
   ipAddress String?  @db.VarChar(60)
   userAgent String?  @db.VarChar(300)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
   @@index([userId])
 }
@@ -274,12 +263,12 @@ model Account {
   accessToken           String?   @db.Text
   refreshToken          String?   @db.Text
   idToken               String?   @db.Text
-  accessTokenExpiresAt  DateTime?
-  refreshTokenExpiresAt DateTime?
+  accessTokenExpiresAt  DateTime? @db.Timestamptz(3)
+  refreshTokenExpiresAt DateTime? @db.Timestamptz(3)
   scope                 String?   @db.VarChar(500)
   password              String?   @db.VarChar(255)
-  createdAt             DateTime  @default(now())
-  updatedAt             DateTime  @updatedAt
+  createdAt             DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime  @updatedAt @db.Timestamptz(3)
 
   @@index([userId])
 }
@@ -288,33 +277,33 @@ model Verification {
   id         String   @id @default(cuid())
   identifier String   @db.VarChar(191)
   value      String   @db.VarChar(191)
-  expiresAt  DateTime
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  expiresAt  DateTime @db.Timestamptz(3)
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
 
   @@index([identifier])
 }
 
 model Role {
-  id             String           @id @default(cuid())
-  name           String           @unique @db.VarChar(100)
-  description    String?          @db.VarChar(500)
-  isSystem       Boolean          @default(false)
-  isAdministrator Boolean         @default(false)
-  users          User[]
+  id              String           @id @default(cuid())
+  name            String           @unique @db.VarChar(100)
+  description     String?          @db.VarChar(500)
+  isSystem        Boolean          @default(false)
+  isAdministrator Boolean          @default(false)
+  users           User[]
   rolePermissions RolePermission[]
-  version        Int              @default(0)
-  metadata       Json?
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @updatedAt
+  version         Int              @default(0)
+  metadata        Json?
+  createdAt       DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime         @updatedAt @db.Timestamptz(3)
 }
 
 model Permission {
-  id    String           @id @default(cuid())
-  key   String           @unique @db.VarChar(100)
-  label String           @db.VarChar(150)
-  group String           @db.VarChar(60)
-  adminOnly Boolean      @default(false)
+  id              String           @id @default(cuid())
+  key             String           @unique @db.VarChar(100)
+  label           String           @db.VarChar(150)
+  group           String           @db.VarChar(60)
+  adminOnly       Boolean          @default(false)
   rolePermissions RolePermission[]
 }
 
@@ -330,13 +319,13 @@ model RolePermission {
 }
 
 model UserStore {
-  id      String   @id @default(cuid())
-  userId  String
-  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  storeId String
-  store   Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  isPrimary Boolean @default(false)
-  createdAt DateTime @default(now())
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  storeId   String
+  store     Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@unique([userId, storeId])
   @@index([storeId])
@@ -355,44 +344,47 @@ model Store {
   phone     String?   @db.VarChar(30)
   isActive  Boolean   @default(true)
   metadata  Json?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @db.Timestamptz(3)
 
-  stockBalances  InventoryStockBalance[]
-  movements      InventoryMovement[]
-  orders         Order[]
-  purchases      Purchase[]
-  transfersOut   Transfer[]          @relation("TransferFromStore")
-  transfersIn    Transfer[]          @relation("TransferToStore")
-  userStores     UserStore[]
-  primaryForUsers User[]             @relation("UserPrimaryStore")
-  adjustments    InventoryAdjustment[]
-  receipts       PurchaseReceipt[]
-  returnReceipts ReturnReceipt[]
-  exchangeGoodsReceipts ExchangeGoodsReceipt[]
-  notifications  Notification[]
+  balances        InventoryBalance[]
+  movementsOut    InventoryMovement[]   @relation("MovementSourceStore")
+  movementsIn     InventoryMovement[]   @relation("MovementDestinationStore")
+  orders          Order[]
+  purchases       Purchase[]
+  transfersOut    Transfer[]            @relation("TransferFromStore")
+  transfersIn     Transfer[]            @relation("TransferToStore")
+  userStores      UserStore[]
+  primaryForUsers User[]                @relation("UserPrimaryStore")
+  adjustments     InventoryAdjustment[]
+  receipts        PurchaseReceipt[]
+  notifications   Notification[]
+  racks           InventoryRack[]
+  rackPending     RackPending[]
+  ecommerceSiteStores EcommerceSiteStore[]
+  ecommerceOrderForSites EcommerceSiteConfig[] @relation("EcommerceOrderStore")
 }
 
 model Employee {
-  id         String    @id @default(cuid())
-  name       String    @db.VarChar(150)
-  phone      String?   @db.VarChar(30)
-  email      String?   @db.VarChar(191)
-  address    String?   @db.VarChar(500)
-  designation String?  @db.VarChar(100)
-  joinDate   DateTime?
-  isActive   Boolean   @default(true)
-  userId     String?   @unique
-  user       User?     @relation(fields: [userId], references: [id])
-  metadata   Json?
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
+  id          String    @id @default(cuid())
+  name        String    @db.VarChar(150)
+  phone       String?   @db.VarChar(30)
+  email       String?   @db.VarChar(191)
+  address     String?   @db.VarChar(500)
+  designation String?   @db.VarChar(100)
+  joinDate    DateTime? @db.Timestamptz(3)
+  isActive    Boolean   @default(true)
+  userId      String?   @unique
+  user        User?     @relation(fields: [userId], references: [id])
+  metadata    Json?
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
 }
 
 model AppSetting {
   key       String   @id @db.VarChar(100)
   value     Json
-  updatedAt DateTime @updatedAt
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
 }
 
 /// Monotonic counters used for collision-resistant allocations (e.g. internal EAN-13 barcodes).
@@ -400,6 +392,293 @@ model BarcodeSequence {
   /// Sequence name, e.g. "variant_ean13".
   id      String @id @db.VarChar(30)
   counter Int
+}
+
+// Ecommerce storefronts (kept separate from shared catalogue and operations)
+// ---------------------------------------------------------------------------
+
+model EcommerceSite {
+  id                 String                       @id @default(cuid())
+  name               String                       @db.VarChar(150)
+  slug               String                       @unique @db.VarChar(100)
+  publicBaseUrl      String?                      @db.VarChar(500)
+  isActive           Boolean                      @default(true)
+  configuration      EcommerceSiteConfig?
+  stores             EcommerceSiteStore[]
+  products           EcommerceSiteProduct[]
+  apiCredentials     EcommerceApiCredential[]
+  customerAccounts   EcommerceCustomerAccount[]
+  orders             EcommerceOrder[]
+  trackingLogs       EcommerceTrackingLog[]
+  trackingConfig     EcommerceTrackingConfig?
+  trackingEvents     EcommerceTrackingEvent[]
+  carts              EcommerceCart[]
+  coupons            EcommerceCoupon[]
+  idempotencyRecords EcommerceIdempotencyRecord[]
+  createdAt          DateTime                     @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime                     @updatedAt @db.Timestamptz(3)
+
+  @@index([isActive])
+}
+
+model EcommerceSiteConfig {
+  siteId                String               @id
+  site                  EcommerceSite        @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  /// Required before accepting orders. Must reference a store bound in EcommerceSiteStore.
+  orderStoreId          String?
+  orderStore            Store?               @relation("EcommerceOrderStore", fields: [orderStoreId], references: [id], onDelete: SetNull)
+  allowLowStockOrders   Boolean              @default(true)
+  currency              String               @default("BDT") @db.Char(3)
+  codEnabled            Boolean              @default(true)
+  guestCheckoutEnabled  Boolean              @default(true)
+  defaultDeliveryCharge Decimal              @default(0) @db.Decimal(14, 2)
+  freeShippingThreshold Decimal?             @db.Decimal(14, 2)
+  shippingRules         Json
+  catalogMode           EcommerceCatalogMode @default(ALL_ACTIVE)
+  metaFeedEnabled       Boolean              @default(false)
+  metaFeedTitle         String?              @db.VarChar(150)
+  metaFeedDescription   String?              @db.VarChar(500)
+  trackingWebhookUrl    String?              @db.VarChar(1000)
+  /// AES-256-GCM encrypted with ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY; never returned to a client.
+  trackingWebhookSecret String?              @db.Text
+  feedTokenHash         String?              @unique @db.Char(64)
+  version               Int                  @default(0)
+  createdAt             DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime             @updatedAt @db.Timestamptz(3)
+
+  @@index([orderStoreId])
+}
+
+/// A site's associated stores contribute only their Available bucket to its
+/// aggregated public inventory. Order creation uses the single config.orderStoreId.
+model EcommerceSiteStore {
+  siteId    String
+  site      EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  storeId   String
+  store     Store         @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  createdAt DateTime      @default(now()) @db.Timestamptz(3)
+
+  @@id([siteId, storeId])
+  @@index([storeId])
+}
+
+model EcommerceSiteProduct {
+  siteId      String
+  site        EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  isPublished Boolean       @default(true)
+  createdAt   DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime      @updatedAt @db.Timestamptz(3)
+
+  @@id([siteId, productId])
+  @@index([productId, isPublished])
+}
+
+model EcommerceApiCredential {
+  id               String        @id @default(cuid())
+  siteId           String
+  site             EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  label            String        @db.VarChar(80)
+  keyPrefix        String        @unique @db.VarChar(32)
+  /// SHA-256 of the high-entropy credential; plaintext is only shown once at creation.
+  secretHash       String        @unique @db.Char(64)
+  /// Encrypted copy only for the server-side admin test playground; never sent to a browser.
+  secretCiphertext String?       @db.Text
+  scopes           Json
+  isTest           Boolean       @default(false)
+  createdById      String?       @db.VarChar(60)
+  createdByName    String?       @db.VarChar(150)
+  expiresAt        DateTime? @db.Timestamptz(3)
+  revokedAt        DateTime? @db.Timestamptz(3)
+  lastUsedAt       DateTime? @db.Timestamptz(3)
+  createdAt        DateTime      @default(now()) @db.Timestamptz(3)
+
+  @@index([siteId, revokedAt])
+  @@index([siteId, isTest, createdById])
+}
+
+model EcommerceCustomerAccount {
+  id           String                     @id @default(cuid())
+  siteId       String
+  site         EcommerceSite              @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  customerId   String
+  customer     Customer                   @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  email        String?                    @db.VarChar(191)
+  phone        String?                    @db.VarChar(30)
+  passwordHash String                     @db.VarChar(255)
+  isActive     Boolean                    @default(true)
+  sessions     EcommerceCustomerSession[]
+  orders       EcommerceOrder[]
+  carts        EcommerceCart[]
+  createdAt    DateTime                   @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime                   @updatedAt @db.Timestamptz(3)
+
+  @@unique([siteId, customerId])
+  @@unique([siteId, email])
+  @@unique([siteId, phone])
+  @@unique([id, siteId])
+  @@index([siteId, isActive])
+}
+
+model EcommerceCustomerSession {
+  id         String                   @id @default(cuid())
+  siteId     String
+  accountId  String
+  account    EcommerceCustomerAccount @relation(fields: [accountId, siteId], references: [id, siteId], onDelete: Cascade)
+  tokenHash  String                   @unique @db.Char(64)
+  expiresAt  DateTime @db.Timestamptz(3)
+  revokedAt  DateTime? @db.Timestamptz(3)
+  lastUsedAt DateTime? @db.Timestamptz(3)
+  createdAt  DateTime                 @default(now()) @db.Timestamptz(3)
+
+  @@index([siteId, accountId, expiresAt])
+}
+
+model EcommerceOrder {
+  id                String                    @id @default(cuid())
+  siteId            String
+  site              EcommerceSite             @relation(fields: [siteId], references: [id], onDelete: Restrict)
+  orderId           String                    @unique
+  order             Order                     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  customerAccountId String?
+  customerAccount   EcommerceCustomerAccount? @relation(fields: [customerAccountId], references: [id], onDelete: SetNull)
+  externalOrderId   String?                   @db.VarChar(120)
+  requestHash       String?                   @db.Char(64)
+  isTest            Boolean                   @default(false)
+  createdAt         DateTime                  @default(now()) @db.Timestamptz(3)
+
+  @@unique([siteId, externalOrderId])
+  @@index([siteId, customerAccountId, createdAt])
+  @@index([siteId, isTest, createdAt])
+}
+
+model EcommerceIdempotencyRecord {
+  siteId      String
+  site        EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  key         String        @db.VarChar(120)
+  requestHash String        @db.Char(64)
+  orderId     String?       @unique
+  order       Order?        @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  createdAt   DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime      @updatedAt @db.Timestamptz(3)
+
+  @@id([siteId, key])
+  @@index([siteId, createdAt])
+}
+
+model EcommerceTrackingLog {
+  id             String        @id @default(cuid())
+  siteId         String
+  site           EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  orderId        String
+  order          Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  sourceId       String        @unique @db.VarChar(160)
+  eventType      String        @db.VarChar(60)
+  payload        Json
+  status         String        @default("PENDING") @db.VarChar(20)
+  attempts       Int           @default(0)
+  nextAttemptAt  DateTime      @default(now()) @db.Timestamptz(3)
+  leaseToken     String?       @db.VarChar(60)
+  leaseExpiresAt DateTime? @db.Timestamptz(3)
+  lastHttpStatus Int?
+  lastError      String?       @db.VarChar(500)
+  deliveredAt    DateTime? @db.Timestamptz(3)
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
+
+  @@index([siteId, status, nextAttemptAt])
+  @@index([status, leaseExpiresAt])
+  @@index([orderId, createdAt])
+}
+
+/// Per-site tracking provider configuration. Access tokens/secrets are stored
+/// encrypted by the Ecommerce service; mappings and toggles are versioned JSON.
+model EcommerceTrackingConfig {
+  siteId                     String        @id
+  site                       EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  metaEnabled                Boolean       @default(false)
+  metaPixelId                String?       @db.VarChar(100)
+  metaAccessTokenEncrypted   String?       @db.Text
+  googleEnabled              Boolean       @default(false)
+  googleMeasurementId        String?       @db.VarChar(100)
+  googleApiSecretEncrypted   String?       @db.Text
+  tiktokEnabled              Boolean       @default(false)
+  tiktokPixelId              String?       @db.VarChar(100)
+  tiktokAccessTokenEncrypted String?       @db.Text
+  eventToggles               Json?
+  dataMapping                Json?
+  version                    Int           @default(0)
+  createdAt                  DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt                  DateTime      @updatedAt @db.Timestamptz(3)
+}
+
+/// Public and server-side event delivery records are deduplicated by the
+/// site/platform/event/event_id tuple shared with browser pixel requests.
+model EcommerceTrackingEvent {
+  id             String        @id @default(cuid())
+  siteId         String
+  site           EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  orderId        String?
+  order          Order?        @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  platform       String        @db.VarChar(20)
+  eventName      String        @db.VarChar(60)
+  eventId        String        @db.VarChar(160)
+  payload        Json
+  status         String        @default("PENDING") @db.VarChar(20)
+  attempts       Int           @default(0)
+  nextAttemptAt  DateTime      @default(now()) @db.Timestamptz(3)
+  leaseToken     String?       @db.VarChar(60)
+  leaseExpiresAt DateTime? @db.Timestamptz(3)
+  lastHttpStatus Int?
+  lastError      String?       @db.VarChar(500)
+  deliveredAt    DateTime? @db.Timestamptz(3)
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
+
+  @@unique([siteId, platform, eventName, eventId])
+  @@index([siteId, status, nextAttemptAt])
+  @@index([platform, status, nextAttemptAt])
+  @@index([orderId, createdAt])
+}
+
+/// Opaque, token-protected carts are isolated by site and optionally attached to
+/// a site customer account after sign-in/merge.
+model EcommerceCart {
+  id                String                    @id @default(cuid())
+  siteId            String
+  site              EcommerceSite             @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  customerAccountId String?
+  customerAccount   EcommerceCustomerAccount?  @relation(fields: [customerAccountId], references: [id], onDelete: SetNull)
+  tokenHash         String                    @unique @db.Char(64)
+  items             Json
+  couponCode        String?                   @db.VarChar(80)
+  expiresAt         DateTime @db.Timestamptz(3)
+  createdAt         DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime                  @updatedAt @db.Timestamptz(3)
+
+  @@index([siteId, customerAccountId, expiresAt])
+}
+
+/// A minimal site-scoped coupon definition used only by Ecommerce checkout.
+model EcommerceCoupon {
+  id               String        @id @default(cuid())
+  siteId           String
+  site             EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  code             String        @db.VarChar(80)
+  discountType     String        @db.VarChar(10)
+  discountValue    Decimal       @db.Decimal(14, 2)
+  minSubtotal      Decimal       @default(0) @db.Decimal(14, 2)
+  startsAt         DateTime? @db.Timestamptz(3)
+  expiresAt        DateTime? @db.Timestamptz(3)
+  maxUses          Int?
+  usageCount       Int           @default(0)
+  isActive         Boolean       @default(true)
+  createdAt        DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime      @updatedAt @db.Timestamptz(3)
+
+  @@unique([siteId, code])
+  @@index([siteId, isActive, expiresAt])
 }
 
 // ---------------------------------------------------------------------------
@@ -415,8 +694,8 @@ model Category {
   children  Category[] @relation("CategoryTree")
   isActive  Boolean    @default(true)
   metadata  Json?
-  createdAt DateTime   @default(now())
-  updatedAt DateTime   @updatedAt
+  createdAt DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime   @updatedAt @db.Timestamptz(3)
   products  Product[]
 
   @@index([parentId])
@@ -428,32 +707,32 @@ model Brand {
   slug      String    @unique @db.VarChar(180)
   isActive  Boolean   @default(true)
   metadata  Json?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @db.Timestamptz(3)
   products  Product[]
 }
 
 model Attribute {
-  id        String           @id @default(cuid())
-  name      String           @db.VarChar(100)
-  slug      String           @unique @db.VarChar(120)
-  position  Int              @default(0)
-  isActive  Boolean          @default(true)
-  values    AttributeValue[]
+  id                String             @id @default(cuid())
+  name              String             @db.VarChar(100)
+  slug              String             @unique @db.VarChar(120)
+  position          Int                @default(0)
+  isActive          Boolean            @default(true)
+  values            AttributeValue[]
   productAttributes ProductAttribute[]
-  createdAt DateTime         @default(now())
-  updatedAt DateTime         @updatedAt
+  createdAt         DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime           @updatedAt @db.Timestamptz(3)
 }
 
 model AttributeValue {
-  id          String    @id @default(cuid())
-  attributeId String
-  attribute   Attribute @relation(fields: [attributeId], references: [id], onDelete: Cascade)
-  value       String    @db.VarChar(100)
-  slug        String    @db.VarChar(120)
-  position    Int       @default(0)
-  isActive    Boolean   @default(true)
-  variants    ProductVariantAttribute[]
+  id                     String                    @id @default(cuid())
+  attributeId            String
+  attribute              Attribute                 @relation(fields: [attributeId], references: [id], onDelete: Cascade)
+  value                  String                    @db.VarChar(100)
+  slug                   String                    @db.VarChar(120)
+  position               Int                       @default(0)
+  isActive               Boolean                   @default(true)
+  variants               ProductVariantAttribute[]
   productAttributeValues ProductAttributeValue[]
 
   @@unique([attributeId, value])
@@ -461,35 +740,34 @@ model AttributeValue {
 }
 
 model Product {
-  id            String      @id @default(cuid())
-  title         String      @db.VarChar(150)
-  slug          String      @unique @db.VarChar(180)
-  baseSku       String      @unique @db.VarChar(80)
-  productType   ProductType
-  categoryId    String
-  category      Category    @relation(fields: [categoryId], references: [id])
-  brandId       String?
-  brand         Brand?      @relation(fields: [brandId], references: [id])
-  description   String?     @db.Text
-  status        RecordStatus @default(ACTIVE)
-  isFeatured    Boolean     @default(false)
-  sellingPrice  Decimal     @db.Decimal(14, 2)
-  discountPrice Decimal?    @db.Decimal(14, 2)
-  purchaseCost  Decimal?    @db.Decimal(14, 2)
+  id                String             @id @default(cuid())
+  title             String             @db.VarChar(150)
+  slug              String             @unique @db.VarChar(180)
+  baseSku           String             @unique @db.VarChar(80)
+  productType       ProductType
+  categoryId        String
+  category          Category           @relation(fields: [categoryId], references: [id])
+  brandId           String?
+  brand             Brand?             @relation(fields: [brandId], references: [id])
+  description       String?            @db.Text
+  status            RecordStatus       @default(ACTIVE)
+  isFeatured        Boolean            @default(false)
+  sellingPrice      Decimal            @db.Decimal(14, 2)
+  discountPrice     Decimal?           @db.Decimal(14, 2)
   lowStockThreshold Int?
-  seoTitle      String?     @db.VarChar(200)
-  seoDescription String?    @db.VarChar(400)
-  primaryImage  String?     @db.VarChar(1000)
-  images        ProductImage[]
-  variants      ProductVariant[]
-  stockItems    StockItem[]
-  costHistory   PurchaseCostHistory[]
-  attributes    ProductAttribute[]
-  metadata      Json?
-  version       Int         @default(0)
-  createdAt     DateTime    @default(now())
-  updatedAt     DateTime    @updatedAt
-  archivedAt    DateTime?
+  seoTitle          String?            @db.VarChar(200)
+  seoDescription    String?            @db.VarChar(400)
+  primaryImage      String?            @db.VarChar(1000)
+  images            ProductImage[]
+  variants          ProductVariant[]
+  stockItems        StockItem[]
+  attributes        ProductAttribute[]
+  metadata          Json?
+  version           Int                @default(0)
+  createdAt         DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime           @updatedAt @db.Timestamptz(3)
+  archivedAt        DateTime? @db.Timestamptz(3)
+  ecommerceSiteOverrides EcommerceSiteProduct[]
 
   @@index([categoryId])
   @@index([brandId])
@@ -510,50 +788,52 @@ model ProductImage {
 }
 
 model ProductAttribute {
-  id          String         @id @default(cuid())
+  id          String                  @id @default(cuid())
   productId   String
-  product     Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  product     Product                 @relation(fields: [productId], references: [id], onDelete: Cascade)
   attributeId String
-  attribute   Attribute      @relation(fields: [attributeId], references: [id])
+  attribute   Attribute               @relation(fields: [attributeId], references: [id])
   values      ProductAttributeValue[]
 
   @@unique([productId, attributeId])
 }
 
 model ProductAttributeValue {
-  id                  String            @id @default(cuid())
-  productAttributeId  String
-  productAttribute    ProductAttribute  @relation(fields: [productAttributeId], references: [id], onDelete: Cascade)
-  attributeValueId    String
-  attributeValue      AttributeValue    @relation(fields: [attributeValueId], references: [id])
+  id                 String           @id @default(cuid())
+  productAttributeId String
+  productAttribute   ProductAttribute @relation(fields: [productAttributeId], references: [id], onDelete: Cascade)
+  attributeValueId   String
+  attributeValue     AttributeValue   @relation(fields: [attributeValueId], references: [id])
   /// Optional photo for this attribute value (e.g. the photo for "Red").
   /// Variants inherit it when they have no image of their own, in the order
   /// variant image -> attribute image -> product image.
-  imageUrl            String?           @db.VarChar(1000)
+  imageUrl           String?          @db.VarChar(1000)
 
   @@unique([productAttributeId, attributeValueId])
 }
 
 model ProductVariant {
-  id            String      @id @default(cuid())
+  id            String                    @id @default(cuid())
   productId     String
-  product       Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
-  sku           String      @unique @db.VarChar(80)
+  product       Product                   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  sku           String                    @unique @db.VarChar(80)
   /// Internal EAN-13-compatible barcode (13 numeric chars, incl. check digit). Immutable after assignment.
-  barcode       String?     @unique @db.Char(13)
-  label         String      @db.VarChar(200)
-  purchaseCost  Decimal?    @db.Decimal(14, 2)
-  sellingPrice  Decimal?    @db.Decimal(14, 2)
-  discountPrice Decimal?    @db.Decimal(14, 2)
-  imageUrl      String?     @db.VarChar(1000)
-  isActive      Boolean     @default(true)
-  position      Int         @default(0)
+  barcode       String?                   @unique @db.Char(13)
+  label         String                    @db.VarChar(200)
+  /// Current unit cost of this variant. Maintained manually; purchase receipts record their
+  /// own historical unit cost and never overwrite this value (policy §6).
+  cost          Decimal?                  @db.Decimal(14, 2)
+  sellingPrice  Decimal?                  @db.Decimal(14, 2)
+  discountPrice Decimal?                  @db.Decimal(14, 2)
+  imageUrl      String?                   @db.VarChar(1000)
+  isActive      Boolean                   @default(true)
+  position      Int                       @default(0)
   attributes    ProductVariantAttribute[]
   stockItem     StockItem?
   metadata      Json?
-  version       Int         @default(0)
-  createdAt     DateTime    @default(now())
-  updatedAt     DateTime    @updatedAt
+  version       Int                       @default(0)
+  createdAt     DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime                  @updatedAt @db.Timestamptz(3)
 
   @@index([productId])
   @@index([isActive])
@@ -575,165 +855,280 @@ model ProductVariantAttribute {
 // inventory, purchases, orders and transfers. Regular products have exactly
 // one (using the product SKU); variant products have exactly one per variant.
 model StockItem {
-  id            String         @id @default(cuid())
-  sku           String         @unique @db.VarChar(80)
+  id                String          @id @default(cuid())
+  sku               String          @unique @db.VarChar(80)
   /// Internal EAN-13 barcode (13 numeric chars). Immutable; unique across all sellable items/outlets.
-  barcode       String?        @unique @db.Char(13)
-  productId     String
-  product       Product        @relation(fields: [productId], references: [id])
-  variantId     String?        @unique
-  variant       ProductVariant? @relation(fields: [variantId], references: [id])
-  title         String         @db.VarChar(200)
-  variantLabel  String?        @db.VarChar(200)
-  listPrice     Decimal        @db.Decimal(14, 2)
-  sellingPrice  Decimal        @db.Decimal(14, 2)
-  discountPrice Decimal?       @db.Decimal(14, 2)
-  imageUrl      String?        @db.VarChar(1000)
-  isActive      Boolean        @default(true)
+  barcode           String?         @unique @db.Char(13)
+  productId         String
+  product           Product         @relation(fields: [productId], references: [id])
+  variantId         String?         @unique
+  variant           ProductVariant? @relation(fields: [variantId], references: [id])
+  title             String          @db.VarChar(200)
+  variantLabel      String?         @db.VarChar(200)
+  listPrice         Decimal         @db.Decimal(14, 2)
+  sellingPrice      Decimal         @db.Decimal(14, 2)
+  discountPrice     Decimal?        @db.Decimal(14, 2)
+  imageUrl          String?         @db.VarChar(1000)
+  isActive          Boolean         @default(true)
   lowStockThreshold Int?
-  /**
-   * Weighted average purchase cost, recalculated on every receipt (policy BP-19):
-   * (previous value + new batch value) / (previous units + new units). Null until
-   * the item has ever been received with a cost. Adjustments never change it.
-   */
-  averageCost   Decimal?       @db.Decimal(14, 2)
-  metadata      Json?
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
+  /// Current unit cost lives on the variant (policy §6); a purchase receipt records
+  /// its own historical cost and never rewrites it.
+  metadata          Json?
+  createdAt         DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime        @updatedAt @db.Timestamptz(3)
 
-  stockBalances InventoryStockBalance[]
-  movements     InventoryMovement[]
-  orderLines    OrderLine[]
-  purchaseLines PurchaseLine[]
-  transferLines TransferLine[]
-  costHistory   PurchaseCostHistory[]
-  receiptLines  PurchaseReceiptLine[]
+  balances        InventoryBalance[]
+  movements       InventoryMovement[]
+  adjustmentLines InventoryAdjustmentLine[]
+  orderLines      OrderLine[]
+  purchaseLines   PurchaseLine[]
+  transferLines   TransferLine[]
+  receiptLines    PurchaseReceiptLine[]
+  rackStocks      RackStock[]
+  rackPending     RackPending[]
 
   @@index([productId])
   @@index([isActive])
 }
 
-model PurchaseCostHistory {
-  id           String    @id @default(cuid())
-  stockItemId  String
-  stockItem    StockItem @relation(fields: [stockItemId], references: [id])
-  productId    String
-  product      Product   @relation(fields: [productId], references: [id])
-  variantId    String?
-  source       CostChangeSource @default(MANUAL)
-  previousCost Decimal?  @db.Decimal(14, 2)
-  newCost      Decimal?  @db.Decimal(14, 2)
-  reason       String?   @db.VarChar(500)
-  changedById  String?
-  changedAt    DateTime  @default(now())
-  metadata     Json?
-
-  @@index([stockItemId, changedAt])
-  @@index([productId, changedAt])
-}
-
 // ---------------------------------------------------------------------------
-// Inventory
+// ---------------------------------------------------------------------------
+// Inventory (policy §5): balances are projections of an append-only ledger
 // ---------------------------------------------------------------------------
 
-model InventoryStockBalance {
-  id             String      @id @default(cuid())
-  stockItemId    String
-  stockItem      StockItem   @relation(fields: [stockItemId], references: [id])
-  storeId        String
-  store          Store       @relation(fields: [storeId], references: [id])
-  onHand         Int         @default(0)
-  reserved       Int         @default(0)
-  pendingInspection Int      @default(0)
-  damaged        Int         @default(0)
-  version        Int         @default(0)
-  metadata       Json?
-  updatedAt      DateTime    @updatedAt @default(now())
+/// Current quantity of one variant in one bucket. Every named bucket except
+/// Null is store-scoped; Null is a black hole and has no balance row.
+/// PostgreSQL unique constraints permit multiple NULL values; actual balances are store-scoped, while the NULL bucket has no balance row.
+model InventoryBalance {
+  id          String          @id @default(cuid())
+  stockItemId String
+  stockItem   StockItem       @relation(fields: [stockItemId], references: [id])
+  storeId     String?
+  store       Store?          @relation(fields: [storeId], references: [id])
+  bucket      InventoryBucket
+  quantity    Int             @default(0)
+  version     Int             @default(0)
+  updatedAt   DateTime        @updatedAt @db.Timestamptz(3)
 
-  @@unique([stockItemId, storeId])
+  @@unique([stockItemId, bucket, storeId], map: "balance_variant_bucket_store")
+  @@index([bucket, storeId])
   @@index([storeId])
 }
 
-model InventoryMovement {
-  id           String      @id @default(cuid())
-  stockItemId  String
-  stockItem    StockItem   @relation(fields: [stockItemId], references: [id])
-  storeId      String
-  store        Store       @relation(fields: [storeId], references: [id])
-  bucket       StockBucket @default(SELLABLE)
-  quantity     Int
-  balanceAfter Int
-  movementType MovementType
-  referenceType String?    @db.VarChar(40)
-  referenceId  String?     @db.VarChar(40)
-  referenceNumber String?  @db.VarChar(40)
-  reason       String?     @db.VarChar(500)
-  note         String?
-  actorId      String?
-  actorName    String?     @db.VarChar(150)
-  metadata     Json?
-  createdAt    DateTime    @default(now())
+/// Physical store locations for On hand stock. Rack quantities are direct
+/// stored values, separate from InventoryBalance and InventoryMovement.
+model InventoryRack {
+  id            String      @id @default(cuid())
+  storeId       String
+  store         Store       @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  number        Int
+  stockRows     RackStock[]
+  updatedById   String?
+  updatedBy     User?       @relation("InventoryRackUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  updatedByName String?     @db.VarChar(150)
+  version       Int         @default(0)
+  createdAt     DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime    @updatedAt @db.Timestamptz(3)
 
-  @@index([stockItemId, createdAt])
-  @@index([storeId, createdAt])
-  @@index([movementType])
-  @@index([referenceType, referenceId])
-  @@index([createdAt])
+  @@unique([storeId, number], map: "inventory_rack_store_number")
+  @@index([storeId])
 }
 
-model InventoryAdjustment {
-  id           String      @id @default(cuid())
-  code         String      @unique @db.VarChar(30)
-  stockItemId  String
-  storeId      String
-  store        Store       @relation(fields: [storeId], references: [id])
-  bucket       StockBucket
-  direction    Int
-  quantity     Int
-  reasonKind   AdjustmentReasonKind
-  reason       String?     @db.VarChar(500)
-  note         String?     @db.VarChar(500)
-  onHandBefore Int
-  onHandAfter  Int
-  isOverride   Boolean     @default(false)
-  /** Mandatory explanation when the override checkbox was used (spec 4.3). */
-  overrideReason String?   @db.VarChar(500)
-  actorId      String?
-  actorName    String?     @db.VarChar(150)
-  idempotencyKey String?   @unique @db.VarChar(80)
-  metadata     Json?
-  createdAt    DateTime    @default(now())
+/// Stored physical quantity for one sellable item in one rack. Zero rows may be
+/// retained for optimistic concurrency; this table is not an inventory ledger.
+model RackStock {
+  id          String        @id @default(cuid())
+  rackId      String
+  rack        InventoryRack @relation(fields: [rackId], references: [id], onDelete: Cascade)
+  stockItemId String
+  stockItem   StockItem     @relation(fields: [stockItemId], references: [id], onDelete: Cascade)
+  quantity    Int           @default(0)
+  version     Int           @default(0)
+  createdAt   DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime      @updatedAt @db.Timestamptz(3)
 
-  @@index([storeId, createdAt])
+  @@unique([rackId, stockItemId], map: "rack_stock_rack_item")
   @@index([stockItemId])
 }
 
+/// Work waiting for staff to place On hand stock onto racks or remove it from
+/// racks. Pending counts are not inventory buckets and have no movement ledger.
+model RackPending {
+  id          String    @id @default(cuid())
+  storeId     String
+  store       Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  stockItemId String
+  stockItem   StockItem @relation(fields: [stockItemId], references: [id], onDelete: Cascade)
+  pendingIn   Int       @default(0)
+  pendingOut  Int       @default(0)
+  version     Int       @default(0)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
+
+  @@unique([storeId, stockItemId], map: "rack_pending_store_item")
+  @@index([stockItemId])
+}
+
+/// Immutable, append-only history of every inventory quantity movement. Balances
+/// are only ever written together with one of these rows.
+model InventoryMovement {
+  id                 String                @id @default(cuid())
+  stockItemId        String
+  stockItem          StockItem             @relation(fields: [stockItemId], references: [id])
+  sourceBucket       InventoryBucket
+  destinationBucket  InventoryBucket
+  sourceStoreId      String?
+  sourceStore        Store?                @relation("MovementSourceStore", fields: [sourceStoreId], references: [id])
+  destinationStoreId String?
+  destinationStore   Store?                @relation("MovementDestinationStore", fields: [destinationStoreId], references: [id])
+  /// Positive quantity. Direction is expressed by the bucket pair.
+  quantity           Int
+  movementType       InventoryMovementType
+  /// ORDER | PURCHASE | ADJUSTMENT | TRANSFER (policy §2.2).
+  referenceType      String                @db.VarChar(20)
+  referenceId        String                @db.VarChar(60)
+  referenceNumber    String?               @db.VarChar(40)
+  /**
+   * The document line this movement belongs to. Typed columns point at real
+   * foreign keys instead of loose ids; every Purchase movement references its
+   * purchase line and receipt movements also point to the exact receipt line.
+   * Other reference types use one matching line column (database check, policy §2.2).
+   */
+  /**
+   * Typed line references deliberately restrict deletes and updates: a document
+   * line holding movements is history and is never removed or detached.
+   */
+  orderLineId        String?
+  orderLine          OrderLine?            @relation(fields: [orderLineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  purchaseLineId     String?
+  purchaseLine       PurchaseLine?         @relation(fields: [purchaseLineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  receiptLineId       String?
+  receiptLine         PurchaseReceiptLine?    @relation(fields: [receiptLineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  adjustmentLineId   String?
+  adjustmentLine     InventoryAdjustmentLine? @relation(fields: [adjustmentLineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  transferLineId     String?
+  transferLine       TransferLine?         @relation(fields: [transferLineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  /** Groups every movement created by one user or system action (policy §2.1). */
+  operationId        String                @db.VarChar(60)
+  /** Retrying the same action must not duplicate its movements (policy §6). */
+  idempotencyKey     String?               @unique @db.VarChar(120)
+  reason             String?               @db.VarChar(500)
+  /// Set when this row reverses another movement.
+  reversesMovementId String?               @db.VarChar(60)
+  reversesMovement   InventoryMovement?    @relation("MovementReversal", fields: [reversesMovementId], references: [id])
+  reversedByMovements InventoryMovement[]   @relation("MovementReversal")
+  actorId            String?
+  actorName          String?               @db.VarChar(150)
+  isSystem           Boolean               @default(false)
+  /// Snapshot of each touched balance after this movement, for audit.
+  sourceAfter        Int?
+  destinationAfter   Int?
+  metadata           Json?
+  createdAt          DateTime              @default(now()) @db.Timestamptz(3)
+
+  @@index([stockItemId, createdAt])
+  @@index([movementType, createdAt])
+  @@index([referenceType, referenceId])
+  @@index([operationId])
+  @@index([orderLineId])
+  @@index([purchaseLineId])
+  @@index([receiptLineId])
+  @@index([reversesMovementId])
+  @@index([adjustmentLineId])
+  @@index([transferLineId])
+  @@index([sourceStoreId, createdAt])
+  @@index([destinationStoreId, createdAt])
+  @@index([createdAt])
+}
+
+/// Adjustment document (policy §12). Posted adjustments are corrected by reversal
+/// plus a replacement, never edited.
+model InventoryAdjustment {
+  id                   String                    @id @default(cuid())
+  code                 String                    @unique @db.VarChar(30)
+  storeId              String
+  store                Store                     @relation(fields: [storeId], references: [id])
+  adjustmentDate       DateTime @db.Timestamptz(3)
+  reasonKind           AdjustmentReasonKind
+  reason               String                    @db.VarChar(500)
+  note                 String?                   @db.VarChar(500)
+  status               InventoryAdjustmentStatus @default(DRAFT)
+  /// Set when another adjustment's reversal created this replacement entry.
+  reversesAdjustmentId String?                   @unique @db.VarChar(60)
+  postedAt             DateTime? @db.Timestamptz(3)
+  postedById           String?
+  postedByName         String?                   @db.VarChar(150)
+  /// Created by one person, posted (approved) by another where approval applies (§5.4).
+  approvedAt           DateTime? @db.Timestamptz(3)
+  approvedById         String?
+  approvedByName       String?                   @db.VarChar(150)
+  reversedAt           DateTime? @db.Timestamptz(3)
+  reversedById         String?
+  reversedByName       String?                   @db.VarChar(150)
+  reversalReason       String?                   @db.VarChar(500)
+  createdById          String?
+  createdByName        String?                   @db.VarChar(150)
+  idempotencyKey       String?                   @unique @db.VarChar(80)
+  version              Int                       @default(0)
+  metadata             Json?
+  createdAt            DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime                  @updatedAt @db.Timestamptz(3)
+
+  lines InventoryAdjustmentLine[]
+
+  @@index([storeId, status])
+  @@index([createdAt])
+}
+
+model InventoryAdjustmentLine {
+  id                String              @id @default(cuid())
+  adjustmentId      String
+  adjustment        InventoryAdjustment @relation(fields: [adjustmentId], references: [id], onDelete: Cascade)
+  stockItemId       String
+  stockItem         StockItem           @relation(fields: [stockItemId], references: [id])
+  sourceBucket      InventoryBucket
+  destinationBucket InventoryBucket
+  /// Store whose balance is changed; every valid movement touches a store-scoped bucket.
+  storeId           String?
+  quantity          Int
+  reason            String?             @db.VarChar(500)
+  position          Int                 @default(0)
+  movementIds       Json?
+  metadata          Json?
+  inventoryMovements InventoryMovement[]
+
+  @@index([adjustmentId])
+  @@index([stockItemId])
+}
+
+/// Immediate store-to-store transfer (policy §11). Posted atomically; corrected
+/// only by a compensating reversal.
 model Transfer {
-  id           String         @id @default(cuid())
-  code         String         @unique @db.VarChar(30)
-  fromStoreId  String
-  fromStore    Store          @relation("TransferFromStore", fields: [fromStoreId], references: [id])
-  toStoreId    String
-  toStore      Store          @relation("TransferToStore", fields: [toStoreId], references: [id])
-  status       TransferStatus @default(DRAFT)
-  note         String?        @db.VarChar(500)
-  sendNote     String?        @db.VarChar(500)
-  receiveNote  String?        @db.VarChar(500)
-  lines        TransferLine[]
-  createdById  String?
-  createdByName String?       @db.VarChar(150)
-  sentAt       DateTime?
-  sentById     String?
-  receivedAt   DateTime?
-  receivedById String?
-  receivedByName String?      @db.VarChar(150)
-  cancelledAt  DateTime?
-  cancelReason String?        @db.VarChar(500)
-  idempotencyKey String?      @unique @db.VarChar(80)
-  version      Int            @default(0)
-  metadata     Json?
-  createdAt    DateTime       @default(now())
-  updatedAt    DateTime       @updatedAt
+  id             String         @id @default(cuid())
+  code           String         @unique @db.VarChar(30)
+  fromStoreId    String
+  fromStore      Store          @relation("TransferFromStore", fields: [fromStoreId], references: [id])
+  toStoreId      String
+  toStore        Store          @relation("TransferToStore", fields: [toStoreId], references: [id])
+  transferDate   DateTime @db.Timestamptz(3)
+  status         TransferStatus @default(POSTED)
+  note           String?        @db.VarChar(500)
+  postedAt       DateTime? @db.Timestamptz(3)
+  postedById     String?
+  postedByName   String?        @db.VarChar(150)
+  reversedAt     DateTime? @db.Timestamptz(3)
+  reversedById   String?
+  reversedByName String?        @db.VarChar(150)
+  reversalReason String?        @db.VarChar(500)
+  createdById    String?
+  createdByName  String?        @db.VarChar(150)
+  idempotencyKey String?        @unique @db.VarChar(80)
+  version        Int            @default(0)
+  metadata       Json?
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime       @updatedAt @db.Timestamptz(3)
+
+  lines TransferLine[]
 
   @@index([fromStoreId, status])
   @@index([toStoreId, status])
@@ -741,161 +1136,188 @@ model Transfer {
 }
 
 model TransferLine {
-  id          String   @id @default(cuid())
-  transferId  String
-  transfer    Transfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
-  stockItemId String
-  stockItem   StockItem @relation(fields: [stockItemId], references: [id])
-  quantity    Int
-  receivedQuantity Int @default(0)
-  snapshotTitle String @db.VarChar(200)
-  snapshotSku String   @db.VarChar(80)
-  snapshotVariantLabel String? @db.VarChar(200)
+  id                   String    @id @default(cuid())
+  transferId           String
+  transfer             Transfer  @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  stockItemId          String
+  stockItem            StockItem @relation(fields: [stockItemId], references: [id])
+  quantity             Int
+  snapshotTitle        String    @db.VarChar(200)
+  snapshotSku          String    @db.VarChar(80)
+  snapshotVariantLabel String?   @db.VarChar(200)
+  movementIds          Json?
+  inventoryMovements   InventoryMovement[]
 
   @@index([transferId])
   @@index([stockItemId])
 }
 
 // ---------------------------------------------------------------------------
-// Purchasing
+// Purchasing (policy §10)
 // ---------------------------------------------------------------------------
 
 model Supplier {
-  id            String   @id @default(cuid())
-  code          String   @unique @db.VarChar(30)
-  name          String   @db.VarChar(200)
-  contactPerson String?  @db.VarChar(200)
-  phone         String?  @db.VarChar(30)
-  email         String?  @db.VarChar(191)
-  address       String?  @db.VarChar(500)
-  note          String?  @db.VarChar(1000)
-  isActive      Boolean  @default(true)
+  id            String     @id @default(cuid())
+  code          String     @unique @db.VarChar(30)
+  name          String     @db.VarChar(200)
+  contactPerson String?    @db.VarChar(200)
+  phone         String?    @db.VarChar(30)
+  email         String?    @db.VarChar(191)
+  address       String?    @db.VarChar(500)
+  note          String?    @db.VarChar(1000)
+  isActive      Boolean    @default(true)
   purchases     Purchase[]
   createdById   String?
-  createdByName String?  @db.VarChar(150)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  createdByName String?    @db.VarChar(150)
+  createdAt     DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime   @updatedAt @db.Timestamptz(3)
 
   @@unique([name])
   @@index([isActive])
-  @@index([name])
 }
 
 model Purchase {
-  id                String         @id @default(cuid())
-  code              String         @unique @db.VarChar(30)
-  status            PurchaseStatus @default(PENDING)
-  storeId           String
-  store             Store          @relation(fields: [storeId], references: [id])
-  purchaseDate      DateTime
-  supplierId        String?
-  supplier          Supplier?      @relation(fields: [supplierId], references: [id])
-  supplierName      String?        @db.VarChar(200)
-  supplierContactPerson String?    @db.VarChar(200)
-  supplierPhone     String?        @db.VarChar(30)
-  supplierEmail     String?        @db.VarChar(191)
-  supplierAddress   String?        @db.VarChar(500)
-  supplierInvoiceNo String?        @db.VarChar(100)
-  declaredTotal     Decimal?       @db.Decimal(14, 2)
-  extraCharge       Decimal?       @db.Decimal(14, 2)
-  note              String?        @db.VarChar(1000)
-  lines             PurchaseLine[]
-  receipts          PurchaseReceipt[]
-  createdById       String?
-  createdByName     String?        @db.VarChar(150)
-  cancelledAt       DateTime?
-  cancelReason      String?        @db.VarChar(500)
-  idempotencyKey    String?        @unique @db.VarChar(80)
-  version           Int            @default(0)
-  metadata          Json?
-  createdAt         DateTime       @default(now())
-  updatedAt         DateTime       @updatedAt
+  id                  String            @id @default(cuid())
+  code                String            @unique @db.VarChar(30)
+  status              PurchaseStatus    @default(PENDING)
+  /// The one store this purchase belongs to. Receipts always land here and it
+  /// can never change (policy §3.2).
+  storeId             String
+  store               Store             @relation(fields: [storeId], references: [id])
+  purchaseDate        DateTime @db.Timestamptz(3)
+  vendorId            String?
+  vendor              Supplier?         @relation(fields: [vendorId], references: [id])
+  vendorName          String?           @db.VarChar(200)
+  vendorContactPerson String?           @db.VarChar(200)
+  vendorPhone         String?           @db.VarChar(30)
+  vendorEmail         String?           @db.VarChar(191)
+  vendorAddress       String?           @db.VarChar(500)
+  invoiceNo           String?           @db.VarChar(100)
+  declaredTotal       Decimal?          @db.Decimal(14, 2)
+  extraCharge         Decimal?          @db.Decimal(14, 2)
+  note                String?           @db.VarChar(1000)
+  lines               PurchaseLine[]
+  receipts            PurchaseReceipt[]
+  createdById         String?
+  createdByName       String?           @db.VarChar(150)
+  completedAt         DateTime? @db.Timestamptz(3)
+  completedById       String?
+  completedByName     String?           @db.VarChar(150)
+  cancelledAt         DateTime? @db.Timestamptz(3)
+  cancelledById       String?
+  cancelledByName     String?           @db.VarChar(150)
+  cancelReason        String?           @db.VarChar(500)
+  idempotencyKey      String?           @unique @db.VarChar(80)
+  version             Int               @default(0)
+  metadata            Json?
+  createdAt           DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime          @updatedAt @db.Timestamptz(3)
 
   @@index([storeId, status])
-  @@index([purchaseDate])
   @@index([status])
-  @@index([supplierId])
+  @@index([purchaseDate])
+  @@index([vendorId])
 }
 
+/// Ordered quantity is always Received + Pending + Lost. Unit cost is historical.
 model PurchaseLine {
-  id            String   @id @default(cuid())
-  purchaseId    String
-  purchase      Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
-  stockItemId   String
-  stockItem     StockItem @relation(fields: [stockItemId], references: [id])
-  quantity      Int
-  receivedQuantity Int   @default(0)
-  plannedUnitCost Decimal? @db.Decimal(14, 2)
-  snapshotTitle String   @db.VarChar(200)
-  snapshotSku   String   @db.VarChar(80)
-  snapshotVariantLabel String? @db.VarChar(200)
-  position      Int      @default(0)
-  metadata      Json?
+  id                   String    @id @default(cuid())
+  purchaseId           String
+  purchase             Purchase  @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  stockItemId          String
+  stockItem            StockItem @relation(fields: [stockItemId], references: [id])
+  orderedQuantity      Int
+  receivedQuantity     Int       @default(0)
+  lostQuantity         Int       @default(0)
+  /// Quantity received beyond the order. Outside Ordered = Received + Pending + Lost (policy §3.3).
+  extraReceivedQuantity Int      @default(0)
+  /// Purchase-time unit cost. Recorded for the document; never rewrites variant cost.
+  unitCost             Decimal?  @db.Decimal(14, 2)
+  snapshotTitle        String    @db.VarChar(200)
+  snapshotSku          String    @db.VarChar(80)
+  snapshotVariantLabel String?   @db.VarChar(200)
+  position             Int       @default(0)
+  metadata             Json?
+  inventoryMovements   InventoryMovement[]
+  receiptLines          PurchaseReceiptLine[]
 
   @@index([purchaseId])
   @@index([stockItemId])
 }
 
 model PurchaseReceipt {
-  id            String    @id @default(cuid())
-  code          String    @unique @db.VarChar(30)
-  purchaseId    String
-  purchase      Purchase  @relation(fields: [purchaseId], references: [id])
-  storeId       String
-  store         Store     @relation(fields: [storeId], references: [id])
-  receivedAt    DateTime
-  note          String?   @db.VarChar(500)
-  receivedById  String?
-  receivedByName String?  @db.VarChar(150)
-  lines         PurchaseReceiptLine[]
-  hasOverReceipt Boolean  @default(false)
-  overReceiptReason String? @db.VarChar(500)
-  idempotencyKey String?  @unique @db.VarChar(80)
-  metadata      Json?
-  createdAt     DateTime  @default(now())
+  id             String                @id @default(cuid())
+  code           String                @unique @db.VarChar(30)
+  purchaseId     String
+  purchase       Purchase              @relation(fields: [purchaseId], references: [id])
+  /// Always the purchase's store (policy §3.2); there is no per-receipt choice.
+  storeId        String
+  store          Store                 @relation(fields: [storeId], references: [id])
+  receivedAt     DateTime @db.Timestamptz(3)
+  note           String?               @db.VarChar(500)
+  receivedById   String?
+  receivedByName String?               @db.VarChar(150)
+  lines          PurchaseReceiptLine[]
+  idempotencyKey String?               @unique @db.VarChar(80)
+  metadata       Json?
+  deletedAt      DateTime? @db.Timestamptz(3)
+  deletedById    String?
+  deletedByName  String?               @db.VarChar(150)
+  deleteReason   String?               @db.VarChar(500)
+  createdAt      DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime              @default(now()) @updatedAt @db.Timestamptz(3)
 
-  @@index([purchaseId])
+  @@index([purchaseId, deletedAt])
   @@index([storeId, receivedAt])
 }
 
 model PurchaseReceiptLine {
-  id              String          @id @default(cuid())
-  receiptId       String
-  receipt         PurchaseReceipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
-  purchaseLineId  String
-  stockItemId     String
-  stockItem       StockItem       @relation(fields: [stockItemId], references: [id])
-  quantity        Int
-  overQuantity    Int             @default(0)
-  actualUnitCost  Decimal         @db.Decimal(14, 2)
-  lineTotal       Decimal         @db.Decimal(14, 2)
-  snapshotTitle   String          @db.VarChar(200)
-  snapshotSku     String          @db.VarChar(80)
-  metadata        Json?
+  id             String          @id @default(cuid())
+  receiptId      String
+  receipt        PurchaseReceipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  purchaseLineId String
+  purchaseLine   PurchaseLine @relation(fields: [purchaseLineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  stockItemId    String
+  stockItem      StockItem       @relation(fields: [stockItemId], references: [id])
+  quantity       Int
+  /// Extra stock is also an auditable receipt, but sits outside the ordered quantity invariant.
+  isExtraReceived Boolean         @default(false)
+  unitCost       Decimal         @db.Decimal(14, 2)
+  lineTotal      Decimal         @db.Decimal(14, 2)
+  snapshotTitle  String          @db.VarChar(200)
+  snapshotSku    String          @db.VarChar(80)
+  metadata       Json?
+  deletedAt      DateTime? @db.Timestamptz(3)
+  deletedById    String?
+  deletedByName  String?         @db.VarChar(150)
+  deleteReason   String?         @db.VarChar(500)
+  updatedAt      DateTime        @default(now()) @updatedAt @db.Timestamptz(3)
+  inventoryMovements InventoryMovement[]
 
-  @@index([receiptId])
+  @@unique([receiptId, purchaseLineId])
+  @@index([receiptId, deletedAt])
   @@index([purchaseLineId])
 }
 
-// ---------------------------------------------------------------------------
 // Customers
 // ---------------------------------------------------------------------------
 
 model Customer {
-  id            String    @id @default(cuid())
-  code          String    @unique @db.VarChar(30)
-  name          String    @db.VarChar(150)
-  primaryPhone  String?   @db.VarChar(30)
-  altPhone      String?   @db.VarChar(30)
-  email         String?   @db.VarChar(191)
-  status        RecordStatus @default(ACTIVE)
-  notes         String?   @db.VarChar(1000)
-  addresses     CustomerAddress[]
-  orders        Order[]
-  metadata      Json?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
-  archivedAt    DateTime?
+  id           String            @id @default(cuid())
+  code         String            @unique @db.VarChar(30)
+  name         String            @db.VarChar(150)
+  primaryPhone String?           @db.VarChar(30)
+  altPhone     String?           @db.VarChar(30)
+  email        String?           @db.VarChar(191)
+  status       RecordStatus      @default(ACTIVE)
+  notes        String?           @db.VarChar(1000)
+  addresses    CustomerAddress[]
+  orders       Order[]
+  metadata     Json?
+  createdAt    DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime          @updatedAt @db.Timestamptz(3)
+  archivedAt   DateTime? @db.Timestamptz(3)
+  ecommerceAccounts EcommerceCustomerAccount[]
 
   @@index([primaryPhone])
   @@index([altPhone])
@@ -904,18 +1326,18 @@ model Customer {
 }
 
 model CustomerAddress {
-  id         String   @id @default(cuid())
-  customerId String
-  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  label      String?  @db.VarChar(80)
+  id          String   @id @default(cuid())
+  customerId  String
+  customer    Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  label       String?  @db.VarChar(80)
   addressLine String   @db.VarChar(500)
-  district   String   @db.VarChar(100)
-  upazila    String?  @db.VarChar(100)
-  postCode   String?  @db.VarChar(20)
-  isDefault  Boolean  @default(false)
-  metadata   Json?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  district    String   @db.VarChar(100)
+  upazila     String?  @db.VarChar(100)
+  postCode    String?  @db.VarChar(20)
+  isDefault   Boolean  @default(false)
+  metadata    Json?
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
 
   @@index([customerId])
 }
@@ -925,97 +1347,100 @@ model CustomerAddress {
 // ---------------------------------------------------------------------------
 
 model Order {
-  id              String              @id @default(cuid())
-  code            String              @unique @db.VarChar(30)
-  channel         OrderChannel        @default(FACEBOOK)
-  storeId         String
-  store           Store               @relation(fields: [storeId], references: [id])
-  orderDate       DateTime
-  internalStatus  OrderInternalStatus @default(PENDING)
-  /// Explicit reservation ledger state. A status-only override never fabricates or releases a reservation.
-  stockReservationHeld Boolean?
-  courierStatus   CourierStatus       @default(NOT_BOOKED)
-  settlementStatus SettlementStatus   @default(UNSETTLED)
-  customerId      String?
-  customer        Customer?           @relation(fields: [customerId], references: [id])
+  id               String           @id @default(cuid())
+  code             String           @unique @db.VarChar(30)
+  channel          OrderChannel     @default(FACEBOOK)
+  storeId          String
+  store            Store            @relation(fields: [storeId], references: [id])
+  orderDate        DateTime @db.Timestamptz(3)
+  /// Derived from line-item quantities (policy §8.2). Never independently editable.
+  status           OrderStatus      @default(PENDING)
+  courierStatus    CourierStatus    @default(NOT_BOOKED)
+  settlementStatus SettlementStatus @default(UNSETTLED)
+  customerId       String?
+  customer         Customer?        @relation(fields: [customerId], references: [id])
 
   // customer snapshot
-  customerName    String              @db.VarChar(150)
-  customerPhone   String?             @db.VarChar(30)
-  customerAltPhone String?            @db.VarChar(30)
-  deliveryAddress String?             @db.VarChar(500)
-  deliveryDistrict String?            @db.VarChar(100)
-  deliveryUpazila  String?            @db.VarChar(100)
-  deliveryNote    String?             @db.VarChar(500)
+  customerName     String  @db.VarChar(150)
+  customerPhone    String? @db.VarChar(30)
+  customerAltPhone String? @db.VarChar(30)
+  deliveryAddress  String? @db.VarChar(500)
+  deliveryDistrict String? @db.VarChar(100)
+  deliveryUpazila  String? @db.VarChar(100)
+  deliveryNote     String? @db.VarChar(500)
 
-  internalNote    String?             @db.VarChar(1000)
-  courierNote     String?             @db.VarChar(500)
+  internalNote String? @db.VarChar(1000)
+  courierNote  String? @db.VarChar(500)
 
   // money
-  grossAmount     Decimal             @db.Decimal(14, 2) @default(0)
-  lineDiscountTotal Decimal           @db.Decimal(14, 2) @default(0)
-  orderDiscountType String?           @db.VarChar(10)
-  orderDiscountValue Decimal?         @db.Decimal(14, 2)
-  orderDiscountAmount Decimal          @db.Decimal(14, 2) @default(0)
-  deliveryCharge  Decimal             @db.Decimal(14, 2) @default(0)
-  customerCollectable Decimal         @db.Decimal(14, 2) @default(0)
-  amountPaid      Decimal?            @db.Decimal(14, 2)
-  collectedAmount Decimal?            @db.Decimal(14, 2)
-  refundedAmount  Decimal             @db.Decimal(14, 2) @default(0)
-  courierDeductionDelivery Decimal?   @db.Decimal(14, 2)
-  courierDeductionCod Decimal?        @db.Decimal(14, 2)
-  courierDeductionOther Decimal?      @db.Decimal(14, 2)
-  courierDeductionReturn Decimal?     @db.Decimal(14, 2)
+  grossAmount              Decimal  @default(0) @db.Decimal(14, 2)
+  lineDiscountTotal        Decimal  @default(0) @db.Decimal(14, 2)
+  orderDiscountType        String?  @db.VarChar(10)
+  orderDiscountValue       Decimal? @db.Decimal(14, 2)
+  orderDiscountAmount      Decimal  @default(0) @db.Decimal(14, 2)
+  /// Customer-facing delivery charge entered with the order; included in customerCollectable.
+  deliveryCharge           Decimal  @default(0) @db.Decimal(14, 2)
+  customerCollectable      Decimal  @default(0) @db.Decimal(14, 2)
+  amountPaid               Decimal? @db.Decimal(14, 2)
+  collectedAmount          Decimal? @db.Decimal(14, 2)
+  refundedAmount           Decimal  @default(0) @db.Decimal(14, 2)
+  /// Delivery fee reported/retained by the courier for this order; independent of deliveryCharge.
+  courierDeductionDelivery Decimal? @db.Decimal(14, 2)
+  courierDeductionCod      Decimal? @db.Decimal(14, 2)
+  courierDeductionOther    Decimal? @db.Decimal(14, 2)
+  courierDeductionReturn   Decimal? @db.Decimal(14, 2)
   /// Persisted order-level profit/loss snapshot. Recomputed when order/payment/refund/courier/line outcomes change.
-  profitLossAmount        Decimal?  @db.Decimal(14, 2)
-  profitLossResolved      Boolean   @default(false)
-  resolvedLineItemCost    Decimal?  @db.Decimal(14, 2)
-  isPriceOverridden Boolean           @default(false)
+  profitLossAmount         Decimal? @db.Decimal(14, 2)
+  profitLossResolved       Boolean  @default(false)
+  resolvedLineItemCost     Decimal? @db.Decimal(14, 2)
+  isPriceOverridden        Boolean  @default(false)
 
-  hasPreorderShortfall Boolean        @default(false)
   /// Independent flag for courier delivery reports that conflict with recorded line outcomes.
-  attentionNeeded Boolean             @default(false)
-  attentionNeededAt DateTime?
-  attentionNeededResolvedAt DateTime?
-  attentionNeededResolvedById String? @db.VarChar(60)
-  attentionNeededResolution String?   @db.VarChar(500)
-  courierSyncStatus CourierSyncStatus @default(OK)
-  courierSyncNote String?             @db.VarChar(1000)
-  hasIncompleteCost Boolean            @default(false)
+  attentionNeeded             Boolean           @default(false)
+  attentionNeededAt           DateTime? @db.Timestamptz(3)
+  attentionNeededResolvedAt   DateTime? @db.Timestamptz(3)
+  attentionNeededResolvedById String?           @db.VarChar(60)
+  attentionNeededResolution   String?           @db.VarChar(500)
+  courierSyncStatus           CourierSyncStatus @default(OK)
+  courierSyncNote             String?           @db.VarChar(1000)
+  hasIncompleteCost           Boolean           @default(false)
 
-  originalOrderId String?
-  originalOrder   Order?              @relation("ExchangeOrders", fields: [originalOrderId], references: [id])
-  exchangeOrders  Order[]             @relation("ExchangeOrders")
-  exchangeLinksAsNew ExchangeLink[]   @relation("ExchangeLinkExchangeOrder")
-  isExchange      Boolean             @default(false)
+  originalOrderId    String?
+  originalOrder      Order?         @relation("ExchangeOrders", fields: [originalOrderId], references: [id])
+  exchangeOrders     Order[]        @relation("ExchangeOrders")
+  exchangeLinksAsNew ExchangeLink[] @relation("ExchangeLinkExchangeOrder")
+  isExchange         Boolean        @default(false)
 
-  lines           OrderLine[]
-  statusHistory   OrderStatusHistory[]
-  consignment     CourierConsignment?
+  lines               OrderLine[]
+  statusHistory       OrderStatusHistory[]
+  consignment         CourierConsignment?
   paymentAssociations OrderPaymentAssociation[]
-  refunds         Refund[]
-  exchangeLinks   ExchangeLink[]      @relation("ExchangeOriginalOrder")
-  returnEntries   ReturnEntry[]
-  returnInspections ReturnInspection[]
-  deliveries      OrderDeliveryLog[]
-  courierEvents   CourierEvent[]
-  notifications   Notification[]
+  refunds             Refund[]
+  exchangeLinks       ExchangeLink[]            @relation("ExchangeOriginalOrder")
+  returnEntries       ReturnEntry[]
+  deliveries          OrderDeliveryLog[]
+  courierEvents       CourierEvent[]
+  notifications       Notification[]
+  ecommerceOrder         EcommerceOrder?
+  ecommerceIdempotencyRecord EcommerceIdempotencyRecord?
+  ecommerceTrackingLogs  EcommerceTrackingLog[]
+  ecommerceTrackingEvents EcommerceTrackingEvent[]
 
-  createdById     String?
-  createdByName   String?             @db.VarChar(150)
-  confirmedAt     DateTime?
-  dispatchedAt    DateTime?
-  deliveredAt     DateTime?
-  cancelledAt     DateTime?
-  cancelReason    String?             @db.VarChar(500)
-  idempotencyKey  String?             @unique @db.VarChar(80)
-  version         Int                 @default(0)
-  metadata        Json?
-  createdAt       DateTime            @default(now())
-  updatedAt       DateTime            @updatedAt
+  createdById    String?
+  createdByName  String?   @db.VarChar(150)
+  confirmedAt    DateTime? @db.Timestamptz(3)
+  dispatchedAt   DateTime? @db.Timestamptz(3)
+  deliveredAt    DateTime? @db.Timestamptz(3)
+  cancelledAt    DateTime? @db.Timestamptz(3)
+  cancelReason   String?   @db.VarChar(500)
+  idempotencyKey String?   @unique @db.VarChar(80)
+  version        Int       @default(0)
+  metadata       Json?
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
 
-  @@index([storeId, internalStatus])
-  @@index([internalStatus])
+  @@index([storeId, status])
+  @@index([status])
   @@index([channel])
   @@index([courierStatus])
   @@index([settlementStatus])
@@ -1027,57 +1452,54 @@ model Order {
 }
 
 model OrderLine {
-  id              String           @id @default(cuid())
-  orderId         String
-  order           Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  stockItemId     String
-  stockItem       StockItem        @relation(fields: [stockItemId], references: [id])
-  position        Int              @default(0)
+  id          String    @id @default(cuid())
+  orderId     String
+  order       Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  stockItemId String
+  stockItem   StockItem @relation(fields: [stockItemId], references: [id])
+  position    Int       @default(0)
 
   // snapshots
-  productTitle    String           @db.VarChar(200)
-  variantLabel    String?          @db.VarChar(200)
-  sku             String           @db.VarChar(80)
-  imageUrl        String?          @db.VarChar(1000)
-  productType     ProductType
-  listPrice       Decimal          @db.Decimal(14, 2)
+  productTitle       String      @db.VarChar(200)
+  variantLabel       String?     @db.VarChar(200)
+  sku                String      @db.VarChar(80)
+  imageUrl           String?     @db.VarChar(1000)
+  productType        ProductType
+  listPrice          Decimal     @db.Decimal(14, 2)
   attributesSnapshot Json?
 
-  quantity        Int
-  unitPrice       Decimal          @db.Decimal(14, 2)
-  isPriceOverridden Boolean        @default(false)
-  discountType    String?          @db.VarChar(10)
-  discountValue   Decimal?         @db.Decimal(14, 2)
-  lineDiscount    Decimal          @db.Decimal(14, 2) @default(0)
-  lineTotal       Decimal          @db.Decimal(14, 2)
+  quantity          Int
+  unitPrice         Decimal  @db.Decimal(14, 2)
+  isPriceOverridden Boolean  @default(false)
+  discountType      String?  @db.VarChar(10)
+  discountValue     Decimal? @db.Decimal(14, 2)
+  lineDiscount      Decimal  @default(0) @db.Decimal(14, 2)
+  lineTotal         Decimal  @db.Decimal(14, 2)
 
-  status          OrderLineStatus  @default(PENDING)
-  inspectionStatus InspectionStatus @default(NOT_REQUIRED)
-  productCostSnapshot Decimal?     @db.Decimal(14, 2)
-  costSnapshotAt  DateTime?
+  /// One status per quantity line (policy §7). Partial transitions split this row.
+  status              OrderLineStatus @default(PENDING)
+  productCostSnapshot Decimal?        @db.Decimal(14, 2)
+  costSnapshotAt      DateTime? @db.Timestamptz(3)
 
-  returnedQuantity Int             @default(0)
-  restockedQuantity Int            @default(0)
-  damagedQuantity Int              @default(0)
+  /// Cumulative units of this line that entered return processing (drives the returnable balance).
+  returnedQuantity  Int            @default(0)
+  /// Cumulative units linked to an exchange (drives the exchangeable balance).
   exchangedQuantity Int            @default(0)
-  pendingInspectionQuantity Int    @default(0)
-  /// Set once inspection has decided what survives. Restocking after this point
-  /// would silently reverse a recorded loss, so the service refuses it (§9.4).
-  inspectedOutcomeAt DateTime?
-  /// The line this one was split from (§9.2). A partial quantity becomes its own
+  /// Store that physically holds the units while they are in transit / awaiting receipt.
+  transitStoreId    String?
+  /// The line this one was split from. A partial quantity becomes its own
   /// line so every line holds exactly one status.
   sourceOrderLineId String?
   splitFromPosition Int?
-  sourceOrderLine OrderLine?       @relation("LineSplit", fields: [sourceOrderLineId], references: [id], onDelete: SetNull)
-  splitLines      OrderLine[]      @relation("LineSplit")
-  exchangeLinks   ExchangeLink[]
-  returnEntries   ReturnEntry[]
-  returnReceiptsForAllocation   ReturnReceipt[]        @relation("ReturnReceiptAllocation")
-  exchangeReceiptsForAllocation ExchangeGoodsReceipt[] @relation("ExchangeGoodsReceiptAllocation")
-  refunds         Refund[]
-  metadata        Json?
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
+  sourceOrderLine   OrderLine?     @relation("LineSplit", fields: [sourceOrderLineId], references: [id], onDelete: SetNull)
+  splitLines        OrderLine[]    @relation("LineSplit")
+  exchangeLinks     ExchangeLink[]
+  inventoryMovements InventoryMovement[]
+  returnEntries     ReturnEntry[]
+  refunds           Refund[]
+  metadata          Json?
+  createdAt         DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime       @updatedAt @db.Timestamptz(3)
 
   @@index([orderId])
   @@index([stockItemId])
@@ -1085,21 +1507,21 @@ model OrderLine {
 }
 
 model OrderStatusHistory {
-  id           String   @id @default(cuid())
-  orderId      String
-  order        Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  fromStatus   String?  @db.VarChar(40)
-  toStatus     String   @db.VarChar(40)
-  scope        String   @db.VarChar(20) @default("ORDER")
+  id          String   @id @default(cuid())
+  orderId     String
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  fromStatus  String?  @db.VarChar(40)
+  toStatus    String   @db.VarChar(40)
+  scope       String   @default("ORDER") @db.VarChar(20)
   /// Nullable on historical rows; new line-outcome changes identify the exact split quantity.
-  orderLineId  String?  @db.VarChar(30)
-  quantity     Int?
-  reason       String?  @db.VarChar(500)
-  note         String?  @db.VarChar(500)
-  actorId      String?
-  actorName    String?  @db.VarChar(150)
-  isSystem     Boolean  @default(false)
-  createdAt    DateTime @default(now())
+  orderLineId String?  @db.VarChar(30)
+  quantity    Int?
+  reason      String?  @db.VarChar(500)
+  note        String?  @db.VarChar(500)
+  actorId     String?
+  actorName   String?  @db.VarChar(150)
+  isSystem    Boolean  @default(false)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([orderId, createdAt])
   @@index([orderId, orderLineId, createdAt])
@@ -1114,7 +1536,7 @@ model OrderDeliveryLog {
   actorId   String?
   actorName String?  @db.VarChar(150)
   isSystem  Boolean  @default(false)
-  createdAt DateTime @default(now())
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([orderId])
 }
@@ -1123,146 +1545,78 @@ model OrderDeliveryLog {
 // Returns / exchanges / refunds
 // ---------------------------------------------------------------------------
 
+/// A return in progress for one line quantity (policy §9). Its lifecycle is the
+/// line status itself; this row carries the reason and the transit store the
+/// units are expected at.
 model ReturnEntry {
-  id           String   @id @default(cuid())
-  code         String   @unique @db.VarChar(30)
-  orderId      String
-  order        Order    @relation(fields: [orderId], references: [id])
-  orderLineId  String
-  orderLine    OrderLine @relation(fields: [orderLineId], references: [id])
-  quantity     Int
-  reasonKind   ReturnReasonKind
-  note         String?  @db.VarChar(500)
-  status       String   @db.VarChar(30) @default("RETURN_PROCESSING")
-  /// Cumulative expected receipt/disposition tracking. `quantity` is the expected amount.
-  receivedQuantity Int @default(0)
-  receivedAt   DateTime?
-  inspectedAt  DateTime?
-  restockedQuantity Int @default(0)
-  damagedQuantity Int   @default(0)
-  receipts     ReturnReceipt[]
-  actorId      String?
-  actorName    String?  @db.VarChar(150)
-  inspectedById   String?
-  inspectedByName String? @db.VarChar(150)
-  metadata     Json?
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id             String           @id @default(cuid())
+  code           String           @unique @db.VarChar(30)
+  orderId        String
+  order          Order            @relation(fields: [orderId], references: [id])
+  orderLineId    String
+  orderLine      OrderLine        @relation(fields: [orderLineId], references: [id])
+  quantity       Int
+  reasonKind     ReturnReasonKind
+  note           String?          @db.VarChar(500)
+  /// Kept in sync with the line status (RETURN_PROCESSING, RETURNED, DAMAGED, LOST, CANCELLED).
+  status         String           @default("RETURN_PROCESSING") @db.VarChar(30)
+  transitStoreId String?
+  actorId        String?
+  actorName      String?          @db.VarChar(150)
+  metadata       Json?
+  createdAt      DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime         @updatedAt @db.Timestamptz(3)
 
   @@index([orderId])
   @@index([orderLineId])
 }
 
-/// A receipt and its stock disposition are committed together; no later inspection step.
-model ReturnReceipt {
-  id             String             @id @default(cuid())
-  returnEntryId  String
-  returnEntry    ReturnEntry        @relation(fields: [returnEntryId], references: [id], onDelete: Cascade)
-  storeId        String
-  store          Store              @relation(fields: [storeId], references: [id])
-  quantity       Int
-  disposition      ReceiptDisposition
-  /// Exact quantity allocation created by the delivery/return workflow; null on legacy receipts.
-  allocationLineId String?
-  allocationLine   OrderLine?         @relation("ReturnReceiptAllocation", fields: [allocationLineId], references: [id], onDelete: SetNull)
-  note             String?            @db.VarChar(500)
-  receivedAt     DateTime           @default(now())
-  receivedById   String?
-  receivedByName String?            @db.VarChar(150)
-
-  @@index([returnEntryId, receivedAt])
-  @@index([allocationLineId])
-  @@index([storeId, receivedAt])
-}
-
-model ReturnInspection {
-  id            String   @id @default(cuid())
-  orderId       String
-  order         Order    @relation(fields: [orderId], references: [id])
-  orderLineId   String
-  returnEntryId String?
-  quantity      Int
-  restocked     Int
-  damaged       Int
-  note          String?  @db.VarChar(500)
-  actorId       String?
-  actorName     String?  @db.VarChar(150)
-  createdAt     DateTime @default(now())
-
-  @@index([orderId])
-}
-
 model ExchangeLink {
-  id              String             @id @default(cuid())
+  id              String    @id @default(cuid())
   originalOrderId String
-  originalOrder   Order              @relation("ExchangeOriginalOrder", fields: [originalOrderId], references: [id])
+  originalOrder   Order     @relation("ExchangeOriginalOrder", fields: [originalOrderId], references: [id])
   originalLineId  String
-  originalLine    OrderLine          @relation(fields: [originalLineId], references: [id])
+  originalLine    OrderLine @relation(fields: [originalLineId], references: [id])
   exchangeOrderId String?
-  exchangeOrder   Order?             @relation("ExchangeLinkExchangeOrder", fields: [exchangeOrderId], references: [id])
+  exchangeOrder   Order?    @relation("ExchangeLinkExchangeOrder", fields: [exchangeOrderId], references: [id])
   quantity        Int
-  status          ExchangeLinkStatus @default(PROCESSING)
-  /// Cumulative original-item receipt; replacement delivery is tracked separately by the exchange order.
-  goodsReceivedQuantity Int          @default(0)
-  goodsRestockedQuantity Int         @default(0)
-  goodsDamagedQuantity Int           @default(0)
-  goodsReceivedAt DateTime?
-  goodsReceivedById String?
-  goodsReceivedByName String?        @db.VarChar(150)
-  goodsReceipts   ExchangeGoodsReceipt[]
+  /// PROCESSING → EXCHANGED (original received & accepted) or CANCELLED (replacement cancelled).
+  status          String    @default("PROCESSING") @db.VarChar(20)
+  transitStoreId  String?
+  acceptedAt      DateTime? @db.Timestamptz(3)
+  acceptedById    String?
+  acceptedByName  String?   @db.VarChar(150)
   actorId         String?
-  actorName       String?            @db.VarChar(150)
-  reversalReason  String?            @db.VarChar(500)
+  actorName       String?   @db.VarChar(150)
+  reversalReason  String?   @db.VarChar(500)
   metadata        Json?
-  createdAt       DateTime           @default(now())
-  updatedAt       DateTime           @updatedAt
+  createdAt       DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @db.Timestamptz(3)
 
+  @@unique([originalLineId, exchangeOrderId])
   @@index([originalOrderId])
   @@index([originalLineId])
-  @@unique([originalLineId, exchangeOrderId])
-}
-
-/// Original exchange goods received and disposed in the same transaction.
-model ExchangeGoodsReceipt {
-  id             String             @id @default(cuid())
-  exchangeLinkId String
-  exchangeLink   ExchangeLink       @relation(fields: [exchangeLinkId], references: [id], onDelete: Cascade)
-  storeId        String
-  store          Store              @relation(fields: [storeId], references: [id])
-  quantity       Int
-  disposition      ReceiptDisposition
-  /// Exact quantity allocation created by the delivery/return workflow; null on legacy receipts.
-  allocationLineId String?
-  allocationLine   OrderLine?         @relation("ExchangeGoodsReceiptAllocation", fields: [allocationLineId], references: [id], onDelete: SetNull)
-  note             String?            @db.VarChar(500)
-  receivedAt     DateTime           @default(now())
-  receivedById   String?
-  receivedByName String?            @db.VarChar(150)
-
-  @@index([exchangeLinkId, receivedAt])
-  @@index([allocationLineId])
-  @@index([storeId, receivedAt])
 }
 
 model Refund {
-  id           String       @id @default(cuid())
-  code         String       @unique @db.VarChar(30)
-  orderId      String
-  order        Order        @relation(fields: [orderId], references: [id])
-  orderLineId  String?
-  orderLine    OrderLine?   @relation(fields: [orderLineId], references: [id])
-  amount       Decimal      @db.Decimal(14, 2)
-  refundDate   DateTime
-  method       RefundMethod
-  reasonKind   RefundReasonKind
-  note         String?      @db.VarChar(500)
-  isOverride   Boolean      @default(false)
-  overrideReason String?    @db.VarChar(500)
-  actorId      String?
-  actorName    String?      @db.VarChar(150)
-  editedAt     DateTime?
-  metadata     Json?
-  createdAt    DateTime     @default(now())
+  id             String           @id @default(cuid())
+  code           String           @unique @db.VarChar(30)
+  orderId        String
+  order          Order            @relation(fields: [orderId], references: [id])
+  orderLineId    String?
+  orderLine      OrderLine?       @relation(fields: [orderLineId], references: [id])
+  amount         Decimal          @db.Decimal(14, 2)
+  refundDate     DateTime @db.Timestamptz(3)
+  method         RefundMethod
+  reasonKind     RefundReasonKind
+  note           String?          @db.VarChar(500)
+  isOverride     Boolean          @default(false)
+  overrideReason String?          @db.VarChar(500)
+  actorId        String?
+  actorName      String?          @db.VarChar(150)
+  editedAt       DateTime? @db.Timestamptz(3)
+  metadata       Json?
+  createdAt      DateTime         @default(now()) @db.Timestamptz(3)
 
   @@index([orderId])
   @@index([refundDate])
@@ -1273,62 +1627,67 @@ model Refund {
 // ---------------------------------------------------------------------------
 
 model CourierAccount {
-  id           String   @id @default(cuid())
-  provider     String   @unique @db.VarChar(40)
-  isActive     Boolean  @default(false)
-  isDefault    Boolean  @default(false)
-  apiKey       String?  @db.VarChar(500)
-  secretKey    String?  @db.VarChar(500)
-  baseUrl      String?  @db.VarChar(300)
-  webhookUrl   String?  @db.VarChar(300)
-  webhookSecret String? @db.VarChar(300)
+  id              String   @id @default(cuid())
+  provider        String   @unique @db.VarChar(40)
+  isActive        Boolean  @default(false)
+  isDefault       Boolean  @default(false)
+  /// AES-256-GCM envelopes are longer than their plaintext source values.
+  apiKey          String?  @db.VarChar(1000)
+  secretKey       String?  @db.VarChar(1000)
+  baseUrl         String?  @db.VarChar(1000)
+  webhookUrl      String?  @db.VarChar(300)
+  webhookSecret   String?  @db.VarChar(1000)
+  /// Extra provider-declared settings; secret values are encrypted individually.
+  providerFields  Json?
   /// Provider-relative path of the payment-report endpoint (spec 12.2). Empty
   /// means the adapter's default; null means the courier has no payment API.
-  paymentApiPath String? @db.VarChar(300)
-  metadata     Json?
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  paymentApiPath  String?  @db.VarChar(1000)
+  metadata        Json?
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
 }
 
 model CourierConsignment {
-  id             String        @id @default(cuid())
-  orderId        String        @unique
-  order          Order         @relation(fields: [orderId], references: [id])
-  provider       String        @db.VarChar(40)
-  consignmentId  String?       @db.VarChar(80)
-  trackingCode   String?       @db.VarChar(80)
-  trackingUrl    String?       @db.VarChar(300)
-  status         String        @db.VarChar(40) @default("BOOKED")
-  recipientName  String        @db.VarChar(150)
-  recipientPhone String        @db.VarChar(30)
-  recipientAddress String      @db.VarChar(500)
-  codAmount      Decimal       @db.Decimal(14, 2)
-  note           String?       @db.VarChar(500)
-  requestPayload Json?
-  responsePayload Json?
-  submittedAt    DateTime      @default(now())
-  submittedById  String?
-  cancelledAt    DateTime?
-  metadata       Json?
+  id               String    @id @default(cuid())
+  orderId          String    @unique
+  order            Order     @relation(fields: [orderId], references: [id])
+  provider         String    @db.VarChar(40)
+  consignmentId    String?   @db.VarChar(80)
+  trackingCode     String?   @db.VarChar(80)
+  trackingUrl      String?   @db.VarChar(300)
+  status           String    @default("BOOKED") @db.VarChar(40)
+  recipientName    String    @db.VarChar(150)
+  recipientPhone   String    @db.VarChar(30)
+  recipientAddress String    @db.VarChar(500)
+  codAmount        Decimal   @db.Decimal(14, 2)
+  note             String?   @db.VarChar(500)
+  requestPayload   Json?
+  responsePayload  Json?
+  submittedAt      DateTime  @default(now()) @db.Timestamptz(3)
+  submittedById    String?
+  cancelledAt      DateTime? @db.Timestamptz(3)
+  metadata         Json?
 
   @@index([consignmentId])
   @@index([trackingCode])
 }
 
 model CourierEvent {
-  id            String   @id @default(cuid())
-  provider      String   @db.VarChar(40)
-  providerEventId String  @db.VarChar(120)
-  orderId       String?
-  order         Order?   @relation(fields: [orderId], references: [id])
-  eventType     String   @db.VarChar(60)
-  normalizedStatus String? @db.VarChar(40)
-  payload       Json
-  processingResult String? @db.VarChar(500)
-  processed     Boolean  @default(false)
-  signatureValid Boolean @default(true)
-  receivedAt    DateTime @default(now())
-  processedAt   DateTime?
+  id               String    @id @default(cuid())
+  provider         String    @db.VarChar(40)
+  providerEventId  String    @db.VarChar(120)
+  orderId          String?
+  order            Order?    @relation(fields: [orderId], references: [id])
+  eventType        String    @db.VarChar(60)
+  normalizedStatus String?   @db.VarChar(40)
+  /// Provider payload after adapter-owned credential redaction; rawBodyHash fingerprints the signed bytes.
+  payload          Json
+  rawBodyHash      String?   @db.VarChar(64)
+  processingResult String?   @db.VarChar(500)
+  processed        Boolean   @default(false)
+  signatureValid   Boolean   @default(true)
+  receivedAt       DateTime  @default(now()) @db.Timestamptz(3)
+  processedAt      DateTime? @db.Timestamptz(3)
 
   @@unique([provider, providerEventId])
   @@index([orderId])
@@ -1336,41 +1695,53 @@ model CourierEvent {
 }
 
 model CourierStatusOverride {
-  id      String @id @default(cuid())
-  orderId String
-  reason  String @db.VarChar(500)
-  actorId String?
-  actorName String? @db.VarChar(150)
-  createdAt DateTime @default(now())
+  id        String   @id @default(cuid())
+  orderId   String
+  reason    String   @db.VarChar(500)
+  actorId   String?
+  actorName String?  @db.VarChar(150)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
 }
 
 model CourierPayment {
-  id            String    @id @default(cuid())
-  provider      String    @db.VarChar(40)
-  paymentId     String    @db.VarChar(80)
-  status        PaymentStatus @default(PAID)
+  id                  String                    @id @default(cuid())
+  provider            String                    @db.VarChar(40)
+  paymentId           String                    @db.VarChar(80)
+  status              PaymentStatus             @default(PAID)
   /// Free-text method the courier used, e.g. bank transfer or cash.
-  method        String?   @db.VarChar(40)
+  method              String?                   @db.VarChar(40)
   /// Bills the courier reported as due/paid in this batch, when it supplies them.
-  dueBills      Int?
-  paidBills     Int?
+  dueBills            Int?
+  paidBills           Int?
   /// Set when a manual entry could not be verified with the courier (spec 12.3).
-  verificationError String? @db.VarChar(500)
-  paidAt        DateTime?
-  amount        Decimal   @db.Decimal(14, 2)
-  deliveryCharge Decimal? @db.Decimal(14, 2)
-  codCharge     Decimal?  @db.Decimal(14, 2)
-  otherCharge   Decimal?  @db.Decimal(14, 2)
-  returnCharge  Decimal?  @db.Decimal(14, 2)
-  allocatedDeductions Decimal @db.Decimal(14, 2) @default(0)
-  unallocatedAmount Decimal? @db.Decimal(14, 2)
-  isVerified    Boolean   @default(false)
-  rawPayload    Json?
-  metadata      Json?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
-  associations  OrderPaymentAssociation[]
-  unmatchedRecords CourierPaymentUnmatched[]
+  verificationError   String?                   @db.VarChar(500)
+  paidAt              DateTime? @db.Timestamptz(3)
+  /// Effective total received used by reconciliation; mirrors the latest API total or manual override.
+  amount              Decimal                   @db.Decimal(14, 2)
+  /// Original total collected reported by the courier (or derived only from its complete order rows).
+  apiTotalCollected   Decimal?                  @db.Decimal(14, 2)
+  /// Staff override; the API value above remains unchanged for audit.
+  totalCollectedOverride Decimal?               @db.Decimal(14, 2)
+  /// Original total received reported by the courier.
+  apiTotalReceived    Decimal?                  @db.Decimal(14, 2)
+  /// Staff override; the API value above remains unchanged for audit.
+  totalReceivedOverride Decimal?                @db.Decimal(14, 2)
+  /// Total order rows reported in the latest complete payment detail response.
+  totalOrderCount     Int?
+  /// Batch-level courier delivery deductions; this is not a customer's order deliveryCharge.
+  deliveryCharge      Decimal?                  @db.Decimal(14, 2)
+  codCharge           Decimal?                  @db.Decimal(14, 2)
+  otherCharge         Decimal?                  @db.Decimal(14, 2)
+  returnCharge        Decimal?                  @db.Decimal(14, 2)
+  allocatedDeductions Decimal                   @default(0) @db.Decimal(14, 2)
+  unallocatedAmount   Decimal?                  @db.Decimal(14, 2)
+  isVerified          Boolean                   @default(false)
+  rawPayload          Json?
+  metadata            Json?
+  createdAt           DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime                  @updatedAt @db.Timestamptz(3)
+  associations        OrderPaymentAssociation[]
+  unmatchedRecords    CourierPaymentUnmatched[]
 
   @@unique([provider, paymentId])
   @@index([paidAt])
@@ -1379,56 +1750,88 @@ model CourierPayment {
 
 /// A courier reference on a payment that matched no order (spec 12.4).
 model CourierPaymentUnmatched {
-  id           String   @id @default(cuid())
-  courierPaymentId String
-  courierPayment CourierPayment @relation(fields: [courierPaymentId], references: [id], onDelete: Cascade)
-  reference    String   @db.VarChar(80)
-  invoice      String?  @db.VarChar(80)
-  trackingCode String?  @db.VarChar(80)
-  collectedAmount Decimal? @db.Decimal(14, 2)
-  deliveryCharge Decimal? @db.Decimal(14, 2)
-  codCharge    Decimal? @db.Decimal(14, 2)
-  otherCharge  Decimal? @db.Decimal(14, 2)
-  returnCharge Decimal? @db.Decimal(14, 2)
+  id                String         @id @default(cuid())
+  courierPaymentId  String
+  courierPayment    CourierPayment @relation(fields: [courierPaymentId], references: [id], onDelete: Cascade)
+  reference         String         @db.VarChar(80)
+  invoice           String?        @db.VarChar(80)
+  consignmentId     String?        @db.VarChar(80)
+  trackingCode      String?        @db.VarChar(80)
+  unmatchedReason   String?        @db.VarChar(160)
+  collectedAmount   Decimal?       @db.Decimal(14, 2)
+  /// Courier-reported delivery deduction for this unmatched statement row.
+  deliveryCharge    Decimal?       @db.Decimal(14, 2)
+  codCharge         Decimal?       @db.Decimal(14, 2)
+  otherCharge       Decimal?       @db.Decimal(14, 2)
+  returnCharge      Decimal?       @db.Decimal(14, 2)
   /// Original item-level statement row, with credential-like fields redacted.
-  rawPayload   Json?
+  rawPayload        Json?
   /// Cleared once staff match the reference to an order.
-  resolvedAt   DateTime?
-  resolvedOrderId String?
-  resolvedActorName String? @db.VarChar(150)
-  createdAt    DateTime @default(now())
+  resolvedAt        DateTime? @db.Timestamptz(3)
+  resolvedOrderId   String?
+  resolvedActorName String?        @db.VarChar(150)
+  createdAt         DateTime       @default(now()) @db.Timestamptz(3)
 
   @@unique([courierPaymentId, reference])
   @@index([courierPaymentId])
 }
 
 model OrderPaymentAssociation {
-  id            String   @id @default(cuid())
-  orderId       String
-  order         Order    @relation(fields: [orderId], references: [id])
-  courierPaymentId String
-  courierPayment CourierPayment @relation(fields: [courierPaymentId], references: [id])
-  amount        Decimal  @db.Decimal(14, 2)
-  allocatedDelivery Decimal? @db.Decimal(14, 2)
-  allocatedCod  Decimal? @db.Decimal(14, 2)
-  allocatedOther Decimal? @db.Decimal(14, 2)
-  allocatedReturn Decimal? @db.Decimal(14, 2)
+  id                 String         @id @default(cuid())
+  orderId            String
+  order              Order          @relation(fields: [orderId], references: [id])
+  courierPaymentId   String
+  courierPayment     CourierPayment @relation(fields: [courierPaymentId], references: [id])
+  /// Nullable uniqueness key: populated iff active, enforcing at most one live payment per order.
+  activeOrderId      String?        @unique @db.VarChar(191)
+  amount             Decimal        @db.Decimal(14, 2)
+  /// Per-order courier delivery deduction; never the customer's Order.deliveryCharge.
+  allocatedDelivery  Decimal?       @db.Decimal(14, 2)
+  allocatedCod       Decimal?       @db.Decimal(14, 2)
+  allocatedOther     Decimal?       @db.Decimal(14, 2)
+  allocatedReturn    Decimal?       @db.Decimal(14, 2)
   /// Amount of the payment's aggregate deductions allocated to this order (spec 12.4).
-  allocatedDeduction Decimal @db.Decimal(14, 2) @default(0)
-  /// Matching provenance: AUTOMATIC from courier references, MANUAL by staff.
-  matchedBy      String   @default("MANUAL") @db.VarChar(20)
-  allocationNote String? @db.VarChar(500)
-  isActive      Boolean  @default(true)
-  replacedAt    DateTime?
-  replacedReason String? @db.VarChar(500)
-  actorId       String?
-  actorName     String?  @db.VarChar(150)
-  metadata      Json?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  allocatedDeduction Decimal        @default(0) @db.Decimal(14, 2)
+  /// Matching provenance: AUTOMATIC from a valid consignment ID, MANUAL by staff.
+  matchedBy          String         @default("MANUAL") @db.VarChar(20)
+  /// Courier reference used by staff to reconcile a manual association, if any.
+  courierReference   String?        @db.VarChar(80)
+  allocationNote     String?        @db.VarChar(500)
+  isActive           Boolean        @default(true)
+  /// Explicit manual removals/replacements must not be recreated by the next API resync.
+  suppressAutomaticMatch Boolean    @default(false)
+  replacedAt         DateTime? @db.Timestamptz(3)
+  replacedReason     String?        @db.VarChar(500)
+  actorId            String?
+  actorName          String?        @db.VarChar(150)
+  metadata           Json?
+  createdAt          DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime       @updatedAt @db.Timestamptz(3)
 
   @@index([orderId, isActive])
   @@index([courierPaymentId])
+}
+
+/// Transactional invalidation queue for the optional Redis order-detail cache.
+/// Deliberately has no relation/FK to Order so DELETE events and their index
+/// references survive order deletion. Trigger-owned generations are monotonic.
+model OrderCacheOutbox {
+  orderId            String   @id @db.Text
+  generation         BigInt   @default(0)
+  processedGeneration BigInt  @default(0)
+  isPending          Boolean  @default(false)
+  isDeleted          Boolean  @default(false)
+  leaseToken         String?  @db.VarChar(60)
+  leaseUntil         DateTime? @db.Timestamptz(3)
+  attempts           Int      @default(0)
+  lastError          String?  @db.VarChar(500)
+  /// Hashed Redis index keys needed to remove memberships, including after TTL expiry.
+  indexRefs          Json?
+  createdAt          DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([isPending, updatedAt])
+  @@index([leaseUntil])
 }
 
 // ---------------------------------------------------------------------------
@@ -1451,7 +1854,7 @@ model ActivityLog {
   storeId    String?
   ipAddress  String?  @db.VarChar(60)
   metadata   Json?
-  createdAt  DateTime @default(now())
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([module, createdAt])
   @@index([entityType, entityId])
@@ -1460,26 +1863,26 @@ model ActivityLog {
 }
 
 model Notification {
-  id         String               @id @default(cuid())
-  storeId    String?
-  store      Store?               @relation(fields: [storeId], references: [id])
-  orderId    String?
-  order      Order?               @relation(fields: [orderId], references: [id])
-  severity   NotificationSeverity @default(INFO)
-  title      String               @db.VarChar(200)
-  body       String?              @db.VarChar(1000)
-  link       String?              @db.VarChar(300)
-  code       String?              @db.VarChar(80)
+  id                 String               @id @default(cuid())
+  storeId            String?
+  store              Store?               @relation(fields: [storeId], references: [id])
+  orderId            String?
+  order              Order?               @relation(fields: [orderId], references: [id])
+  severity           NotificationSeverity @default(INFO)
+  title              String               @db.VarChar(200)
+  body               String?              @db.VarChar(1000)
+  link               String?              @db.VarChar(300)
+  code               String?              @db.VarChar(80)
   /// Permission required to see this notification; null keeps the legacy store-scoped broadcast behavior.
-  requiredPermission String?       @db.VarChar(100)
-  entityType String?              @db.VarChar(40)
-  entityId   String?              @db.VarChar(60)
-  isRead     Boolean              @default(false)
-  readAt     DateTime?
-  resolvedAt DateTime?
-  isResolved Boolean              @default(false)
-  metadata   Json?
-  createdAt  DateTime             @default(now())
+  requiredPermission String?              @db.VarChar(100)
+  entityType         String?              @db.VarChar(40)
+  entityId           String?              @db.VarChar(60)
+  isRead             Boolean              @default(false)
+  readAt             DateTime? @db.Timestamptz(3)
+  resolvedAt         DateTime? @db.Timestamptz(3)
+  isResolved         Boolean              @default(false)
+  metadata           Json?
+  createdAt          DateTime             @default(now()) @db.Timestamptz(3)
 
   @@index([storeId, isRead])
   @@index([createdAt])
@@ -1491,7 +1894,7 @@ model IdempotencyKey {
   key       String   @unique @db.VarChar(120)
   scope     String   @db.VarChar(60)
   resultRef String?  @db.VarChar(60)
-  createdAt DateTime @default(now())
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([createdAt])
 }
@@ -1499,28 +1902,28 @@ model IdempotencyKey {
 /// A queued export (spec 3): very large files are built in the background and
 /// the user is notified when the file is ready to download.
 model ReportExport {
-  id          String    @id @default(cuid())
-  token       String    @unique @db.VarChar(60)
-  userId      String
-  userName    String?   @db.VarChar(150)
-  reportSlug  String    @db.VarChar(60)
-  title       String    @db.VarChar(200)
-  format      String    @db.VarChar(10)
-  status      String    @db.VarChar(20) @default("QUEUED")
-  rangeFrom   String    @db.VarChar(10)
-  rangeTo     String    @db.VarChar(10)
+  id            String    @id @default(cuid())
+  token         String    @unique @db.VarChar(60)
+  userId        String
+  userName      String?   @db.VarChar(150)
+  reportSlug    String    @db.VarChar(60)
+  title         String    @db.VarChar(200)
+  format        String    @db.VarChar(10)
+  status        String    @default("QUEUED") @db.VarChar(20)
+  rangeFrom     String    @db.VarChar(10)
+  rangeTo       String    @db.VarChar(10)
   /// Query string of the filters in force when the export was requested.
-  query       String?   @db.VarChar(1000)
-  rowCount    Int?
-  byteSize    Int?
-  error       String?   @db.VarChar(500)
-  fileName    String?   @db.VarChar(200)
+  query         String?   @db.VarChar(1000)
+  rowCount      Int?
+  byteSize      Int?
+  error         String?   @db.VarChar(500)
+  fileName      String?   @db.VarChar(200)
   /// The finished file, kept only for a day.
-  content     Bytes?    @db.LongBlob
-  downloadCount Int     @default(0)
-  completedAt DateTime?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  content       Bytes?
+  downloadCount Int       @default(0)
+  completedAt   DateTime? @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime  @updatedAt @db.Timestamptz(3)
 
   @@index([userId, createdAt])
   @@index([status])

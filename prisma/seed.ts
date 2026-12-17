@@ -1,29 +1,66 @@
 /**
- * Development seed: roles + permissions, an administrator, stores, a realistic
- * catalogue (Regular and Variant products) and stock. Safe to re-run — all
- * writes are upserts keyed by natural identifiers.
+ * Current-policy development seed: roles + permissions, administrator/staff,
+ * stores, catalogue, and opening stock. Safe to re-run: natural-key records are
+ * upserted and system-role grants are reconciled exactly to current permissions.
+ * Run only with `npm run db:seed:dev`; this demo fixture seed is intentionally
+ * disabled in production. The React server condition lets opening stock use the
+ * canonical inventory-ledger writer.
  */
-import { PrismaMariaDb } from '@prisma/adapter-mariadb';
-import { PrismaClient } from '@prisma/client';
+import { createHash, randomUUID } from 'node:crypto';
+
+import { PrismaPg } from '@prisma/adapter-pg';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { hashPassword } from 'better-auth/crypto';
+import { config } from 'dotenv';
 import { PERMISSIONS } from '../src/lib/permissions';
 
-const url = process.env.DATABASE_URL!;
-const parsed = new URL(url);
+config({ path: '.env.local' });
+config({ path: '.env' });
+if (!process.argv.includes('--dev')) {
+  throw new Error('Demo seed requires the explicit --dev mode; use npm run db:seed:prod for production bootstrap.');
+}
+if (process.env.NODE_ENV === 'production') {
+  throw new Error('The demo seed is disabled in production.');
+}
+const url = process.env.DATABASE_URL;
+if (!url) throw new Error('DATABASE_URL is required to seed the development database.');
+const protocol = new URL(url).protocol;
+if (protocol !== 'postgres:' && protocol !== 'postgresql:') {
+  throw new Error('The development seed requires a PostgreSQL DATABASE_URL.');
+}
 const prisma = new PrismaClient({
-  adapter: new PrismaMariaDb({
-    host: parsed.hostname,
-    port: parsed.port ? Number(parsed.port) : 3306,
-    user: decodeURIComponent(parsed.username),
-    password: decodeURIComponent(parsed.password),
-    database: parsed.pathname.replace(/^\//, ''),
-    connectionLimit: 5,
+  adapter: new PrismaPg({
+    connectionString: url,
+    max: 5,
+    connectionTimeoutMillis: 10_000,
+    idleTimeoutMillis: 30_000,
   }),
 });
 
 const DEC = (v: string | number) => v.toString();
 
+async function synchronizeRolePermissions(roleId: string, keys: string[]) {
+  const permissions = await prisma.permission.findMany({
+    where: { key: { in: keys } },
+    select: { id: true, key: true },
+  });
+  const found = new Set(permissions.map((permission) => permission.key));
+  const missing = keys.filter((key) => !found.has(key));
+  if (missing.length) throw new Error(`Cannot seed role ${roleId}; missing permission keys: ${missing.join(', ')}`);
+
+  await prisma.$transaction(async (tx) => {
+    await tx.rolePermission.deleteMany({ where: { roleId } });
+    if (permissions.length) {
+      await tx.rolePermission.createMany({
+        data: permissions.map((permission) => ({ roleId, permissionId: permission.id })),
+        skipDuplicates: true,
+      });
+    }
+  });
+}
+
 async function main() {
+  const { applyMovements } = await import('../src/features/inventory/service');
   console.log('• permissions');
   for (const permission of PERMISSIONS) {
     await prisma.permission.upsert({
@@ -32,53 +69,42 @@ async function main() {
       update: { label: permission.label, group: permission.group, adminOnly: permission.adminOnly },
     });
   }
-
   console.log('• roles');
   const adminRole = await prisma.role.upsert({
     where: { name: 'Administrator' },
     create: { name: 'Administrator', description: 'Full access to every module and store.', isSystem: true, isAdministrator: true },
-    update: { isSystem: true, isAdministrator: true },
+    update: { description: 'Full access to every module and store.', isSystem: true, isAdministrator: true },
   });
-  const allPermissions = await prisma.permission.findMany({ select: { id: true } });
-  for (const permission of allPermissions) {
-    await prisma.rolePermission.upsert({
-      where: { roleId_permissionId: { roleId: adminRole.id, permissionId: permission.id } },
-      create: { roleId: adminRole.id, permissionId: permission.id },
-      update: {},
-    });
-  }
+  await synchronizeRolePermissions(adminRole.id, PERMISSIONS.map((permission) => permission.key));
 
-  const managerKeys = PERMISSIONS.filter((p) => !p.adminOnly && p.key !== 'orders.status.override').map((p) => p.key);
+  const managerKeys = PERMISSIONS.filter((permission) => !permission.adminOnly && permission.key !== 'orders.status.override').map((permission) => permission.key);
+  const rackPermissionKeys = [
+    'inventory.racks.view', 'inventory.racks.manage', 'inventory.racks.in', 'inventory.racks.out', 'inventory.racks.transfer',
+  ];
+  if (!rackPermissionKeys.every((key) => managerKeys.includes(key as (typeof managerKeys)[number]))) {
+    throw new Error('Store Manager seed permissions must include all five current rack capabilities.');
+  }
   const managerRole = await prisma.role.upsert({
     where: { name: 'Store Manager' },
-    create: { name: 'Store Manager', description: 'Runs day-to-day store operations without administrator overrides.' },
-    update: {},
+    create: { name: 'Store Manager', description: 'Runs day-to-day store operations without administrator overrides.', isSystem: true },
+    update: { description: 'Runs day-to-day store operations without administrator overrides.', isSystem: true, isAdministrator: false },
   });
-  const managerPermissions = await prisma.permission.findMany({ where: { key: { in: managerKeys } } });
-  for (const permission of managerPermissions) {
-    await prisma.rolePermission.upsert({
-      where: { roleId_permissionId: { roleId: managerRole.id, permissionId: permission.id } },
-      create: { roleId: managerRole.id, permissionId: permission.id },
-      update: {},
-    });
-  }
+  await synchronizeRolePermissions(managerRole.id, managerKeys);
 
   // Order Staff correct the orders they take, so they hold orders.edit (spec
-  // 7.7). Narrower than before: editing is no longer implied by creating.
-  const staffKeys = ['products.view', 'inventory.view', 'orders.view', 'orders.edit', 'orders.confirm', 'orders.courier', 'orders.dispatch', 'customers.view', 'transfers.view'];
+  // 7.7). Dispatch and courier outcomes use the current granular permissions;
+  // physical return disposition stays separately controlled by returns.outcome.
+  const staffKeys = [
+    'products.view', 'inventory.view', 'orders.view', 'orders.edit', 'orders.confirm',
+    'orders.courier', 'orders.mark_dispatched', 'returns.delivery_result', 'returns.process',
+    'customers.view', 'transfers.view',
+  ];
   const staffRole = await prisma.role.upsert({
     where: { name: 'Order Staff' },
-    create: { name: 'Order Staff', description: 'Processes and dispatches online orders.' },
-    update: {},
+    create: { name: 'Order Staff', description: 'Processes orders, courier results, and dispatch handovers.', isSystem: true },
+    update: { description: 'Processes orders, courier results, and dispatch handovers.', isSystem: true, isAdministrator: false },
   });
-  const staffPermissions = await prisma.permission.findMany({ where: { key: { in: staffKeys } } });
-  for (const permission of staffPermissions) {
-    await prisma.rolePermission.upsert({
-      where: { roleId_permissionId: { roleId: staffRole.id, permissionId: permission.id } },
-      create: { roleId: staffRole.id, permissionId: permission.id },
-      update: {},
-    });
-  }
+  await synchronizeRolePermissions(staffRole.id, staffKeys);
 
   console.log('• stores');
   const mainStore = await prisma.store.upsert({
@@ -103,7 +129,7 @@ async function main() {
   const password = 'Admin@12345';
   const existing = await prisma.user.findUnique({ where: { email } });
   if (!existing) {
-    const userId = crypto.randomUUID().replace(/-/g, '');
+    const userId = randomUUID().replace(/-/g, '');
     await prisma.user.create({
       data: {
         id: userId,
@@ -125,8 +151,12 @@ async function main() {
     });
     console.log(`  created administrator ${email} / ${password}`);
   } else {
+    await prisma.user.update({
+      where: { id: existing.id },
+      data: { roleId: adminRole.id, primaryStoreId: existing.primaryStoreId ?? mainStore.id },
+    });
     await prisma.userStore.createMany({
-      data: stores.map((s) => ({ userId: existing.id, storeId: s.id, isPrimary: s.id === existing.primaryStoreId })),
+      data: stores.map((store) => ({ userId: existing.id, storeId: store.id, isPrimary: store.id === (existing.primaryStoreId ?? mainStore.id) })),
       skipDuplicates: true,
     });
   }
@@ -150,6 +180,18 @@ async function main() {
   }
   const staffRecord = await prisma.user.findUnique({ where: { email: 'staff@bms.local' } });
   if (staffRecord) {
+    await prisma.user.update({
+      where: { id: staffRecord.id },
+      data: { roleId: staffRole.id, primaryStoreId: staffRecord.primaryStoreId ?? outletStore.id },
+    });
+    await prisma.userStore.createMany({
+      data: [outletStore, mainStore].map((store) => ({
+        userId: staffRecord.id,
+        storeId: store.id,
+        isPrimary: store.id === (staffRecord.primaryStoreId ?? outletStore.id),
+      })),
+      skipDuplicates: true,
+    });
     const employee = await prisma.employee.findFirst({ where: { userId: staffRecord.id } });
     if (!employee) {
       await prisma.employee.create({
@@ -189,7 +231,7 @@ async function main() {
     where: { slug: 'classic-canvas-casual-shoe' },
     create: {
       title: 'Classic Canvas Casual Shoe', slug: 'classic-canvas-casual-shoe', baseSku: 'REG-CANVAS-01', productType: 'REGULAR',
-      categoryId: sneakers!.id, brandId: bata!.id, sellingPrice: DEC('1250.00'), discountPrice: DEC('1100.00'), purchaseCost: DEC('750.00'),
+      categoryId: sneakers!.id, brandId: bata!.id, sellingPrice: DEC('1250.00'), discountPrice: DEC('1100.00'),
       status: 'ACTIVE', primaryImage: null, description: 'Everyday canvas sneaker with a cushioned insole.',
     },
     update: {},
@@ -205,7 +247,7 @@ async function main() {
     where: { slug: 'speedline-running-shoe' },
     create: {
       title: 'Speedline Running Shoe', slug: 'speedline-running-shoe', baseSku: 'VAR-RUN-01', productType: 'VARIANT',
-      categoryId: sneakers!.id, brandId: lotto!.id, sellingPrice: DEC('2500.00'), discountPrice: DEC('2299.00'), purchaseCost: null,
+      categoryId: sneakers!.id, brandId: lotto!.id, sellingPrice: DEC('2500.00'), discountPrice: DEC('2299.00'),
       status: 'ACTIVE', description: 'Lightweight running shoe with breathable mesh.',
       attributes: { create: [{ attributeId: color.id }, { attributeId: size.id }] },
     },
@@ -236,7 +278,8 @@ async function main() {
       const variant = await prisma.productVariant.upsert({
         where: { sku },
         create: {
-          productId: runner.id, sku, label: `${c.value} / ${s.value}`, purchaseCost: DEC(1500 + variantIndex * 10), isActive: true, position: variantIndex,
+          // Cost lives on the variant and is the only cost field (policy §6).
+          productId: runner.id, sku, label: `${c.value} / ${s.value}`, cost: DEC(1500 + variantIndex * 10), isActive: true, position: variantIndex,
           attributes: { create: [{ attributeId: color.id, attributeValueId: c.id }, { attributeId: size.id, attributeValueId: s.id }] },
         },
         update: {},
@@ -254,7 +297,7 @@ async function main() {
     where: { slug: 'trek-30l-backpack' },
     create: {
       title: 'Trek 30L Backpack', slug: 'trek-30l-backpack', baseSku: 'REG-TREK-30', productType: 'REGULAR', categoryId: backpacks!.id, brandId: wildcraft!.id,
-      sellingPrice: DEC('3200.00'), purchaseCost: DEC('2100.00'), status: 'ACTIVE', description: 'Water-resistant 30L trekking backpack.',
+      sellingPrice: DEC('3200.00'), status: 'ACTIVE', description: 'Water-resistant 30L trekking backpack.',
     },
     update: {},
   });
@@ -264,29 +307,119 @@ async function main() {
     update: {},
   });
 
+  /*
+   * Opening stock is an explicit, completed purchase receipt. The movement points
+   * to that purchase's typed line FK and `applyMovements` is the only writer of
+   * both the balance and its immutable ledger row. Seed quantities are created
+   * once; this seed deliberately never infers or backfills missing history from
+   * pre-existing balances or movements.
+   */
   console.log('• stock');
-  const allItems = await prisma.stockItem.findMany({ select: { id: true, sku: true } });
+  const allItems = await prisma.stockItem.findMany({
+    select: { id: true, sku: true, title: true, variant: { select: { cost: true } } },
+  });
   for (const store of stores) {
+    const qty = store.id === mainStore.id ? 25 : store.id === outletStore.id ? 10 : 40;
     for (const item of allItems) {
-      const qty = store.id === mainStore.id ? 25 : store.id === outletStore.id ? 10 : 40;
-      await prisma.inventoryStockBalance.upsert({
-        where: { stockItemId_storeId: { stockItemId: item.id, storeId: store.id } },
-        create: { stockItemId: item.id, storeId: store.id, onHand: qty },
-        update: {},
+      const digest = createHash('sha256').update(`${store.id}:${item.id}`).digest('hex').slice(0, 20);
+      const purchaseCode = `SEED-${digest}`;
+      const existing = await prisma.purchase.findUnique({
+        where: { code: purchaseCode },
+        select: { id: true, lines: { where: { stockItemId: item.id }, select: { id: true } } },
       });
-    }
-  }
+      if (existing) {
+        const line = existing.lines[0];
+        if (!line) throw new Error(`Seed purchase ${purchaseCode} is missing its item line.`);
+        const movement = await prisma.inventoryMovement.findFirst({
+          where: { referenceType: 'PURCHASE', referenceId: existing.id, purchaseLineId: line.id },
+          select: { id: true },
+        });
+        if (!movement) {
+          throw new Error(`Seed purchase ${purchaseCode} has no ledger movement. Refusing to backfill history; reset the development database deliberately.`);
+        }
+        continue;
+      }
 
-  console.log('• initial cost history');
-  for (const item of [canvasItem, trekItem]) {
-    const exists = await prisma.purchaseCostHistory.findFirst({ where: { stockItemId: item.id } });
-    if (!exists) {
-      const product = await prisma.product.findUnique({ where: { id: item.productId } });
-      await prisma.purchaseCostHistory.create({
-        data: { stockItemId: item.id, productId: item.productId, source: 'INITIAL', previousCost: null, newCost: product?.purchaseCost ?? null, reason: 'Initial catalogue cost' },
+      const [balanceCount, movementCount] = await Promise.all([
+        prisma.inventoryBalance.count({ where: { stockItemId: item.id, storeId: store.id } }),
+        prisma.inventoryMovement.count({
+          where: { stockItemId: item.id, OR: [{ sourceStoreId: store.id }, { destinationStoreId: store.id }] },
+        }),
+      ]);
+      if (balanceCount > 0 || movementCount > 0) {
+        throw new Error(`Existing stock for ${item.sku} at ${store.name} has no seed opening document. Refusing to backfill history; reset the development database deliberately.`);
+      }
+
+      await prisma.$transaction(async (tx) => {
+        const now = new Date();
+        const unitCost = item.variant?.cost ?? new Prisma.Decimal(0);
+        const purchase = await tx.purchase.create({
+          data: {
+            code: purchaseCode,
+            status: 'COMPLETE',
+            storeId: store.id,
+            purchaseDate: now,
+            vendorName: 'Opening stock',
+            note: 'Development seed opening stock',
+            createdByName: 'System seed',
+            completedAt: now,
+            completedByName: 'System seed',
+            lines: {
+              create: {
+                stockItemId: item.id,
+                orderedQuantity: qty,
+                receivedQuantity: qty,
+                unitCost,
+                snapshotTitle: item.title,
+                snapshotSku: item.sku,
+                position: 0,
+              },
+            },
+          },
+          select: { id: true, code: true, lines: { select: { id: true } } },
+        });
+        const line = purchase.lines[0]!;
+        await tx.purchaseReceipt.create({
+          data: {
+            code: `SEEDR-${digest}`,
+            purchaseId: purchase.id,
+            storeId: store.id,
+            receivedAt: now,
+            note: 'Opening stock',
+            receivedByName: 'System seed',
+            lines: {
+              create: {
+                purchaseLineId: line.id,
+                stockItemId: item.id,
+                quantity: qty,
+                unitCost,
+                lineTotal: unitCost.mul(qty),
+                snapshotTitle: item.title,
+                snapshotSku: item.sku,
+              },
+            },
+          },
+        });
+        await applyMovements(tx, [{
+          stockItemId: item.id,
+          sourceBucket: 'NULL',
+          destinationBucket: 'AVAILABLE',
+          sourceStoreId: null,
+          destinationStoreId: store.id,
+          quantity: qty,
+          type: 'PURCHASE_RECEIPT',
+          referenceType: 'PURCHASE',
+          referenceId: purchase.id,
+          referenceNumber: purchase.code,
+          purchaseLineId: line.id,
+          idempotencyKey: `seed-opening-${digest}`,
+          reason: 'Opening stock receipt (seed)',
+        }], { isSystem: true, actorName: 'System seed', referenceLabel: purchase.code });
       });
     }
   }
+  void canvasItem;
+  void trekItem;
 
   console.log('• customers');
   const customer = await prisma.customer.upsert({

@@ -29,17 +29,18 @@ export type ProductListRow = {
   categoryName: string;
   brandName: string | null;
   variantCount: number;
-  stockOnHand: number;
-  purchaseCost: Prisma.Decimal | null;
+  availableStock: number;
+  /** Cheapest variant cost — the "from" price used by the list's Cost column. */
+  cost: Prisma.Decimal | null;
 };
 
 export async function listProducts(filters: ProductListFilters): Promise<{ rows: ProductListRow[]; total: number }> {
   const where: Prisma.ProductWhereInput = {};
   if (filters.q) {
     where.OR = [
-      { title: { contains: filters.q } },
-      { baseSku: { contains: filters.q } },
-      { variants: { some: { sku: { contains: filters.q } } } },
+      { title: { contains: filters.q, mode: 'insensitive' } },
+      { baseSku: { contains: filters.q, mode: 'insensitive' } },
+      { variants: { some: { sku: { contains: filters.q, mode: 'insensitive' } } } },
     ];
   }
   if (filters.status && filters.status !== 'ALL') where.status = filters.status;
@@ -70,15 +71,18 @@ export async function listProducts(filters: ProductListFilters): Promise<{ rows:
         status: true,
         sellingPrice: true,
         primaryImage: true,
-        purchaseCost: true,
         category: { select: { name: true } },
         brand: { select: { name: true } },
         _count: { select: { variants: true } },
+        variants: { select: { cost: true }, orderBy: { position: 'asc' } },
         stockItems: {
           select: {
-            stockBalances: {
-              where: filters.storeId ? { storeId: filters.storeId } : undefined,
-              select: { onHand: true },
+            balances: {
+              where: {
+                bucket: 'AVAILABLE',
+                ...(filters.storeId ? { storeId: filters.storeId } : {}),
+              },
+              select: { quantity: true },
             },
           },
         },
@@ -98,18 +102,21 @@ export async function listProducts(filters: ProductListFilters): Promise<{ rows:
     categoryName: product.category.name,
     brandName: product.brand?.name ?? null,
     variantCount: product._count.variants,
-    stockOnHand: product.stockItems.reduce(
-      (sum, item) => sum + item.stockBalances.reduce((inner, balance) => inner + balance.onHand, 0),
+    availableStock: product.stockItems.reduce(
+      (sum, item) => sum + item.balances.reduce((inner, balance) => inner + balance.quantity, 0),
       0,
     ),
-    purchaseCost: product.purchaseCost,
+    cost: product.variants.reduce<Prisma.Decimal | null>((cheapest, variant) => {
+      if (!variant.cost) return cheapest;
+      return cheapest === null || variant.cost.lessThan(cheapest) ? variant.cost : cheapest;
+    }, null),
   }));
 
   if (filters.stock && filters.stock !== 'ALL') {
     rows = rows.filter((row) => {
-      if (filters.stock === 'OUT') return row.stockOnHand <= 0;
-      if (filters.stock === 'IN_STOCK') return row.stockOnHand > 0;
-      return row.stockOnHand > 0 && row.stockOnHand <= 5;
+      if (filters.stock === 'OUT') return row.availableStock <= 0;
+      if (filters.stock === 'IN_STOCK') return row.availableStock > 0;
+      return row.availableStock > 0 && row.availableStock <= 5;
     });
   }
   return { rows, total };
@@ -141,11 +148,11 @@ export async function searchStockItems(query: string, storeId: string | null, li
       ...(query
         ? {
             OR: [
-              { sku: { contains: query } },
-              { title: { contains: query } },
-              { variantLabel: { contains: query } },
-              { product: { title: { contains: query } } },
-              { product: { baseSku: { contains: query } } },
+              { sku: { contains: query, mode: 'insensitive' } },
+              { title: { contains: query, mode: 'insensitive' } },
+              { variantLabel: { contains: query, mode: 'insensitive' } },
+              { product: { title: { contains: query, mode: 'insensitive' } } },
+              { product: { baseSku: { contains: query, mode: 'insensitive' } } },
             ],
           }
         : {}),
@@ -181,7 +188,10 @@ export async function searchStockItems(query: string, storeId: string | null, li
           },
         },
       },
-      stockBalances: { where: storeId ? { storeId } : undefined, select: { storeId: true, onHand: true, reserved: true } },
+      balances: {
+        where: { bucket: 'AVAILABLE', ...(storeId ? { storeId } : {}) },
+        select: { bucket: true, quantity: true },
+      },
     },
   });
   return items.map((item) => {
@@ -207,7 +217,7 @@ export async function searchStockItems(query: string, storeId: string | null, li
       imageUrl,
       productType: item.product.productType,
       productId: item.productId,
-      available: item.stockBalances.reduce((sum, balance) => sum + balance.onHand - balance.reserved, 0),
+      available: item.balances.reduce((sum, balance) => sum + balance.quantity, 0),
     };
   });
 }

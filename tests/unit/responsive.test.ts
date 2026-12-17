@@ -98,6 +98,35 @@ describe('responsive layout', () => {
     expect(actions).toContain('lg:hidden');
   });
 
+  it('keeps mobile content and fixed actions aligned to the safe-area-aware bottom navigation', () => {
+    const shell = read('src/components/layout/app-shell.tsx');
+    const styles = read('src/app/globals.css');
+    const actions = read('src/components/shared/mobile-form-actions.tsx');
+    expect(styles).toContain('--mobile-bottom-nav-height: calc(3.3125rem + env(safe-area-inset-bottom, 0px))');
+    expect(styles).toContain('.mobile-bottom-nav');
+    expect(styles).toContain('padding-bottom: env(safe-area-inset-bottom, 0px)');
+    expect(shell).toContain('mobile-bottom-nav fixed inset-x-0 bottom-0');
+    expect(shell).toContain('pb-[calc(var(--mobile-bottom-nav-height)_+_1rem)]');
+    expect(actions).toContain('bottom-[var(--mobile-bottom-nav-height)]');
+    expect(actions).toContain("'pb-[4.5rem]");
+  });
+
+  it('coordinates mobile drawer and backdrop transitions without ignoring reduced-motion preferences', () => {
+    const shell = read('src/components/layout/app-shell.tsx');
+    const styles = read('src/app/globals.css');
+    expect(shell).toContain('data-mobile-navigation-drawer');
+    expect(shell).toContain('overlayClassName="mobile-navigation-overlay"');
+    expect(styles).toContain('@keyframes mobile-navigation-panel-in');
+    expect(styles).toContain('@keyframes mobile-navigation-panel-out');
+    expect(styles).toContain('@keyframes mobile-navigation-overlay-in');
+    expect(styles).toContain('@keyframes mobile-navigation-overlay-out');
+    expect(styles).toContain('animation: mobile-navigation-panel-in 280ms');
+    expect(styles).toContain('animation: mobile-navigation-panel-out 200ms');
+    expect(styles).toContain('animation: mobile-navigation-overlay-in 240ms');
+    expect(styles).toContain('animation: mobile-navigation-overlay-out 180ms');
+    expect(styles).toContain('@media (prefers-reduced-motion: reduce)');
+  });
+
   it('retains the purchase create-another workflow in its compact mobile action bar', () => {
     // A compact icon must not make a distinct action disappear on a phone.
     const purchase = read('src/features/purchases/components/purchase-form.tsx');
@@ -118,17 +147,32 @@ describe('responsive layout', () => {
     expect(sidebar).toContain('storeSwitcher?: React.ReactNode');
   });
 
-  it('uses the shared full-screen drawer for long, control-heavy forms', () => {
+  it('uses the shared Draggable Bottom Sheet for long, control-heavy forms', () => {
     const responsive = read('src/components/shared/responsive-dialog.tsx');
-    expect(responsive).toContain('h-[100dvh]');
-    expect(responsive).toContain('min-h-0 flex-1 overflow-y-auto overscroll-contain');
+    const sheet = read('src/components/shared/draggable-bottom-sheet.tsx');
+    expect(responsive).toContain('<DraggableBottomSheet');
+    expect(responsive).toContain('mobilePresentation === \'dialog\'');
+    expect(responsive).toContain("mobilePresentation = 'bottom-sheet'");
     expect(responsive).toContain('flex max-h-[calc(100dvh-3rem)] flex-col gap-0 overflow-hidden');
     expect(responsive).toContain('pr-12 text-left');
-    expect(responsive).toContain('env(safe-area-inset-bottom)');
+    expect(sheet).toContain('const MIN_DEFAULT_HEIGHT = 0.4');
+    expect(sheet).toContain('const MAX_DEFAULT_HEIGHT = 0.8');
+    expect(sheet).toContain('defaultHeight: number');
+    expect(sheet).toContain("const SHEET_TRANSITION =");
+    expect(sheet).toContain('draggable-bottom-sheet-scroll min-h-0 flex-1 overflow-y-auto');
+    expect(sheet).toContain('env(safe-area-inset-top)');
+    expect(sheet).toContain('env(safe-area-inset-bottom)');
+    expect(sheet).toContain('window.visualViewport');
+    expect(sheet).toContain('handleOnly');
+    expect(sheet).toContain('onPointerDown={handlePointerDown}');
+    expect(sheet).toContain('onPointerMove={handlePointerMove}');
+    expect(sheet).toContain('data-draggable-bottom-sheet-state={mode}');
+    expect(sheet).not.toMatch(/initialHeight|scrollableAncestors|touchmove|onPointerDownCapture/);
+    expect(sheet).not.toMatch(/sticky|position:\s*sticky/);
     for (const file of [
       'src/features/admin/components/role-editor.tsx',
       'src/features/courier/components/courier-panel.tsx',
-      'src/features/payments/components/allocate-dialog.tsx',
+      'src/features/payments/components/payment-match-dialogs.tsx',
       'src/features/returns/components/refunds-panel.tsx',
       'src/features/orders/components/line-outcomes-panel.tsx',
     ]) {
@@ -136,6 +180,16 @@ describe('responsive layout', () => {
       expect(source, file).toContain('<ResponsiveDialog');
       expect(source, file).not.toContain('<DialogContent');
     }
+  });
+
+  it('puts report date, status and dimension filters in the shared responsive drawer', () => {
+    const reportFilters = read('src/features/reports/components/report-filters.tsx');
+    expect(reportFilters).toContain('<ResponsiveFilters');
+    expect(reportFilters).toContain('aria-label="Date range"');
+    expect(reportFilters).toContain('<FilterField label="From">');
+    expect(reportFilters).toContain('<FilterField label="To">');
+    expect(reportFilters).toContain('<FilterField key={key} label={REPORT_FILTER_LABELS[key]}>');
+    expect(reportFilters).not.toContain('<FiltersBar>');
   });
 
   it('uses a responsive drawer or full-screen dialog for every modal form', () => {
@@ -189,6 +243,28 @@ describe('responsive layout', () => {
     expect(read('src/features/returns/components/exchange-history-tab.tsx')).toContain('Direct parent and direct replacement orders only');
   });
 
+  it('makes a cancelled exchange read-only in detail and list views while allowing admin deletion', () => {
+    const page = read('src/app/(dashboard)/orders/[id]/page.tsx');
+    expect(page).toContain("const isCancelledExchange = order.isExchange && order.status === 'CANCELLED';");
+    expect(page).toContain('canEditOrder = !isCancelledExchange');
+    expect(page).toContain('canEditLineItems = !isCancelledExchange');
+    expect(page).toContain('!EDITABLE_STATUSES.includes(order.status)');
+    expect(page).toContain('!order.isExchange || (isCancelledExchange && user.isAdministrator)');
+    expect(page).toContain("canDelete={order.isExchange ? user.isAdministrator : can('orders.delete')}");
+    expect(page).toMatch(/\{!isCancelledExchange \? \(\s*<OrderStatusActions/);
+    expect(page).toContain('canStartExchange={!isCancelledExchange');
+
+    const list = read('src/app/(dashboard)/orders/page.tsx');
+    expect(list).toMatch(/row\.isExchange && row\.status === 'CANCELLED' \? null/);
+    expect(read('src/features/orders/components/order-list-card.tsx'))
+      .toContain("const canSelectRow = canSelect && !(row.isExchange && row.status === 'CANCELLED');");
+
+    const editPage = read('src/app/(dashboard)/orders/[id]/edit/page.tsx');
+    expect(editPage).toContain('await assertOrderEditable(user, id)');
+    expect(editPage).toContain('requiresEditReason={requiresEditReason}');
+    expect(read('src/features/orders/components/order-form.tsx')).toContain('Reason for restricted edit');
+  });
+
   it('offers the expandable detail on a phone as well as the desktop table', () => {
     // The orders list expands a row to show lines and history. The mobile card
     // used to drop that entirely, leaving the detail unreachable on a phone.
@@ -225,12 +301,13 @@ describe('responsive layout', () => {
     expect(shell).toContain("column.key !== 'select');");
   });
 
-  it('pins the first identity column on a tablet even when a table begins with bulk select', () => {
+  it('pins the first visible identity column on a tablet even when a table begins with bulk select', () => {
     const shell = read('src/components/shared/data-table-shell.tsx');
-    expect(shell).toContain('const pinnedColumnIndex = columns.findIndex');
+    expect(shell).toContain('const visibleColumns = compact ? columns.filter');
+    expect(shell).toContain('const pinnedColumnIndex = visibleColumns.findIndex');
     expect(shell).toContain('index === pinnedColumnIndex &&');
-    expect(shell).toContain("? 'md:left-[4.75rem]'");
-    expect(shell).toContain("const selectionOffset = expandRow ? 'md:left-9' : 'md:left-0'");
+    expect(shell).toContain("? 'md:left-20'");
+    expect(shell).toContain("const selectionOffset = hasExpander ? 'md:left-10' : 'md:left-0'");
     expect(read('src/components/shared/expandable-row-pair.tsx')).toContain('sticky left-0 z-20');
   });
 
@@ -274,13 +351,9 @@ describe('responsive layout', () => {
 
     for (const file of [
       'src/features/returns/components/exchange-dialogs.tsx',
-      'src/features/returns/components/mark-returned-dialog.tsx',
       'src/features/catalogue/components/variant-matrix.tsx',
     ]) {
       expect(read(file), file).toContain('size-11 shrink-0 cursor-pointer');
-    }
-    for (const file of ['src/features/returns/components/exchange-dialogs.tsx', 'src/features/returns/components/mark-returned-dialog.tsx']) {
-      expect(read(file), file).toContain('col-span-3 w-full sm:col-span-1');
     }
     expect(read('src/features/catalogue/components/product-form.tsx')).toContain('size-11 shrink-0 cursor-pointer');
   });

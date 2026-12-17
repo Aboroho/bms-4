@@ -1,11 +1,11 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
-import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
+import { changeOrderStatus, createOrder, recordCollectedAmount, recordLineStatusChanges, markOrderDispatched } from '@/features/orders/service';
+import { recalculateOrderProfitLoss } from '@/features/orders/line-service';
 import { withTransaction } from '@/lib/db-utils';
-import { applyStockMovements } from '@/features/inventory/service';
-import { changeInternalStatus, createOrder, recordCollectedAmount, recordLineStatusChanges } from '@/features/orders/service';
 import { bookConsignment } from '@/features/courier/service';
 import { createReturn, markReturned } from '@/features/returns/service';
 import { runReport, type ReportFilters } from '@/features/reports/engine';
@@ -65,7 +65,7 @@ async function makeOrder(options: OrderOptions = {}) {
 async function advance(orderId: string, statuses: Array<'CONFIRMED' | 'DISPATCHED' | 'DELIVERED'>) {
   for (const status of statuses) {
     if (status === 'CONFIRMED') {
-      await changeInternalStatus(admin, { orderId, status, reason: `Test ${status}` });
+      await changeOrderStatus(admin, { orderId, status: 'CONFIRMED', reason: `Test ${status}` });
     } else if (status === 'DISPATCHED') {
       await bookConsignment(admin, {
         orderId,
@@ -75,11 +75,12 @@ async function advance(orderId: string, statuses: Array<'CONFIRMED' | 'DISPATCHE
         codAmount: '1060.00',
         note: null,
       });
-      await changeInternalStatus(admin, { orderId, status, reason: `Test ${status}` });
+      await markOrderDispatched(admin, { orderId, note: `Test ${status}` });
     } else {
       const order = await prisma.order.findUniqueOrThrow({
         where: { id: orderId },
-        select: { version: true, lines: { where: { status: 'DISPATCHED' }, select: { id: true, quantity: true } } },
+        // Dispatch lives on the order; its undelivered lines stay reserving.
+        select: { version: true, lines: { where: { status: { in: ['DISPATCHED', 'CONFIRMED', 'READY_TO_DISPATCH'] } }, select: { id: true, quantity: true } } },
       });
       if (order.lines.length > 0) {
         await recordLineStatusChanges(admin, {
@@ -87,8 +88,7 @@ async function advance(orderId: string, statuses: Array<'CONFIRMED' | 'DISPATCHE
           expectedVersion: order.version,
           idempotencyKey: unique('report-delivery'),
           reason: `Test ${status}`,
-          reasonKind: 'OTHER',
-          changes: order.lines.map((line) => ({ orderLineId: line.id, quantity: line.quantity, status: 'DELIVERED' as const })),
+          changes: order.lines.map((line) => ({ lineId: line.id, quantity: line.quantity, targetStatus: 'DELIVERED' as const })),
         });
       }
     }
@@ -123,13 +123,12 @@ beforeEach(async () => {
   const { id } = await createProduct(admin, {
     title: unique('Report shoe'),
     baseSku: unique('RPT').toUpperCase(),
-    productType: 'REGULAR',
+    productType: 'VARIANT',
     categoryId: category.id,
     brandId: null,
     description: null,
     sellingPrice: '1000.00',
     discountPrice: null,
-    purchaseCost: '600.00',
     lowStockThreshold: null,
     isFeatured: false,
     primaryImage: null,
@@ -137,15 +136,10 @@ beforeEach(async () => {
     seoTitle: null,
     seoDescription: null,
     attributeIds: [],
-    variants: [],
+    variants: [{ sku: unique('RPTV').toUpperCase(), label: null, attributeValueIds: {}, sellingPrice: '1000.00', cost: '600.00', isActive: true }],
   });
   stockItemId = (await prisma.stockItem.findFirstOrThrow({ where: { productId: id } })).id;
-  await withTransaction(async (tx) => {
-    await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 50, type: 'PURCHASE_RECEIPT' }], {
-      actorId: admin.id,
-      actorName: admin.name,
-    });
-  });
+  await seedStockIn(prisma, { storeId, stockItemId, quantity: 50, actorName: admin.name });
 });
 
 describe('profit and loss rules', () => {
@@ -163,6 +157,31 @@ describe('profit and loss rules', () => {
     expect(detail.totals.courierCharge.toFixed(2)).toBe('0.00');
     // 1060 − 600 − 60 = 400
     expect(detail.totals.profit.toFixed(2)).toBe('400.00');
+  });
+
+  it('subtracts delivery, COD, other and return charges from order profit snapshots', async () => {
+    const order = await makeOrder({ quantity: 1, unitPrice: '1000.00', delivery: '60.00' });
+    await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
+    await recordCollectedAmount(admin, order.id, '1060.00');
+
+    await withTransaction(async (tx) => {
+      await tx.order.update({
+        where: { id: order.id },
+        data: {
+          courierDeductionDelivery: '10.00',
+          courierDeductionCod: '20.00',
+          courierDeductionOther: '30.00',
+          courierDeductionReturn: '40.00',
+        },
+      });
+      await recalculateOrderProfitLoss(tx, order.id);
+    });
+
+    const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { profitLossAmount: true } });
+    const detail = await orderProfitDetail(order.id);
+    expect(stored.profitLossAmount?.toFixed(2)).toBe('300.00');
+    expect(detail.totals.courierCharge.toFixed(2)).toBe('100.00');
+    expect(detail.totals.profit.toFixed(2)).toBe('300.00');
   });
 
   it('in store: collected − cost, with no delivery or courier charge', async () => {
@@ -211,11 +230,14 @@ describe('profit and loss rules', () => {
       reasonKind: 'WRONG_SIZE',
       note: null,
     });
+    expect(created.returnCode).toMatch(/^RET-/);
+    const returnLine = await prisma.orderLine.findUniqueOrThrow({ where: { id: line.id }, select: { status: true } });
+    expect(returnLine.status).toBe('RETURN_PROCESSING');
     await markReturned(admin, {
-      storeId,
-      receipts: [{ returnEntryId: created.entryIds[0]!, quantity: 1, disposition: 'RESTOCKED' }],
-      note: null,
-      receivedDate: null,
+      orderId: order.id,
+      changes: [{ lineId: line.id, quantity: 1, targetStatus: 'RETURNED', storeId }],
+      reason: 'Customer sent it back',
+      idempotencyKey: unique('report-return'),
     });
 
     const detail = await orderProfitDetail(order.id);
@@ -235,11 +257,12 @@ describe('profit and loss rules', () => {
       reasonKind: 'DEFECTIVE',
       note: null,
     });
+    expect(created.entryIds).toHaveLength(1);
     await markReturned(admin, {
-      storeId,
-      receipts: [{ returnEntryId: created.entryIds[0]!, quantity: 1, disposition: 'DAMAGED' }],
-      note: null,
-      receivedDate: null,
+      orderId: order.id,
+      changes: [{ lineId: line.id, quantity: 1, targetStatus: 'DAMAGED', storeId }],
+      reason: 'Arrived damaged',
+      idempotencyKey: unique('report-return'),
     });
 
     const detail = await orderProfitDetail(order.id);
@@ -248,10 +271,39 @@ describe('profit and loss rules', () => {
     expect(detail.totals.profit.toFixed(2)).toBe('-600.00');
   });
 
-  it('refuses the report without reports.profit', async () => {
+  it('refuses report access without reports.view at the engine boundary', async () => {
+    const viewer = await createUserContext(prisma, { isAdministrator: false, permissions: [] });
+    const result = await runReport(viewer, 'sales-by-date', filters(), RANGE());
+    expect(result).toBeNull();
+  });
+
+  it('refuses the profit report without reports.profit', async () => {
     const viewer = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.view'] });
     const result = await runReport(viewer, 'profit-and-loss', filters(), RANGE());
     expect(result).toBeNull();
+  });
+
+  it('protects purchase-cost reports with costs.view at the engine boundary', async () => {
+    const viewer = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.view'] });
+    expect(await runReport(viewer, 'purchase-costs', filters(), RANGE())).toBeNull();
+    expect(await runReport(viewer, 'purchases-by-supplier', filters(), RANGE())).toBeNull();
+
+    const costViewer = await createUserContext(prisma, {
+      isAdministrator: false,
+      permissions: ['reports.view', 'costs.view'],
+    });
+    expect(await runReport(costViewer, 'purchase-costs', filters(), RANGE())).not.toBeNull();
+  });
+
+  it('protects stock-movement reports with inventory.movements.view', async () => {
+    const viewer = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.view'] });
+    expect(await runReport(viewer, 'stock-movement', filters(), RANGE())).toBeNull();
+
+    const movementViewer = await createUserContext(prisma, {
+      isAdministrator: false,
+      permissions: ['reports.view', 'inventory.movements.view'],
+    });
+    expect(await runReport(movementViewer, 'stock-movement', filters(), RANGE())).not.toBeNull();
   });
 });
 
@@ -279,14 +331,17 @@ describe('sales reports', () => {
 });
 
 describe('stock reports', () => {
-  it('reports on hand, reserved and available per variant', async () => {
+  it('reports derived on-hand as Available plus Booked and keeps sellable availability separate', async () => {
     await makeOrder({ quantity: 3 });
     const result = await runReport(admin, 'current-stock', filters(), RANGE());
     const row = result!.table.rows.find((entry) => String(entry.sku).startsWith('RPT'));
     expect(row).toBeTruthy();
+    // An order reserves from Available into Booked; derived on-hand stays 50.
     expect(row!.onHand).toBe(50);
-    expect(row!.reserved).toBe(3);
+    expect(row!.booked).toBe(3);
     expect(row!.available).toBe(47);
+    expect(result!.table.totals).toMatchObject({ onHand: 50, booked: 3, available: 47 });
+    expect(result!.table.columns.some((column) => column.label === 'Current stock')).toBe(false);
   });
 
   it('shows the ledger movement for the period', async () => {
@@ -295,6 +350,21 @@ describe('stock reports', () => {
     expect(row.opening).toBe(0);
     expect(row.in).toBe(50);
     expect(row.closing).toBe(50);
+  });
+
+  it('pins a non-administrator movement report to permitted stores even if filters are tampered with', async () => {
+    const otherStoreId = (await createStore(prisma)).id;
+    await seedStockIn(prisma, { storeId: otherStoreId, stockItemId, quantity: 7, actorName: admin.name });
+    const limited = await createUserContext(prisma, {
+      isAdministrator: false,
+      permissions: ['reports.view', 'inventory.movements.view'],
+      storeIds: [storeId],
+    });
+
+    const tampered = await runReport(limited, 'stock-movement', { storeIds: [otherStoreId] }, RANGE());
+    expect(tampered?.table.rows).toHaveLength(0);
+    const defaultScoped = await runReport(limited, 'stock-movement', { storeIds: null }, RANGE());
+    expect(defaultScoped?.table.rows[0]).toMatchObject({ in: 50, closing: 50 });
   });
 });
 
@@ -321,6 +391,46 @@ describe('exports', () => {
 });
 
 describe('background exports', () => {
+  it('rejects queue requests the user is not permitted to run', async () => {
+    const exportOnly = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.export'] });
+    await expect(enqueueExport(exportOnly, {
+      slug: 'sales-by-date',
+      format: 'csv',
+      range: RANGE(),
+      filters: filters(),
+    })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const viewOnly = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.view'] });
+    await expect(enqueueExport(viewOnly, {
+      slug: 'sales-by-date',
+      format: 'csv',
+      range: RANGE(),
+      filters: filters(),
+    })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const noCosts = await createUserContext(prisma, {
+      isAdministrator: false,
+      permissions: ['reports.view', 'reports.export'],
+    });
+    await expect(enqueueExport(noCosts, {
+      slug: 'purchase-costs',
+      format: 'csv',
+      range: RANGE(),
+      filters: filters(),
+    })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const noMovements = await createUserContext(prisma, {
+      isAdministrator: false,
+      permissions: ['reports.view', 'reports.export'],
+    });
+    await expect(enqueueExport(noMovements, {
+      slug: 'stock-movement',
+      format: 'csv',
+      range: RANGE(),
+      filters: filters(),
+    })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
   it('queues a large export, builds it, and keeps it private to its owner', async () => {
     const order = await makeOrder({ quantity: 1 });
     await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
@@ -352,5 +462,46 @@ describe('background exports', () => {
     // Someone else cannot download it, even with the token.
     const stranger = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.view', 'reports.export'] });
     await expect(getExportForDownload(stranger, queued.token)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('rechecks export, cost, and movement permissions when a ready file is downloaded', async () => {
+    const profitJob = await enqueueExport(admin, {
+      slug: 'profit-and-loss',
+      format: 'csv',
+      range: RANGE(),
+      filters: filters(),
+    });
+    await processQueue();
+    const noExport = {
+      ...admin,
+      isAdministrator: false,
+      storeIds: [storeId],
+      permissions: new Set(['reports.view', 'reports.profit']) as typeof admin.permissions,
+    };
+    await expect(getExportForDownload(noExport, profitJob.token)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const costJob = await enqueueExport(admin, {
+      slug: 'purchase-costs',
+      format: 'csv',
+      range: RANGE(),
+      filters: filters(),
+    });
+    await processQueue();
+    const noCosts = {
+      ...admin,
+      isAdministrator: false,
+      storeIds: [storeId],
+      permissions: new Set(['reports.view', 'reports.export']) as typeof admin.permissions,
+    };
+    await expect(getExportForDownload(noCosts, costJob.token)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const movementJob = await enqueueExport(admin, {
+      slug: 'stock-movement',
+      format: 'csv',
+      range: RANGE(),
+      filters: filters(),
+    });
+    await processQueue();
+    await expect(getExportForDownload(noCosts, movementJob.token)).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });

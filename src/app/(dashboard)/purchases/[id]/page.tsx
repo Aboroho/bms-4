@@ -11,33 +11,82 @@ import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PurchaseActions } from '@/features/purchases/components/purchase-actions';
-import { getPurchaseDetail, receivedValueOf } from '@/features/purchases/service';
+import { ExtraReceivedForm } from '@/features/purchases/components/extra-received-form';
+import { ReceiptCorrectionForm } from '@/features/purchases/components/receipt-correction-form';
+import { DeleteReceiptButton, ReceiptItemEditor } from '@/features/purchases/components/receipt-management';
+import { getPurchaseDetail, pendingOf, receivedValueOf } from '@/features/purchases/service';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
 import { formatMoney } from '@/lib/money';
 import { formatDate, formatDateTime } from '@/lib/dates';
 import { loadOr404 } from '@/lib/not-found';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
+  const user = await requirePermission('purchases.view');
   const { id } = await params;
-  const purchase = await prisma.purchase.findUnique({ where: { id }, select: { code: true } });
-  return { title: purchase?.code ?? 'Purchase' };
+  try {
+    const purchase = await getPurchaseDetail(id, user);
+    return { title: purchase.code };
+  } catch {
+    return { title: 'Purchase' };
+  }
 }
 
 export default async function PurchaseDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('purchases.view');
   const { id } = await params;
-  const purchase = await loadOr404(() => getPurchaseDetail(id));
+  const purchase = await loadOr404(() => getPurchaseDetail(id, user));
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
-  const canReceive = (user.isAdministrator || user.permissions.has('purchases.receive')) && purchase.status !== 'RECEIVED' && purchase.status !== 'CANCELLED';
-  // Pending and Partially Received purchases can still be corrected; a received
-  // or cancelled one is closed history (spec 5.3).
-  const canEdit =
-    (user.isAdministrator || user.permissions.has('purchases.edit')) &&
-    purchase.status !== 'RECEIVED' &&
-    purchase.status !== 'CANCELLED';
+  const isClosed = purchase.status === 'COMPLETE' || purchase.status === 'CANCELLED';
+  const canReceive = (user.isAdministrator || user.permissions.has('purchases.receive')) && !isClosed;
+  const canEdit = (user.isAdministrator || user.permissions.has('purchases.edit')) && !isClosed;
+  const canComplete = (user.isAdministrator || user.permissions.has('purchases.complete')) && !isClosed;
+  const canCancel = (user.isAdministrator || user.permissions.has('purchases.cancel')) && !isClosed;
+  /*
+   * Extra received is the one correction that survives Complete (policy §3.6),
+   * and only opens once every ordered unit has arrived (§3.3.2).
+   */
+  const canAdjustExtra =
+    (user.isAdministrator || user.permissions.has('purchases.extra_received')) &&
+    purchase.status !== 'CANCELLED' &&
+    purchase.lines.every((line) => pendingOf(line) === 0 && line.lostQuantity === 0);
+  const extraUnits = purchase.lines.reduce((total, line) => total + line.extraReceivedQuantity, 0);
+  const hasExtra = extraUnits !== 0;
+  const canCorrectReceipt = (user.isAdministrator || user.permissions.has('purchases.receive')) && !isClosed;
+  // Available stock at the purchase's store is the only quantity a receipt
+  // correction may take back from the saleable bucket.
+  const availableRows = canCorrectReceipt
+    ? await prisma.inventoryBalance.findMany({
+        where: { storeId: purchase.storeId, bucket: 'AVAILABLE', stockItemId: { in: purchase.lines.map((line) => line.stockItemId) } },
+        select: { stockItemId: true, quantity: true },
+      })
+    : [];
+  const availableByItem = new Map(availableRows.map((row) => [row.stockItemId, row.quantity]));
+  const correctionLines = purchase.receipts
+    .filter((receipt) => !receipt.deletedAt)
+    .flatMap((receipt) => receipt.lines
+      .filter((line) => !line.deletedAt && !line.isExtraReceived)
+      .map((line) => ({
+        id: line.id,
+        receiptCode: receipt.code,
+        sku: line.snapshotSku,
+        title: line.snapshotTitle,
+        remainingQuantity: line.quantity,
+        available: availableByItem.get(line.stockItemId) ?? 0,
+      })));
   const receivedValue = receivedValueOf(purchase.receipts);
-  const orderedUnits = purchase.lines.reduce((total, line) => total + line.quantity, 0);
+  const orderedUnits = purchase.lines.reduce((total, line) => total + line.orderedQuantity, 0);
   const receivedUnits = purchase.lines.reduce((total, line) => total + line.receivedQuantity, 0);
+  const lostUnits = purchase.lines.reduce((total, line) => total + line.lostQuantity, 0);
+  const pendingUnits = purchase.lines.reduce((total, line) => total + pendingOf(line), 0);
+  const receiptPurchaseLines = purchase.lines.map((line) => ({
+    id: line.id,
+    sku: line.snapshotSku,
+    title: line.snapshotTitle,
+    orderedQuantity: line.orderedQuantity,
+    receivedQuantity: line.receivedQuantity,
+    lostQuantity: line.lostQuantity,
+    unitCost: showCosts ? (line.unitCost?.toString() ?? null) : null,
+  }));
 
   return (
     <div className="space-y-5">
@@ -49,7 +98,8 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
             <Badge variant="outline">{purchase.store.name}</Badge>
             <span className="text-muted-foreground">Purchase date {formatDate(purchase.purchaseDate)}</span>
             <span className="text-muted-foreground">
-              · {receivedUnits}/{orderedUnits} units received
+              · {receivedUnits}/{orderedUnits} received{lostUnits > 0 ? ` · ${lostUnits} lost` : ''}
+              {hasExtra ? ` · ${extraUnits} extra received` : ''}
             </span>
           </span>
         }
@@ -63,12 +113,6 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                 </Link>
               </Button>
             ) : null}
-            {/*
-              One way in. The detail page used to offer a dialog *and* a full
-              page, which read as two different jobs. Receiving always happens
-              in the dedicated workspace now, so there is a single place to
-              learn and a single set of rules.
-            */}
             {canReceive ? (
               <Button asChild>
                 <Link href={`/purchases/${purchase.id}/receive`}>
@@ -80,8 +124,10 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
               purchaseId={purchase.id}
               purchaseCode={purchase.code}
               status={purchase.status}
-              hasReceipts={purchase.receipts.length > 0}
-              canCancel={user.isAdministrator || user.permissions.has('purchases.cancel')}
+              pendingUnits={pendingUnits}
+              canComplete={canComplete}
+              canCancel={canCancel}
+              receivedUnits={receivedUnits}
             />
           </>
         }
@@ -90,7 +136,25 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
         <div className="space-y-4">
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Lines</CardTitle>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle className="text-base">Lines</CardTitle>
+                <div className="flex flex-wrap items-center gap-2">
+                  {canCorrectReceipt ? (
+                    <ReceiptCorrectionForm purchaseId={purchase.id} lines={correctionLines} />
+                  ) : null}
+                  {canAdjustExtra ? (
+                    <ExtraReceivedForm
+                      purchaseId={purchase.id}
+                      lines={purchase.lines.map((line) => ({
+                        id: line.id,
+                        sku: line.snapshotSku,
+                        title: line.snapshotTitle,
+                        extraReceivedQuantity: line.extraReceivedQuantity,
+                      }))}
+                    />
+                  ) : null}
+                </div>
+              </div>
             </CardHeader>
             <CardContent className="p-0">
               <Table>
@@ -99,7 +163,10 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                     <TableHead className="pl-6">Item</TableHead>
                     <TableHead className="text-right">Ordered</TableHead>
                     <TableHead className="text-right">Received</TableHead>
-                    {showCosts ? <TableHead className="text-right">Planned cost</TableHead> : null}
+                    <TableHead className="text-right">Lost</TableHead>
+                    <TableHead className="text-right">Pending</TableHead>
+                    <TableHead className="text-right">Extra</TableHead>
+                    {showCosts ? <TableHead className="text-right">Unit cost</TableHead> : null}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -115,6 +182,7 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                       attributeImages: attributeImageMap(line.stockItem.product.attributes),
                       productImage: line.stockItem.product.primaryImage,
                     });
+                    const pending = pendingOf(line);
                     return (
                       <TableRow key={line.id}>
                         <TableCell className="pl-6">
@@ -128,7 +196,7 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                               </span>
                             )}
                             <Link href={`/products/${line.stockItem.productId}`} className="min-w-0 hover:underline">
-                              <p className="text-sm font-medium">{line.snapshotTitle}</p>
+                              <p className="break-words text-sm font-medium">{line.snapshotTitle}</p>
                               <p className="font-mono text-xs text-muted-foreground">
                                 {line.snapshotSku}
                                 {line.snapshotVariantLabel ? ` · ${line.snapshotVariantLabel}` : ''}
@@ -136,12 +204,19 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                             </Link>
                           </div>
                         </TableCell>
-                        <TableCell className="text-right tabular-nums">{line.quantity}</TableCell>
+                        <TableCell className="text-right tabular-nums">{line.orderedQuantity}</TableCell>
                         <TableCell className="text-right tabular-nums">
                           {line.receivedQuantity}
-                          {line.receivedQuantity < line.quantity ? <Badge variant="warning" className="ml-1">{line.quantity - line.receivedQuantity} left</Badge> : null}
+                          {pending > 0 ? <Badge variant="warning" className="ml-1">{pending} left</Badge> : null}
                         </TableCell>
-                        {showCosts ? <TableCell className="text-right tabular-nums">{formatMoney(line.plannedUnitCost)}</TableCell> : null}
+                        <TableCell className="text-right tabular-nums">
+                          {line.lostQuantity > 0 ? <span className="text-destructive">{line.lostQuantity}</span> : '—'}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">{pending}</TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {line.extraReceivedQuantity !== 0 ? <span className="text-amber-600">{line.extraReceivedQuantity}</span> : '—'}
+                        </TableCell>
+                        {showCosts ? <TableCell className="text-right tabular-nums">{line.unitCost ? formatMoney(line.unitCost) : '—'}</TableCell> : null}
                       </TableRow>
                     );
                   })}
@@ -156,36 +231,82 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
             </CardHeader>
             <CardContent className="space-y-3">
               {purchase.receipts.length === 0 ? (
-                <EmptyState icon={Truck} title="Nothing received yet" description="Stock and receipt costs are recorded when you receive the goods." />
+                <EmptyState icon={Truck} title="Nothing received yet" description="Units sit in In air until a receipt moves them into the store's Available balance." />
               ) : (
                 purchase.receipts.map((receipt) => (
                   <div key={receipt.id} className="rounded-lg border">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-3 py-2">
                       <div>
-                        <p className="font-mono text-sm font-medium">{receipt.code}</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-mono text-sm font-medium">{receipt.code}</p>
+                          {receipt.deletedAt ? <Badge variant="destructive">Removed</Badge> : null}
+                        </div>
                         <p className="text-xs text-muted-foreground">
-                          {formatDateTime(receipt.receivedAt)} · {receipt.receivedByName ?? 'Unknown'}
+                          {formatDateTime(receipt.receivedAt)} · {receipt.receivedByName ?? 'Unknown'} · {receipt.store.name}
                         </p>
+                        {receipt.deletedAt ? (
+                          <p className="mt-1 text-xs text-destructive">
+                            Removed {formatDateTime(receipt.deletedAt)} by {receipt.deletedByName ?? 'Unknown'}
+                            {receipt.deleteReason ? ` · ${receipt.deleteReason}` : ''}
+                          </p>
+                        ) : null}
                       </div>
-                      {receipt.hasOverReceipt ? <Badge variant="warning">Over-receipt</Badge> : null}
+                      {canReceive && !receipt.deletedAt ? (
+                        <div className="flex flex-wrap items-center gap-1">
+                          <ReceiptItemEditor
+                            purchaseId={purchase.id}
+                            receiptId={receipt.id}
+                            receiptCode={receipt.code}
+                            purchaseLines={receiptPurchaseLines}
+                            receiptItems={receipt.lines.map((line) => ({
+                              purchaseLineId: line.purchaseLineId,
+                              quantity: line.quantity,
+                              unitCost: showCosts ? line.unitCost.toString() : '',
+                              isExtraReceived: line.isExtraReceived,
+                              deletedAt: line.deletedAt,
+                            }))}
+                            showCosts={showCosts}
+                          />
+                          <DeleteReceiptButton purchaseId={purchase.id} receiptId={receipt.id} receiptCode={receipt.code} />
+                        </div>
+                      ) : null}
                     </div>
                     <div className="divide-y">
-                      {receipt.lines.map((line) => (
-                        <div key={line.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
-                          <span className="min-w-0 flex-1">
-                            <span className="block break-words">{line.snapshotTitle}</span>
-                            <span className="block break-all font-mono text-xs text-muted-foreground">{line.snapshotSku}</span>
-                          </span>
-                          <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                            <span className="tabular-nums">×{line.quantity}</span>
-                            {line.overQuantity > 0 ? <Badge variant="warning">+{line.overQuantity} over</Badge> : null}
-                            {showCosts ? <span className="tabular-nums">@ {formatMoney(line.actualUnitCost)}</span> : null}
-                            {showCosts ? <span className="font-medium tabular-nums">{formatMoney(line.lineTotal)}</span> : null}
-                          </span>
-                        </div>
-                      ))}
+                      {receipt.lines.map((line) => {
+                        const reversedQuantity = line.inventoryMovements
+                          .filter((movement) => movement.reversesMovementId !== null)
+                          .reduce((sum, movement) => sum + movement.quantity, 0);
+                        return (
+                          <div key={line.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+                            <span className="min-w-0 flex-1">
+                              <span className="flex flex-wrap items-center gap-2 break-words">
+                                {line.snapshotTitle}
+                                {line.isExtraReceived ? <Badge variant="warning">Extra received</Badge> : null}
+                                {line.deletedAt ? <Badge variant="muted">Item removed</Badge> : null}
+                              </span>
+                              <span className="block break-all font-mono text-xs text-muted-foreground">{line.snapshotSku}</span>
+                              {line.deletedAt ? (
+                                <span className="block text-xs text-destructive">
+                                  Removed {formatDateTime(line.deletedAt)} by {line.deletedByName ?? 'Unknown'}
+                                  {line.deleteReason ? ` · ${line.deleteReason}` : ''}
+                                </span>
+                              ) : null}
+                              {reversedQuantity > 0 ? (
+                                <span className="block text-xs text-muted-foreground">
+                                  {line.quantity} current · {reversedQuantity} reversed in the ledger
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                              <span className="tabular-nums">×{line.quantity}</span>
+                              {showCosts ? <span className="tabular-nums">@ {formatMoney(line.unitCost)}</span> : null}
+                              {showCosts ? <span className="font-medium tabular-nums">{formatMoney(line.lineTotal)}</span> : null}
+                            </span>
+                          </div>
+                        );
+                      })}
                     </div>
-                    {receipt.overReceiptReason ? <p className="border-t px-3 py-2 text-xs text-muted-foreground">Reason: {receipt.overReceiptReason}</p> : null}
+                    {receipt.note ? <p className="border-t px-3 py-2 text-xs text-muted-foreground">Note: {receipt.note}</p> : null}
                   </div>
                 ))
               )}
@@ -195,21 +316,21 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
         <div className="space-y-4">
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Supplier</CardTitle>
+              <CardTitle className="text-base">Vendor</CardTitle>
             </CardHeader>
             <CardContent className="space-y-2 text-sm">
-              <p className="font-medium">{purchase.supplierName ?? 'Not recorded'}</p>
-              {purchase.supplierContactPerson ? <p className="text-muted-foreground">{purchase.supplierContactPerson}</p> : null}
-              {purchase.supplierPhone ? <p className="tabular-nums text-muted-foreground">{purchase.supplierPhone}</p> : null}
-              {purchase.supplierEmail ? <p className="text-muted-foreground">{purchase.supplierEmail}</p> : null}
-              {purchase.supplierAddress ? <p className="text-muted-foreground">{purchase.supplierAddress}</p> : null}
-              {purchase.supplierInvoiceNo ? (
+              <p className="font-medium">{purchase.vendor?.name ?? purchase.vendorName ?? 'Not recorded'}</p>
+              {purchase.vendorContactPerson ? <p className="text-muted-foreground">{purchase.vendorContactPerson}</p> : null}
+              {purchase.vendorPhone ? <p className="tabular-nums text-muted-foreground">{purchase.vendorPhone}</p> : null}
+              {purchase.vendorEmail ? <p className="text-muted-foreground">{purchase.vendorEmail}</p> : null}
+              {purchase.vendorAddress ? <p className="text-muted-foreground">{purchase.vendorAddress}</p> : null}
+              {purchase.invoiceNo ? (
                 <p className="flex justify-between gap-2 border-t pt-2">
                   <span className="text-muted-foreground">Invoice</span>
-                  <span className="font-mono">{purchase.supplierInvoiceNo}</span>
+                  <span className="font-mono">{purchase.invoiceNo}</span>
                 </p>
               ) : null}
-              <p className="border-t pt-2 text-xs text-muted-foreground">Supplier details are stored on this purchase snapshot only.</p>
+              <p className="border-t pt-2 text-xs text-muted-foreground">Vendor details are stored on this purchase snapshot only.</p>
             </CardContent>
           </Card>
           {showCosts ? (
@@ -236,6 +357,23 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
               </CardContent>
             </Card>
           ) : null}
+          {purchase.completedAt ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Completion</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-1 text-sm">
+                <p className="text-muted-foreground">
+                  Complete · {formatDateTime(purchase.completedAt)} · {purchase.completedByName ?? 'System'}
+                </p>
+                {lostUnits > 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    {lostUnits} ordered unit(s) never arrived and moved from In air to Lost in air.
+                  </p>
+                ) : null}
+              </CardContent>
+            </Card>
+          ) : null}
           {purchase.note ? (
             <Card>
               <CardHeader>
@@ -243,17 +381,6 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
               </CardHeader>
               <CardContent>
                 <p className="whitespace-pre-line text-sm text-muted-foreground">{purchase.note}</p>
-              </CardContent>
-            </Card>
-          ) : null}
-          {purchase.cancelReason ? (
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Cancellation</CardTitle>
-              </CardHeader>
-              <CardContent className="text-sm">
-                <p className="text-muted-foreground">{purchase.cancelReason}</p>
-                <p className="text-xs text-muted-foreground">{purchase.cancelledAt ? formatDateTime(purchase.cancelledAt) : ''}</p>
               </CardContent>
             </Card>
           ) : null}

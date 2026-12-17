@@ -1,0 +1,621 @@
+'use client';
+
+import * as React from 'react';
+import { X } from 'lucide-react';
+import {
+  Drawer,
+  DrawerClose,
+  DrawerContent,
+  DrawerDescription,
+  DrawerHeader,
+  DrawerTitle,
+} from '@/components/ui/drawer';
+import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
+
+const MIN_DEFAULT_HEIGHT = 0.4;
+const MAX_DEFAULT_HEIGHT = 0.8;
+const FULL_HEIGHT_RATIO = 1;
+const KEYBOARD_OPEN_THRESHOLD = 100;
+const KEYBOARD_REVEAL_DELAY = 180;
+const BLUR_SETTLE_DELAY = 120;
+const DRAG_START_THRESHOLD = 8;
+const MIN_FAST_SWIPE_DISTANCE = 32;
+const FAST_SWIPE_VELOCITY = 0.8;
+const SHEET_TRANSITION = 'height 280ms cubic-bezier(0.22, 1, 0.36, 1), top 280ms cubic-bezier(0.22, 1, 0.36, 1), transform 280ms cubic-bezier(0.22, 1, 0.36, 1)';
+
+const FOCUSABLE_CONTROL_SELECTOR = [
+  'input:not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="image"]):not([type="range"]):not([type="color"]):not([type="hidden"])',
+  'textarea',
+  'select',
+  '[contenteditable="true"]',
+].join(', ');
+
+type SheetMode = 'default' | 'full';
+type Viewport = { height: number; offsetTop: number };
+type SheetPosition = 'bottom' | 'visual';
+type SheetGesture = {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  startedAt: number;
+  startMode: SheetMode;
+  viewportHeight: number;
+  moved: boolean;
+  cancelled: boolean;
+  dismissedKeyboard: boolean;
+};
+type KeyboardSession = {
+  target: HTMLElement;
+  baselineHeight: number;
+  restoreMode: SheetMode;
+  keyboardVisible: boolean;
+  pendingBlur: boolean;
+  dismissToDefault: boolean;
+  revealScheduled: boolean;
+};
+
+function getViewport(): Viewport {
+  const visualViewport = window.visualViewport;
+  return {
+    height: Math.max(1, visualViewport?.height ?? window.innerHeight),
+    offsetTop: visualViewport?.offsetTop ?? 0,
+  };
+}
+
+function isKeyboardControl(element: Element | null): element is HTMLElement {
+  return element instanceof HTMLElement && element.matches(FOCUSABLE_CONTROL_SELECTOR);
+}
+
+function assertDefaultHeight(defaultHeight: number): number {
+  if (!Number.isFinite(defaultHeight) || defaultHeight < MIN_DEFAULT_HEIGHT || defaultHeight > MAX_DEFAULT_HEIGHT) {
+    throw new RangeError(`DraggableBottomSheet defaultHeight must be a ratio from ${MIN_DEFAULT_HEIGHT} to ${MAX_DEFAULT_HEIGHT}.`);
+  }
+  return defaultHeight;
+}
+
+/**
+ * A reusable mobile Draggable Bottom Sheet with exactly three resting states:
+ * a manually configured default height, full viewport height, and hidden.
+ * Only the fixed handle resizes the sheet; content below it scrolls independently.
+ */
+export function DraggableBottomSheet({
+  open,
+  onOpenChange,
+  title,
+  description,
+  defaultHeight,
+  children,
+  className,
+  scrollClassName,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: React.ReactNode;
+  description?: React.ReactNode;
+  /** Manually configured viewport-height ratio for this sheet (0.4 through 0.8). */
+  defaultHeight: number;
+  children: React.ReactNode;
+  className?: string;
+  scrollClassName?: string;
+}) {
+  const defaultHeightRatio = assertDefaultHeight(defaultHeight);
+  const [mode, setMode] = React.useState<SheetMode>('default');
+  const [sheetElement, setSheetElement] = React.useState<HTMLDivElement | null>(null);
+  const sheetRef = React.useRef<HTMLDivElement>(null);
+  const modeRef = React.useRef<SheetMode>('default');
+  const heightRef = React.useRef(0);
+  const gestureRef = React.useRef<SheetGesture | null>(null);
+  const keyboardSessionRef = React.useRef<KeyboardSession | null>(null);
+  const revealTimerRef = React.useRef<number | null>(null);
+  const blurTimerRef = React.useRef<number | null>(null);
+
+  const clearTimer = React.useCallback((timer: React.MutableRefObject<number | null>) => {
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+  }, []);
+
+  const writeHeight = React.useCallback((
+    height: number,
+    viewport: Viewport,
+    options: { position: SheetPosition; transition: string; transform?: string },
+  ) => {
+    const sheet = sheetRef.current;
+    heightRef.current = height;
+    if (!sheet) return;
+
+    sheet.style.height = `${height}px`;
+    sheet.style.maxHeight = `${viewport.height}px`;
+    sheet.style.transition = options.transition;
+    sheet.style.transform = options.transform ?? 'translate3d(0, 0, 0)';
+    if (options.position === 'visual') {
+      sheet.style.top = `${viewport.offsetTop}px`;
+      sheet.style.bottom = 'auto';
+    } else {
+      sheet.style.top = 'auto';
+      sheet.style.bottom = '0px';
+    }
+  }, []);
+
+  const setSheetMode = React.useCallback((
+    nextMode: SheetMode,
+    options: { animate?: boolean; position?: SheetPosition; viewport?: Viewport } = {},
+  ) => {
+    const viewport = options.viewport ?? getViewport();
+    const position = options.position ?? (nextMode === 'full' ? 'visual' : 'bottom');
+    const height = nextMode === 'full' ? viewport.height * FULL_HEIGHT_RATIO : viewport.height * defaultHeightRatio;
+    modeRef.current = nextMode;
+    setMode(nextMode);
+    writeHeight(height, viewport, {
+      position,
+      transition: options.animate === false ? 'none' : SHEET_TRANSITION,
+      transform: 'translate3d(0, 0, 0)',
+    });
+    if (options.animate === false) {
+      window.requestAnimationFrame(() => {
+        if (sheetRef.current) sheetRef.current.style.transition = SHEET_TRANSITION;
+      });
+    }
+  }, [defaultHeightRatio, writeHeight]);
+
+  const attachSheet = React.useCallback((element: HTMLDivElement | null) => {
+    sheetRef.current = element;
+    setSheetElement(element);
+    if (!element || !open) return;
+    const viewport = getViewport();
+    const height = viewport.height * defaultHeightRatio;
+    modeRef.current = 'default';
+    heightRef.current = height;
+    element.style.height = `${height}px`;
+    element.style.maxHeight = `${viewport.height}px`;
+    element.style.top = 'auto';
+    element.style.bottom = '0px';
+    element.style.transform = 'translate3d(0, 0, 0)';
+    element.style.transition = 'none';
+    window.requestAnimationFrame(() => {
+      if (sheetRef.current === element) element.style.transition = SHEET_TRANSITION;
+    });
+  }, [defaultHeightRatio, open]);
+
+  const revealFocusedControl = React.useCallback((target: HTMLElement) => {
+    if (!target.isConnected || typeof target.scrollIntoView !== 'function') return;
+    const viewport = getViewport();
+    const visibleTop = viewport.offsetTop;
+    const visibleBottom = visibleTop + viewport.height;
+    const scrollRegion = target.closest<HTMLElement>('[data-draggable-bottom-sheet-scroll]');
+    const regionBounds = scrollRegion?.getBoundingClientRect();
+    const bounds = target.getBoundingClientRect();
+    const safeTop = Math.max(visibleTop, regionBounds?.top ?? visibleTop) + 12;
+    const safeBottom = Math.min(visibleBottom, regionBounds?.bottom ?? visibleBottom) - 16;
+    if (bounds.top < safeTop || bounds.bottom > safeBottom) {
+      target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+    }
+  }, []);
+
+  const scheduleFocusedReveal = React.useCallback((target: HTMLElement) => {
+    const session = keyboardSessionRef.current;
+    if (!session || session.revealScheduled) return;
+    session.revealScheduled = true;
+    clearTimer(revealTimerRef);
+    revealTimerRef.current = window.setTimeout(() => {
+      revealTimerRef.current = null;
+      if (open && target.isConnected && keyboardSessionRef.current) revealFocusedControl(target);
+    }, KEYBOARD_REVEAL_DELAY);
+  }, [clearTimer, open, revealFocusedControl]);
+
+  const restoreKeyboardSession = React.useCallback((session: KeyboardSession, viewport = getViewport()) => {
+    const restoreMode = session.dismissToDefault ? 'default' : session.restoreMode;
+    if (keyboardSessionRef.current === session) keyboardSessionRef.current = null;
+    clearTimer(revealTimerRef);
+    setSheetMode(restoreMode, { animate: true, viewport });
+  }, [clearTimer, setSheetMode]);
+
+  const updateViewport = React.useCallback(() => {
+    const viewport = getViewport();
+    const session = keyboardSessionRef.current;
+    if (!session) {
+      setSheetMode(modeRef.current, { animate: false, viewport });
+      return;
+    }
+
+    session.keyboardVisible = session.baselineHeight - viewport.height > KEYBOARD_OPEN_THRESHOLD;
+    if (session.dismissToDefault) {
+      if (session.keyboardVisible) {
+        setSheetMode('default', { animate: false, position: 'visual', viewport });
+      } else if (session.pendingBlur || !isKeyboardControl(document.activeElement)) {
+        restoreKeyboardSession(session, viewport);
+      }
+      return;
+    }
+
+    if (document.activeElement === session.target) {
+      setSheetMode('full', { animate: false, position: 'visual', viewport });
+      scheduleFocusedReveal(session.target);
+      return;
+    }
+
+    if (session.pendingBlur) {
+      if (session.keyboardVisible) {
+        setSheetMode('full', { animate: false, position: 'visual', viewport });
+      } else {
+        restoreKeyboardSession(session, viewport);
+      }
+    }
+  }, [restoreKeyboardSession, scheduleFocusedReveal, setSheetMode]);
+
+  const dismissKeyboardToDefault = React.useCallback(() => {
+    const session = keyboardSessionRef.current;
+    if (!session) return;
+    session.dismissToDefault = true;
+    session.pendingBlur = true;
+    session.restoreMode = 'default';
+    clearTimer(revealTimerRef);
+    const active = document.activeElement;
+    if (isKeyboardControl(active) && active !== session.target) active.blur();
+    else if (active === session.target) session.target.blur();
+    const viewport = getViewport();
+    session.keyboardVisible = session.baselineHeight - viewport.height > KEYBOARD_OPEN_THRESHOLD;
+    setSheetMode('default', {
+      animate: true,
+      position: session.keyboardVisible ? 'visual' : 'bottom',
+      viewport,
+    });
+  }, [clearTimer, setSheetMode]);
+
+  const updateDrag = React.useCallback((x: number, y: number, pointerId: number): void => {
+    const gesture = gestureRef.current;
+    if (!gesture || gesture.pointerId !== pointerId || gesture.cancelled || gesture.dismissedKeyboard) return;
+    const deltaX = x - gesture.startX;
+    const deltaY = y - gesture.startY;
+    if (Math.abs(deltaX) > Math.abs(deltaY) && Math.abs(deltaX) > DRAG_START_THRESHOLD) {
+      gesture.cancelled = true;
+      if (!gesture.dismissedKeyboard) setSheetMode(gesture.startMode, { animate: true });
+      return;
+    }
+    if (Math.abs(deltaY) < DRAG_START_THRESHOLD) return;
+
+    gesture.moved = true;
+    const keyboardSession = keyboardSessionRef.current;
+    if (keyboardSession) {
+      if (deltaY > 0 && !gesture.dismissedKeyboard) {
+        gesture.dismissedKeyboard = true;
+        dismissKeyboardToDefault();
+      }
+      // An upward drag while the keyboard is open must remain full, never dismiss.
+      return;
+    }
+
+    const viewportHeight = gesture.viewportHeight;
+    const defaultPixels = viewportHeight * defaultHeightRatio;
+    const sheet = sheetRef.current;
+    if (!sheet) return;
+    sheet.style.transition = 'none';
+    sheet.style.maxHeight = `${viewportHeight}px`;
+
+    if (gesture.startMode === 'default') {
+      if (deltaY < 0) {
+        const height = Math.min(viewportHeight, defaultPixels - deltaY);
+        heightRef.current = height;
+        sheet.style.height = `${height}px`;
+        sheet.style.top = 'auto';
+        sheet.style.bottom = '0px';
+        sheet.style.transform = 'translate3d(0, 0, 0)';
+      } else {
+        heightRef.current = defaultPixels;
+        sheet.style.height = `${defaultPixels}px`;
+        sheet.style.top = 'auto';
+        sheet.style.bottom = '0px';
+        sheet.style.transform = `translate3d(0, ${deltaY}px, 0)`;
+      }
+      return;
+    }
+
+    if (deltaY > 0) {
+      const height = Math.max(defaultPixels, viewportHeight - deltaY);
+      heightRef.current = height;
+      sheet.style.height = `${height}px`;
+      sheet.style.top = 'auto';
+      sheet.style.bottom = '0px';
+      sheet.style.transform = 'translate3d(0, 0, 0)';
+    }
+  }, [defaultHeightRatio, dismissKeyboardToDefault, setSheetMode]);
+
+  const clearInteractionState = React.useCallback((blurActiveInput: boolean) => {
+    gestureRef.current = null;
+    keyboardSessionRef.current = null;
+    clearTimer(revealTimerRef);
+    clearTimer(blurTimerRef);
+    const sheet = sheetRef.current;
+    if (sheet) sheet.style.transform = 'translate3d(0, 0, 0)';
+    modeRef.current = 'default';
+    setMode('default');
+    if (blurActiveInput && isKeyboardControl(document.activeElement) && sheet?.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
+  }, [clearTimer]);
+
+  const handleOpenChange = React.useCallback((nextOpen: boolean) => {
+    if (!nextOpen) clearInteractionState(true);
+    onOpenChange(nextOpen);
+  }, [clearInteractionState, onOpenChange]);
+
+  const finishDrag = React.useCallback((pointerId: number, finalY: number) => {
+    const gesture = gestureRef.current;
+    if (!gesture || gesture.pointerId !== pointerId) return;
+    updateDrag(gesture.startX, finalY, pointerId);
+    gestureRef.current = null;
+
+    const sheet = sheetRef.current;
+    if (sheet) sheet.style.transition = SHEET_TRANSITION;
+    if (!gesture.moved || gesture.cancelled || gesture.dismissedKeyboard) return;
+
+    const deltaY = finalY - gesture.startY;
+    const elapsed = Math.max(1, Date.now() - gesture.startedAt);
+    const distance = Math.abs(deltaY);
+    const isFastSwipe = distance >= MIN_FAST_SWIPE_DISTANCE && distance / elapsed >= FAST_SWIPE_VELOCITY;
+    const travel = Math.max(1, gesture.viewportHeight - gesture.viewportHeight * defaultHeightRatio);
+
+    if (gesture.startMode === 'default') {
+      if (deltaY < 0) {
+        const expandThreshold = Math.max(48, travel * 0.2);
+        setSheetMode(distance >= expandThreshold || isFastSwipe ? 'full' : 'default', { animate: true });
+      } else {
+        const dismissThreshold = Math.max(72, gesture.viewportHeight * defaultHeightRatio * 0.18);
+        if (distance >= dismissThreshold || isFastSwipe) handleOpenChange(false);
+        else setSheetMode('default', { animate: true });
+      }
+      return;
+    }
+
+    if (deltaY > 0) {
+      const collapseThreshold = Math.max(56, travel * 0.2);
+      setSheetMode(distance >= collapseThreshold || isFastSwipe ? 'default' : 'full', { animate: true });
+    } else {
+      setSheetMode('full', { animate: true });
+    }
+  }, [defaultHeightRatio, handleOpenChange, setSheetMode, updateDrag]);
+
+  const handlePointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const keyboardSession = keyboardSessionRef.current;
+    if (keyboardSession && document.activeElement === keyboardSession.target) {
+      // Preserve the focused input until the user actually drags down to dismiss the keyboard.
+      event.preventDefault();
+    }
+    gestureRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startedAt: Date.now(),
+      startMode: modeRef.current,
+      viewportHeight: getViewport().height,
+      moved: false,
+      cancelled: false,
+      dismissedKeyboard: false,
+    };
+    const sheet = sheetRef.current;
+    if (sheet) sheet.style.transition = 'none';
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is not available in every test environment.
+    }
+  };
+
+  const handlePointerMove = (event: React.PointerEvent<HTMLButtonElement>) => {
+    updateDrag(event.clientX, event.clientY, event.pointerId);
+    if (gestureRef.current?.moved) event.preventDefault();
+  };
+
+  const handlePointerUp = (event: React.PointerEvent<HTMLButtonElement>) => {
+    finishDrag(event.pointerId, event.clientY);
+  };
+
+  const handlePointerCancel = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const gesture = gestureRef.current;
+    if (!gesture || gesture.pointerId !== event.pointerId) return;
+    gestureRef.current = null;
+    const sheet = sheetRef.current;
+    if (sheet) sheet.style.transition = SHEET_TRANSITION;
+    if (gesture.dismissedKeyboard) return;
+    setSheetMode(gesture.startMode, { animate: true });
+  };
+
+  const toggleForKeyboardActivation = () => {
+    if (keyboardSessionRef.current) {
+      if (modeRef.current === 'full') dismissKeyboardToDefault();
+      return;
+    }
+    setSheetMode(modeRef.current === 'full' ? 'default' : 'full', { animate: true });
+  };
+
+  const onHandleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === 'ArrowUp' || event.key === 'End') {
+      event.preventDefault();
+      setSheetMode('full', { animate: true });
+    } else if (event.key === 'ArrowDown' || event.key === 'Home') {
+      event.preventDefault();
+      if (keyboardSessionRef.current) dismissKeyboardToDefault();
+      else if (modeRef.current === 'full') setSheetMode('default', { animate: true });
+      else handleOpenChange(false);
+    }
+  };
+
+  React.useEffect(() => {
+    if (!open) {
+      clearInteractionState(false);
+      return;
+    }
+
+    const viewport = getViewport();
+    modeRef.current = 'default';
+    setMode('default');
+    writeHeight(viewport.height * defaultHeightRatio, viewport, {
+      position: 'bottom',
+      transition: 'none',
+      transform: 'translate3d(0, 0, 0)',
+    });
+    window.requestAnimationFrame(() => {
+      if (sheetRef.current) sheetRef.current.style.transition = SHEET_TRANSITION;
+    });
+
+    const onViewportResize = () => updateViewport();
+    const onViewportScroll = () => {
+      if (keyboardSessionRef.current || modeRef.current === 'full') updateViewport();
+    };
+    const onDocumentFocus = (event: FocusEvent) => {
+      const target = event.target;
+      const sheet = sheetRef.current;
+      if (
+        !(target instanceof HTMLElement) ||
+        !isKeyboardControl(target) ||
+        !sheet?.contains(target)
+      ) return;
+
+      let session = keyboardSessionRef.current;
+      const viewport = getViewport();
+      if (!session) {
+        session = {
+          target,
+          baselineHeight: Math.max(window.innerHeight, viewport.height),
+          restoreMode: modeRef.current,
+          keyboardVisible: false,
+          pendingBlur: false,
+          dismissToDefault: false,
+          revealScheduled: false,
+        };
+        keyboardSessionRef.current = session;
+      } else {
+        session.target = target;
+        session.pendingBlur = false;
+        session.dismissToDefault = false;
+        session.revealScheduled = false;
+      }
+      session.keyboardVisible = session.baselineHeight - viewport.height > KEYBOARD_OPEN_THRESHOLD;
+      setSheetMode('full', { animate: false, position: 'visual', viewport });
+      scheduleFocusedReveal(target);
+    };
+
+    const onDocumentBlur = () => {
+      clearTimer(blurTimerRef);
+      blurTimerRef.current = window.setTimeout(() => {
+        blurTimerRef.current = null;
+        const session = keyboardSessionRef.current;
+        if (!session) return;
+        const active = document.activeElement;
+        if (isKeyboardControl(active) && sheetRef.current?.contains(active)) {
+          session.target = active;
+          session.pendingBlur = false;
+          session.dismissToDefault = false;
+          session.revealScheduled = false;
+          return;
+        }
+        session.pendingBlur = true;
+        const viewport = getViewport();
+        session.keyboardVisible = session.baselineHeight - viewport.height > KEYBOARD_OPEN_THRESHOLD;
+        if (session.keyboardVisible) {
+          if (session.dismissToDefault) setSheetMode('default', { animate: false, position: 'visual', viewport });
+          else setSheetMode('full', { animate: false, position: 'visual', viewport });
+        } else {
+          restoreKeyboardSession(session, viewport);
+        }
+      }, BLUR_SETTLE_DELAY);
+    };
+
+    const sheet = sheetRef.current;
+    sheet?.addEventListener('focusin', onDocumentFocus, true);
+    sheet?.addEventListener('focusout', onDocumentBlur, true);
+    window.addEventListener('resize', onViewportResize);
+    window.visualViewport?.addEventListener('resize', onViewportResize);
+    window.visualViewport?.addEventListener('scroll', onViewportScroll);
+
+    return () => {
+      sheet?.removeEventListener('focusin', onDocumentFocus, true);
+      sheet?.removeEventListener('focusout', onDocumentBlur, true);
+      window.removeEventListener('resize', onViewportResize);
+      window.visualViewport?.removeEventListener('resize', onViewportResize);
+      window.visualViewport?.removeEventListener('scroll', onViewportScroll);
+      clearTimer(revealTimerRef);
+      clearTimer(blurTimerRef);
+    };
+  }, [
+    clearInteractionState,
+    clearTimer,
+    defaultHeightRatio,
+    open,
+    restoreKeyboardSession,
+    scheduleFocusedReveal,
+    setSheetMode,
+    sheetElement,
+    updateViewport,
+    writeHeight,
+  ]);
+
+  return (
+    <Drawer
+      open={open}
+      onOpenChange={handleOpenChange}
+      fixed
+      handleOnly
+      autoFocus
+      repositionInputs={false}
+    >
+      <DrawerContent
+        ref={attachSheet}
+        showHandle={false}
+        data-draggable-bottom-sheet=""
+        data-draggable-bottom-sheet-state={mode}
+        className={cn(
+          'mt-0 flex w-full flex-col gap-0 overflow-hidden rounded-t-3xl border-x-0 border-b-0 p-0 transition-[height,top,transform] duration-300 ease-out',
+          className,
+        )}
+        style={{
+          height: `${defaultHeightRatio * 100}dvh`,
+          maxHeight: '100dvh',
+          touchAction: 'pan-y',
+        }}
+      >
+        <button
+          type="button"
+          data-draggable-bottom-sheet-handle=""
+          aria-label={mode === 'full' ? 'Collapse bottom sheet' : 'Expand bottom sheet'}
+          aria-expanded={mode === 'full'}
+          onClick={(event) => {
+            if (event.detail === 0) toggleForKeyboardActivation();
+          }}
+          onKeyDown={onHandleKeyDown}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          className="relative z-10 flex h-[max(2.5rem,calc(1rem+env(safe-area-inset-top)))] w-full shrink-0 items-center justify-center border-0 bg-transparent p-0 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 text-transparent shadow-none outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring touch-none"
+          style={{ touchAction: 'none' }}
+        >
+          <span className="h-1 w-10 rounded-full bg-muted-foreground/35" aria-hidden="true" />
+        </button>
+        <div
+          data-draggable-bottom-sheet-scroll=""
+          className={cn(
+            'draggable-bottom-sheet-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-2',
+            scrollClassName,
+          )}
+        >
+          <div className="mb-4 flex items-start justify-between gap-3 border-b border-border/80 pb-3">
+            <DrawerHeader className="min-w-0 flex-1 gap-1 p-0 text-left">
+              <DrawerTitle>{title}</DrawerTitle>
+              {description ? <DrawerDescription>{description}</DrawerDescription> : null}
+            </DrawerHeader>
+            <DrawerClose asChild>
+              <Button type="button" size="icon" variant="ghost" aria-label="Close bottom sheet" className="-mr-2 -mt-1 shrink-0">
+                <X className="size-4" aria-hidden="true" />
+              </Button>
+            </DrawerClose>
+          </div>
+          {children}
+        </div>
+      </DrawerContent>
+    </Drawer>
+  );
+}

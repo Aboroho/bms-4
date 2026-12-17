@@ -38,6 +38,15 @@ export const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
+    label: 'Racks',
+    items: [
+      { label: 'Rack list', href: '/inventory/racks', icon: 'Boxes', permission: ['inventory.racks.view', 'inventory.racks.manage'], exact: true },
+      { label: 'Rack transfer', href: '/inventory/racks/transfer', icon: 'ArrowLeftRight', permission: 'inventory.racks.transfer', exact: true },
+      { label: 'Pending rack assign', href: '/inventory/racks/pending', icon: 'Package', permission: ['inventory.racks.view', 'inventory.racks.in', 'inventory.racks.out'], exact: true },
+      { label: 'Rack suggestion', href: '/inventory/racks/suggestions', icon: 'ScanBarcode', permission: 'inventory.racks.view', exact: true },
+    ],
+  },
+  {
     label: 'Purchasing',
     items: [
       { label: 'Purchases', href: '/purchases', icon: 'Truck', permission: 'purchases.view', exact: true },
@@ -45,6 +54,13 @@ export const NAV_GROUPS: NavGroup[] = [
     ],
   },
   { label: 'People', items: [{ label: 'Customers', href: '/customers', icon: 'Users', permission: 'customers.view' }] },
+  {
+    label: 'Ecommerce',
+    items: [
+      { label: 'Storefront sites', href: '/ecommerce', icon: 'ShoppingBag', permission: 'ecommerce.view', exact: true },
+      { label: 'API documentation', href: '/ecommerce/docs', icon: 'FileText', permission: 'ecommerce.view' },
+    ],
+  },
   { label: 'Payments', items: [{ label: 'Courier Payment', href: '/payments', icon: 'Wallet', permission: 'payments.view' }] },
   { label: 'Insight', items: [{ label: 'Reports', href: '/reports', icon: 'BarChart3', permission: 'reports.view' }] },
   {

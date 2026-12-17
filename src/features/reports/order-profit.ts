@@ -12,8 +12,8 @@ import { NotFoundError } from '@/lib/errors';
  * Online:
  *   collected (courier collected + any up-front payment)
  *   − delivered lines' cost
- *   − courier delivery charge (what the customer was billed for delivery)
- *   − courier charge (what the courier took from the parcel)
+ *   − customer delivery charge (what we billed for delivery)
+ *   − courier deductions (what the courier took from the parcel)
  * In store:
  *   collected − delivered lines' cost
  *
@@ -27,13 +27,13 @@ export type OrderProfit = Awaited<ReturnType<typeof orderProfitDetail>>;
  * Realised sales value of a line: what the customer actually kept.
  *
  * Line totals exclude delivery, which is billed separately on the order. A line
- * that was fully returned or written off earned nothing; a partly returned one
- * earns its delivered share.
+ * holds one status per quantity (§7), so a fully returned line is its own row
+ * with status RETURNED and earns nothing; a partly returned one was split into a
+ * Delivered row and a Returned row.
  */
-function realisedLineRevenue(line: { quantity: number; lineTotal: Prisma.Decimal; returnedQuantity: number; damagedQuantity: number }) {
+function realisedLineRevenue(line: { quantity: number; lineTotal: Prisma.Decimal }) {
   if (line.quantity === 0) return dec(0);
-  const soldUnits = Math.max(0, line.quantity - line.damagedQuantity - Math.max(0, line.returnedQuantity - line.damagedQuantity));
-  return soldUnits === 0 ? dec(0) : money(dec(line.lineTotal).div(line.quantity).times(soldUnits));
+  return money(dec(line.lineTotal));
 }
 
 export async function orderProfitDetail(orderId: string) {
@@ -44,7 +44,7 @@ export async function orderProfitDetail(orderId: string) {
       code: true,
       orderDate: true,
       channel: true,
-      internalStatus: true,
+      status: true,
       courierStatus: true,
       store: { select: { name: true } },
       customerCollectable: true,
@@ -69,8 +69,6 @@ export async function orderProfitDetail(orderId: string) {
           lineTotal: true,
           status: true,
           returnedQuantity: true,
-          restockedQuantity: true,
-          damagedQuantity: true,
           exchangedQuantity: true,
           productCostSnapshot: true,
         },
@@ -83,12 +81,17 @@ export async function orderProfitDetail(orderId: string) {
   const inStore = order.channel === 'IN_STORE';
   const lines = order.lines.map((line) => {
     const delivered = line.status === 'DELIVERED' || line.status === 'EXCHANGED';
-    const costBearing = ['DELIVERED', 'EXCHANGE_PROCESSING', 'EXCHANGED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED'].includes(line.status);
-    // This is a per-unit snapshot. Split lines preserve it; disposition counters
-    // determine how many units still carry cost after a return or exchange.
+    /*
+     * A line that is only Dispatched is still with the courier: the sale is not
+     * realised yet, so it is neither revenue nor cost. The cost is recognised
+     * with the first outcome the courier reports (delivered, returning, lost).
+     */
+    const costBearing = ['DELIVERED', 'EXCHANGE_PROCESSING', 'EXCHANGED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'LOST'].includes(line.status);
+    // The snapshot is per unit and survives a split unchanged. A restocked
+    // return has released its cost through the ledger, so RETURNED carries none.
     const perUnit = dec(line.productCostSnapshot);
-    const costUnits = costBearing ? Math.max(0, line.quantity - line.restockedQuantity) : 0;
-    const soldUnits = delivered ? Math.max(0, line.quantity - line.damagedQuantity - Math.max(0, line.returnedQuantity - line.damagedQuantity)) : 0;
+    const costUnits = costBearing && line.status !== 'RETURNED' ? line.quantity : 0;
+    const soldUnits = delivered ? line.quantity : 0;
     const cost = perUnit.times(costUnits);
     const revenue = delivered ? realisedLineRevenue(line) : dec(0);
     return {
@@ -132,7 +135,7 @@ export async function orderProfitDetail(orderId: string) {
       date: businessDateKey(order.orderDate),
       channel: order.channel,
       mode: inStore ? ('In store' as const) : ('Online' as const),
-      status: order.internalStatus,
+      status: order.status,
       courierStatus: order.courierStatus,
       storeName: order.store.name,
     },

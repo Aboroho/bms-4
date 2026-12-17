@@ -187,8 +187,8 @@ export function PurchaseProductPicker({
                     aria-pressed={isSelected}
                     disabled={alreadyOn}
                     className={cn(
-                      'flex w-full items-center gap-3 rounded-lg border p-2 text-left transition-colors',
-                      isSelected ? 'border-primary bg-primary/5' : 'hover:bg-accent',
+                      'flex min-h-16 w-full items-center gap-3 rounded-xl border p-3 text-left transition-[background-color,border-color,box-shadow] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      isSelected ? 'border-primary/40 bg-primary/[0.06] shadow-sm shadow-primary/[0.05]' : 'border-border/80 bg-card hover:border-primary/25 hover:bg-primary/[0.025]',
                       alreadyOn && 'cursor-not-allowed opacity-60',
                     )}
                   >

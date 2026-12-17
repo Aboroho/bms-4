@@ -84,8 +84,8 @@ describe('suppliers', () => {
         code: unique('PUR').toUpperCase(),
         storeId: (await prisma.store.create({ data: { code: unique('ST'), name: unique('Store') } })).id,
         purchaseDate: new Date(),
-        supplierId: id,
-        supplierName: 'Snapshot name',
+        vendorId: id,
+        vendorName: 'Snapshot name',
       },
     });
     await expect(deleteSupplier(admin, { id })).rejects.toMatchObject({ code: 'CONFLICT' });

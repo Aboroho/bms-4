@@ -49,7 +49,7 @@ const SAMPLE_INVOICE: OrderInvoiceViewModel = {
   changeAmount: '0.00',
   courierCollectableAmount: '8180.00',
   isInStore: true,
-  internalStatus: 'DELIVERED',
+  status: 'DELIVERED',
   paymentStatus: 'Paid',
 };
 
@@ -112,6 +112,17 @@ export function InvoiceSettingsForm({ initial }: { initial: InvoiceSettings }) {
                 <SelectContent><SelectItem value="no">No</SelectItem><SelectItem value="yes">Yes</SelectItem></SelectContent>
               </Select>
             </FormField>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Courier shipping label</CardTitle>
+            <p className="text-sm text-muted-foreground">One label page per parcel, with an additional label when the SKU list needs more room. Printing keeps a 2 mm safe margin inside the configured size.</p>
+          </CardHeader>
+          <CardContent className="grid gap-4 sm:grid-cols-2">
+            <Num label="Courier label width (mm)" value={s.courierLabelWidthMm} onChange={(v) => set('courierLabelWidthMm', v)} min={40} max={300} step={1} hint="Default 100 mm; allowed range 40–300 mm." />
+            <Num label="Courier label height (mm)" value={s.courierLabelHeightMm} onChange={(v) => set('courierLabelHeightMm', v)} min={40} max={300} step={1} hint="Default 50 mm; allowed range 40–300 mm." />
           </CardContent>
         </Card>
 

@@ -129,6 +129,7 @@ describe('create order', () => {
     createOrderAction.mockResolvedValue({ ok: true, data: { id: 'order-42', code: 'ORD-000042' } });
     const user = userEvent.setup();
     render(<OrderForm stores={stores} activeStoreId="store-1" />);
+    expect(screen.getByText(/Billed to the customer and added to their amount due/)).toBeInTheDocument();
 
     await fillCustomer(user);
     await user.click(screen.getAllByText('stub-add-item')[0]);
@@ -308,5 +309,61 @@ describe('create order', () => {
 
     // false means preventDefault() ran: the browser will not navigate.
     expect(notCancelled).toBe(false);
+  });
+});
+
+describe('restricted order edit', () => {
+  it('requires and submits an audit reason for cancelled regular orders', async () => {
+    updateOrderAction.mockResolvedValue({ ok: true, data: { id: 'order-45' } });
+    const user = userEvent.setup();
+    const initial = {
+      orderId: 'order-45',
+      code: 'ORD-000045',
+      expectedVersion: 4,
+      orderDate: '2026-12-12',
+      channel: 'FACEBOOK' as const,
+      deliveryCharge: '60.00',
+      orderDiscountType: null,
+      orderDiscountValue: '',
+      internalNote: '',
+      courierNote: '',
+      customer: {
+        id: null,
+        name: 'Test Buyer',
+        phone: '01712345678',
+        altPhone: '',
+        address: '12 Test Road',
+        district: 'Bogura',
+        upazila: 'Sadar',
+        note: '',
+      },
+      lines: [{
+        key: 'line-45',
+        stockItemId: 'item-1',
+        sku: 'SKU-1',
+        title: 'Test Shoe',
+        variantLabel: null,
+        imageUrl: null,
+        chips: [],
+        available: 10,
+        listPrice: '1000.00',
+        quantity: '2',
+        unitPrice: '1000.00',
+        discountType: 'FIXED' as const,
+        discountValue: '',
+      }],
+    };
+    render(<OrderForm stores={stores} activeStoreId="store-1" initial={initial} requiresEditReason />);
+
+    expect(screen.getAllByRole('button', { name: /save changes/i })[0]).toBeDisabled();
+    await user.type(screen.getByLabelText(/reason for restricted edit/i), 'Correcting a cancelled order');
+    await press(user, /^save changes$/i);
+
+    await waitFor(() => expect(updateOrderAction).toHaveBeenCalledTimes(1));
+    expect(updateOrderAction.mock.calls[0]?.[0]).toMatchObject({
+      orderId: 'order-45',
+      expectedVersion: 4,
+      reason: 'Correcting a cancelled order',
+    });
   });
 });

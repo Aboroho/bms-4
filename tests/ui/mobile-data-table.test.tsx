@@ -50,6 +50,21 @@ describe('mobile data cards', () => {
     expect(screen.getAllByText(longCode)).toHaveLength(2);
   });
 
+  it('can suppress selection controls on mobile while retaining desktop selection', () => {
+    render(
+      <DataTable
+        columns={columns}
+        rows={[row]}
+        getRowKey={(entry) => entry.id}
+        emptyTitle="No records"
+        hideSelectionOnMobile
+        mobileCard={(entry) => <p>{entry.code}</p>}
+      />,
+    );
+
+    expect(screen.getAllByRole('checkbox', { name: `Select ${longCode}` })).toHaveLength(1);
+  });
+
   it('keeps a selection control separate from implicit row navigation', () => {
     render(
       <DataTable

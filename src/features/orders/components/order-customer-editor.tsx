@@ -128,7 +128,7 @@ export function OrderCustomerEditor({
         <UserRound className="size-3.5" /> Edit customer
       </Button>
 
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.74}
         open={open}
         onOpenChange={setOpen}
         title="Edit customer & delivery"

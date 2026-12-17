@@ -1,0 +1,70 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { searchCourierInvoiceOrdersAction } from '@/features/pos/actions';
+import { CourierInvoiceBulkPrintDialog } from '@/features/pos/components/courier-invoice-bulk-print-dialog';
+import { DEFAULT_INVOICE_SETTINGS } from '@/features/pos/invoice-settings';
+
+vi.mock('@/features/pos/actions', () => ({
+  searchCourierInvoiceOrdersAction: vi.fn(),
+  loadCourierInvoicePrintBatchAction: vi.fn(),
+}));
+
+const order = (id: string, code: string) => ({
+  id,
+  code,
+  createdAt: '2026-12-13T12:00:00.000Z',
+  customerName: 'Sample Customer',
+  customerPhone: '01700000000',
+  storeId: 'store-1',
+  storeName: 'Main Store',
+  courierName: 'Steadfast',
+  consignmentId: `CN-${id}`,
+  codAmount: '1000.00',
+  itemCount: 2,
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  window.sessionStorage.clear();
+  vi.mocked(searchCourierInvoiceOrdersAction).mockImplementation(async (rawInput) => {
+    const input = rawInput as { page: number; query: string };
+    const row = input.query ? order('order-search', 'ORD-SEARCH') : input.page === 1 ? order('order-1', 'ORD-1') : order('order-2', 'ORD-2');
+    return {
+      ok: true,
+      data: { rows: [row], page: input.page, pageSize: 20, total: 40, totalPages: 2 },
+    };
+  });
+});
+
+afterEach(() => cleanup());
+
+describe('courier bulk print selection', () => {
+  it('keeps selected IDs while server-paginated results and search change', async () => {
+    const user = userEvent.setup();
+    render(<CourierInvoiceBulkPrintDialog stores={[{ id: 'store-1', name: 'Main Store' }]} settings={DEFAULT_INVOICE_SETTINGS} />);
+
+    const openButton = screen.getByRole('button', { name: 'Bulk print' });
+    await waitFor(() => expect(openButton).toBeEnabled());
+    await user.click(openButton);
+
+    expect(await screen.findByRole('heading', { name: 'Select ready-to-dispatch orders' })).toBeInTheDocument();
+    expect(await screen.findAllByText('ORD-1')).toHaveLength(2);
+    const continueButton = screen.getByRole('button', { name: 'Continue with 0 orders' });
+    expect(continueButton).toBeDisabled();
+
+    const firstOrderCheckboxes = screen.getAllByRole('checkbox', { name: 'Select order ORD-1' });
+    await user.click(firstOrderCheckboxes[0]);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Continue with 1 order' })).toBeEnabled());
+
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findAllByText('ORD-2')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Continue with 1 order' })).toBeEnabled();
+
+    const search = screen.getByRole('textbox', { name: 'Search by order, customer, or consignment' });
+    await user.type(search, 'Customer');
+    expect(await screen.findAllByText('ORD-SEARCH')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Continue with 1 order' })).toBeEnabled();
+    expect(searchCourierInvoiceOrdersAction).toHaveBeenLastCalledWith({ query: 'Customer', storeId: '', page: 1 });
+  });
+});

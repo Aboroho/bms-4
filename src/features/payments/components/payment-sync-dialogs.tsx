@@ -6,9 +6,15 @@ import { toast } from 'sonner';
 import { AlertTriangle, CheckCircle2, CloudDownload, Loader2, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { ConfirmDialog } from '@/components/shared/confirm-dialog';
+import { MobileCreateFabButton } from '@/components/shared/mobile-create-fab';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { importCourierPaymentAction, syncCourierPaymentsAction, verifyCourierPaymentAction } from '@/features/payments/actions';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { importCourierPaymentAction, resyncCourierPaymentAction, syncCourierPaymentsAction, updateCourierPaymentTotalsAction, verifyCourierPaymentAction } from '@/features/payments/actions';
+import { formatMoney } from '@/lib/money';
 
 type Provider = { id: string; name: string; supportsPayments: boolean };
 
@@ -29,6 +35,7 @@ export function SyncPaymentsDialog({ providers }: { providers: Provider[] }) {
     updatedCount: number;
     unmatchedCount: number;
     failed: Array<{ reference: string; reason: string }>;
+    applied: boolean;
   } | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [showFailures, setShowFailures] = React.useState(false);
@@ -71,7 +78,7 @@ export function SyncPaymentsDialog({ providers }: { providers: Provider[] }) {
           <DialogHeader>
             <DialogTitle>Sync courier payments</DialogTitle>
             <DialogDescription>
-              Fetches the payment batches this courier reports. Batches already imported are updated, never duplicated.
+              Fetches each batch and its associated orders before writing. If any payment detail is missing or incomplete, nothing from this sync is applied.
             </DialogDescription>
           </DialogHeader>
 
@@ -119,9 +126,13 @@ export function SyncPaymentsDialog({ providers }: { providers: Provider[] }) {
 
           {result ? (
             <div className="space-y-2">
-              <p className="flex items-center gap-2 text-sm font-medium text-success">
-                <CheckCircle2 className="size-4" /> Sync finished
+              <p className={`flex items-center gap-2 text-sm font-medium ${result.applied ? 'text-success' : 'text-destructive'}`}>
+                {result.applied ? <CheckCircle2 className="size-4" /> : <AlertTriangle className="size-4" />}
+                {result.applied ? 'Sync finished — all updates committed' : 'Nothing changed — sync was not applied'}
               </p>
+              {!result.applied ? (
+                <p className="text-xs text-muted-foreground">At least one payment detail failed or was incomplete, so no payment or order was updated.</p>
+              ) : null}
               {/* Three counters fit a phone: each is a short label over a number. */}
               <div className="grid grid-cols-3 gap-2 text-center"> {/* @mobile-ok */}
                 {[
@@ -212,21 +223,34 @@ export function AddPaymentDialog({ providers }: { providers: Provider[] }) {
 
   return (
     <>
-      <Button size="sm" onClick={() => setOpen(true)} disabled={providers.length === 0}>
+      <Button size="sm" onClick={() => setOpen(true)} disabled={providers.length === 0} className="hidden md:inline-flex">
         Add Payment
       </Button>
+      <MobileCreateFabButton label="Add courier payment" onClick={() => setOpen(true)} disabled={providers.length === 0} />
 
-      <Dialog open={open} onOpenChange={(next) => (next ? setOpen(true) : close())}>
-        {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Add payment</DialogTitle>
-            <DialogDescription>
-              Enter the payment id from the courier. We will try to fetch it straight away; if that fails you can verify it later.
-            </DialogDescription>
-          </DialogHeader>
-
-          {outcome ? (
+      <ResponsiveDialog mobileDefaultHeight={0.68}
+        open={open}
+        onOpenChange={(next) => (next ? setOpen(true) : close())}
+        title="Add payment"
+        description="Enter the Steadfast payment ID. The payment totals and associated-order details are fetched from the courier API before they are saved."
+        footer={
+          <>
+            <Button variant="outline" onClick={close}>
+              {outcome ? 'Close' : 'Cancel'}
+            </Button>
+            {outcome ? (
+              <Button variant="secondary" onClick={() => setOutcome(null)}>
+                Add another
+              </Button>
+            ) : (
+              <Button onClick={save} loading={pending} disabled={pending || paymentId.trim().length === 0}>
+                Save
+              </Button>
+            )}
+          </>
+        }
+      >
+        {outcome ? (
             <div
               className={`space-y-1 rounded-md border p-3 text-sm ${outcome.verified ? 'border-success/40 bg-success/5' : 'border-warning/40 bg-warning/10'}`}
             >
@@ -272,27 +296,12 @@ export function AddPaymentDialog({ providers }: { providers: Provider[] }) {
                 />
               </div>
               <p className="text-[11px] text-muted-foreground">
-                The courier id is stored as given. A failed lookup keeps the record so nothing is lost.
+                A failed or incomplete lookup saves only an unverified payment reference; no partial totals or order matches are applied.
               </p>
             </div>
           )}
 
-          <DialogFooter>
-            <Button variant="outline" onClick={close}>
-              {outcome ? 'Close' : 'Cancel'}
-            </Button>
-            {outcome ? (
-              <Button variant="secondary" onClick={() => setOutcome(null)}>
-                Add another
-              </Button>
-            ) : (
-              <Button onClick={save} loading={pending} disabled={pending || paymentId.trim().length === 0}>
-                Save
-              </Button>
-            )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      </ResponsiveDialog>
     </>
   );
 }
@@ -318,6 +327,168 @@ export function VerifyPaymentButton({ paymentId }: { paymentId: string }) {
     <Button size="sm" variant="outline" onClick={verify} loading={pending} disabled={pending}>
       <RefreshCw className="size-3.5" /> Verify
     </Button>
+  );
+}
+
+/** A manual resync is atomic: it either applies the complete snapshot or changes nothing. */
+export function ResyncCourierPaymentButton({ paymentId }: { paymentId: string }) {
+  const router = useRouter();
+  const [open, setOpen] = React.useState(false);
+  const [pending, setPending] = React.useState(false);
+
+  const resync = async () => {
+    setPending(true);
+    const response = await resyncCourierPaymentAction({ paymentId });
+    setPending(false);
+    if (!response.ok) {
+      toast.error(response.error);
+      return;
+    }
+    toast.success(`Payment resynced: ${response.data.matched} order(s) matched, ${response.data.unmatched} reference(s) unmatched.`);
+    setOpen(false);
+    router.refresh();
+  };
+
+  return (
+    <>
+      <Button size="sm" variant="outline" onClick={() => setOpen(true)} disabled={pending}>
+        <RefreshCw className="size-3.5" /> Resync from courier
+      </Button>
+      <ConfirmDialog
+        open={open}
+        onOpenChange={setOpen}
+        title="Resync this courier payment?"
+        description="The latest complete payment summary and associated-order details will be fetched before any changes are saved."
+        effects={
+          <ul className="list-disc space-y-1 pl-4 text-xs">
+            <li>Stale automatic matches will be removed and courier-payment data on those orders cleared.</li>
+            <li>Manual matches and their manually entered amounts and charges will be preserved.</li>
+            <li>If fetching or validation fails, the payment and its orders remain unchanged.</li>
+          </ul>
+        }
+        confirmLabel="Resync payment"
+        tone="default"
+        loading={pending}
+        onConfirm={() => void resync()}
+      />
+    </>
+  );
+}
+
+/** Manual overrides are separate from immutable API figures and require a second confirmation. */
+export function EditCourierPaymentTotalsDialog({
+  paymentId,
+  apiTotalCollected,
+  totalCollectedOverride,
+  apiTotalReceived,
+  totalReceivedOverride,
+  effectiveTotalReceived,
+}: {
+  paymentId: string;
+  apiTotalCollected: string | null;
+  totalCollectedOverride: string | null;
+  apiTotalReceived: string | null;
+  totalReceivedOverride: string | null;
+  effectiveTotalReceived: string;
+}) {
+  const router = useRouter();
+  const [open, setOpen] = React.useState(false);
+  const [confirmOpen, setConfirmOpen] = React.useState(false);
+  const [collected, setCollected] = React.useState(totalCollectedOverride ?? '');
+  const [received, setReceived] = React.useState(totalReceivedOverride ?? '');
+  const [pending, setPending] = React.useState(false);
+  const collectedChanged = collected.trim() !== (totalCollectedOverride ?? '');
+  const receivedChanged = received.trim() !== (totalReceivedOverride ?? '');
+  const changed = collectedChanged || receivedChanged;
+  const validOverride = [collected, received].every((value) => !value.trim() || /^\d+(\.\d{1,2})?$/.test(value.trim()));
+
+  React.useEffect(() => {
+    if (open) {
+      setCollected(totalCollectedOverride ?? '');
+      setReceived(totalReceivedOverride ?? '');
+    }
+  }, [open, totalCollectedOverride, totalReceivedOverride]);
+
+  const apply = async (reason: string) => {
+    setPending(true);
+    const response = await updateCourierPaymentTotalsAction({
+      paymentId,
+      totalCollectedOverride: collected.trim() || null,
+      totalReceivedOverride: received.trim() || null,
+      reason,
+      confirmed: true,
+    });
+    setPending(false);
+    if (!response.ok) {
+      toast.error(response.error);
+      return;
+    }
+    toast.success('Payment totals updated. API-reported values were preserved.');
+    setConfirmOpen(false);
+    setOpen(false);
+    router.refresh();
+  };
+
+  const shown = (value: string | null) => (value === null ? 'Not reported' : formatMoney(value));
+
+  return (
+    <>
+      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+        Edit totals
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Edit payment totals</DialogTitle>
+            <DialogDescription>Only total collected and total received can be overridden. Original courier API values remain stored and visible.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs">
+              <p className="flex items-center gap-2 font-semibold text-destructive">
+                <AlertTriangle className="size-4" /> Financial override — check the courier statement first
+              </p>
+              <p className="mt-1 text-muted-foreground">These figures affect reconciliation. A reason and a separate confirmation are required. A blank field clears its override; if no received total was reported by the courier, the current manual total remains effective.</p>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="override-total-collected">Total collected</Label>
+              <Input id="override-total-collected" inputMode="decimal" value={collected} onChange={(event) => setCollected(event.target.value)} placeholder={apiTotalCollected ?? 'No API figure'} />
+              <p className="text-xs text-muted-foreground">Courier API: {shown(apiTotalCollected)} · Current override: {shown(totalCollectedOverride)}</p>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="override-total-received">Total received</Label>
+              <Input id="override-total-received" inputMode="decimal" value={received} onChange={(event) => setReceived(event.target.value)} placeholder={apiTotalReceived ?? 'Enter manual total'} />
+              <p className="text-xs text-muted-foreground">Courier API: {shown(apiTotalReceived)} · Effective currently: {formatMoney(effectiveTotalReceived)}</p>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>Cancel</Button>
+            <Button type="button" variant="destructive" onClick={() => setConfirmOpen(true)} disabled={!changed || !validOverride || pending}>
+              Review override
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <ConfirmDialog
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        title="Confirm payment total override"
+        description="You are changing the effective totals used by payment reconciliation. Verify the source figures before confirming."
+        effects={
+          <ul className="space-y-1 text-xs">
+            <li>Total collected: {collected.trim() ? formatMoney(collected) : shown(apiTotalCollected)} (API remains {shown(apiTotalCollected)})</li>
+            <li>Total received: {received.trim() ? formatMoney(received) : apiTotalReceived === null ? formatMoney(effectiveTotalReceived) : shown(apiTotalReceived)} (API remains {shown(apiTotalReceived)})</li>
+            <li>Only these two overrides will change; order matches and courier charges are not edited.</li>
+          </ul>
+        }
+        confirmLabel="Apply totals override"
+        tone="destructive"
+        requireReason
+        reasonLabel="Reason for financial override"
+        reasonPlaceholder="Cite the statement correction or source document (5+ characters)"
+        loading={pending}
+        onConfirm={(reason) => void apply(reason)}
+      />
+    </>
   );
 }
 

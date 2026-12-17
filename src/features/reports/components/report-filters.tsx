@@ -1,6 +1,6 @@
 import Link from 'next/link';
-import { FiltersBar, filterInputClass } from '@/components/shared/filters-bar';
-import { Button } from '@/components/ui/button';
+import { FilterField, ResponsiveFilters } from '@/components/shared/responsive-filters';
+import { filterInputClass } from '@/components/shared/filters-bar';
 import { REPORT_FILTER_LABELS, REPORT_RANGE_PRESETS, type ReportDefinition, type ReportFilterKey, type ReportRangePreset } from '@/features/reports/catalogue';
 
 export type FilterOption = { value: string; label: string };
@@ -89,9 +89,8 @@ function optionsFor(key: ReportFilterKey, options: FilterOptions): FilterOption[
 }
 
 /**
- * A plain GET form: presets are links, everything else is a select, and the URL
- * is the whole state. That keeps a report reproducible from its link and means
- * exports inherit exactly the filters on screen.
+ * Report presets are quick GET links; the remaining dimensions and custom
+ * dates share the same accessible filter surface used by the mobile lists.
  */
 export function ReportFilters({
   report,
@@ -105,6 +104,9 @@ export function ReportFilters({
   hideStore: boolean;
 }) {
   const filterKeys = report.filters.filter((key) => (key === 'store' ? !hideStore : true));
+  const activeCount =
+    (filters.preset === 'last30' ? 0 : 1) +
+    filterKeys.reduce((count, key) => count + (filters[FILTER_TO_STATE[key]] ? 1 : 0), 0);
   const baseParams = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) {
     if (key === 'preset' || key === 'from' || key === 'to' || !value) continue;
@@ -117,95 +119,82 @@ export function ReportFilters({
   };
 
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap gap-1.5">
-        {REPORT_RANGE_PRESETS.map((preset) => {
-          const active = filters.preset === preset.key;
-          // Clicking a preset keeps the report and its filters.
-          const href = keep({ preset: preset.key, from: preset.key === 'custom' ? filters.from : '', to: preset.key === 'custom' ? filters.to : '' });
-          return (
-            <Link
-              key={preset.key}
-              href={href}
-              className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
-                active ? 'border-primary bg-primary text-primary-foreground' : 'border-input text-muted-foreground hover:border-primary/60 hover:text-foreground'
-              }`}
-            >
-              {preset.label}
-            </Link>
-          );
-        })}
+    <ResponsiveFilters defaultHeight={0.65}
+      action="/reports"
+      activeCount={activeCount}
+      clearHref={`/reports?report=${encodeURIComponent(report.slug)}`}
+      title={`${report.title} filters`}
+      description="Choose a reporting period and any available dimensions."
+      triggerLabel="Filters"
+      search={<span className="block truncate text-sm font-medium text-muted-foreground">Refine {report.title.toLowerCase()}</span>}
+    >
+      <input type="hidden" name="report" value={report.slug} />
+      <input type="hidden" name="preset" value={filters.preset} />
+
+      <div className="space-y-2" role="group" aria-label="Date range">
+        <p className="text-xs font-medium text-muted-foreground">Date range</p>
+        <div className="flex flex-wrap gap-1.5">
+          {REPORT_RANGE_PRESETS.map((preset) => {
+            const active = filters.preset === preset.key;
+            // Clicking a preset keeps the report and its other active filters.
+            const href = keep({ preset: preset.key, from: preset.key === 'custom' ? filters.from : '', to: preset.key === 'custom' ? filters.to : '' });
+            return (
+              <Link
+                key={preset.key}
+                href={href}
+                aria-current={active ? 'page' : undefined}
+                className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                  active ? 'border-primary bg-primary text-primary-foreground' : 'border-input text-muted-foreground hover:border-primary/60 hover:text-foreground'
+                }`}
+              >
+                {preset.label}
+              </Link>
+            );
+          })}
+        </div>
         {filters.preset === 'custom' ? (
-          <span className="rounded-full border border-dashed px-2.5 py-1 text-xs text-muted-foreground">
-            {filters.from} → {filters.to}
-          </span>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <FilterField label="From">
+              <input id="from" type="date" name="from" defaultValue={filters.from} className={filterInputClass()} />
+            </FilterField>
+            <FilterField label="To">
+              <input id="to" type="date" name="to" defaultValue={filters.to} className={filterInputClass()} />
+            </FilterField>
+          </div>
         ) : null}
       </div>
 
-      <FiltersBar>
-        <form method="get" action="/reports" className="flex flex-1 flex-wrap items-end gap-2">
-          <input type="hidden" name="report" value={report.slug} />
-          {filters.preset === 'custom' ? (
-            <>
-              <div className="space-y-1">
-                <label htmlFor="from" className="text-xs font-medium text-muted-foreground">
-                  From
-                </label>
-                <input id="from" type="date" name="from" defaultValue={filters.from} className={filterInputClass()} />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="to" className="text-xs font-medium text-muted-foreground">
-                  To
-                </label>
-                <input id="to" type="date" name="to" defaultValue={filters.to} className={filterInputClass()} />
-              </div>
-              <input type="hidden" name="preset" value="custom" />
-            </>
-          ) : null}
+      {!hideStore ? (
+        <FilterField label="Store">
+          <select id="store" name="store" defaultValue={filters.store} className={filterInputClass()}>
+            <option value="">All my stores</option>
+            {options.stores.map((store) => (
+              <option key={store.value} value={store.value}>
+                {store.label}
+              </option>
+            ))}
+          </select>
+        </FilterField>
+      ) : null}
 
-          {!hideStore ? (
-            <div className="space-y-1">
-              <label htmlFor="store" className="text-xs font-medium text-muted-foreground">
-                Store
-              </label>
-              <select id="store" name="store" defaultValue={filters.store} className={filterInputClass()}>
-                <option value="">All my stores</option>
-                {options.stores.map((store) => (
-                  <option key={store.value} value={store.value}>
-                    {store.label}
+      {filterKeys
+        .filter((key) => key !== 'store')
+        .map((key) => {
+          const stateKey = FILTER_TO_STATE[key];
+          const values = optionsFor(key, options);
+          return (
+            <FilterField key={key} label={REPORT_FILTER_LABELS[key]}>
+              <select id={stateKey} name={stateKey} defaultValue={String(filters[stateKey] ?? '')} className={filterInputClass()}>
+                <option value="">All</option>
+                {values.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
                   </option>
                 ))}
               </select>
-            </div>
-          ) : null}
-
-          {filterKeys
-            .filter((key) => key !== 'store')
-            .map((key) => {
-              const stateKey = FILTER_TO_STATE[key];
-              const values = optionsFor(key, options);
-              return (
-                <div key={key} className="space-y-1">
-                  <label htmlFor={stateKey} className="text-xs font-medium text-muted-foreground">
-                    {REPORT_FILTER_LABELS[key]}
-                  </label>
-                  <select id={stateKey} name={stateKey} defaultValue={String(filters[stateKey] ?? '')} className={filterInputClass()}>
-                    <option value="">All</option>
-                    {values.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              );
-            })}
-
-          <Button type="submit" size="sm" variant="secondary">
-            Apply
-          </Button>
-        </form>
-      </FiltersBar>
-    </div>
+            </FilterField>
+          );
+        })}
+    </ResponsiveFilters>
   );
 }

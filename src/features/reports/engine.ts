@@ -82,55 +82,37 @@ const pct = (part: Prisma.Decimal | number, whole: Prisma.Decimal | number) => {
 };
 
 /**
- * The realised share of a line: the delivered units of a line that may also have
- * been partly exchanged. `exchangedQuantity` is already part of the line when
- * only part of it moved, because the exchange splits the line (spec 10.1).
+ * A line row holds one status and its own quantity (policy §7): a partial
+ * transition splits the row, so there are no per-line disposition counters to
+ * reconcile here. The units a customer kept are simply the units of a line
+ * whose status is Delivered or Exchanged.
  */
-function deliveredShare(line: { quantity: number; returnedQuantity: number; damagedQuantity: number; exchangedQuantity: number }): number {
-  // Returned and damaged units are no longer sold; exchanged units still are
-  // (the customer kept a replacement). Never negative, never above quantity.
-  const sold = line.quantity - line.damagedQuantity - (line.returnedQuantity - line.damagedQuantity > 0 ? line.returnedQuantity - line.damagedQuantity : 0);
-  return Math.max(0, Math.min(line.quantity, sold));
+function isSoldStatus(status: string): boolean {
+  return status === 'DELIVERED' || status === 'EXCHANGED';
 }
 
 /**
  * Money earned by a line for the realised sales figure.
  *
  * Realised means the goods reached the customer (Appendix C): only delivered and
- * exchanged lines count. Anything still in transit, awaiting dispatch or back in
- * quarantine is order book, not revenue.
+ * exchanged lines count. Anything still in transit, returned, damaged or
+ * awaiting dispatch is order book, not revenue.
  */
-function realisedValue(line: {
-  quantity: number;
-  lineTotal: Prisma.Decimal;
-  status: string;
-  returnedQuantity: number;
-  damagedQuantity: number;
-  exchangedQuantity: number;
-}): Prisma.Decimal {
+function realisedValue(line: { quantity: number; lineTotal: Prisma.Decimal; status: string }): Prisma.Decimal {
   if (line.quantity === 0) return dec(0);
-  if (line.status !== 'DELIVERED' && line.status !== 'EXCHANGED') return dec(0);
-  const share = deliveredShare(line);
-  return share === 0 ? dec(0) : money(dec(line.lineTotal).div(line.quantity).times(share));
+  return isSoldStatus(line.status) ? money(dec(line.lineTotal)) : dec(0);
 }
 
 /**
- * Cost still carried by a line. The snapshot is a per-unit cost and remains
- * unchanged when a line is split. Restocked units are back in inventory; every
- * other unit on a post-dispatch line is still a sale, an exchange in progress,
- * a return in transit, or a damaged write-off.
+ * Cost still carried by a line. The snapshot is a per-unit cost and survives a
+ * split unchanged. Restocked returns released their cost when they landed back
+ * in Available; damaged, lost and in-flight units still carry it.
  */
-function carriedCost(line: {
-  productCostSnapshot: Prisma.Decimal | null;
-  quantity: number;
-  restockedQuantity: number;
-  status: string;
-}): Prisma.Decimal {
+function carriedCost(line: { productCostSnapshot: Prisma.Decimal | null; quantity: number; status: string }): Prisma.Decimal {
   const perUnit = dec(line.productCostSnapshot);
   if (perUnit.isZero()) return perUnit;
-  const costBearing = ['DELIVERED', 'EXCHANGE_PROCESSING', 'EXCHANGED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED'].includes(line.status);
-  const units = costBearing ? Math.max(0, line.quantity - line.restockedQuantity) : 0;
-  return perUnit.times(units);
+  const costBearing = ['DISPATCHED', 'DELIVERED', 'EXCHANGE_PROCESSING', 'EXCHANGED', 'RETURN_PROCESSING', 'DAMAGED', 'LOST'];
+  return costBearing.includes(line.status) ? perUnit.times(line.quantity) : dec(0);
 }
 
 function orderScope(filters: ReportFilters, range: ReportRange, extra: Prisma.OrderWhereInput = {}): Prisma.OrderWhereInput {
@@ -158,7 +140,7 @@ function lineScope(filters: ReportFilters, range: ReportRange, extra: Prisma.Ord
 
 async function salesLines(filters: ReportFilters, range: ReportRange) {
   return prisma.orderLine.findMany({
-    where: lineScope(filters, range, { order: orderScope(filters, range, { internalStatus: { not: 'CANCELLED' } }) }),
+    where: lineScope(filters, range, { order: orderScope(filters, range, { status: { not: 'CANCELLED' } }) }),
     select: {
       stockItemId: true,
       sku: true,
@@ -168,13 +150,10 @@ async function salesLines(filters: ReportFilters, range: ReportRange) {
       quantity: true,
       lineTotal: true,
       lineDiscount: true,
-      returnedQuantity: true,
-      damagedQuantity: true,
-      exchangedQuantity: true,
       status: true,
       productCostSnapshot: true,
       stockItem: { select: { product: { select: { categoryId: true, brandId: true } } } },
-      order: { select: { id: true, code: true, orderDate: true, channel: true, internalStatus: true, deliveryCharge: true, storeId: true, customerCollectable: true } },
+      order: { select: { id: true, code: true, orderDate: true, channel: true, status: true, deliveryCharge: true, storeId: true, customerCollectable: true } },
     },
   });
 }
@@ -245,7 +224,7 @@ function groupKey(date: Date, groupBy: ReportFrequency | null | undefined): stri
 async function salesByChannel(filters: ReportFilters, range: ReportRange): Promise<ReportResult> {
   const lines = await salesLines(filters, range);
   const orders = await prisma.order.findMany({
-    where: orderScope(filters, range, { internalStatus: { not: 'CANCELLED' } }),
+    where: orderScope(filters, range, { status: { not: 'CANCELLED' } }),
     select: { id: true, channel: true },
   });
   const channelOfOrder = new Map(orders.map((order) => [order.id, order.channel]));
@@ -362,7 +341,7 @@ async function salesByProduct(filters: ReportFilters, range: ReportRange, varian
 
 async function discountsReport(filters: ReportFilters, range: ReportRange): Promise<ReportResult> {
   const orders = await prisma.order.findMany({
-    where: orderScope(filters, range, { internalStatus: { not: 'CANCELLED' }, OR: [{ lineDiscountTotal: { gt: 0 } }, { orderDiscountAmount: { gt: 0 } }] }),
+    where: orderScope(filters, range, { status: { not: 'CANCELLED' }, OR: [{ lineDiscountTotal: { gt: 0 } }, { orderDiscountAmount: { gt: 0 } }] }),
     select: {
       id: true,
       code: true,
@@ -424,13 +403,13 @@ async function discountsReport(filters: ReportFilters, range: ReportRange): Prom
 async function orderTotals(filters: ReportFilters, range: ReportRange): Promise<ReportResult> {
   const rows = await prisma.order.findMany({
     where: orderScope(filters, range, {
-      ...(filters.status ? { internalStatus: filters.status as never } : {}),
+      ...(filters.status ? { status: filters.status as never } : {}),
     }),
     select: {
       id: true,
       code: true,
       orderDate: true,
-      internalStatus: true,
+      status: true,
       channel: true,
       customerName: true,
       customerCollectable: true,
@@ -445,7 +424,7 @@ async function orderTotals(filters: ReportFilters, range: ReportRange): Promise<
     __id: order.id,
     order: order.code,
     date: businessDateKey(order.orderDate),
-    status: order.internalStatus,
+    status: order.status,
     channel: order.channel.replaceAll('_', ' '),
     customer: order.customerName,
     collectable: toStr(order.customerCollectable),
@@ -488,17 +467,18 @@ async function orderTotals(filters: ReportFilters, range: ReportRange): Promise<
 // ---------------------------------------------------------------------------
 
 async function currentStock(filters: ReportFilters): Promise<ReportResult> {
-  const balances = await prisma.inventoryStockBalance.findMany({
+  // Availability is per bucket per store now (policy §9). A report row sums each
+  // bucket across the stores the filter allows, so it reads like one ledger.
+  const balances = await prisma.inventoryBalance.findMany({
     where: {
       ...(filters.storeIds ? { storeId: { in: filters.storeIds } } : {}),
       ...(filters.categoryId ? { stockItem: { product: { categoryId: filters.categoryId } } } : {}),
       stockItem: { isActive: true },
+      bucket: { in: ['IN_AIR', 'LOST_IN_AIR', 'AVAILABLE', 'BOOKED', 'INCOMING_TRANSIT', 'OUTGOING_TRANSIT', 'DAMAGED', 'COMPLETE', 'LOST'] },
     },
     select: {
-      onHand: true,
-      reserved: true,
-      pendingInspection: true,
-      damaged: true,
+      bucket: true,
+      quantity: true,
       stockItem: {
         select: {
           id: true,
@@ -512,7 +492,7 @@ async function currentStock(filters: ReportFilters): Promise<ReportResult> {
       },
     },
   });
-  const map = new Map<string, { sku: string; title: string; variantLabel: string | null; category: string; onHand: number; reserved: number; pending: number; damaged: number; threshold: number | null }>();
+  const map = new Map<string, { sku: string; title: string; variantLabel: string | null; category: string; available: number; booked: number; inAir: number; lostInAir: number; incoming: number; outgoing: number; damaged: number; complete: number; lost: number; threshold: number | null }>();
   for (const balance of balances) {
     const item = balance.stockItem;
     const entry =
@@ -522,53 +502,76 @@ async function currentStock(filters: ReportFilters): Promise<ReportResult> {
         title: item.title,
         variantLabel: item.variantLabel,
         category: item.product.category.name,
-        onHand: 0,
-        reserved: 0,
-        pending: 0,
+        available: 0,
+        booked: 0,
+        inAir: 0,
+        lostInAir: 0,
+        incoming: 0,
+        outgoing: 0,
         damaged: 0,
+        complete: 0,
+        lost: 0,
         threshold: item.lowStockThreshold,
       };
-    entry.onHand += balance.onHand;
-    entry.reserved += balance.reserved;
-    entry.pending += balance.pendingInspection;
-    entry.damaged += balance.damaged;
+    if (balance.bucket === 'AVAILABLE') entry.available += balance.quantity;
+    if (balance.bucket === 'BOOKED') entry.booked += balance.quantity;
+    if (balance.bucket === 'IN_AIR') entry.inAir += balance.quantity;
+    if (balance.bucket === 'LOST_IN_AIR') entry.lostInAir += balance.quantity;
+    if (balance.bucket === 'INCOMING_TRANSIT') entry.incoming += balance.quantity;
+    if (balance.bucket === 'OUTGOING_TRANSIT') entry.outgoing += balance.quantity;
+    if (balance.bucket === 'DAMAGED') entry.damaged += balance.quantity;
+    if (balance.bucket === 'COMPLETE') entry.complete += balance.quantity;
+    if (balance.bucket === 'LOST') entry.lost += balance.quantity;
     map.set(item.id, entry);
   }
-  const all = [...map.values()];
+  const all = [...map.values()].map((entry) => ({
+    ...entry,
+    onHand: entry.available + entry.booked,
+  }));
   const filtered =
     filters.stockStatus === 'LOW'
-      ? all.filter((entry) => entry.threshold !== null && entry.onHand - entry.reserved <= entry.threshold)
+      ? all.filter((entry) => entry.threshold !== null && entry.available <= entry.threshold)
       : filters.stockStatus === 'OUT'
-        ? all.filter((entry) => entry.onHand - entry.reserved <= 0)
-        : filters.stockStatus === 'RESERVED'
-          ? all.filter((entry) => entry.reserved > 0)
-          : filters.stockStatus === 'PENDING_INSPECTION'
-            ? all.filter((entry) => entry.pending > 0)
+        ? all.filter((entry) => entry.available <= 0)
+        : filters.stockStatus === 'BOOKED'
+          ? all.filter((entry) => entry.booked > 0)
+          : filters.stockStatus === 'IN_TRANSIT'
+            ? all.filter((entry) => entry.incoming > 0 || entry.outgoing > 0)
             : filters.stockStatus === 'DAMAGED'
               ? all.filter((entry) => entry.damaged > 0)
               : all;
   const rows = filtered
-    .sort((a, b) => a.onHand - b.onHand)
+    .sort((a, b) => a.available - b.available)
     .map((entry) => ({
       sku: entry.sku,
       product: entry.title,
       variant: entry.variantLabel,
       category: entry.category,
       onHand: entry.onHand,
-      reserved: entry.reserved,
-      available: entry.onHand - entry.reserved,
-      pendingInspection: entry.pending,
+      booked: entry.booked,
+      available: entry.available,
+      inAir: entry.inAir,
+      lostInAir: entry.lostInAir,
+      incoming: entry.incoming,
+      outgoing: entry.outgoing,
       damaged: entry.damaged,
+      complete: entry.complete,
+      lost: entry.lost,
     }));
   const totals = rows.reduce(
     (acc, row) => ({
       onHand: acc.onHand + Number(row.onHand),
-      reserved: acc.reserved + Number(row.reserved),
+      booked: acc.booked + Number(row.booked),
       available: acc.available + Number(row.available),
-      pendingInspection: acc.pendingInspection + Number(row.pendingInspection),
+      inAir: acc.inAir + Number(row.inAir),
+      lostInAir: acc.lostInAir + Number(row.lostInAir),
+      incoming: acc.incoming + Number(row.incoming),
+      outgoing: acc.outgoing + Number(row.outgoing),
       damaged: acc.damaged + Number(row.damaged),
+      complete: acc.complete + Number(row.complete),
+      lost: acc.lost + Number(row.lost),
     }),
-    { onHand: 0, reserved: 0, available: 0, pendingInspection: 0, damaged: 0 },
+    { onHand: 0, booked: 0, available: 0, inAir: 0, lostInAir: 0, incoming: 0, outgoing: 0, damaged: 0, complete: 0, lost: 0 },
   );
   return {
     definition: reportBySlug('current-stock')!,
@@ -579,20 +582,26 @@ async function currentStock(filters: ReportFilters): Promise<ReportResult> {
         { key: 'variant', label: 'Variant' },
         { key: 'category', label: 'Category' },
         { key: 'onHand', label: 'On hand', numeric: true },
-        { key: 'reserved', label: 'Reserved', numeric: true },
+        { key: 'booked', label: 'Booked', numeric: true },
         { key: 'available', label: 'Available', numeric: true },
-        { key: 'pendingInspection', label: 'Pending inspection', numeric: true },
+        { key: 'inAir', label: 'In air', numeric: true },
+        { key: 'lostInAir', label: 'Lost in air', numeric: true },
+        { key: 'incoming', label: 'Incoming transit', numeric: true },
+        { key: 'outgoing', label: 'Outgoing transit', numeric: true },
         { key: 'damaged', label: 'Damaged', numeric: true },
+        { key: 'complete', label: 'Complete', numeric: true },
+        { key: 'lost', label: 'Lost', numeric: true },
       ],
       rows,
       totals: { sku: 'Total', product: null, variant: null, category: null, ...totals },
-      note: 'Available = on hand − reserved. Pending inspection and damaged units are held but not sellable.',
+      note: 'Available is the stored sellable balance. On hand is derived as Available + Booked; booked units are promised to an order, while damaged and lost units are not sellable.',
     },
     headline: [
       { label: 'Variants', value: String(rows.length) },
+      { label: 'On-hand units', value: String(totals.onHand) },
       { label: 'Available units', value: String(totals.available) },
-      { label: 'Reserved', value: String(totals.reserved) },
-      { label: 'Pending inspection', value: String(totals.pendingInspection) },
+      { label: 'Booked', value: String(totals.booked) },
+      { label: 'Damaged', value: String(totals.damaged) },
     ],
     drilldown: '/inventory',
   };
@@ -604,30 +613,26 @@ async function stockByStore(filters: ReportFilters): Promise<ReportResult> {
     select: { id: true, name: true },
     orderBy: { name: 'asc' },
   });
-  const balances = await prisma.inventoryStockBalance.findMany({
-    where: { storeId: { in: stores.map((store) => store.id) }, stockItem: { isActive: true } },
+  const balances = await prisma.inventoryBalance.findMany({
+    where: { storeId: { in: stores.map((store) => store.id) }, bucket: { in: ['AVAILABLE', 'BOOKED'] }, stockItem: { isActive: true } },
     select: {
       storeId: true,
-      onHand: true,
-      reserved: true,
+      quantity: true,
       stockItem: { select: { id: true, sku: true, title: true, variantLabel: true } },
     },
   });
-  const map = new Map<string, { sku: string; product: string; variant: string | null; byStore: Record<string, { onHand: number; reserved: number }> }>();
+  const map = new Map<string, { sku: string; product: string; variant: string | null; byStore: Record<string, number> }>();
   for (const balance of balances) {
     const key = balance.stockItem.id;
     const entry = map.get(key) ?? { sku: balance.stockItem.sku, product: balance.stockItem.title, variant: balance.stockItem.variantLabel, byStore: {} };
-    const bucket = entry.byStore[balance.storeId] ?? { onHand: 0, reserved: 0 };
-    bucket.onHand += balance.onHand;
-    bucket.reserved += balance.reserved;
-    entry.byStore[balance.storeId] = bucket;
+    if (balance.storeId) entry.byStore[balance.storeId] = (entry.byStore[balance.storeId] ?? 0) + balance.quantity;
     map.set(key, entry);
   }
   const rows = [...map.values()]
     .map((entry) => {
       const row: Record<string, string | number | null> = { sku: entry.sku, product: entry.product, variant: entry.variant };
-      for (const store of stores) row[`store_${store.id}`] = entry.byStore[store.id]?.onHand ?? 0;
-      row.total = stores.reduce((sum, store) => sum + (entry.byStore[store.id]?.onHand ?? 0), 0);
+      for (const store of stores) row[`store_${store.id}`] = entry.byStore[store.id] ?? 0;
+      row.total = stores.reduce((sum, store) => sum + (entry.byStore[store.id] ?? 0), 0);
       return row;
     })
     .sort((a, b) => Number(b.total) - Number(a.total));
@@ -667,34 +672,50 @@ async function stockByStore(filters: ReportFilters): Promise<ReportResult> {
 
 async function stockMovement(filters: ReportFilters, range: ReportRange): Promise<ReportResult> {
   const { start, end } = businessDayRange(range.from, range.to);
-  const where: Prisma.InventoryMovementWhereInput = {
-    createdAt: { gte: start, lte: end },
-    ...(filters.storeIds ? { storeId: { in: filters.storeIds } } : {}),
-    ...(filters.movementType ? { movementType: filters.movementType as never } : {}),
-  };
-  const [movements, opening] = await Promise.all([
-    prisma.inventoryMovement.findMany({ where, select: { stockItemId: true, quantity: true, bucket: true, movementType: true, stockItem: { select: { sku: true, title: true, variantLabel: true } } } }),
+  const storeFilter = filters.storeIds
+    ? { OR: [{ sourceStoreId: { in: filters.storeIds } }, { destinationStoreId: { in: filters.storeIds } }] }
+    : {};
+  const [inRows, outRows, openingIn, openingOut] = await Promise.all([
     prisma.inventoryMovement.groupBy({
       by: ['stockItemId'],
-      where: { createdAt: { lt: start }, ...(filters.storeIds ? { storeId: { in: filters.storeIds } } : {}), bucket: 'SELLABLE' },
+      where: { createdAt: { gte: start, lte: end }, destinationBucket: 'AVAILABLE', ...storeFilter, ...(filters.movementType ? { movementType: filters.movementType as never } : {}) },
       _sum: { quantity: true },
     }),
+    prisma.inventoryMovement.groupBy({
+      by: ['stockItemId'],
+      where: { createdAt: { gte: start, lte: end }, sourceBucket: 'AVAILABLE', ...storeFilter, ...(filters.movementType ? { movementType: filters.movementType as never } : {}) },
+      _sum: { quantity: true },
+    }),
+    prisma.inventoryMovement.groupBy({ by: ['stockItemId'], where: { createdAt: { lt: start }, destinationBucket: 'AVAILABLE', ...storeFilter }, _sum: { quantity: true } }),
+    prisma.inventoryMovement.groupBy({ by: ['stockItemId'], where: { createdAt: { lt: start }, sourceBucket: 'AVAILABLE', ...storeFilter }, _sum: { quantity: true } }),
   ]);
-  const openMap = new Map(opening.map((row) => [row.stockItemId, row._sum.quantity ?? 0]));
-  const map = new Map<string, { sku: string; product: string; variant: string | null; opening: number; in: number; out: number; closing: number }>();
-  for (const movement of movements) {
-    const key = movement.stockItemId;
-    const entry =
-      map.get(key) ??
-      { sku: movement.stockItem.sku, product: movement.stockItem.title, variant: movement.stockItem.variantLabel, opening: openMap.get(key) ?? 0, in: 0, out: 0, closing: 0 };
-    if (movement.bucket === 'SELLABLE') {
-      if (movement.quantity >= 0) entry.in += movement.quantity;
-      else entry.out += Math.abs(movement.quantity);
-    }
-    map.set(key, entry);
-  }
-  const rows = [...map.values()]
-    .map((entry) => ({ ...entry, closing: entry.opening + entry.in - entry.out }))
+  const openingMap = new Map<string, number>();
+  for (const row of openingIn) openingMap.set(row.stockItemId, row._sum.quantity ?? 0);
+  for (const row of openingOut) openingMap.set(row.stockItemId, (openingMap.get(row.stockItemId) ?? 0) - (row._sum.quantity ?? 0));
+  const inMap = new Map(inRows.map((row) => [row.stockItemId, row._sum.quantity ?? 0]));
+  const outMap = new Map(outRows.map((row) => [row.stockItemId, row._sum.quantity ?? 0]));
+  const ids = new Set<string>([...inMap.keys(), ...outMap.keys()]);
+  const items = await prisma.stockItem.findMany({
+    where: { id: { in: [...ids] } },
+    select: { id: true, sku: true, title: true, variantLabel: true },
+  });
+  const itemMap = new Map(items.map((item) => [item.id, item]));
+  const rows = [...ids]
+    .map((id) => {
+      const item = itemMap.get(id);
+      const opening = openingMap.get(id) ?? 0;
+      const unitsIn = inMap.get(id) ?? 0;
+      const unitsOut = outMap.get(id) ?? 0;
+      return {
+        sku: item?.sku ?? id,
+        product: item?.title ?? '',
+        variant: item?.variantLabel ?? null,
+        opening,
+        in: unitsIn,
+        out: unitsOut,
+        closing: opening + unitsIn - unitsOut,
+      };
+    })
     .sort((a, b) => Math.abs(b.in - b.out) - Math.abs(a.in - a.out));
   return {
     definition: reportBySlug('stock-movement')!,
@@ -718,7 +739,7 @@ async function stockMovement(filters: ReportFilters, range: ReportRange): Promis
         out: rows.reduce((sum, row) => sum + row.out, 0),
         closing: rows.reduce((sum, row) => sum + row.closing, 0),
       },
-      note: 'Sellable bucket only: in and out follow signed movement quantities. Reserved and damaged units move in their own buckets.',
+      note: 'Available bucket only: In is every movement landing in Available, Out is every movement leaving it. Booked, transit and damaged quantities live in their own buckets; physical on-hand is Available + Booked.',
     },
     headline: [
       { label: 'Units in', value: String(rows.reduce((sum, row) => sum + row.in, 0)) },
@@ -729,25 +750,36 @@ async function stockMovement(filters: ReportFilters, range: ReportRange): Promis
 }
 
 async function lowStock(filters: ReportFilters): Promise<ReportResult> {
-  const balances = await prisma.inventoryStockBalance.findMany({
-    where: { ...(filters.storeIds ? { storeId: { in: filters.storeIds } } : {}), stockItem: { isActive: true, lowStockThreshold: { not: null } } },
+  const balances = await prisma.inventoryBalance.findMany({
+    where: {
+      ...(filters.storeIds ? { storeId: { in: filters.storeIds } } : {}),
+      bucket: 'AVAILABLE',
+      stockItem: { isActive: true, lowStockThreshold: { not: null } },
+    },
     select: {
-      onHand: true,
-      reserved: true,
-      stockItem: { select: { sku: true, title: true, variantLabel: true, lowStockThreshold: true, imageUrl: true } },
+      bucket: true,
+      quantity: true,
+      stockItem: { select: { id: true, sku: true, title: true, variantLabel: true, lowStockThreshold: true, imageUrl: true } },
     },
   });
-  const map = new Map<string, { sku: string; product: string; variant: string | null; onHand: number; reserved: number; threshold: number }>();
+  const map = new Map<string, { sku: string; product: string; variant: string | null; available: number; threshold: number }>();
   for (const balance of balances) {
     if (balance.stockItem.lowStockThreshold === null) continue;
     const entry =
-      map.get(balance.stockItem.sku) ?? { sku: balance.stockItem.sku, product: balance.stockItem.title, variant: balance.stockItem.variantLabel, onHand: 0, reserved: 0, threshold: balance.stockItem.lowStockThreshold };
-    entry.onHand += balance.onHand;
-    entry.reserved += balance.reserved;
-    map.set(balance.stockItem.sku, entry);
+      map.get(balance.stockItem.id) ??
+      { sku: balance.stockItem.sku, product: balance.stockItem.title, variant: balance.stockItem.variantLabel, available: 0, threshold: balance.stockItem.lowStockThreshold };
+    entry.available += balance.quantity;
+    map.set(balance.stockItem.id, entry);
   }
   const rows = [...map.values()]
-    .map((entry) => ({ sku: entry.sku, product: entry.product, variant: entry.variant, available: entry.onHand - entry.reserved, threshold: entry.threshold, shortfall: Math.max(0, entry.threshold - (entry.onHand - entry.reserved)) }))
+    .map((entry) => ({
+      sku: entry.sku,
+      product: entry.product,
+      variant: entry.variant,
+      available: entry.available,
+      threshold: entry.threshold,
+      shortfall: Math.max(0, entry.threshold - entry.available),
+    }))
     .filter((row) => row.available <= row.threshold)
     .sort((a, b) => b.shortfall - a.shortfall);
   return {
@@ -763,7 +795,7 @@ async function lowStock(filters: ReportFilters): Promise<ReportResult> {
       ],
       rows,
       totals: { sku: 'Total', product: null, variant: null, available: rows.reduce((sum, row) => sum + row.available, 0), threshold: null, shortfall: rows.reduce((sum, row) => sum + row.shortfall, 0) },
-      note: 'Only variants with a low-stock threshold set appear here.',
+      note: 'Only variants with a low-stock threshold set appear here. Available is the stored sellable balance; Booked is excluded.'
     },
     headline: [
       { label: 'Variants low', value: String(rows.length) },
@@ -774,39 +806,53 @@ async function lowStock(filters: ReportFilters): Promise<ReportResult> {
 }
 
 async function inventoryValuation(filters: ReportFilters, showCosts: boolean): Promise<ReportResult> {
-  const balances = await prisma.inventoryStockBalance.findMany({
+  const balances = await prisma.inventoryBalance.findMany({
     where: {
       ...(filters.storeIds ? { storeId: { in: filters.storeIds } } : {}),
       ...(filters.categoryId ? { stockItem: { product: { categoryId: filters.categoryId } } } : {}),
+      bucket: { in: ['AVAILABLE', 'BOOKED', 'INCOMING_TRANSIT'] },
     },
     select: {
-      onHand: true,
-      reserved: true,
-      damaged: true,
-      pendingInspection: true,
-      stockItem: { select: { sku: true, title: true, variantLabel: true, averageCost: true, sellingPrice: true, product: { select: { purchaseCost: true } } } },
+      bucket: true,
+      quantity: true,
+      stockItem: {
+        select: {
+          id: true,
+          sku: true,
+          title: true,
+          variantLabel: true,
+          sellingPrice: true,
+          variant: { select: { cost: true } },
+        },
+      },
     },
   });
   const map = new Map<string, { sku: string; product: string; variant: string | null; units: number; cost: Prisma.Decimal; retail: Prisma.Decimal }>();
   for (const balance of balances) {
-    const costPerUnit = dec(balance.stockItem.averageCost ?? balance.stockItem.product.purchaseCost ?? 0);
-    const sellable = Math.max(0, balance.onHand - balance.reserved);
+    // Cost lives on the variant (§6); receipts keep their own historical cost and
+    // there is no weighted-average column any more.
+    const costPerUnit = dec(balance.stockItem.variant?.cost ?? 0);
     const key = balance.stockItem.sku;
     const entry = map.get(key) ?? { sku: key, product: balance.stockItem.title, variant: balance.stockItem.variantLabel, units: 0, cost: dec(0), retail: dec(0) };
-    // Damaged stock is excluded from valuation (spec 3) — it has no saleable value.
-    entry.units += sellable + balance.pendingInspection;
-    entry.cost = entry.cost.plus(costPerUnit.times(sellable + balance.pendingInspection));
-    entry.retail = entry.retail.plus(dec(balance.stockItem.sellingPrice).times(sellable));
+    // Available + Booked make up on hand; in-transit units are stock the business owns.
+    const units = balance.quantity;
+    entry.units += units;
+    entry.cost = entry.cost.plus(costPerUnit.times(units));
+    entry.retail = entry.retail.plus(dec(balance.stockItem.sellingPrice).times(units));
     map.set(key, entry);
   }
   const rows = [...map.values()]
-    .sort((a, b) => Number(b.cost) - Number(a.cost))
+    .sort((a, b) =>
+      showCosts
+        ? Number(b.cost) - Number(a.cost)
+        : Number(b.retail) - Number(a.retail),
+    )
     .map((entry) => ({
       sku: entry.sku,
       product: entry.product,
       variant: entry.variant,
       units: entry.units,
-      averageCost: showCosts ? toStr(entry.units === 0 ? dec(0) : entry.cost.div(entry.units)) : null,
+      unitCost: showCosts ? toStr(entry.units === 0 ? dec(0) : entry.cost.div(entry.units)) : null,
       value: showCosts ? toStr(entry.cost) : null,
       retail: toStr(entry.retail),
     }));
@@ -820,7 +866,7 @@ async function inventoryValuation(filters: ReportFilters, showCosts: boolean): P
         { key: 'product', label: 'Product' },
         { key: 'variant', label: 'Variant' },
         { key: 'units', label: 'Units', numeric: true },
-        { key: 'averageCost', label: 'Average cost', numeric: true, money: true },
+        { key: 'unitCost', label: 'Unit cost', numeric: true, money: true },
         { key: 'value', label: 'Value', numeric: true, money: true },
         { key: 'retail', label: 'Retail value', numeric: true, money: true },
       ],
@@ -830,11 +876,11 @@ async function inventoryValuation(filters: ReportFilters, showCosts: boolean): P
         product: null,
         variant: null,
         units: rows.reduce((sum, row) => sum + Number(row.units), 0),
-        averageCost: null,
+        unitCost: null,
         value: showCosts ? toStr(cost) : null,
         retail: toStr(retail),
       },
-      note: 'Cost value uses the weighted average cost. Damaged stock is excluded; in-transit units are counted by the In-transit row in the table.',
+      note: 'Valued at each variant\'s current unit cost × units held (on hand and incoming transit). Damaged and lost units are excluded — they have no saleable value.',
     },
     headline: [
       { label: 'Retail value', value: retail.toFixed(2) },
@@ -853,48 +899,69 @@ async function purchasesBySupplier(filters: ReportFilters, range: ReportRange): 
     where: {
       purchaseDate: { gte: start, lte: end },
       ...(filters.storeIds ? { storeId: { in: filters.storeIds } } : {}),
-      ...(filters.supplierId ? { supplierId: filters.supplierId } : {}),
-      status: { not: 'CANCELLED' },
+      ...(filters.supplierId ? { vendorId: filters.supplierId } : {}),
     },
     select: {
       id: true,
       code: true,
-      supplierName: true,
+      vendorName: true,
+      vendor: { select: { name: true } },
       purchaseDate: true,
-      lines: { select: { quantity: true, receivedQuantity: true, plannedUnitCost: true } },
-      receipts: { select: { lines: { select: { quantity: true, overQuantity: true, lineTotal: true } } } },
+      status: true,
+      lines: { select: { orderedQuantity: true, receivedQuantity: true, lostQuantity: true, unitCost: true } },
+      receipts: {
+        where: { deletedAt: null },
+        select: { lines: { where: { deletedAt: null }, select: { quantity: true, isExtraReceived: true, lineTotal: true } } },
+      },
     },
     orderBy: { purchaseDate: 'desc' },
   });
-  const map = new Map<string, { supplier: string; purchases: Set<string>; ordered: number; received: number; value: Prisma.Decimal }>();
+  const map = new Map<string, { supplier: string; purchases: Set<string>; ordered: number; received: number; lost: number; value: Prisma.Decimal }>();
   for (const purchase of purchases) {
-    const key = purchase.supplierName ?? 'No supplier';
-    const entry = map.get(key) ?? { supplier: key, purchases: new Set<string>(), ordered: 0, received: 0, value: dec(0) };
+    // Purchases have no cancelled state (policy §10): a cancelled order must be
+    // deleted before it is received; once received it can only be completed.
+    const key = purchase.vendorName ?? purchase.vendor?.name ?? 'No vendor';
+    const entry = map.get(key) ?? { supplier: key, purchases: new Set<string>(), ordered: 0, received: 0, lost: 0, value: dec(0) };
     entry.purchases.add(purchase.id);
-    entry.ordered += purchase.lines.reduce((sum, line) => sum + line.quantity, 0);
-    entry.received += purchase.receipts.reduce((sum, receipt) => sum + receipt.lines.reduce((inner, line) => inner + line.quantity + line.overQuantity, 0), 0);
-    entry.value = entry.value.plus(purchase.receipts.reduce((sum, receipt) => sum + receipt.lines.reduce((inner, line) => inner + Number(line.lineTotal), 0), 0));
+    entry.ordered += purchase.lines.reduce((sum, line) => sum + line.orderedQuantity, 0);
+    entry.received += purchase.receipts.reduce(
+      (sum, receipt) => sum + receipt.lines
+        .filter((line) => !line.isExtraReceived)
+        .reduce((inner, line) => inner + line.quantity, 0),
+      0,
+    );
+    entry.lost += purchase.lines.reduce((sum, line) => sum + line.lostQuantity, 0);
+    entry.value = entry.value.plus(purchase.receipts.reduce((sum, receipt) => sum + receipt.lines.reduce((inner, line) => inner + dec(line.lineTotal).toNumber(), 0), 0));
     map.set(key, entry);
   }
   const rows = [...map.values()]
     .sort((a, b) => Number(b.value) - Number(a.value))
-    .map((entry) => ({ supplier: entry.supplier, purchases: entry.purchases.size, ordered: entry.ordered, received: entry.received, value: toStr(entry.value) }));
+    .map((entry) => ({ supplier: entry.supplier, purchases: entry.purchases.size, ordered: entry.ordered, received: entry.received, lost: entry.lost, value: toStr(entry.value) }));
   const value = [...map.values()].reduce((sum, entry) => sum.plus(entry.value), dec(0));
   return {
     definition: reportBySlug('purchases-by-supplier')!,
     table: {
       columns: [
-        { key: 'supplier', label: 'Supplier' },
+        { key: 'supplier', label: 'Vendor' },
         { key: 'purchases', label: 'Purchases', numeric: true },
         { key: 'ordered', label: 'Ordered', numeric: true },
         { key: 'received', label: 'Received', numeric: true },
+        { key: 'lost', label: 'Lost', numeric: true },
         { key: 'value', label: 'Received value', numeric: true, money: true },
       ],
       rows,
-      totals: { supplier: 'Total', purchases: rows.reduce((sum, row) => sum + Number(row.purchases), 0), ordered: rows.reduce((sum, row) => sum + Number(row.ordered), 0), received: rows.reduce((sum, row) => sum + Number(row.received), 0), value: toStr(value) },
+      totals: {
+        supplier: 'Total',
+        purchases: rows.reduce((sum, row) => sum + Number(row.purchases), 0),
+        ordered: rows.reduce((sum, row) => sum + Number(row.ordered), 0),
+        received: rows.reduce((sum, row) => sum + Number(row.received), 0),
+        lost: rows.reduce((sum, row) => sum + Number(row.lost), 0),
+        value: toStr(value),
+      },
+      note: 'Received value is what the receipts actually cost. Lost units were written off when the purchase was completed.',
     },
     headline: [
-      { label: 'Suppliers', value: String(rows.length) },
+      { label: 'Vendors', value: String(rows.length) },
       { label: 'Received value', value: value.toFixed(2) },
       { label: 'Units received', value: String(rows.reduce((sum, row) => sum + Number(row.received), 0)) },
     ],
@@ -914,22 +981,25 @@ async function purchaseQuantities(filters: ReportFilters, range: ReportRange): P
       code: true,
       purchaseDate: true,
       status: true,
-      supplierName: true,
-      lines: { select: { quantity: true, receivedQuantity: true } },
+      vendorName: true,
+      vendor: { select: { name: true } },
+      lines: { select: { orderedQuantity: true, receivedQuantity: true, lostQuantity: true } },
     },
     orderBy: { purchaseDate: 'desc' },
   });
   const rows = purchases.map((purchase) => {
-    const ordered = purchase.lines.reduce((sum, line) => sum + line.quantity, 0);
+    const ordered = purchase.lines.reduce((sum, line) => sum + line.orderedQuantity, 0);
     const received = purchase.lines.reduce((sum, line) => sum + line.receivedQuantity, 0);
+    const lost = purchase.lines.reduce((sum, line) => sum + line.lostQuantity, 0);
     return {
       purchase: purchase.code,
       date: businessDateKey(purchase.purchaseDate),
-      supplier: purchase.supplierName,
+      vendor: purchase.vendorName ?? purchase.vendor?.name ?? '—',
       status: purchase.status,
       ordered,
       received,
-      remaining: Math.max(0, ordered - received),
+      lost,
+      remaining: Math.max(0, ordered - received - lost),
     };
   });
   return {
@@ -938,22 +1008,25 @@ async function purchaseQuantities(filters: ReportFilters, range: ReportRange): P
       columns: [
         { key: 'purchase', label: 'Purchase' },
         { key: 'date', label: 'Date' },
-        { key: 'supplier', label: 'Supplier' },
+        { key: 'vendor', label: 'Vendor' },
         { key: 'status', label: 'Status' },
         { key: 'ordered', label: 'Ordered', numeric: true },
         { key: 'received', label: 'Received', numeric: true },
+        { key: 'lost', label: 'Lost', numeric: true },
         { key: 'remaining', label: 'Remaining', numeric: true },
       ],
       rows,
       totals: {
         purchase: 'Total',
         date: null,
-        supplier: null,
+        vendor: null,
         status: null,
         ordered: rows.reduce((sum, row) => sum + row.ordered, 0),
         received: rows.reduce((sum, row) => sum + row.received, 0),
+        lost: rows.reduce((sum, row) => sum + row.lost, 0),
         remaining: rows.reduce((sum, row) => sum + row.remaining, 0),
       },
+      note: 'Remaining = ordered − received − lost. Completing a purchase writes the unreceived quantity off as lost.',
     },
     headline: [
       { label: 'Purchases', value: String(rows.length) },
@@ -969,14 +1042,18 @@ async function purchaseCosts(filters: ReportFilters, range: ReportRange): Promis
   const receipts = await prisma.purchaseReceipt.findMany({
     where: {
       receivedAt: { gte: start, lte: end },
+      deletedAt: null,
       ...(filters.storeIds ? { storeId: { in: filters.storeIds } } : {}),
-      ...(filters.supplierId ? { purchase: { supplierId: filters.supplierId } } : {}),
+      ...(filters.supplierId ? { purchase: { vendorId: filters.supplierId } } : {}),
     },
     select: {
       code: true,
       receivedAt: true,
-      purchase: { select: { code: true, supplierName: true } },
-      lines: { select: { snapshotSku: true, snapshotTitle: true, quantity: true, overQuantity: true, actualUnitCost: true, lineTotal: true } },
+      purchase: { select: { code: true, vendorName: true, vendor: { select: { name: true } } } },
+      lines: {
+        where: { deletedAt: null },
+        select: { snapshotSku: true, snapshotTitle: true, quantity: true, unitCost: true, lineTotal: true },
+      },
     },
     orderBy: { receivedAt: 'desc' },
   });
@@ -985,11 +1062,11 @@ async function purchaseCosts(filters: ReportFilters, range: ReportRange): Promis
       receipt: receipt.code,
       date: businessDateKey(receipt.receivedAt),
       purchase: receipt.purchase.code,
-      supplier: receipt.purchase.supplierName,
+      supplier: receipt.purchase.vendorName ?? receipt.purchase.vendor?.name ?? '—',
       sku: line.snapshotSku,
       product: line.snapshotTitle,
-      quantity: line.quantity + line.overQuantity,
-      actualUnitCost: toStr(line.actualUnitCost),
+      quantity: line.quantity,
+      unitCost: toStr(line.unitCost),
       value: toStr(line.lineTotal),
     })),
   );
@@ -1000,15 +1077,15 @@ async function purchaseCosts(filters: ReportFilters, range: ReportRange): Promis
       columns: [
         { key: 'receipt', label: 'Receipt' },
         { key: 'date', label: 'Date' },
-        { key: 'supplier', label: 'Supplier' },
+        { key: 'supplier', label: 'Vendor' },
         { key: 'sku', label: 'SKU' },
         { key: 'quantity', label: 'Quantity', numeric: true },
-        { key: 'actualUnitCost', label: 'Actual unit cost', numeric: true, money: true },
+        { key: 'unitCost', label: 'Receipt unit cost', numeric: true, money: true },
         { key: 'value', label: 'Value', numeric: true, money: true },
       ],
       rows,
-      totals: { receipt: 'Total', date: null, supplier: null, sku: null, quantity: rows.reduce((sum, row) => sum + Number(row.quantity), 0), actualUnitCost: null, value: toStr(value) },
-      note: 'Each row is the batch actually received at its actual unit cost — the basis the weighted average cost is built from.',
+      totals: { receipt: 'Total', date: null, supplier: null, sku: null, quantity: rows.reduce((sum, row) => sum + Number(row.quantity), 0), unitCost: null, value: toStr(value) },
+      note: 'Each row is the batch actually received at the cost recorded on its receipt. That cost is historical: it never rewrites the variant\'s current unit cost.',
     },
     headline: [
       { label: 'Receipts', value: String(receipts.length) },
@@ -1163,7 +1240,7 @@ async function courierCharges(filters: ReportFilters, range: ReportRange): Promi
       columns: [
         { key: 'courier', label: 'Courier' },
         { key: 'orders', label: 'Orders', numeric: true },
-        { key: 'delivery', label: 'Delivery', numeric: true, money: true },
+        { key: 'delivery', label: 'Courier delivery charge', numeric: true, money: true },
         { key: 'cod', label: 'COD', numeric: true, money: true },
         { key: 'other', label: 'Other deductions', numeric: true, money: true },
         { key: 'returns', label: 'Return charges', numeric: true, money: true },
@@ -1275,22 +1352,24 @@ async function returnedQuantities(filters: ReportFilters, range: ReportRange): P
       quantity: true,
       reasonKind: true,
       status: true,
-      restockedQuantity: true,
-      damagedQuantity: true,
       createdAt: true,
       orderLine: { select: { productTitle: true, sku: true, variantLabel: true } },
     },
   });
-  const map = new Map<string, { product: string; sku: string; variant: string | null; returned: number; restocked: number; damaged: number; pending: number; reasons: Set<string> }>();
+  /* A return is a line-status quantity (§8–§12): the returned quantity either
+   * sits in transit (RETURN_PROCESSING) or has landed. There is no disposition
+   * counter on the entry — the line status it mirrors is the truth. */
+  const map = new Map<string, { product: string; sku: string; variant: string | null; returned: number; restocked: number; damaged: number; lost: number; pending: number; reasons: Set<string> }>();
   for (const entry of entries) {
     const key = entry.orderLine.sku;
     const bucket =
       map.get(key) ??
-      { product: entry.orderLine.productTitle, sku: key, variant: entry.orderLine.variantLabel, returned: 0, restocked: 0, damaged: 0, pending: 0, reasons: new Set<string>() };
+      { product: entry.orderLine.productTitle, sku: key, variant: entry.orderLine.variantLabel, returned: 0, restocked: 0, damaged: 0, lost: 0, pending: 0, reasons: new Set<string>() };
     bucket.returned += entry.quantity;
-    bucket.restocked += entry.restockedQuantity;
-    bucket.damaged += entry.damagedQuantity;
-    bucket.pending += entry.status === 'PENDING_INSPECTION' || entry.status === 'RETURN_PROCESSING' ? entry.quantity - entry.restockedQuantity - entry.damagedQuantity : 0;
+    if (entry.status === 'RETURNED') bucket.restocked += entry.quantity;
+    else if (entry.status === 'DAMAGED') bucket.damaged += entry.quantity;
+    else if (entry.status === 'LOST') bucket.lost += entry.quantity;
+    else if (entry.status === 'RETURN_PROCESSING') bucket.pending += entry.quantity;
     bucket.reasons.add(entry.reasonKind.replaceAll('_', ' ').toLowerCase());
     map.set(key, bucket);
   }
@@ -1303,10 +1382,11 @@ async function returnedQuantities(filters: ReportFilters, range: ReportRange): P
       returned: bucket.returned,
       restocked: bucket.restocked,
       damaged: bucket.damaged,
-      pending: Math.max(0, bucket.pending),
+      lost: bucket.lost,
+      pending: bucket.pending,
       reason: [...bucket.reasons].join(', '),
     }));
-  const total = (key: 'returned' | 'restocked' | 'damaged' | 'pending') => rows.reduce((sum, row) => sum + Number(row[key]), 0);
+  const total = (key: 'returned' | 'restocked' | 'damaged' | 'lost' | 'pending') => rows.reduce((sum, row) => sum + Number(row[key]), 0);
   return {
     definition: reportBySlug('returned-quantities')!,
     table: {
@@ -1317,18 +1397,19 @@ async function returnedQuantities(filters: ReportFilters, range: ReportRange): P
         { key: 'returned', label: 'Returned', numeric: true },
         { key: 'restocked', label: 'Restocked', numeric: true },
         { key: 'damaged', label: 'Damaged', numeric: true },
-        { key: 'pending', label: 'Pending inspection', numeric: true },
+        { key: 'lost', label: 'Lost', numeric: true },
+        { key: 'pending', label: 'In transit', numeric: true },
         { key: 'reason', label: 'Reason' },
       ],
       rows,
-      totals: { product: 'Total', sku: null, variant: null, returned: total('returned'), restocked: total('restocked'), damaged: total('damaged'), pending: total('pending'), reason: null },
-      note: 'Restocked units recovered their cost; damaged units keep theirs as a loss (Appendix C).',
+      totals: { product: 'Total', sku: null, variant: null, returned: total('returned'), restocked: total('restocked'), damaged: total('damaged'), lost: total('lost'), pending: total('pending'), reason: null },
+      note: 'Restocked units recovered their cost; damaged and lost units keep theirs as a loss (Appendix C).',
     },
     headline: [
       { label: 'Units returned', value: String(total('returned')) },
       { label: 'Restocked', value: String(total('restocked')) },
-      { label: 'Written off', value: String(total('damaged')), tone: total('damaged') > 0 ? 'warning' : 'default' },
-      { label: 'Awaiting inspection', value: String(total('pending')) },
+      { label: 'Written off', value: String(total('damaged') + total('lost')), tone: total('damaged') + total('lost') > 0 ? 'warning' : 'default' },
+      { label: 'In transit', value: String(total('pending')) },
     ],
   };
 }
@@ -1344,11 +1425,11 @@ async function exchanges(filters: ReportFilters, range: ReportRange): Promise<Re
     select: {
       quantity: true,
       status: true,
-      goodsReceivedAt: true,
+      acceptedAt: true,
       createdAt: true,
       originalOrder: { select: { code: true } },
       originalLine: { select: { productTitle: true, sku: true } },
-      exchangeOrder: { select: { code: true, internalStatus: true, customerCollectable: true } },
+      exchangeOrder: { select: { code: true, status: true } },
     },
     orderBy: { createdAt: 'desc' },
   });
@@ -1359,9 +1440,9 @@ async function exchanges(filters: ReportFilters, range: ReportRange): Promise<Re
     sku: link.originalLine.sku,
     quantity: link.quantity,
     status: link.status.replaceAll('_', ' ').toLowerCase(),
-    orderStatus: link.exchangeOrder?.internalStatus ?? null,
-    goodsReceived: link.goodsReceivedAt ? businessDateKey(link.goodsReceivedAt) : 'Not received',
-    completion: link.exchangeOrder ? (link.status === 'EXCHANGED' ? 'Complete' : 'In progress') : 'Awaiting order',
+    orderStatus: link.exchangeOrder?.status ?? null,
+    goodsReceived: link.acceptedAt ? businessDateKey(link.acceptedAt) : 'Not received',
+    completion: link.exchangeOrder ? (link.status === 'EXCHANGED' ? 'Complete' : link.status === 'CANCELLED' ? 'Cancelled' : 'In progress') : 'Awaiting order',
   }));
   return {
     definition: reportBySlug('exchanges')!,
@@ -1383,7 +1464,7 @@ async function exchanges(filters: ReportFilters, range: ReportRange): Promise<Re
     headline: [
       { label: 'Exchanges started', value: String(links.length) },
       { label: 'Completed', value: String(links.filter((link) => link.status === 'EXCHANGED').length) },
-      { label: 'Goods not received', value: String(links.filter((link) => !link.goodsReceivedAt && link.exchangeOrder).length), tone: 'warning' },
+      { label: 'Goods not received', value: String(links.filter((link) => !link.acceptedAt && link.status === 'PROCESSING' && link.exchangeOrder).length), tone: 'warning' },
     ],
   };
 }
@@ -1398,8 +1479,8 @@ async function exchanges(filters: ReportFilters, range: ReportRange): Promise<Re
  * Online (courier) orders:
  *   collected (courier collected + any up-front payment)
  *   − delivered lines' cost
- *   − courier delivery charge (what we billed the customer for delivery)
- *   − courier charge (what the courier actually took)
+ *   − customer delivery charge (what we billed for delivery)
+ *   − courier deductions (what the courier actually took)
  *
  * In-store orders:
  *   collected − cost of the lines
@@ -1423,7 +1504,7 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
       code: true,
       orderDate: true,
       channel: true,
-      internalStatus: true,
+      status: true,
       courierStatus: true,
       customerCollectable: true,
       amountPaid: true,
@@ -1439,10 +1520,6 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
           quantity: true,
           lineTotal: true,
           productCostSnapshot: true,
-          returnedQuantity: true,
-          restockedQuantity: true,
-          damagedQuantity: true,
-          exchangedQuantity: true,
           status: true,
         },
       },
@@ -1468,7 +1545,7 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
   for (const order of orders) {
     const inStore = order.channel === 'IN_STORE';
     // Cancelled orders never happened: nothing collected, nothing spent.
-    if (order.internalStatus === 'CANCELLED') continue;
+    if (order.status === 'CANCELLED') continue;
     const deliveredLines = order.lines.filter((line) => line.status === 'DELIVERED' || line.status === 'EXCHANGED');
     // Post-dispatch units still carry cost unless they have been restocked. A
     // damaged return therefore remains a loss; sellable returns release cost.
@@ -1485,9 +1562,9 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
     const courierCharge = inStore
       ? dec(0)
       : dec(order.courierDeductionDelivery).plus(dec(order.courierDeductionCod)).plus(dec(order.courierDeductionOther)).plus(dec(order.courierDeductionReturn));
-    // The delivery fee is only earned (and therefore only lost) when the parcel
+    // The customer-facing delivery fee is recognized only when the parcel
     // reached the customer. A returned or undelivered parcel was never charged it,
-    // so it must not invent a loss either.
+    // so it must not invent a loss either. Courier delivery deductions stay separate.
     const deliveryCharge = inStore || deliveredLines.length === 0 ? dec(0) : dec(order.deliveryCharge);
     const refunds = dec(order.refundedAmount);
 
@@ -1502,7 +1579,7 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
       order: order.code,
       date: businessDateKey(order.orderDate),
       mode: inStore ? 'In store' : 'Online',
-      status: order.internalStatus,
+      status: order.status,
       collected,
       productCost,
       courierCharge,
@@ -1544,7 +1621,7 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
         { key: 'status', label: 'Status' },
         { key: 'collected', label: 'Collected', numeric: true, money: true },
         { key: 'productCost', label: 'Product cost', numeric: true, money: true },
-        { key: 'courierCharge', label: 'Courier charge', numeric: true, money: true },
+        { key: 'courierCharge', label: 'Courier charges', numeric: true, money: true },
         { key: 'deliveryCharge', label: 'Delivery charge', numeric: true, money: true },
         { key: 'refunds', label: 'Refunds', numeric: true, money: true },
         { key: 'profit', label: 'Profit / loss', numeric: true, money: true },
@@ -1562,7 +1639,7 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
         refunds: toStr(totals.refunds),
         profit: toStr(totals.profit),
       },
-      note: 'Online: collected − delivered product cost − courier charge − delivery charge − refunds. In store: collected − delivered product cost − refunds. Cancelled orders are excluded.',
+      note: 'Online: collected − delivered product cost − courier deductions − customer delivery charge − refunds. In store: collected − delivered product cost − refunds. Cancelled orders are excluded.',
     },
     headline: [
       { label: totals.profit.greaterThanOrEqualTo(0) ? 'Profit' : 'Loss', value: money(totals.profit.abs()).toFixed(2), tone: totals.profit.greaterThanOrEqualTo(0) ? 'success' : 'destructive' },
@@ -1585,64 +1662,74 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
 // ---------------------------------------------------------------------------
 
 async function dispatchToday(filters: ReportFilters, range: ReportRange): Promise<ReportResult> {
-  const { start, end } = businessDayRange(range.from, range.to);
   const todayStart = businessDayRange(businessDateKey(new Date()), businessDateKey(new Date()));
-  void start;
-  void end;
-  const [dispatchedToday, reservedNow, returnedToday, balances] = await Promise.all([
+  void range;
+  const storeFilter = filters.storeIds ? { storeId: { in: filters.storeIds } } : {};
+  const [dispatchedToday, bookedNow, returnsToday, balances] = await Promise.all([
     prisma.orderLine.groupBy({
       by: ['stockItemId'],
       where: {
-        order: {
-          dispatchedAt: { gte: todayStart.start, lte: todayStart.end },
-          ...(filters.storeIds ? { storeId: { in: filters.storeIds } } : {}),
-        },
-        status: { in: ['DISPATCHED', 'DELIVERED'] },
+        order: { dispatchedAt: { gte: todayStart.start, lte: todayStart.end }, ...storeFilter },
+        status: { in: ['DISPATCHED', 'DELIVERED', 'EXCHANGED'] },
       },
       _sum: { quantity: true },
     }),
     prisma.orderLine.groupBy({
       by: ['stockItemId'],
       where: {
-        order: { internalStatus: { in: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'] }, ...(filters.storeIds ? { storeId: { in: filters.storeIds } } : {}) },
-        status: { in: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'] },
+        // Booking is a line status now (§7): Pending, Confirmed and Ready to
+        // dispatch all hold their units in the Booked bucket.
+        order: storeFilter,
+        status: { in: ['PENDING', 'CONFIRMED', 'READY_TO_DISPATCH'] },
       },
       _sum: { quantity: true },
     }),
-    prisma.returnEntry.groupBy({
-      by: ['orderLineId'],
+    prisma.orderStatusHistory.findMany({
       where: {
-        receivedAt: { gte: todayStart.start, lte: todayStart.end },
-        ...(filters.storeIds ? { order: { storeId: { in: filters.storeIds } } } : {}),
+        scope: 'LINE',
+        toStatus: 'RETURNED',
+        createdAt: { gte: todayStart.start, lte: todayStart.end },
+        order: storeFilter,
       },
-      _sum: { quantity: true },
+      select: { quantity: true, orderLineId: true },
     }),
-    prisma.inventoryStockBalance.groupBy({
-      by: ['stockItemId'],
-      where: filters.storeIds ? { storeId: { in: filters.storeIds } } : {},
-      _sum: { onHand: true, reserved: true },
+    prisma.inventoryBalance.groupBy({
+      by: ['stockItemId', 'bucket'],
+      where: { ...storeFilter, bucket: { in: ['AVAILABLE', 'BOOKED'] } },
+      _sum: { quantity: true },
     }),
   ]);
   const returnedByItem = new Map<string, number>();
-  if (returnedToday.length > 0) {
-    const lines = await prisma.orderLine.findMany({ where: { id: { in: returnedToday.map((row) => row.orderLineId) } }, select: { id: true, stockItemId: true } });
+  if (returnsToday.length > 0) {
+    const lineIds = [...new Set(returnsToday.map((row) => row.orderLineId).filter((id): id is string => Boolean(id)))];
+    const lines = await prisma.orderLine.findMany({ where: { id: { in: lineIds } }, select: { id: true, stockItemId: true } });
     const itemOfLine = new Map(lines.map((line) => [line.id, line.stockItemId]));
-    for (const row of returnedToday) {
-      const itemId = itemOfLine.get(row.orderLineId);
+    for (const row of returnsToday) {
+      const itemId = row.orderLineId ? itemOfLine.get(row.orderLineId) : undefined;
       if (!itemId) continue;
-      returnedByItem.set(itemId, (returnedByItem.get(itemId) ?? 0) + (row._sum?.quantity ?? 0));
+      returnedByItem.set(itemId, (returnedByItem.get(itemId) ?? 0) + (row.quantity ?? 0));
     }
   }
-  const itemIds = new Set<string>([...dispatchedToday.map((row) => row.stockItemId), ...reservedNow.map((row) => row.stockItemId), ...balances.map((row) => row.stockItemId)]);
+  const itemIds = new Set<string>([
+    ...dispatchedToday.map((row) => row.stockItemId),
+    ...bookedNow.map((row) => row.stockItemId),
+    ...balances.map((row) => row.stockItemId),
+  ]);
   const items = await prisma.stockItem.findMany({
     where: { id: { in: [...itemIds] } },
     select: { id: true, sku: true, title: true, variantLabel: true, imageUrl: true },
   });
   const itemMap = new Map(items.map((item) => [item.id, item]));
-  const dispatchMap = new Map(dispatchedToday.map((row) => [row.stockItemId, row._sum?.quantity ?? 0]));
-  const reservedMap = new Map(reservedNow.map((row) => [row.stockItemId, row._sum?.quantity ?? 0]));
-  const balanceMap = new Map(balances.map((row) => [row.stockItemId, (row._sum?.onHand ?? 0) - (row._sum?.reserved ?? 0)]));
-  const rows = [...new Set([...dispatchMap.keys(), ...reservedMap.keys()])]
+  const dispatchMap = new Map(dispatchedToday.map((row) => [row.stockItemId, row._sum.quantity ?? 0]));
+  const bookedMap = new Map(bookedNow.map((row) => [row.stockItemId, row._sum.quantity ?? 0]));
+  const balanceOnHandMap = new Map<string, number>();
+  for (const row of balances) {
+    balanceOnHandMap.set(
+      row.stockItemId,
+      (balanceOnHandMap.get(row.stockItemId) ?? 0) + (row._sum.quantity ?? 0),
+    );
+  }
+  const rows = [...new Set([...dispatchMap.keys(), ...bookedMap.keys(), ...balanceOnHandMap.keys()])]
     .map((id) => {
       const item = itemMap.get(id);
       return {
@@ -1651,9 +1738,9 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
         product: item?.title ?? '',
         variant: item?.variantLabel ?? '',
         dispatchedToday: dispatchMap.get(id) ?? 0,
-        reserved: reservedMap.get(id) ?? 0,
+        reserved: bookedMap.get(id) ?? 0,
         returnedToday: returnedByItem.get(id) ?? 0,
-        currentStock: balanceMap.get(id) ?? 0,
+        onHand: balanceOnHandMap.get(id) ?? 0,
       };
     })
     .filter((row) => row.dispatchedToday > 0 || row.reserved > 0)
@@ -1668,7 +1755,7 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
         { key: 'dispatchedToday', label: 'Dispatched today', numeric: true },
         { key: 'reserved', label: 'Reserved', numeric: true },
         { key: 'returnedToday', label: 'Returned today', numeric: true },
-        { key: 'currentStock', label: 'Current stock', numeric: true },
+        { key: 'onHand', label: 'On hand', numeric: true },
       ],
       rows,
       totals: {
@@ -1678,7 +1765,7 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
         dispatchedToday: rows.reduce((sum, row) => sum + row.dispatchedToday, 0),
         reserved: rows.reduce((sum, row) => sum + row.reserved, 0),
         returnedToday: rows.reduce((sum, row) => sum + row.returnedToday, 0),
-        currentStock: rows.reduce((sum, row) => sum + row.currentStock, 0),
+        onHand: rows.reduce((sum, row) => sum + row.onHand, 0),
       },
       note: 'Dispatched today is always today, whatever the date range says — it is a packing sheet, not a historical report. Export it as CSV or PDF to hand to the packers.',
     },
@@ -1695,7 +1782,7 @@ async function readyToDispatch(filters: ReportFilters): Promise<ReportResult> {
   const lines = await prisma.orderLine.findMany({
     where: {
       order: {
-        internalStatus: { in: ['CONFIRMED', 'READY_TO_DISPATCH'] },
+        status: { in: ['CONFIRMED', 'READY_TO_DISPATCH'] },
         ...(filters.storeIds ? { storeId: { in: filters.storeIds } } : {}),
       },
       status: { in: ['CONFIRMED', 'READY_TO_DISPATCH'] },
@@ -1769,12 +1856,33 @@ export function canSeeProfit(user: SessionUser): boolean {
   return user.isAdministrator || user.permissions.has('reports.profit');
 }
 
+export function canSeeCosts(user: SessionUser): boolean {
+  return user.isAdministrator || user.permissions.has('costs.view');
+}
+
+/** Central report gate: callers cannot accidentally bypass report-level data permissions. */
+export function canRunReport(user: SessionUser, definition: ReportDefinition): boolean {
+  return (
+    user.isAdministrator ||
+    (user.permissions.has('reports.view') &&
+      (!definition.needsProfit || canSeeProfit(user)) &&
+      (!definition.needsCosts || canSeeCosts(user)) &&
+      (!definition.needsMovements || user.permissions.has('inventory.movements.view')))
+  );
+}
+
+/** Pin report queries to stores the current user is allowed to see. */
+export function scopeReportFilters(user: SessionUser, filters: ReportFilters): ReportFilters {
+  if (user.isAdministrator) return filters;
+  const allowed = new Set(user.storeIds);
+  const requested = filters.storeIds ?? user.storeIds;
+  return { ...filters, storeIds: requested.filter((storeId) => allowed.has(storeId)) };
+}
+
 export async function runReport(user: SessionUser, slug: string, filters: ReportFilters, range: ReportRange): Promise<ReportResult | null> {
   const definition = reportBySlug(slug);
-  if (!definition) return null;
-  if (definition.needsProfit && !canSeeProfit(user)) return null;
+  if (!definition || !canRunReport(user, definition)) return null;
   const runner = RUNNERS[slug];
   if (!runner) return null;
-  const showCosts = user.isAdministrator || user.permissions.has('costs.view');
-  return runner(user, filters, range, showCosts);
+  return runner(user, scopeReportFilters(user, filters), range, canSeeCosts(user));
 }

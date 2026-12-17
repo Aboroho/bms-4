@@ -111,15 +111,14 @@ export const API_ACTIONS: Record<string, ApiActionHandler> = {
 
   'inventory/adjustments/create': InventoryAdjustments.createAdjustmentAction,
   'inventory/transfers/create': InventoryTransfers.createTransferAction,
-  'inventory/transfers/update': InventoryTransfers.updateTransferAction,
-  'inventory/transfers/send': InventoryTransfers.sendTransferAction,
-  'inventory/transfers/receive': InventoryTransfers.receiveTransferAction,
-  'inventory/transfers/cancel': InventoryTransfers.cancelTransferAction,
+  'inventory/transfers/reverse': InventoryTransfers.reverseTransferAction,
 
   'purchases/create': Purchases.createPurchaseAction,
   'purchases/update': Purchases.updatePurchaseAction,
   'purchases/receive': Purchases.receivePurchaseAction,
-  'purchases/cancel': Purchases.cancelPurchaseAction,
+  'purchases/edit-receipt': Purchases.editPurchaseReceiptAction,
+  'purchases/delete-receipt': Purchases.deletePurchaseReceiptAction,
+  'purchases/complete': Purchases.completePurchaseAction,
 
   'orders/create': Orders.createOrderAction,
   'orders/update': Orders.updateOrderAction,
@@ -166,12 +165,15 @@ export const API_ACTIONS: Record<string, ApiActionHandler> = {
   'returns/receive-exchange-goods': Returns.receiveExchangeGoodsAction,
 
   'payments/record-courier-payment': Payments.recordCourierPaymentAction,
-  'payments/allocate-to-order': Payments.allocatePaymentAction,
+  // These legacy route names now use the guarded, confirmed manual-add/replace flow.
+  'payments/allocate-to-order': Payments.addOrderToPaymentAction,
+  'payments/match-order': Payments.addOrderToPaymentAction,
   'payments/unallocate': Payments.unallocatePaymentAction,
   'payments/sync-provider': Payments.syncCourierPaymentsAction,
   'payments/import-provider-payment': Payments.importCourierPaymentAction,
   'payments/verify-provider-payment': Payments.verifyCourierPaymentAction,
-  'payments/match-order': Payments.matchOrderToPaymentAction,
+  'payments/resync-provider-payment': Payments.resyncCourierPaymentAction,
+  'payments/override-totals': Payments.updateCourierPaymentTotalsAction,
   'payments/allocate-deduction': Payments.allocateDeductionAction,
   'payments/search-matchable-orders': Payments.searchOrdersForPaymentAction,
 

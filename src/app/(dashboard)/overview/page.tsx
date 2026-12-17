@@ -6,6 +6,7 @@ import { getOrderWarnings, getInventoryWarnings } from '@/lib/warnings';
 import { needsCourierSetup, isCourierDemoAllowed } from '@/integrations/courier';
 import { Info } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
+import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
 import { StatCard } from '@/components/shared/stat-card';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -25,8 +26,8 @@ export default async function OverviewPage() {
 
   const scope = storeIds ? { storeId: { in: storeIds } } : {};
   const [newOrders, toDispatch, awaitingSettlement, products, recentOrders, warnings, inventoryWarnings, courierUnconfigured] = await Promise.all([
-    prisma.order.count({ where: { ...scope, internalStatus: { in: ['PENDING', 'ON_HOLD', 'PRE_ORDER', 'CONFIRMED', 'READY_TO_DISPATCH'] } } }),
-    prisma.order.count({ where: { ...scope, internalStatus: { in: ['CONFIRMED', 'READY_TO_DISPATCH'] } } }),
+    prisma.order.count({ where: { ...scope, status: { in: ['PENDING', 'ON_HOLD', 'PRE_ORDER', 'CONFIRMED', 'READY_TO_DISPATCH'] } } }),
+    prisma.order.count({ where: { ...scope, status: { in: ['CONFIRMED', 'READY_TO_DISPATCH'] } } }),
     prisma.order.count({ where: { ...scope, courierStatus: { in: ['BOOKED', 'IN_TRANSIT', 'DELIVERED'] }, settlementStatus: { notIn: ['SETTLED', 'NOT_APPLICABLE'] } } }),
     prisma.product.count({ where: { archivedAt: null } }),
     prisma.order.findMany({
@@ -38,7 +39,7 @@ export default async function OverviewPage() {
         code: true,
         customerName: true,
         customerCollectable: true,
-        internalStatus: true,
+        status: true,
         courierStatus: true,
         settlementStatus: true,
         createdAt: true,
@@ -57,7 +58,7 @@ export default async function OverviewPage() {
         description={`Operational snapshot for ${context.isAllStores ? 'all stores' : context.stores.find((s) => s.id === context.activeStoreId)?.name ?? 'your store'} · ${formatDateTime(new Date())}`}
         actions={
           user.permissions.has('orders.create') || user.isAdministrator ? (
-            <Button asChild>
+            <Button asChild className="hidden md:inline-flex">
               <Link href="/orders/new">
                 <ShoppingBag className="size-4" /> New order
               </Link>
@@ -136,7 +137,7 @@ export default async function OverviewPage() {
                   <Badge variant="outline" className="shrink-0 tabular-nums">{formatMoney(order.customerCollectable)}</Badge>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <StatusBadge status={order.internalStatus} />
+                  <StatusBadge status={order.status} />
                   <StatusBadge status={order.courierStatus} />
                 </div>
                 <p className="text-[11px] text-muted-foreground">
@@ -169,6 +170,10 @@ export default async function OverviewPage() {
             ))}
         </CardContent>
       </Card>
+      <MobileCreateFab
+        label="Create order"
+        items={user.isAdministrator || user.permissions.has('orders.create') ? [{ href: '/orders/new', label: 'Create order' }] : []}
+      />
     </div>
   );
 }

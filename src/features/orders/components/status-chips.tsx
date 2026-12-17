@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import type { OrderInternalStatus } from '@prisma/client';
+import type { OrderStatus } from '@prisma/client';
 import { cn } from '@/lib/utils';
 import { STATUS_ORDER, STATUS_TONE_CLASSES, statusTone } from '@/features/orders/status-rules';
 
@@ -15,9 +15,9 @@ import { STATUS_ORDER, STATUS_TONE_CLASSES, statusTone } from '@/features/orders
  * Chips reuse the shared tone families so a status can never be red on one
  * screen and grey on another. The hover shade is the only local addition.
  */
-const STATUS_TONE: Record<OrderInternalStatus, string> = Object.fromEntries(
+const STATUS_TONE: Record<OrderStatus, string> = Object.fromEntries(
   STATUS_ORDER.map((status) => [status, cn(STATUS_TONE_CLASSES[statusTone(status)], 'hover:brightness-95')]),
-) as Record<OrderInternalStatus, string>;
+) as Record<OrderStatus, string>;
 
 
 export function StatusChips({
@@ -28,11 +28,11 @@ export function StatusChips({
   labels,
   className,
 }: {
-  statuses: OrderInternalStatus[];
+  statuses: OrderStatus[];
   counts: Record<string, number>;
   total: number;
-  hrefFor: (status: OrderInternalStatus | null) => string;
-  labels: Record<OrderInternalStatus, string>;
+  hrefFor: (status: OrderStatus | null) => string;
+  labels: Record<OrderStatus, string>;
   className?: string;
 }) {
   return (
@@ -52,7 +52,7 @@ export function StatusChips({
         a cancelled order, and a filter that only appears once something is in it
         is a filter nobody can find.
       */}
-      {(Object.keys(labels) as OrderInternalStatus[])
+      {(Object.keys(labels) as OrderStatus[])
         .filter((status) => counts[status] > 0 || statuses.includes(status) || status === 'CANCELLED')
         .map((status) => {
           const active = statuses.includes(status);

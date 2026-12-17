@@ -5,16 +5,19 @@ import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { getStoreContext, requireActiveStore, requireStoreAccess, type SessionUser } from '@/lib/auth/session';
 import { canSeeProfit, runReport, type ReportFilters } from '@/features/reports/engine';
-import { REPORTS, REPORT_CATEGORIES, REPORT_RANGE_PRESETS, reportBySlug } from '@/features/reports/catalogue';
+import { REPORTS, REPORT_CATEGORIES, REPORT_RANGE_PRESETS, REPORT_STOCK_STATUS_OPTIONS, reportBySlug } from '@/features/reports/catalogue';
 import { parseFilters, listExports } from '@/features/reports/export-jobs';
+import { LINE_STATUS_FILTERS, STATUS_ORDER } from '@/features/orders/status-rules';
+import { PURCHASE_STATUS_FILTERS } from '@/features/purchases/status';
 import { defaultReportRange } from '@/lib/dates';
 import { getInventoryOverview } from '@/features/inventory/stock-list';
-import { getAdjustment, listAdjustments, recentMovements } from '@/features/inventory/adjustments';
+import { getAvailability } from '@/features/inventory/service';
+import { getAdjustment, listAdjustments } from '@/features/inventory/adjustments';
+import { recentMovements } from '@/features/inventory/movements';
 import {
   getTransferDetail,
   listTransfers,
   transferAvailability,
-  transferStatusCounts,
   transferStoreOptions,
 } from '@/features/inventory/transfers';
 import { listProducts, getCatalogueOptions } from '@/features/catalogue/queries';
@@ -86,13 +89,11 @@ function dateText(url: URL, key: string): string | undefined {
   return value;
 }
 
-const ORDER_LINE_FILTERS = ['DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED'] as const;
 const COURIER_STATUSES = ['NOT_BOOKED', 'BOOKED', 'IN_TRANSIT', 'DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED', 'CANCELLED', 'UNKNOWN'] as const;
 const SETTLEMENT_STATUSES = ['NOT_APPLICABLE', 'UNSETTLED', 'IN_PAYMENT', 'SETTLED'] as const;
-const ORDER_CHANNELS = ['FACEBOOK', 'IN_STORE', 'OTHER'] as const;
-const ORDER_FLAGS = ['courier_sync', 'courier_conflict', 'exchange_not_received', 'pending_inspection', 'delivery_attention'] as const;
-const PURCHASE_STATUSES = ['PENDING', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CANCELLED'] as const;
-const TRANSFER_STATUSES = ['DRAFT', 'IN_TRANSIT', 'RECEIVED', 'CANCELLED'] as const;
+const ORDER_CHANNELS = ['FACEBOOK', 'IN_STORE', 'OTHER', 'WEBSITE'] as const;
+const ORDER_FLAGS = ['courier_sync', 'courier_conflict', 'exchange_not_received', 'return_pending', 'delivery_attention'] as const;
+const TRANSFER_STATUSES = ['POSTED', 'REVERSED'] as const;
 const CUSTOMER_STATUSES = ['ACTIVE', 'INACTIVE', 'ARCHIVED'] as const;
 const PAYMENT_STATUSES = ['UNPAID', 'UNVERIFIED', 'PAID', 'PARTIAL', 'CANCELLED_PAYMENT'] as const;
 
@@ -149,16 +150,16 @@ function redactPurchaseCosts(purchase: unknown): unknown {
     result.lines = record.lines.map((line: unknown) => {
       if (!line || typeof line !== 'object') return line;
       const lineRecord = line as Record<string, unknown>;
-      const cleanLine = stripFields(lineRecord, ['plannedUnitCost']);
+      const cleanLine = stripFields(lineRecord, ['unitCost', 'plannedUnitCost']);
       const stockItem = lineRecord.stockItem;
       if (stockItem && typeof stockItem === 'object') {
         const stockRecord = stockItem as Record<string, unknown>;
         const cleanStock = { ...stockRecord };
         if (stockRecord.variant && typeof stockRecord.variant === 'object') {
-          cleanStock.variant = stripFields(stockRecord.variant as Record<string, unknown>, ['purchaseCost']);
+          cleanStock.variant = stripFields(stockRecord.variant as Record<string, unknown>, ['cost', 'purchaseCost']);
         }
         if (stockRecord.product && typeof stockRecord.product === 'object') {
-          cleanStock.product = stripFields(stockRecord.product as Record<string, unknown>, ['purchaseCost']);
+          cleanStock.product = stripFields(stockRecord.product as Record<string, unknown>, ['cost', 'purchaseCost']);
         }
         cleanLine.stockItem = cleanStock;
       }
@@ -175,7 +176,7 @@ function redactPurchaseCosts(purchase: unknown): unknown {
           ? {
               lines: receiptRecord.lines.map((line: unknown) =>
                 line && typeof line === 'object'
-                  ? stripFields(line as Record<string, unknown>, ['actualUnitCost', 'lineTotal'])
+                  ? stripFields(line as Record<string, unknown>, ['unitCost', 'actualUnitCost', 'lineTotal'])
                   : line,
               ),
             }
@@ -225,14 +226,9 @@ function redactAuditRow<T extends { module: string; beforeData: unknown; afterDa
 }
 
 function orderStatuses(url: URL): string[] {
-  const allowed = [
-    'PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED', 'DELIVERED',
-    'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING',
-    'PARTIALLY_EXCHANGED', 'EXCHANGED', 'MIXED', 'CANCELLED',
-  ];
   const statuses = listParam(url, 'status');
   for (const status of statuses) {
-    if (status !== 'ALL' && !allowed.includes(status)) {
+    if (status !== 'ALL' && !STATUS_ORDER.includes(status as (typeof STATUS_ORDER)[number])) {
       throw new z.ZodError([{ code: 'custom', path: ['status'], message: `Unsupported order status: ${status}` }]);
     }
   }
@@ -255,7 +251,7 @@ async function ordersQuery(url: URL, user: SessionUser) {
   const filters = {
     q: text(url, 'q'),
     statuses: statuses.length ? statuses as never[] : undefined,
-    lineStatus: enumText(url, 'lineStatus', ORDER_LINE_FILTERS) as never,
+    lineStatus: enumText(url, 'lineStatus', LINE_STATUS_FILTERS) as never,
     courierStatus: explicitCourierStatus ?? (courierAliasIsStatus ? courierFilter : undefined),
     settlement: enumText(url, 'settlement', SETTLEMENT_STATUSES, { any: true }),
     channel: enumText(url, 'channel', ORDER_CHANNELS, { any: true }),
@@ -275,8 +271,12 @@ async function ordersQuery(url: URL, user: SessionUser) {
   };
   const id = text(url, 'id');
   if (id) {
+    // Authorize against the live relational store assignment, never a cached
+    // order-detail projection.
+    const access = await prisma.order.findUnique({ where: { id }, select: { storeId: true } });
+    if (!access) throw new NotFoundError('Order');
+    await requireStoreAccess(access.storeId, user);
     const order = await getOrderDetail(id);
-    await requireStoreAccess(order.storeId, user);
     if (canViewCosts(user)) return order;
     return {
       ...order,
@@ -302,35 +302,40 @@ async function productsQuery(url: URL, user: SessionUser) {
       ? context.stores
       : context.stores.filter((store) => store.id === context.activeStoreId);
     const scopedStoreIds = scopedStores.map((store) => store.id);
-    const storedBalances = await prisma.inventoryStockBalance.findMany({
-      where: {
-        stockItemId: { in: product.stockItems.map((item) => item.id) },
-        storeId: { in: scopedStoreIds },
-      },
-      select: { stockItemId: true, storeId: true, onHand: true, reserved: true, damaged: true, pendingInspection: true },
-    });
-    const byKey = new Map(storedBalances.map((balance) => [`${balance.stockItemId}:${balance.storeId}`, balance]));
+    // Nine-bucket ledger read per store through the inventory service (policy §9).
+    const stockItemIds = product.stockItems.map((item) => item.id);
+    const availabilityByStore = await Promise.all(
+      scopedStores.map(async (store) => ({ store, availability: await getAvailability(store.id, stockItemIds) })),
+    );
     const balances = product.stockItems.flatMap((item) => {
-      const storeRows = scopedStores.map((store) => {
-        const balance = byKey.get(`${item.id}:${store.id}`);
+      const storeRows = availabilityByStore.map(({ store, availability }) => {
+        const balance = availability.get(item.id);
         return {
           stockItemId: item.id,
           storeId: store.id,
           storeName: store.name,
           onHand: balance?.onHand ?? 0,
-          reserved: balance?.reserved ?? 0,
+          booked: balance?.booked ?? 0,
+          available: balance?.available ?? 0,
           damaged: balance?.damaged ?? 0,
-          pendingInspection: balance?.pendingInspection ?? 0,
+          incomingTransit: balance?.incomingTransit ?? 0,
+          outgoingTransit: balance?.outgoingTransit ?? 0,
+          complete: balance?.complete ?? 0,
+          lost: balance?.lost ?? 0,
           isBusinessWideTotal: false,
           isAggregateTotal: false,
         };
       });
       const total = storeRows.reduce((sum, balance) => ({
         onHand: sum.onHand + balance.onHand,
-        reserved: sum.reserved + balance.reserved,
+        booked: sum.booked + balance.booked,
+        available: sum.available + balance.available,
         damaged: sum.damaged + balance.damaged,
-        pendingInspection: sum.pendingInspection + balance.pendingInspection,
-      }), { onHand: 0, reserved: 0, damaged: 0, pendingInspection: 0 });
+        incomingTransit: sum.incomingTransit + balance.incomingTransit,
+        outgoingTransit: sum.outgoingTransit + balance.outgoingTransit,
+        complete: sum.complete + balance.complete,
+        lost: sum.lost + balance.lost,
+      }), { onHand: 0, booked: 0, available: 0, damaged: 0, incomingTransit: 0, outgoingTransit: 0, complete: 0, lost: 0 });
       return [...storeRows, {
         stockItemId: item.id,
         storeId: `total:${item.id}`,
@@ -341,25 +346,31 @@ async function productsQuery(url: URL, user: SessionUser) {
       }];
     });
     const scopedBalances = balances.filter((balance) => !balance.isAggregateTotal);
-    const movements = await prisma.inventoryMovement.findMany({
-      where: {
-        stockItemId: { in: product.stockItems.map((item) => item.id) },
-        storeId: { in: scopedStoreIds },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 30,
-      select: {
-        id: true,
-        movementType: true,
-        quantity: true,
-        balanceAfter: true,
-        reason: true,
-        createdAt: true,
-        store: { select: { name: true } },
-        stockItem: { select: { sku: true } },
-        actorName: true,
-      },
-    });
+    const canViewMovements = user.isAdministrator || user.permissions.has('inventory.movements.view');
+    const movements = canViewMovements
+      ? await prisma.inventoryMovement.findMany({
+          where: {
+            stockItemId: { in: stockItemIds },
+            OR: [{ sourceStoreId: { in: scopedStoreIds } }, { destinationStoreId: { in: scopedStoreIds } }],
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 30,
+          select: {
+            id: true,
+            movementType: true,
+            quantity: true,
+            sourceBucket: true,
+            destinationBucket: true,
+            reason: true,
+            referenceNumber: true,
+            createdAt: true,
+            sourceStore: { select: { name: true } },
+            destinationStore: { select: { name: true } },
+            stockItem: { select: { sku: true } },
+            actorName: true,
+          },
+        })
+      : [];
     return {
       product,
       balances,
@@ -431,7 +442,7 @@ async function inventoryAdjustmentsQuery(url: URL, user: SessionUser) {
     ...(await listAdjustments({
       storeId: context.isAllStores ? null : context.activeStoreId,
       q: text(url, 'q'),
-      bucket: enumText(url, 'bucket', ['SELLABLE', 'PENDING_INSPECTION', 'DAMAGED'] as const),
+      status: enumText(url, 'status', ['DRAFT', 'POSTED', 'REVERSED'] as const),
       ...paging,
     })),
     ...paging,
@@ -439,12 +450,22 @@ async function inventoryAdjustmentsQuery(url: URL, user: SessionUser) {
 }
 
 async function inventoryMovementsQuery(url: URL, user: SessionUser) {
-  requireApiPermission(user, 'inventory.view');
+  requireApiPermission(user, 'inventory.movements.view');
   const storeId = requiredText(url, 'storeId');
   const stockItemId = requiredText(url, 'stockItemId');
   await requireActiveStore(storeId, user);
   const take = z.coerce.number().int().min(1).max(100).default(10).parse(url.searchParams.get('take') ?? undefined);
-  return recentMovements(stockItemId, storeId, take);
+  return recentMovements(stockItemId, take, storeId);
+}
+
+/** Transfer counts per status across the stores the caller can see. */
+async function transferStatusCounts(storeIds: string[]): Promise<Record<string, number>> {
+  const groups = await prisma.transfer.groupBy({
+    by: ['status'],
+    where: { OR: [{ fromStoreId: { in: storeIds } }, { toStoreId: { in: storeIds } }] },
+    _count: { _all: true },
+  });
+  return Object.fromEntries(groups.map((group) => [group.status, group._count._all]));
 }
 
 async function transfersQuery(url: URL, user: SessionUser) {
@@ -481,16 +502,15 @@ async function purchasesQuery(url: URL, user: SessionUser) {
   requireApiPermission(user, 'purchases.view');
   const id = text(url, 'id');
   if (id) {
-    const purchase = await getPurchaseDetail(id);
-    await requireStoreAccess(purchase.storeId, user);
+    const purchase = await getPurchaseDetail(id, user);
     return canViewCosts(user) ? purchase : redactPurchaseCosts(purchase);
   }
   const context = await scopedStoreContext(user, url);
   const paging = pageParams(url, 20);
   const result = await listPurchases({
     q: text(url, 'q'),
-    status: enumText(url, 'status', ['ALL', ...PURCHASE_STATUSES] as const) as never,
-    supplierId: text(url, 'supplierId'),
+    status: enumText(url, 'status', ['ALL', ...PURCHASE_STATUS_FILTERS] as const) as never,
+    vendorId: text(url, 'vendorId'),
     storeId: context.isAllStores ? null : context.activeStoreId,
     ...paging,
   });
@@ -521,7 +541,7 @@ async function customersQuery(url: URL, user: SessionUser) {
         where: orderWhere,
         orderBy: { createdAt: 'desc' },
         take: 25,
-        select: { id: true, code: true, internalStatus: true, customerCollectable: true, createdAt: true, store: { select: { name: true } } },
+        select: { id: true, code: true, status: true, customerCollectable: true, createdAt: true, store: { select: { name: true } } },
       }),
       prisma.order.count({ where: orderWhere }),
       prisma.order.findFirst({ where: orderWhere, orderBy: { createdAt: 'desc' }, select: { createdAt: true } }),
@@ -657,7 +677,7 @@ async function reportOptionsQuery(url: URL, user: SessionUser) {
     reportCategories: REPORT_CATEGORIES,
     rangePresets: REPORT_RANGE_PRESETS,
     orderStatuses: INTERNAL_STATUS_LABELS,
-    stockStatuses: ['LOW', 'OUT', 'RESERVED', 'PENDING_INSPECTION', 'DAMAGED'],
+    stockStatuses: REPORT_STOCK_STATUS_OPTIONS.map(({ value }) => value),
     paymentStatuses: ['SETTLED', 'IN_PAYMENT', 'UNSETTLED', 'DIFFERENT'],
   };
 }
@@ -668,8 +688,8 @@ async function overviewQuery(url: URL, user: SessionUser) {
   const storeIds = context.isAllStores ? null : [context.activeStoreId];
   const scope = storeIds ? { storeId: { in: storeIds } } : {};
   const [newOrders, toDispatch, awaitingSettlement, products, recentOrders, orderWarnings, inventoryWarnings, courierUnconfigured] = await Promise.all([
-    prisma.order.count({ where: { ...scope, internalStatus: { in: ['PENDING', 'ON_HOLD', 'PRE_ORDER', 'CONFIRMED', 'READY_TO_DISPATCH'] } } }),
-    prisma.order.count({ where: { ...scope, internalStatus: { in: ['CONFIRMED', 'READY_TO_DISPATCH'] } } }),
+    prisma.order.count({ where: { ...scope, status: { in: ['PENDING', 'ON_HOLD', 'PRE_ORDER', 'CONFIRMED', 'READY_TO_DISPATCH'] } } }),
+    prisma.order.count({ where: { ...scope, status: { in: ['CONFIRMED', 'READY_TO_DISPATCH'] } } }),
     prisma.order.count({ where: { ...scope, courierStatus: { in: ['BOOKED', 'IN_TRANSIT', 'DELIVERED'] }, settlementStatus: { notIn: ['SETTLED', 'NOT_APPLICABLE'] } } }),
     prisma.product.count({ where: { archivedAt: null } }),
     prisma.order.findMany({
@@ -681,7 +701,7 @@ async function overviewQuery(url: URL, user: SessionUser) {
         code: true,
         customerName: true,
         customerCollectable: true,
-        internalStatus: true,
+        status: true,
         courierStatus: true,
         settlementStatus: true,
         createdAt: true,
@@ -711,9 +731,9 @@ async function activityQuery(url: URL, user: SessionUser) {
   const conditions: Prisma.ActivityLogWhereInput[] = [];
   const activityModule = text(url, 'module');
   if (activityModule) conditions.push({ module: activityModule });
-  if (url.searchParams.get('overrides') === '1') conditions.push({ OR: [{ action: { contains: 'OVERRIDE' } }, { reason: { not: null } }] });
+  if (url.searchParams.get('overrides') === '1') conditions.push({ OR: [{ action: { contains: 'OVERRIDE', mode: 'insensitive' } }, { reason: { not: null } }] });
   const q = text(url, 'q');
-  if (q) conditions.push({ OR: [{ actorName: { contains: q } }, { entityRef: { contains: q } }, { action: { contains: q } }, { entityId: { contains: q } }] });
+  if (q) conditions.push({ OR: [{ actorName: { contains: q, mode: 'insensitive' } }, { entityRef: { contains: q, mode: 'insensitive' } }, { action: { contains: q, mode: 'insensitive' } }, { entityId: { contains: q, mode: 'insensitive' } }] });
   const where: Prisma.ActivityLogWhereInput = conditions.length ? { AND: conditions } : {};
   const [rows, total] = await Promise.all([
     prisma.activityLog.findMany({
@@ -819,8 +839,7 @@ export async function runApiQuery(operation: string, request: Request, user: Ses
       return ordersQuery(url, user);
     case 'orders/returns-context': {
       requireApiPermission(user, 'orders.view');
-      const context = await getReturnContext(requiredText(url, 'orderId'));
-      await requireStoreAccess(context.order.storeId, user);
+      const context = await getReturnContext(requiredText(url, 'orderId'), user);
       return context;
     }
     case 'orders/exchange-draft': {
@@ -840,10 +859,9 @@ export async function runApiQuery(operation: string, request: Request, user: Ses
     case 'returns': {
       requireApiPermission(user, 'returns.manage');
       const status = enumText(url, 'status', [
-        'ALL', 'RETURN_PROCESSING', 'PARTIALLY_RECEIVED', 'RECEIVED', 'RESTOCKED', 'DAMAGED',
-        'PENDING_INSPECTION', 'PARTIALLY_INSPECTED', 'INSPECTED',
+        'ALL', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'LOST', 'CANCELLED',
       ] as const);
-      return listReturns({ status, q: text(url, 'q') });
+      return listReturns(user, { status, q: text(url, 'q') });
     }
     case 'payments':
       return paymentsQuery(url, user);

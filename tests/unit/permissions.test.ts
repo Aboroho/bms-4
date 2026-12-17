@@ -6,11 +6,13 @@ import {
   hasAnyPermission,
   hasPermission,
   permissionLabel,
+  type PermissionKey,
 } from '@/lib/permissions';
+import { canResolveDeliveryAttention } from '@/features/orders/permissions';
+import { visibleGroups } from '@/features/auth/navigation';
 
 const REQUIRED_ADMIN_ONLY = [
   'inventory.override',
-  'purchases.receive_over',
   'orders.edit_after_dispatch',
   'orders.stock_override',
   'exchanges.goods_receipt_override',
@@ -25,9 +27,33 @@ describe('permission catalogue', () => {
   });
 
   it('has unique keys and every entry is declared in the union type', () => {
-    const keys = PERMISSIONS.map((permission) => permission.key);
+    const keys: string[] = PERMISSIONS.map((permission) => permission.key);
     expect(new Set(keys).size).toBe(keys.length);
     expect(ALL_PERMISSION_KEYS.length).toBe(keys.length);
+    expect(keys).not.toContain('orders.dispatch');
+  });
+
+  it('defines all rack capabilities as separate non-admin permissions', () => {
+    for (const key of [
+      'inventory.racks.view',
+      'inventory.racks.manage',
+      'inventory.racks.in',
+      'inventory.racks.out',
+      'inventory.racks.transfer',
+    ]) {
+      expect(PERMISSIONS.find((permission) => permission.key === key)).toMatchObject({ group: 'Inventory', adminOnly: false });
+    }
+  });
+
+  it('shows only the rack navigation sections granted to each capability', () => {
+    const hasRackLink = (permissions: string[], href: string) =>
+      visibleGroups(permissions, false).flatMap((group) => group.items).some((item) => item.href === href);
+    expect(hasRackLink(['inventory.racks.view'], '/inventory/racks')).toBe(true);
+    expect(hasRackLink(['inventory.racks.manage'], '/inventory/racks')).toBe(true);
+    expect(hasRackLink(['inventory.racks.in'], '/inventory/racks/pending')).toBe(true);
+    expect(hasRackLink(['inventory.racks.out'], '/inventory/racks/pending')).toBe(true);
+    expect(hasRackLink(['inventory.racks.transfer'], '/inventory/racks/transfer')).toBe(true);
+    expect(hasRackLink(['inventory.view'], '/inventory/racks')).toBe(false);
   });
 
   it('evaluates permission sets and arrays', () => {
@@ -36,6 +62,14 @@ describe('permission catalogue', () => {
     expect(hasPermission(set, 'orders.cancel')).toBe(false);
     expect(hasAnyPermission(['orders.cancel', 'orders.view'] as never, ['orders.view'])).toBe(true);
     expect(hasAnyPermission(['orders.view'] as never, ['orders.cancel'])).toBe(false);
+  });
+});
+
+describe('delivery attention permissions', () => {
+  it('uses current dispatch and delivery/return permissions consistently', () => {
+    expect(canResolveDeliveryAttention(new Set<PermissionKey>(['orders.mark_dispatched']))).toBe(true);
+    expect(canResolveDeliveryAttention(new Set<PermissionKey>(['returns.outcome']))).toBe(true);
+    expect(canResolveDeliveryAttention(new Set<PermissionKey>(['orders.view']))).toBe(false);
   });
 });
 

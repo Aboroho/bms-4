@@ -1,35 +1,71 @@
 /**
- * Courier integration contract.
+ * Provider-independent courier contract.
  *
- * Business services speak this provider-neutral vocabulary; adapters own the
- * request/response formats used by each courier. Credentials are server-only and
- * are never passed to client components.
+ * Application services use these types (which mirror the application's courier
+ * and payment vocabulary). Each adapter owns its external API, credentials,
+ * status translation, webhook parsing, response validation, redaction, and safe
+ * error messages.
  */
-export type CourierProviderId = 'steadfast' | 'demo' | 'manual';
+export type CourierProviderId = string;
+export type CourierCredentialKey = string;
+
+export type CourierCapability =
+  | 'booking'
+  | 'bulkBooking'
+  | 'cancellation'
+  | 'tracking'
+  | 'webhooks'
+  | 'connectionTest'
+  | 'payments'
+  | 'fraudCheck'
+  | 'balance'
+  | 'parcelStates'
+  | 'statistics'
+  | 'pickups'
+  | 'returns'
+  | 'policeStations';
+
+export type CourierCredentialField = {
+  /** Stable key used by the adapter and the encrypted providerFields map. */
+  key: CourierCredentialKey;
+  label: string;
+  hint?: string;
+  placeholder?: string;
+  secret?: boolean;
+  required?: boolean;
+  inputType?: 'text' | 'password' | 'url';
+  maxLength?: number;
+};
 
 export type CourierProviderInfo = {
   id: CourierProviderId;
   name: string;
   docsUrl: string | null;
   description: string;
-  credentialFields: Array<{ key: CourierCredentialKey; label: string; hint?: string; secret?: boolean }>;
+  credentialFields: CourierCredentialField[];
+  capabilities: CourierCapability[];
 };
 
-export type CourierCredentialKey = 'apiKey' | 'secretKey' | 'baseUrl';
-
+/**
+ * Credential names already used by this application remain stable. Adapters may
+ * declare additional fields; those values are available in `fields` and are
+ * encrypted according to the provider's field declarations.
+ */
 export type CourierCredentials = {
   apiKey: string | null;
   secretKey: string | null;
   baseUrl: string | null;
-  /** Separate from API credentials: Steadfast uses this token as its webhook HMAC key. */
+  /** Separate from API credentials; for example, Steadfast's webhook HMAC key. */
   webhookSecret: string | null;
-  /** Retained for older provider accounts; Steadfast now uses the documented /payments route. */
+  /** Retained for older configured accounts. */
   paymentApiPath?: string | null;
+  /** Provider-declared credentials that do not have a legacy CourierAccount column. */
+  fields?: Record<string, string | null>;
 };
 
 export type CourierBookingRequest = {
   orderId: string;
-  /** Internal order code; it is also the stable Steadfast invoice for every retry. */
+  /** Internal order code; Steadfast uses it as the stable invoice for retries. */
   orderCode: string;
   recipientName: string;
   recipientPhone: string;
@@ -40,7 +76,7 @@ export type CourierBookingRequest = {
   recipientEmail?: string | null;
   itemDescription?: string | null;
   totalLot?: number;
-  /** Steadfast: 0 home delivery, 1 point delivery. */
+  /** The adapter translates this application value to its documented delivery option. */
   deliveryType?: 0 | 1;
   exchange?: boolean;
   /** Pre-computed by the demo so its result can be replayed deterministically. */
@@ -52,9 +88,9 @@ export type CourierBookingResult = {
   invoice: string;
   trackingCode: string | null;
   trackingUrl: string | null;
-  /** Normalized status used by the internal courier workflow. */
+  /** Normalized status used by the application's courier-status dimension. */
   status: CourierProviderStatus;
-  /** Exact provider status, retained for staff and audit. */
+  /** Exact external status value, retained for audit and staff review. */
   rawStatus: string;
   requestPayload: unknown;
   responsePayload: unknown;
@@ -94,29 +130,33 @@ export type CourierTrackingSnapshot = {
   responsePayload: unknown;
 };
 
-/** Provider vocabulary, normalized into the application's courier-status dimension. */
+/** Normalized provider status, mapped by the adapter into the application's workflow vocabulary. */
 export type CourierProviderStatus = 'booked' | 'in_transit' | 'delivered' | 'partial_delivered' | 'returned' | 'cancelled' | 'unknown';
 
-/** All Steadfast webhook types are represented, even when no business action is required. */
+/** Provider-neutral webhook event. `status` stays verbatim; `normalizedStatus` is adapter-mapped. */
 export type CourierWebhookEvent = {
   providerEventId: string;
   eventType: string;
   consignmentId: string | null;
   invoice: string | null;
   trackingCode: string | null;
-  /** Exact external status value; do not normalize or rewrite it in storage. */
+  /** Exact external status value; do not normalize or rewrite it in the audit record. */
   status: string | null;
+  normalizedStatus: CourierProviderStatus | null;
   note: string | null;
   occurredAt: string | null;
+  /** Original provider event after adapter-owned credential redaction. */
   payload: unknown;
 };
 
-/** One parcel's slice of a courier payout. Invoice is the primary matching key. */
+/** One parcel's slice of a courier payout. Consignment ID is the only auto-match key. */
 export type CourierPaymentConsignment = {
+  consignmentId: string | null;
   reference: string;
   invoice: string | null;
   trackingCode: string | null;
   collectedAmount: string | null;
+  /** Courier-reported delivery deduction, not the customer's order delivery charge. */
   deliveryCharge: string | null;
   codCharge: string | null;
   otherCharge: string | null;
@@ -132,10 +172,15 @@ export type CourierPaymentSnapshot = {
   createdAt?: string | null;
   readyAt?: string | null;
   paidAt: string | null;
+  /** Legacy provider amount field, normalized as total received. */
   amount: string;
   total?: string | null;
+  totalCollected?: string | null;
+  totalReceived?: string | null;
+  totalOrderCount?: number | null;
   dueBills?: number | null;
   paidBills: number | null;
+  /** Batch-level courier deductions, separate from order delivery fees. */
   deliveryCharge: string | null;
   codCharge: string | null;
   otherCharge: string | null;
@@ -154,6 +199,9 @@ export type CourierPaymentSummary = {
   paidAt: string | null;
   amount: string | null;
   total?: string | null;
+  totalCollected?: string | null;
+  totalReceived?: string | null;
+  totalOrderCount?: number | null;
   dueBills?: number | null;
   paidBills?: number | null;
   responsePayload?: unknown;
@@ -166,22 +214,102 @@ export type CourierPaymentListOptions = {
   perPage?: number;
 };
 
+export type CourierPageOptions = { page?: number; perPage?: number; sort?: 'asc' | 'desc' };
+
+/** Application-facing pickup fields; adapters translate them to provider request formats. */
+export type CourierPickupRequest = {
+  addressId: string;
+  policeStationId: string;
+  address: string;
+  contactPhone: string;
+  note?: string;
+  estimatedQuantity?: number;
+};
+
+/** Application-facing return fields; adapters translate them to provider request formats. */
+export type CourierReturnRequest = {
+  consignmentId?: string | null;
+  invoice?: string | null;
+  trackingCode?: string | null;
+  reason?: string | null;
+};
+
+export type CourierFraudCheck = {
+  deliveryRatio: number | null;
+  cancellationRatio: number | null;
+  volumeBand: string | null;
+  volumeRange: string | null;
+  deliveredCount: number | null;
+  cancelledCount: number | null;
+  totalReports: number | null;
+  fraudCategories: unknown;
+  /** This application does not infer a merchant-specific risk score. */
+  score: null;
+  level: null;
+  reasons: [];
+  scoringDisabled: true;
+  doubtfulReports: number | null;
+  raw: unknown;
+};
+
+/** Safe, normalized error contract for adapter failures. */
+export class CourierIntegrationError extends Error {
+  readonly provider: string;
+  readonly status: number | null;
+  readonly code: string | null;
+  readonly retryable: boolean;
+  readonly fieldErrors?: Record<string, string[]>;
+  readonly detail: unknown;
+
+  constructor(
+    provider: string,
+    message: string,
+    status: number | null = null,
+    detail: unknown = null,
+    options: { code?: string | null; retryable?: boolean; fieldErrors?: Record<string, string[]> } = {},
+  ) {
+    super(message);
+    this.name = 'CourierIntegrationError';
+    this.provider = provider;
+    this.status = status;
+    this.code = options.code ?? null;
+    this.retryable = options.retryable ?? false;
+    this.fieldErrors = options.fieldErrors;
+    this.detail = detail;
+  }
+}
+
+/**
+ * Optional operations are declared through `info.capabilities`. The shared
+ * integration service verifies both the declaration and method presence before
+ * invoking an adapter, so unsupported work fails consistently.
+ */
 export interface CourierProvider {
   info: CourierProviderInfo;
   isConfigured(credentials: CourierCredentials): boolean;
-  book(credentials: CourierCredentials, request: CourierBookingRequest): Promise<CourierBookingResult>;
-  /** Providers with a documented bulk endpoint process each result independently. */
+  /** Secure, server-only provider defaults/environment overrides. */
+  environmentCredentials?(): Partial<CourierCredentials>;
+  /** The provider validates the connection using its own documented API. */
+  testConnection?(credentials: CourierCredentials): Promise<{ ok: boolean; message: string }>;
+  book?(credentials: CourierCredentials, request: CourierBookingRequest): Promise<CourierBookingResult>;
   bookBulk?(credentials: CourierCredentials, requests: CourierBookingRequest[]): Promise<CourierBulkBookingResult[]>;
-  cancel(
-    credentials: CourierCredentials,
-    consignment: { consignmentId: string | null; trackingCode: string | null },
-  ): Promise<CourierCancelResult>;
-  track(
-    credentials: CourierCredentials,
-    consignment: { consignmentId: string | null; trackingCode: string | null; invoice?: string | null; bookedAt?: string },
-  ): Promise<CourierTrackingSnapshot>;
-  verifyWebhook(input: { headers: Headers; rawBody: string; credentials: CourierCredentials }): boolean;
-  parseWebhook(payload: unknown): CourierWebhookEvent | null;
+  cancel?(credentials: CourierCredentials, consignment: { consignmentId: string | null; trackingCode: string | null }): Promise<CourierCancelResult>;
+  track?(credentials: CourierCredentials, consignment: { consignmentId: string | null; trackingCode: string | null; invoice?: string | null; bookedAt?: string }): Promise<CourierTrackingSnapshot>;
+  verifyWebhook?(input: { headers: Headers; rawBody: string; credentials: CourierCredentials }): boolean;
+  parseWebhook?(payload: unknown): CourierWebhookEvent | null;
+  webhookConfigured?(credentials: CourierCredentials): boolean;
+  sanitizeWebhookEvent?(event: CourierWebhookEvent, credentials: CourierCredentials): CourierWebhookEvent;
   listPayments?(credentials: CourierCredentials, options?: CourierPaymentListOptions): Promise<CourierPaymentSummary[]>;
   fetchPayment?(credentials: CourierCredentials, paymentId: string): Promise<CourierPaymentSnapshot>;
+  normalizePaymentId?(paymentId: string): string;
+  fraudCheck?(credentials: CourierCredentials, phone: string): Promise<CourierFraudCheck>;
+  getBalance?(credentials: CourierCredentials): Promise<unknown>;
+  getParcelStates?(credentials: CourierCredentials): Promise<unknown>;
+  getParcelsByState?(credentials: CourierCredentials, state: string, options?: CourierPageOptions): Promise<unknown>;
+  getStats?(credentials: CourierCredentials, query?: Record<string, string>): Promise<unknown>;
+  createPickupRequest?(credentials: CourierCredentials, request: CourierPickupRequest): Promise<unknown>;
+  createReturnRequest?(credentials: CourierCredentials, request: CourierReturnRequest): Promise<unknown>;
+  getReturnRequests?(credentials: CourierCredentials, options?: CourierPageOptions): Promise<unknown>;
+  getReturnRequest?(credentials: CourierCredentials, id: string | number): Promise<unknown>;
+  getPoliceStations?(credentials: CourierCredentials, forceRefresh?: boolean): Promise<unknown>;
 }

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { PrismaClient } from '@prisma/client';
 import { serializeSignedCookie } from 'better-call';
 import { createTestClient } from './setup';
-import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createCategory, createPurchaseMovementReference, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { handleApiV1Request } from '@/lib/api/v1/router';
 
@@ -62,13 +62,12 @@ async function makeProduct(admin: Awaited<ReturnType<typeof createUserContext>>)
   const { id } = await createProduct(admin, {
     title: unique('API product'),
     baseSku: unique('API-SKU').toUpperCase(),
-    productType: 'REGULAR',
+    productType: 'VARIANT',
     categoryId: category.id,
     brandId: null,
     description: null,
     sellingPrice: '100.00',
     discountPrice: null,
-    purchaseCost: '40.00',
     lowStockThreshold: null,
     isFeatured: false,
     primaryImage: null,
@@ -76,7 +75,7 @@ async function makeProduct(admin: Awaited<ReturnType<typeof createUserContext>>)
     seoTitle: null,
     seoDescription: null,
     attributeIds: [],
-    variants: [],
+    variants: [{ sku: unique('API-VARIANT').toUpperCase(), label: null, attributeValueIds: {}, sellingPrice: '100.00', cost: '40.00', isActive: true }],
   });
   const stockItem = await prisma.stockItem.findFirstOrThrow({ where: { productId: id } });
   return { id, stockItem };
@@ -91,7 +90,7 @@ async function makeOrder(storeId: string, stockItemId: string, customerId?: stri
       customerId: customerId ?? null,
       customerName: 'API Test Customer',
       customerPhone: '01712345678',
-      internalStatus: 'DELIVERED',
+      status: 'DELIVERED',
       courierStatus: 'DELIVERED',
       customerCollectable: '100.00',
       amountPaid: '80.00',
@@ -121,41 +120,107 @@ describe('v1 query store and financial visibility', () => {
     const storeB = await createStore(prisma, 'API Store B');
     const admin = await createUserContext(prisma, { isAdministrator: true });
     const product = await makeProduct(admin);
+    const purchaseA = await createPurchaseMovementReference(prisma, {
+      storeId: storeA.id,
+      stockItemId: product.stockItem.id,
+      quantity: 2,
+    });
+    const purchaseB = await createPurchaseMovementReference(prisma, {
+      storeId: storeB.id,
+      stockItemId: product.stockItem.id,
+      quantity: 7,
+    });
 
-    await prisma.inventoryStockBalance.createMany({
+    // Ledger rows are per (item, bucket, store) now; stock-in writes the pair so
+    // the movement history and the balance agree, exactly as production does.
+    await prisma.inventoryBalance.createMany({
       data: [
-        { stockItemId: product.stockItem.id, storeId: storeA.id, onHand: 2 },
-        { stockItemId: product.stockItem.id, storeId: storeB.id, onHand: 7 },
+        { stockItemId: product.stockItem.id, storeId: storeA.id, bucket: 'AVAILABLE', quantity: 2 },
+        { stockItemId: product.stockItem.id, storeId: storeB.id, bucket: 'AVAILABLE', quantity: 7 },
       ],
     });
     await prisma.inventoryMovement.createMany({
       data: [
-        { stockItemId: product.stockItem.id, storeId: storeA.id, quantity: 2, balanceAfter: 2, movementType: 'ADJUSTMENT_IN', reason: 'A movement' },
-        { stockItemId: product.stockItem.id, storeId: storeB.id, quantity: 7, balanceAfter: 7, movementType: 'ADJUSTMENT_IN', reason: 'B movement' },
+        {
+          stockItemId: product.stockItem.id,
+          sourceBucket: 'NULL',
+          destinationBucket: 'AVAILABLE',
+          destinationStoreId: storeA.id,
+          quantity: 2,
+          destinationAfter: 2,
+          movementType: 'INVENTORY_ADJUSTMENT',
+          referenceType: 'PURCHASE',
+          referenceId: purchaseA.purchaseId,
+          purchaseLineId: purchaseA.purchaseLineId,
+          operationId: unique('op'),
+          reason: 'A movement',
+        },
+        {
+          stockItemId: product.stockItem.id,
+          sourceBucket: 'NULL',
+          destinationBucket: 'AVAILABLE',
+          destinationStoreId: storeB.id,
+          quantity: 7,
+          destinationAfter: 7,
+          movementType: 'INVENTORY_ADJUSTMENT',
+          referenceType: 'PURCHASE',
+          referenceId: purchaseB.purchaseId,
+          purchaseLineId: purchaseB.purchaseLineId,
+          operationId: unique('op'),
+          reason: 'B movement',
+        },
       ],
     });
 
-    const actor = await createUserContext(prisma, { permissions: ['products.view'], storeIds: [storeA.id, storeB.id] });
+    const actor = await createUserContext(prisma, {
+      permissions: ['products.view', 'inventory.movements.view'],
+      storeIds: [storeA.id, storeB.id],
+    });
     const bearer = await bearerFor(actor);
     const params = new URLSearchParams({ id: product.id, store: storeA.id });
     const response = await queryApi('products', bearer, `?${params}`, storeA.id);
     expect(response.status).toBe(200);
     const body = await response.json();
     const data = body.data as {
-      product: { purchaseCost: string | null; costHistory: unknown[] };
-      balances: Array<{ storeId: string }>;
+      product: { variants: Array<{ cost: string | null }> };
+      balances: Array<{ storeId: string; onHand: number }>;
       scopedBalances: Array<{ storeId: string }>;
       totalStock: number;
       movements: Array<{ reason: string | null }>;
     };
 
-    expect(data.product.purchaseCost).toBeNull();
-    expect(data.product.costHistory).toEqual([]);
+    // Cost lives on the variant and is hidden for a caller without costs.view.
+    expect(data.product.variants.map((variant) => variant.cost)).toEqual([null]);
     expect(data.balances.some((row) => row.storeId === storeA.id)).toBe(true);
     expect(data.balances.some((row) => row.storeId === storeB.id)).toBe(false);
     expect(data.scopedBalances.map((row) => row.storeId)).toEqual([storeA.id]);
     expect(data.totalStock).toBe(2);
     expect(data.movements.map((movement) => movement.reason)).toEqual(['A movement']);
+
+    const catalogueOnly = await createUserContext(prisma, {
+      permissions: ['products.view'],
+      storeIds: [storeA.id],
+    });
+    const catalogueOnlyBearer = await bearerFor(catalogueOnly);
+    const redactedResponse = await queryApi('products', catalogueOnlyBearer, `?id=${product.id}&store=${storeA.id}`, storeA.id);
+    expect(redactedResponse.status).toBe(200);
+    expect((await redactedResponse.json()).data.movements).toEqual([]);
+
+    const movementDenied = await queryApi(
+      'inventory/movements',
+      catalogueOnlyBearer,
+      `?storeId=${storeA.id}&stockItemId=${product.stockItem.id}`,
+      storeA.id,
+    );
+    expect(movementDenied.status).toBe(403);
+
+    const movementAllowed = await queryApi(
+      'inventory/movements',
+      bearer,
+      `?storeId=${storeA.id}&stockItemId=${product.stockItem.id}`,
+      storeA.id,
+    );
+    expect(movementAllowed.status).toBe(200);
 
     const adminBearer = await bearerFor(admin);
     const allStoresResponse = await queryApi('products', adminBearer, `?id=${product.id}&store=all`);
@@ -165,8 +230,6 @@ describe('v1 query store and financial visibility', () => {
     expect(allStoresData.balances.some((row) => row.storeId === storeB.id)).toBe(true);
     expect(allStoresData.totalStock).toBe(9);
     expect(allStoresData.movements).toHaveLength(2);
-    expect(Number(allStoresData.product.purchaseCost)).toBe(40);
-    expect(allStoresData.product.costHistory).toHaveLength(1);
   });
 
   it('scopes customer order history and hides order-history summaries without orders.view', async () => {
@@ -239,6 +302,105 @@ describe('v1 query store and financial visibility', () => {
     const profitData = (await profitResponse.json()).data;
     expect(Number(profitData.totals.productCost)).toBe(40);
     expect(Number(profitData.lines[0].productCostSnapshot)).toBe(40);
+  });
+
+  it('accepts every advertised order-line and internal status and exposes current purchase/report filters', async () => {
+    const store = await createStore(prisma, 'Filter Contract Store');
+    const actor = await createUserContext(prisma, {
+      permissions: ['orders.view', 'purchases.view', 'reports.view'],
+      storeIds: [store.id],
+    });
+    const bearer = await bearerFor(actor);
+
+    const derivedStatuses = await queryApi('orders', bearer, '?status=PD_PROCESSING,PX_PROCESSING', store.id);
+    expect(derivedStatuses.status).toBe(200);
+    for (const status of ['DISPATCHED', 'LOST']) {
+      const lineStatus = await queryApi('orders', bearer, `?lineStatus=${status}`, store.id);
+      expect(lineStatus.status).toBe(200);
+    }
+
+    const cancelledPurchase = await prisma.purchase.create({
+      data: {
+        code: unique('FILTER-PURCHASE').toUpperCase(),
+        status: 'CANCELLED',
+        storeId: store.id,
+        purchaseDate: new Date(),
+        cancelledAt: new Date(),
+        cancelledByName: 'Test User',
+        cancelReason: 'Cancelled fixture',
+      },
+      select: { id: true },
+    });
+    const purchases = await queryApi('purchases', bearer, '?status=CANCELLED', store.id);
+    expect(purchases.status).toBe(200);
+    expect((await purchases.json()).data.rows.map((row: { id: string }) => row.id)).toContain(cancelledPurchase.id);
+
+    const reportOptions = await queryApi('reports/options', bearer, '', store.id);
+    expect(reportOptions.status).toBe(200);
+    expect((await reportOptions.json()).data.stockStatuses).toEqual(['LOW', 'OUT', 'BOOKED', 'IN_TRANSIT', 'DAMAGED']);
+  });
+
+  it('redacts purchase and receipt costs from detail queries without cost visibility', async () => {
+    const store = await createStore(prisma, 'Purchase Cost Visibility Store');
+    const admin = await createUserContext(prisma, { isAdministrator: true });
+    const product = await makeProduct(admin);
+    const stockItem = await prisma.stockItem.findUniqueOrThrow({
+      where: { id: product.stockItem.id },
+      select: { id: true, title: true, sku: true, variantLabel: true },
+    });
+    const purchase = await prisma.purchase.create({
+      data: {
+        code: unique('CVP').toUpperCase(),
+        status: 'PARTIALLY_RECEIVED',
+        storeId: store.id,
+        purchaseDate: new Date(),
+        declaredTotal: '100.00',
+        extraCharge: '5.00',
+        lines: {
+          create: {
+            stockItemId: stockItem.id,
+            orderedQuantity: 3,
+            receivedQuantity: 2,
+            unitCost: '20.00',
+            snapshotTitle: stockItem.title,
+            snapshotSku: stockItem.sku,
+            snapshotVariantLabel: stockItem.variantLabel,
+          },
+        },
+      },
+      select: { id: true },
+    });
+    const purchaseLine = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id }, select: { id: true } });
+    await prisma.purchaseReceipt.create({
+      data: {
+        code: unique('CVR').toUpperCase(),
+        purchaseId: purchase.id,
+        storeId: store.id,
+        receivedAt: new Date(),
+        lines: {
+          create: {
+            purchaseLineId: purchaseLine.id,
+            stockItemId: stockItem.id,
+            quantity: 2,
+            unitCost: '22.00',
+            lineTotal: '44.00',
+            snapshotTitle: stockItem.title,
+            snapshotSku: stockItem.sku,
+          },
+        },
+      },
+    });
+
+    const viewer = await createUserContext(prisma, { permissions: ['purchases.view'], storeIds: [store.id] });
+    const response = await queryApi('purchases', await bearerFor(viewer), `?id=${purchase.id}`);
+    expect(response.status).toBe(200);
+    const detail = (await response.json()).data;
+    expect(detail.declaredTotal).toBeUndefined();
+    expect(detail.extraCharge).toBeUndefined();
+    expect(detail.lines[0].unitCost).toBeUndefined();
+    expect(detail.lines[0].stockItem.variant.cost).toBeUndefined();
+    expect(detail.receipts[0].lines[0].unitCost).toBeUndefined();
+    expect(detail.receipts[0].lines[0].lineTotal).toBeUndefined();
   });
 
   it('requires payments.view before returning courier settlement amounts', async () => {

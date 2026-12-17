@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { CalendarDays, MapPin, Truck } from 'lucide-react';
-import type { OrderInternalStatus, OrderLineStatus } from '@prisma/client';
+import type { OrderStatus, OrderLineStatus } from '@prisma/client';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { CopyButton } from '@/components/shared/copy-button';
 import { OrderRowActions, type RowActionTarget } from '@/features/orders/components/order-row-actions';
@@ -8,16 +8,16 @@ import { formatMoney } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
 import { formatPhone } from '@/lib/validation/phone';
 import { cn } from '@/lib/utils';
-import { INTERNAL_STATUS_LABELS, allowedInternalTransitions } from '@/features/orders/status';
+import { ORDER_STATUS_LABELS, allowedOrderTransitions } from '@/features/orders/status';
 import type { OrderListRow } from '@/features/orders/service';
 
-const ACTION_EFFECTS: Partial<Record<OrderInternalStatus, string>> = {
+const ACTION_EFFECTS: Partial<Record<OrderStatus, string>> = {
   CONFIRMED: 'Stock is re-checked and the reservation is kept. The order is now ready to book with a courier.',
   ON_HOLD: 'The order is paused and its stock reservation is released, so the units can be sold to someone else.',
   PRE_ORDER: 'The order is flagged as waiting for stock. It cannot be sent to the courier until the units are available.',
   PENDING: 'The order returns to the start of the queue. Stock is reserved again if any is available.',
-  DISPATCHED: 'On-hand stock leaves the store now. This cannot be undone without a return, and editing needs extra permission.',
-  DELIVERED: 'The parcel is marked as delivered. The customer is treated as having received everything.',
+  DISPATCHED: 'The booked units leave the store: Booked becomes Outgoing transit. Available fell when the units were reserved; on-hand falls now at dispatch.',
+  DELIVERED: 'The parcel is recorded as delivered. The units move from Outgoing transit to Complete; the customer is treated as having received everything.',
   RETURN_PROCESSING: 'Expected return quantities are recorded. Physical receipt and stock disposition are recorded separately; refunds remain a separate decision.',
   EXCHANGE_PROCESSING: 'Selected original quantities are linked after the replacement order saves. Physical receipt of the original goods remains separate from replacement delivery.',
 };
@@ -32,29 +32,35 @@ export function rowTargets(row: OrderListRow): RowActionTarget[] {
     'EXCHANGED',
     'CANCELLED',
   ]);
-  if (skip.has(row.internalStatus)) return [];
+  if (skip.has(row.status)) return [];
   const shortLines = row.lines.filter((line) => line.status === 'ON_HOLD' || line.status === 'PRE_ORDER');
-  return allowedInternalTransitions(row.internalStatus)
+  // Dispatch is the physical handover: only a Ready to dispatch order with a
+  // live (not cancelled) courier booking can take it, exactly as the service
+  // and the courier card enforce.
+  const liveBooking = Boolean(row.consignment) && !row.consignment?.cancelledAt && row.courierStatus !== 'NOT_BOOKED' && row.courierStatus !== 'CANCELLED';
+  const booked = row.courierStatus !== 'NOT_BOOKED' || Boolean(row.consignment);
+  const notReadyLines = row.lines.filter((line) => line.status !== 'CANCELLED' && line.status !== 'READY_TO_DISPATCH');
+  return allowedOrderTransitions(row.status)
     .filter((status) => status !== 'READY_TO_DISPATCH')
+    .filter((status) => status !== 'DISPATCHED' || liveBooking)
+    .filter((status) => !(booked && (status === 'PENDING' || status === 'CONFIRMED')))
     .map((status) => ({
       status,
       effect:
         ACTION_EFFECTS[status] ?? 'The order moves to this status. Stock rules and the transition matrix still apply.',
       warnings:
-        status === 'DISPATCHED' && shortLines.length > 0
-          ? [`${shortLines.length} line(s) are still waiting for stock — dispatching now will take on-hand stock negative.`]
+        status === 'DISPATCHED' && notReadyLines.length > 0
+          ? [`${notReadyLines.length} line(s) are not Ready to dispatch yet — dispatch only moves quantities that are Ready to dispatch.`]
           : status === 'CONFIRMED' && shortLines.length > 0
-            ? [`${shortLines.length} line(s) exceed available stock; confirming may fail unless stock arrives.`]
+            ? [`${shortLines.length} line(s) exceed available stock; the server refuses the booking (Not enough stock in Available) unless stock arrives first.`]
             : undefined,
     }));
 }
 
 function hasOutstandingExchangeGoods(row: OrderListRow): boolean {
-  return [...row.exchangeLinks, ...row.exchangeLinksAsNew].some((link) => {
-    if (link.status === 'CANCELLED' || !link.exchangeOrderId) return false;
-    const received = link.goodsReceivedAt && link.goodsReceivedQuantity === 0 ? link.quantity : link.goodsReceivedQuantity;
-    return received < link.quantity;
-  });
+  // A link owes its original units until it reaches EXCHANGED; PROCESSING means
+  // the replacement went out but the original goods have not come back yet.
+  return [...row.exchangeLinks, ...row.exchangeLinksAsNew].some((link) => link.status === 'PROCESSING');
 }
 
 export function rowWarnings(row: OrderListRow): string[] {
@@ -63,13 +69,11 @@ export function rowWarnings(row: OrderListRow): string[] {
   if (row.courierStatus === 'UNKNOWN') warnings.push('Courier conflict');
   if (row.attentionNeeded) warnings.push('Courier delivery needs review');
   if (hasOutstandingExchangeGoods(row)) warnings.push('Exchanged goods not received');
-  if (row.lines.some((line) => line.inspectionStatus === 'PENDING' || line.inspectionStatus === 'PARTIALLY_INSPECTED'))
-    warnings.push('Pending inspection');
   return warnings;
 }
 
 function formatLineStatusLabel(status: string): string {
-  return (INTERNAL_STATUS_LABELS as Record<string, string>)[status] ?? status.replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+  return (ORDER_STATUS_LABELS as Record<string, string>)[status] ?? status.replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 export function lineStatusSummary(row: OrderListRow): Array<{ status: OrderLineStatus; label: string; quantity: number }> {
@@ -83,7 +87,8 @@ export function lineStatusSummary(row: OrderListRow): Array<{ status: OrderLineS
     'ON_HOLD',
     'CONFIRMED',
     'READY_TO_DISPATCH',
-    'DISPATCHED',
+    // 'DISPATCHED' is deliberately absent: dispatch is an order-level fact, so a
+    // line breakdown never reports it. The order card shows that status itself.
     'DELIVERED',
     'RETURN_PROCESSING',
     'RETURNED',
@@ -131,6 +136,7 @@ export function OrderListCard({
   const lineStatuses = lineStatusSummary(row);
   const codAmount = formatMoney(row.customerCollectable);
   const bookingDate = row.consignment?.submittedAt ? formatDate(row.consignment.submittedAt) : null;
+  const canSelectRow = canSelect && !(row.isExchange && row.status === 'CANCELLED');
 
   return (
     <div className={cn('space-y-2.5', className)}>
@@ -163,8 +169,8 @@ export function OrderListCard({
               </span>
             )}
             <StatusBadge
-              status={row.internalStatus}
-              label={row.internalStatus === 'PRE_ORDER' && row.preOrderAvailability === 'AVAILABLE' ? 'Pre-order (Available)' : undefined}
+              status={row.status}
+              label={row.status === 'PRE_ORDER' && row.preOrderAvailability === 'AVAILABLE' ? 'Pre-order (Available)' : undefined}
             />
           </div>
           <div className="space-y-1.5">
@@ -188,7 +194,7 @@ export function OrderListCard({
               <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">COD</p>
               <p className="text-sm font-semibold tabular-nums text-foreground">{codAmount}</p>
             </div>
-            {canSelect ? (
+            {canSelectRow ? (
               <label className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md border bg-background hover:bg-accent" title={`Select ${row.code}`}>
                 <input
                   type="checkbox"
@@ -251,7 +257,7 @@ export function OrderListCard({
         <OrderRowActions
           orderId={row.id}
           code={row.code}
-          status={row.internalStatus}
+          status={row.status}
           total={row.customerCollectable.toString()}
           targets={rowTargets(row)}
           warnings={rowWarnings(row)}

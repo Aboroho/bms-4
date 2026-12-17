@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { Plus, Truck } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
+import { MobileCreateFabButton } from '@/components/shared/mobile-create-fab';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
 import { filterInputClass } from '@/components/shared/filters-bar';
@@ -43,6 +44,7 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
       key: 'address',
       header: 'Address',
       hideOnMobile: true,
+      hideInCompact: true,
       cell: (row) => <span className="line-clamp-2 text-sm text-muted-foreground">{row.address ?? '—'}</span>,
     },
     {
@@ -103,16 +105,19 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
           canManage ? (
             <SupplierDialog
               trigger={
-                <Button>
-                  <Plus className="size-4" /> Add Supplier
-                </Button>
+                <>
+                  <Button className="hidden md:inline-flex">
+                    <Plus className="size-4" /> Add Supplier
+                  </Button>
+                  <MobileCreateFabButton label="Add supplier" />
+                </>
               }
             />
           ) : undefined
         }
       />
 
-      <ResponsiveFilters
+      <ResponsiveFilters defaultHeight={0.52}
         action="/suppliers"
         activeCount={activeFilterCount}
         clearHref="/suppliers"
@@ -142,6 +147,8 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
       <DataTable
         columns={columns}
         rows={rows}
+        compact
+        compactLabel={(row) => row.name}
         getRowKey={(row) => row.id}
         mobileCard={(row) => (
           <div className="space-y-2">

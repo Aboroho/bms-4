@@ -1,10 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
-import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { applyStockMovements } from '@/features/inventory/service';
-import { withTransaction } from '@/lib/db-utils';
 import { createOrder } from '@/features/orders/service';
 import { pendingOrdersForPhone } from '@/features/customers/service';
 
@@ -23,14 +21,12 @@ beforeEach(async () => {
   const category = await createCategory(prisma);
   const { id } = await createProduct(admin, {
     title: unique('Dup'), baseSku: unique('DUP').toUpperCase(), productType: 'REGULAR', categoryId: category.id,
-    brandId: null, description: null, sellingPrice: '1000.00', discountPrice: null, purchaseCost: '600.00',
+    brandId: null, description: null, sellingPrice: '1000.00', discountPrice: null,
     lowStockThreshold: null, isFeatured: false, primaryImage: null, images: [], seoTitle: null, seoDescription: null,
     attributeIds: [], variants: [],
   });
   stockItemId = (await prisma.stockItem.findFirstOrThrow({ where: { productId: id } })).id;
-  await withTransaction(async (tx) => {
-    await applyStockMovements(tx, [{ stockItemId, storeId, bucket: 'SELLABLE', quantity: 10, type: 'PURCHASE_RECEIPT' }], { actorId: admin.id, actorName: admin.name });
-  });
+  await seedStockIn(prisma, { storeId, stockItemId, quantity: 10, actorName: admin.name });
 });
 
 const baseOrder = () => ({

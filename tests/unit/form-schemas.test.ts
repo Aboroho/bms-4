@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { bookConsignmentSchema, courierAccountSchema, manualTrackingSchema } from '@/features/courier/schemas';
 import { createReturnSchema, markReturnedSchema, recordRefundSchema } from '@/features/returns/schemas';
 import { changeOrderStatusSchema, createOrderSchema, recordLineStatusChangesSchema } from '@/features/orders/schemas';
-import { recordCourierPaymentSchema } from '@/features/payments/schemas';
+import { addOrderToPaymentSchema, recordCourierPaymentSchema, unallocatePaymentSchema, updatePaymentTotalsSchema } from '@/features/payments/schemas';
 import { createUserSchema } from '@/features/admin/schemas';
 
 /**
@@ -38,6 +38,10 @@ describe('form schemas accept cleared fields', () => {
         webhookSecret: null,
       }).success,
     ).toBe(true);
+    const settings = courierAccountSchema.parse({ provider: 'steadfast', isActive: false, isDefault: false });
+    expect(settings.apiKey).toBeUndefined();
+    expect(settings.providerFields).toEqual({});
+    expect(courierAccountSchema.parse({ provider: 'steadfast', apiKey: '' }).apiKey).toBeNull();
 
     const manual = manualTrackingSchema.safeParse({ orderId: 'order-1', trackingCode: 'TRK-1', consignmentId: null, note: null, reason: 'Carrier issued this tracking code' });
     expect(manual.success).toBe(true);
@@ -53,7 +57,7 @@ describe('form schemas accept cleared fields', () => {
     expect(parsed.secretKey).toBe('••••1234');
   });
 
-  it('parses expected returns, combined receipt/disposition, and refund payloads with null notes', () => {
+  it('parses a return request, a line-status return outcome, and refund payloads with null notes', () => {
     const returned = createReturnSchema.safeParse({
       orderId: 'order-1',
       lines: [{ orderLineId: 'line-1', quantity: 1 }],
@@ -62,11 +66,13 @@ describe('form schemas accept cleared fields', () => {
     });
     expect(returned.success).toBe(true);
 
+    // The return outcome is a set of (line, quantity, target status) changes — there
+    // is no receipt sub-table and therefore no disposition field (policy §8–§12).
     const receipt = markReturnedSchema.safeParse({
+      orderId: 'order-1',
       storeId: 'store-1',
-      receipts: [{ returnEntryId: 'ret-1', quantity: 1, disposition: 'RESTOCKED' }],
-      note: null,
-      receivedDate: null,
+      changes: [{ lineId: 'line-1', quantity: 1, targetStatus: 'RETURNED' }],
+      reason: 'Customer returned the parcel',
     });
     expect(receipt.success).toBe(true);
 
@@ -116,12 +122,12 @@ describe('form schemas accept cleared fields', () => {
     }
   });
 
-  it('requires a positive receipt quantity and an explicit disposition', () => {
+  it('requires a positive quantity on every return outcome change', () => {
     const parsed = markReturnedSchema.safeParse({
+      orderId: 'order-1',
       storeId: 'store-1',
-      receipts: [{ returnEntryId: 'ret-1', quantity: 0 }],
-      note: null,
-      receivedDate: null,
+      changes: [{ lineId: 'line-1', quantity: 0, targetStatus: 'RETURNED' }],
+      reason: 'Customer returned the parcel',
     });
     expect(parsed.success).toBe(false);
   });
@@ -166,6 +172,38 @@ describe('order, payment and admin form schemas accept cleared fields', () => {
     });
     expect(parsed.success).toBe(true);
     if (parsed.success) expect(parsed.data.deliveryCharge).toBeNull();
+  });
+
+  it('requires confirmation and a reason for manual association changes and total overrides', () => {
+    const addOrder = {
+      paymentId: 'payment-1',
+      orderId: 'order-1',
+      unmatchedReference: null,
+      collectedAmount: '100.00',
+      deliveryCharge: null,
+      codCharge: null,
+      otherCharge: null,
+      returnCharge: null,
+      reason: 'Statement line correction',
+      confirmed: true,
+    };
+    expect(addOrderToPaymentSchema.safeParse(addOrder).success).toBe(true);
+    expect(addOrderToPaymentSchema.safeParse({ ...addOrder, confirmed: false }).success).toBe(false);
+    expect(addOrderToPaymentSchema.safeParse({ ...addOrder, reason: 'no' }).success).toBe(false);
+
+    const remove = { paymentId: 'payment-1', associationId: 'association-1', reason: 'Wrong batch entry', confirmed: true };
+    expect(unallocatePaymentSchema.safeParse(remove).success).toBe(true);
+    expect(unallocatePaymentSchema.safeParse({ ...remove, confirmed: false }).success).toBe(false);
+
+    const totals = {
+      paymentId: 'payment-1',
+      totalCollectedOverride: '500.00',
+      totalReceivedOverride: null,
+      reason: 'Courier statement correction',
+      confirmed: true,
+    };
+    expect(updatePaymentTotalsSchema.safeParse(totals).success).toBe(true);
+    expect(updatePaymentTotalsSchema.safeParse({ ...totals, totalReceivedOverride: '-1.00' }).success).toBe(false);
   });
 
   it('parses staff and role forms with blank optional fields', () => {

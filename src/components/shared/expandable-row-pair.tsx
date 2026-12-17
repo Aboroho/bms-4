@@ -37,17 +37,20 @@ export function ExpandableRowPair({
   columnCount: number;
 }) {
   const [open, setOpen] = React.useState(false);
+  const panelId = React.useId();
 
   return (
     <>
       <TableRow data-state={open ? 'expanded' : 'collapsed'}>
-        <TableCell className="sticky left-0 z-20 w-9 bg-card pr-0">
+        <TableCell className="sticky left-0 z-20 w-10 bg-card px-1.5">
           <button
             type="button"
             onClick={() => setOpen((current) => !current)}
             aria-expanded={open}
+            aria-controls={open ? panelId : undefined}
             aria-label={open ? (expandedLabel ?? `Collapse ${label}`) : `Expand ${label}`}
-            className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            data-mobile-compact
+            className="flex size-8 items-center justify-center rounded-lg border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-primary/5 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {open ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
           </button>
@@ -55,9 +58,9 @@ export function ExpandableRowPair({
         {cells}
       </TableRow>
       {open ? (
-        <TableRow className="bg-muted/20 hover:bg-muted/20">
+        <TableRow id={panelId} className="bg-primary/[0.025] hover:bg-primary/[0.025]">
           <TableCell colSpan={columnCount} className="p-0">
-            <div className="border-l-2 border-primary/40 px-4 py-3 sm:px-6">{detail}</div>
+            <div className="border-l-2 border-primary/50 px-4 py-4 sm:px-6">{detail}</div>
           </TableCell>
         </TableRow>
       ) : null}
@@ -86,6 +89,7 @@ export function MobileDisclosure({
   openClassName?: string;
 }) {
   const [open, setOpen] = React.useState(false);
+  const panelId = React.useId();
   return (
     <div className={cn(className, open && openClassName)}>
       <div className="p-4">{children}</div>
@@ -93,12 +97,14 @@ export function MobileDisclosure({
         type="button"
         onClick={() => setOpen((current) => !current)}
         aria-expanded={open}
-        className="flex w-full items-center justify-center gap-1.5 border-t bg-muted/30 px-4 py-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        aria-controls={open ? panelId : undefined}
+        data-mobile-compact
+        className="flex min-h-11 w-full items-center justify-between gap-2 border-t bg-muted/30 px-4 py-2.5 text-left text-xs font-semibold text-muted-foreground transition-colors hover:bg-primary/[0.04] hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
-        <ChevronDown className={cn('size-3.5 transition-transform', open && 'rotate-180')} aria-hidden />
-        {open ? 'Hide details' : label}
+        <span>{open ? 'Hide details' : label}</span>
+        <ChevronDown className={cn('size-4 shrink-0 transition-transform', open && 'rotate-180')} aria-hidden />
       </button>
-      {open ? <div className="mobile-data-card border-t bg-muted/20 px-4 py-3">{detail}</div> : null}
+      {open ? <div id={panelId} className="mobile-data-card border-t border-border/70 bg-muted/20 px-4 py-4">{detail}</div> : null}
     </div>
   );
 }

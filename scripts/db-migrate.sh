@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
-# Applies additive Prisma schema changes. Destructive changes require an
-# explicit, narrowly scoped migration before db push; this script never accepts
-# blanket data loss.
+# Applies the checked-in PostgreSQL migration history, then verifies the
+# database-only inventory policy constraint.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-bash scripts/db-generate.sh
-node scripts/migrations/drop-derived-line-resolution.mjs
-node scripts/migrations/add-order-line-audit-fields.mjs
-node scripts/migrations/add-return-delivery-allocation-fields.mjs
-bash scripts/with-engines.sh npx prisma db push --skip-generate
+node scripts/ensure-database.mjs
+node scripts/with-env.mjs npx prisma migrate deploy
+node scripts/ensure-inventory-line-constraint.mjs

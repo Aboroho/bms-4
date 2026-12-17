@@ -58,18 +58,23 @@ export function SidebarNav({
 
   return (
     <nav aria-label="Main navigation" className="flex h-full flex-col">
-      <div className={cn('flex h-14 items-center gap-2 border-b px-4', collapsed && 'justify-center px-2')}>
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-          <Package2 className="size-4" aria-hidden />
+      <div className={cn('flex h-16 items-center gap-3 border-b border-sidebar-border bg-gradient-to-r from-sidebar-primary/[0.04] to-transparent px-4', collapsed && 'justify-center px-2')}>
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-sidebar-primary text-sidebar-primary-foreground shadow-sm shadow-sidebar-primary/20">
+          <Package2 className="size-[18px]" aria-hidden />
         </span>
-        {!collapsed ? <span className="min-w-0 break-words text-sm font-semibold">{businessName}</span> : null}
+        {!collapsed ? (
+          <span className="min-w-0">
+            <span className="block break-words text-[13px] font-bold leading-tight tracking-tight">{businessName}</span>
+            <span className="mt-0.5 block text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">Store operations</span>
+          </span>
+        ) : null}
       </div>
-      <div className="scrollbar-thin flex-1 space-y-4 overflow-y-auto px-2 py-4">
+      <div className="scrollbar-thin flex-1 space-y-5 overflow-y-auto px-2.5 py-4">
         {storeSwitcher && !collapsed ? <div className="px-1">{storeSwitcher}</div> : null}
         {groups.map((group) => (
           <div key={group.label}>
-            {!collapsed ? <p className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{group.label}</p> : null}
-            <ul className="space-y-0.5">
+            {!collapsed ? <p className="px-2.5 pb-1.5 text-[10px] font-bold uppercase tracking-[0.15em] text-muted-foreground/80">{group.label}</p> : null}
+            <ul className="space-y-1">
               {group.items.map((item) => {
                 const active = isActive(item.href);
                 const link = (
@@ -77,15 +82,18 @@ export function SidebarNav({
                     href={item.href}
                     onClick={onNavigate}
                     data-touch-target="true"
+                    data-active={active || undefined}
                     aria-current={active ? 'page' : undefined}
                     className={cn(
-                      'flex min-h-9 items-center gap-2.5 rounded-md px-2 py-1.5 text-sm font-medium transition-colors',
+                      'group relative flex min-h-10 items-center gap-3 rounded-xl border border-transparent px-2.5 py-2 text-[13px] font-medium transition-[background-color,color,border-color,box-shadow]',
                       'focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',
-                      active ? 'bg-sidebar-accent text-sidebar-accent-foreground' : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground',
+                      active
+                        ? 'border-sidebar-border bg-sidebar-accent font-semibold text-sidebar-accent-foreground shadow-sm before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-sidebar-primary'
+                        : 'text-sidebar-foreground/75 hover:bg-sidebar-accent/60 hover:text-sidebar-foreground',
                       collapsed && 'justify-center px-0',
                     )}
                   >
-                    <NavIcon name={item.icon} />
+                    <NavIcon name={item.icon} className={cn('size-4 shrink-0 transition-colors', active ? 'text-sidebar-primary' : 'text-sidebar-foreground/55 group-hover:text-sidebar-foreground/80')} />
                     {!collapsed ? <span className="min-w-0 break-words">{item.label}</span> : null}
                   </Link>
                 );

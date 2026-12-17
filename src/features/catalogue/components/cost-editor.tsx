@@ -13,12 +13,12 @@ import { formatMoney } from '@/lib/money';
 
 export function CostEditor({
   productId,
-  stockItemId,
+  variantId,
   label,
   currentCost,
 }: {
   productId: string;
-  stockItemId?: string;
+  variantId?: string;
   label: string;
   currentCost: string | null;
 }) {
@@ -36,12 +36,12 @@ export function CostEditor({
     startTransition(async () => {
       const result = await setProductCostAction({
         productId,
-        stockItemId,
+        variantId,
         cost: cost.trim() === '' ? null : cost.trim(),
         reason: reason.trim(),
       });
       if (result.ok) {
-        toast.success('Purchase cost updated and recorded in cost history.');
+        toast.success('Unit cost updated.');
         setOpen(false);
         setReason('');
         router.refresh();
@@ -59,15 +59,15 @@ export function CostEditor({
       {/* @mobile-ok short dialog: a handful of controls, readable at phone width */}
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Set purchase cost</DialogTitle>
+          <DialogTitle>Set unit cost</DialogTitle>
           <DialogDescription>
-            {label} · current cost {currentCost ? formatMoney(currentCost) : 'not set'}. Changing cost logs an immutable history entry and does not
-            alter past purchases or profit.
+            {label} · current cost {currentCost ? formatMoney(currentCost) : 'not set'}. Cost lives on the variant and is snapshotted onto each order
+            line, so changing it never re-prices past sales or purchases.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <div className="space-y-1.5">
-            <Label htmlFor="cost">New purchase cost (৳)</Label>
+            <Label htmlFor="cost">New unit cost (৳)</Label>
             <Input id="cost" inputMode="decimal" value={cost} onChange={(event) => setCost(event.target.value)} placeholder="Leave empty to clear" />
           </div>
           <div className="space-y-1.5">

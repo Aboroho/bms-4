@@ -10,7 +10,7 @@ import { formatPhone } from '@/lib/validation/phone';
 import { cn } from '@/lib/utils';
 import type { OrderListRow } from '@/features/orders/service';
 
-const CHANNELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other' };
+const CHANNELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other', WEBSITE: 'Website' };
 
 export function OrderSearchCard({ row }: { row: OrderListRow }) {
   const location = [row.deliveryUpazila, row.deliveryDistrict].filter(Boolean).join(', ');
@@ -45,8 +45,8 @@ export function OrderSearchCard({ row }: { row: OrderListRow }) {
                 <span className="inline-flex rounded-full border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">Regular</span>
               )}
               <StatusBadge
-                status={row.internalStatus}
-                label={row.internalStatus === 'PRE_ORDER' && row.preOrderAvailability === 'AVAILABLE' ? 'Pre-order (Available)' : undefined}
+                status={row.status}
+                label={row.status === 'PRE_ORDER' && row.preOrderAvailability === 'AVAILABLE' ? 'Pre-order (Available)' : undefined}
               />
             </div>
 
@@ -135,7 +135,7 @@ export function OrderSearchCard({ row }: { row: OrderListRow }) {
             <OrderRowActions
               orderId={row.id}
               code={row.code}
-              status={row.internalStatus}
+              status={row.status}
               total={row.customerCollectable.toString()}
               targets={rowTargets(row)}
               warnings={rowWarnings(row)}

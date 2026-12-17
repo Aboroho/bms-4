@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
-import { createAttribute, createCategory, createUserContext, resetDatabase, unique } from '../helpers/factories';
-import { createProduct, getProductDetail, setPurchaseCost, updateProduct } from '@/features/catalogue/service';
+import { createAttribute, createCategory, createPurchaseMovementReference, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createProduct, getProductDetail, updateProduct } from '@/features/catalogue/service';
+import { withTransaction } from '@/lib/db-utils';
+import { applyMovements } from '@/features/inventory/service';
 import { orderPickerProduct } from '@/features/orders/picker';
 import { listPurchasePickerProducts, purchasePickerProduct } from '@/features/purchases/picker';
 import { searchStockItems } from '@/features/catalogue/queries';
@@ -35,7 +37,6 @@ function baseInput(overrides: Partial<CreateProductInput> & { categoryId: string
     description: null,
     sellingPrice: '1000.00',
     discountPrice: null,
-    purchaseCost: '600.00',
     lowStockThreshold: null,
     isFeatured: false,
     primaryImage: null,
@@ -49,21 +50,20 @@ function baseInput(overrides: Partial<CreateProductInput> & { categoryId: string
 }
 
 describe('regular products', () => {
-  it('creates exactly one stock item with no variant and records initial cost history', async () => {
+  it('creates exactly one stock item with no variant and no cost source', async () => {
     const category = await createCategory(prisma);
     const input = baseInput({ categoryId: category.id });
     const { id } = await createProduct(user, input);
 
     const product = await prisma.product.findUniqueOrThrow({
       where: { id },
-      select: { stockItems: true, variants: true, costHistory: true },
+      select: { stockItems: true, variants: true },
     });
     expect(product.stockItems).toHaveLength(1);
     expect(product.stockItems[0]?.sku).toBe(input.baseSku);
     expect(product.stockItems[0]?.variantId).toBeNull();
+    // Cost lives on the variant (policy §6); a regular product has neither.
     expect(product.variants).toHaveLength(0);
-    expect(product.costHistory).toHaveLength(1);
-    expect(product.costHistory[0]?.source).toBe('INITIAL');
   });
 
   it('generates URL slugs, suffixes duplicates, and follows edited titles', async () => {
@@ -92,14 +92,31 @@ describe('regular products', () => {
     await expect(createProduct(user, baseInput({ categoryId: category.id, baseSku: input.baseSku }))).rejects.toThrow(/already used/i);
   });
 
-  it('hides cost from actors without costs.view and refuses cost writes', async () => {
+  it('redacts variant cost from actors without costs.view and refuses cost writes', async () => {
     const category = await createCategory(prisma);
     const noCost = await createUserContext(prisma, { permissions: ['products.view', 'products.create'] });
-    const { id } = await createProduct(user, baseInput({ categoryId: category.id }));
-    const detail = await getProductDetail(id, noCost);
-    expect(detail.purchaseCost).toBeNull();
-    expect(detail.costHistory).toHaveLength(0);
-    await expect(setPurchaseCost(noCost, { productId: id, cost: '10.00', reason: 'should fail' })).rejects.toThrow(/permission/i);
+    const colour = await createAttribute(prisma, 'Colour', ['Black']);
+    const { id } = await createProduct(user, baseInput({
+      categoryId: category.id,
+      productType: 'VARIANT',
+      attributeIds: [colour.id],
+      variants: [{ sku: unique('COST').toUpperCase(), label: null, attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '1000.00', cost: '600.00', isActive: true }],
+    }));
+
+    const hidden = await getProductDetail(id, noCost);
+    expect(hidden.variants.map((variant) => variant.cost)).toEqual([null]);
+    const visible = await getProductDetail(id, user);
+    expect(visible.variants[0]?.cost?.toFixed(2)).toBe('600.00');
+
+    // A caller without cost visibility cannot write one either.
+    await expect(updateProduct(noCost, {
+      ...baseInput({ categoryId: category.id }),
+      productId: id,
+      expectedVersion: 0,
+      productType: 'VARIANT',
+      attributeIds: [colour.id],
+      variants: [{ id: visible.variants[0]!.id, sku: visible.variants[0]!.sku, label: null, attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '1000.00', cost: '10.00', isActive: true }],
+    })).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });
 
@@ -109,9 +126,9 @@ describe('variant products', () => {
     const colour = await createAttribute(prisma, 'Colour', ['Black', 'Navy']);
     const size = await createAttribute(prisma, 'Size', ['40', '41']);
     const variants = [
-      { sku: `${unique('V')}-BLK-40`, attributeValueIds: { [colour.id]: colour.values[0]!.id, [size.id]: size.values[0]!.id }, sellingPrice: '1200.00', purchaseCost: '700.00', isActive: true },
-      { sku: `${unique('V')}-BLK-41`, attributeValueIds: { [colour.id]: colour.values[0]!.id, [size.id]: size.values[1]!.id }, sellingPrice: '1200.00', purchaseCost: '700.00', isActive: true },
-      { sku: `${unique('V')}-NVY-40`, attributeValueIds: { [colour.id]: colour.values[1]!.id, [size.id]: size.values[0]!.id }, sellingPrice: '1200.00', purchaseCost: '700.00', isActive: true },
+      { sku: `${unique('V')}-BLK-40`, attributeValueIds: { [colour.id]: colour.values[0]!.id, [size.id]: size.values[0]!.id }, sellingPrice: '1200.00', cost: '700.00', isActive: true },
+      { sku: `${unique('V')}-BLK-41`, attributeValueIds: { [colour.id]: colour.values[0]!.id, [size.id]: size.values[1]!.id }, sellingPrice: '1200.00', cost: '700.00', isActive: true },
+      { sku: `${unique('V')}-NVY-40`, attributeValueIds: { [colour.id]: colour.values[1]!.id, [size.id]: size.values[0]!.id }, sellingPrice: '1200.00', cost: '700.00', isActive: true },
     ];
     const { id } = await createProduct(
       user,
@@ -142,8 +159,8 @@ describe('variant products', () => {
       const colour = await createAttribute(prisma, 'Colour', ['Black', 'Navy']);
       const size = await createAttribute(prisma, 'Size', ['40', '41']);
       const variants = [
-        { sku: `${unique('V')}-B40`, attributeValueIds: { [colour.id]: colour.values[0]!.id, [size.id]: size.values[0]!.id }, sellingPrice: '1200.00', purchaseCost: null, isActive: true },
-        { sku: `${unique('V')}-N40`, attributeValueIds: { [colour.id]: colour.values[1]!.id, [size.id]: size.values[0]!.id }, sellingPrice: '1200.00', purchaseCost: null, isActive: true },
+        { sku: `${unique('V')}-B40`, attributeValueIds: { [colour.id]: colour.values[0]!.id, [size.id]: size.values[0]!.id }, sellingPrice: '1200.00', cost: null, isActive: true },
+        { sku: `${unique('V')}-N40`, attributeValueIds: { [colour.id]: colour.values[1]!.id, [size.id]: size.values[0]!.id }, sellingPrice: '1200.00', cost: null, isActive: true },
       ];
       return { category, colour, size, variants };
     };
@@ -196,7 +213,7 @@ describe('variant products', () => {
             sku: unique('VORDER').toUpperCase(),
             attributeValueIds: { [colour.id]: colour.values[0]!.id, [size.id]: size.values[0]!.id },
             sellingPrice: '1200.00',
-            purchaseCost: null,
+            cost: null,
             isActive: true,
           }],
         }),
@@ -256,7 +273,7 @@ describe('variant products', () => {
           label: null,
           attributeValueIds: Object.fromEntries(variant.attributes.map((row) => [row.attributeId, row.attributeValueId])),
           sellingPrice: '1200.00',
-          purchaseCost: null,
+          cost: null,
           imageUrl: null,
           isActive: true,
         })),
@@ -355,7 +372,7 @@ describe('variant products', () => {
           label: null,
           attributeValueIds: Object.fromEntries(variant.attributes.map((row) => [row.attributeId, row.attributeValueId])),
           sellingPrice: '1200.00',
-          purchaseCost: null,
+          cost: null,
           imageUrl: null,
           isActive: true,
         })),
@@ -385,7 +402,7 @@ describe('variant products', () => {
           [size.id]: size.values[index % 2]!.id,
         },
         sellingPrice: `${1000 + index * 100}.00`,
-        purchaseCost: null,
+        cost: null,
         isActive: index !== 3,
       }));
       const created = await createProduct(
@@ -410,7 +427,7 @@ describe('variant products', () => {
             ? Object.entries(variants.find((variant) => variant.sku === row.sku)!.attributeValueIds)
             : [])),
           sellingPrice: (row.sellingPrice ?? '0').toString(),
-          purchaseCost: null,
+          cost: null,
           imageUrl: shared,
           isActive: row.isActive,
         })),
@@ -451,8 +468,8 @@ describe('variant products', () => {
         productType: 'VARIANT',
         attributeIds: [colour.id],
         variants: [
-          { sku: `${unique('V')}-BLK`, attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '900.00', purchaseCost: '500.00', isActive: true },
-          { sku: `${unique('V')}-NVY`, attributeValueIds: { [colour.id]: colour.values[1]!.id }, sellingPrice: '900.00', purchaseCost: '500.00', isActive: true },
+          { sku: `${unique('V')}-BLK`, attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '900.00', cost: '500.00', isActive: true },
+          { sku: `${unique('V')}-NVY`, attributeValueIds: { [colour.id]: colour.values[1]!.id }, sellingPrice: '900.00', cost: '500.00', isActive: true },
         ],
       }),
     );
@@ -462,14 +479,27 @@ describe('variant products', () => {
     // Give the black variant trade history so it must be deactivated, not deleted.
     const blackStock = before.stockItems.find((item) => item.variantId === black.id)!;
     const store = await prisma.store.create({ data: { name: 'History store', code: unique('HS') } });
-    await prisma.inventoryMovement.create({
-      data: {
+    const movementReference = await createPurchaseMovementReference(prisma, {
+      storeId: store.id,
+      stockItemId: blackStock.id,
+      quantity: 5,
+      received: true,
+    });
+    await withTransaction(async (tx) => {
+      await applyMovements(tx, [{
         stockItemId: blackStock.id,
-        storeId: store.id,
+        sourceBucket: 'NULL',
+        destinationBucket: 'AVAILABLE',
+        destinationStoreId: store.id,
         quantity: 5,
-        balanceAfter: 5,
-        movementType: 'PURCHASE_RECEIPT',
-      },
+        type: 'PURCHASE_RECEIPT',
+        referenceType: 'PURCHASE',
+        referenceId: movementReference.purchaseId,
+        referenceNumber: movementReference.purchaseCode,
+        purchaseLineId: movementReference.purchaseLineId,
+        receiptLineId: movementReference.receiptLineId!,
+        reason: 'Trade history for the variant',
+      }], { actorName: 'Test User', isSystem: true });
     });
 
     await updateProduct(user, {
@@ -483,7 +513,6 @@ describe('variant products', () => {
       description: null,
       sellingPrice: '950.00',
       discountPrice: null,
-      purchaseCost: '500.00',
       lowStockThreshold: null,
       isFeatured: false,
       primaryImage: null,
@@ -497,7 +526,7 @@ describe('variant products', () => {
           sku: navy.sku,
           attributeValueIds: { [colour.id]: colour.values[1]!.id },
           sellingPrice: '990.00',
-          purchaseCost: '520.00',
+          cost: '520.00',
           isActive: true,
         },
       ],
@@ -522,8 +551,8 @@ describe('variant products', () => {
           productType: 'VARIANT',
           attributeIds: [colour.id],
           variants: [
-            { sku, attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '1.00', purchaseCost: '1.00', isActive: true },
-            { sku, attributeValueIds: { [colour.id]: colour.values[1]!.id }, sellingPrice: '1.00', purchaseCost: '1.00', isActive: true },
+            { sku, attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '1.00', cost: '1.00', isActive: true },
+            { sku, attributeValueIds: { [colour.id]: colour.values[1]!.id }, sellingPrice: '1.00', cost: '1.00', isActive: true },
           ],
         }),
       ),
@@ -546,7 +575,6 @@ describe('variant products', () => {
         description: null,
         sellingPrice: '1000.00',
         discountPrice: null,
-        purchaseCost: null,
         lowStockThreshold: null,
         isFeatured: false,
         primaryImage: null,
@@ -560,18 +588,30 @@ describe('variant products', () => {
   });
 });
 
-describe('manual purchase cost', () => {
-  it('appends immutable history and never touches stock balances', async () => {
+describe('variant cost', () => {
+  it('is stored on the variant, editable, and never creates inventory movements', async () => {
     const category = await createCategory(prisma);
-    const { id } = await createProduct(user, baseInput({ categoryId: category.id, purchaseCost: '600.00' }));
-    await setPurchaseCost(user, { productId: id, cost: '650.50', reason: 'Supplier raised prices' });
-    const history = await prisma.purchaseCostHistory.findMany({ where: { productId: id }, orderBy: { changedAt: 'asc' } });
-    expect(history).toHaveLength(2);
-    expect(history[1]?.previousCost?.toString()).toBe('600');
-    expect(history[1]?.newCost?.toString()).toBe('650.5');
-    const product = await prisma.product.findUniqueOrThrow({ where: { id }, select: { purchaseCost: true } });
-    expect(product.purchaseCost?.toString()).toBe('650.5');
-    // Cost changes never create inventory movements
+    const colour = await createAttribute(prisma, 'Colour', ['Black']);
+    const { id } = await createProduct(user, baseInput({
+      categoryId: category.id,
+      productType: 'VARIANT',
+      attributeIds: [colour.id],
+      variants: [{ sku: unique('VC').toUpperCase(), label: null, attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '1000.00', cost: '600.00', isActive: true }],
+    }));
+    const created = await prisma.productVariant.findFirstOrThrow({ where: { productId: id } });
+    expect(created.cost?.toString()).toBe('600');
+
+    await updateProduct(user, {
+      ...baseInput({ categoryId: category.id }),
+      productId: id,
+      expectedVersion: 0,
+      productType: 'VARIANT',
+      attributeIds: [colour.id],
+      variants: [{ id: created.id, sku: created.sku, label: null, attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '1000.00', cost: '650.50', isActive: true }],
+    });
+    const after = await prisma.productVariant.findUniqueOrThrow({ where: { id: created.id }, select: { cost: true } });
+    expect(after.cost?.toString()).toBe('650.5');
+    // A cost edit is paperwork, not stock.
     expect(await prisma.inventoryMovement.count()).toBe(0);
   });
 
@@ -591,7 +631,6 @@ describe('manual purchase cost', () => {
         description: null,
         sellingPrice: '1000.00',
         discountPrice: null,
-        purchaseCost: null,
         lowStockThreshold: null,
         isFeatured: false,
         primaryImage: null,

@@ -24,25 +24,24 @@ function DrawerOverlay({ className, ...props }: React.ComponentProps<typeof Draw
   return (
     <DrawerPrimitive.Overlay
       data-slot="drawer-overlay"
-      className={cn('fixed inset-0 z-50 bg-black/50', className)}
+      className={cn('fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] dark:bg-black/65', className)}
       {...props}
     />
   );
 }
 
-function DrawerContent({
-  className,
-  children,
-  showHandle = true,
-  ...props
-}: React.ComponentProps<typeof DrawerPrimitive.Content> & { showHandle?: boolean }) {
+const DrawerContent = React.forwardRef<
+  React.ElementRef<typeof DrawerPrimitive.Content>,
+  React.ComponentPropsWithoutRef<typeof DrawerPrimitive.Content> & { showHandle?: boolean }
+>(function DrawerContent({ className, children, showHandle = true, ...props }, ref) {
   return (
     <DrawerPortal>
       <DrawerOverlay />
       <DrawerPrimitive.Content
+        ref={ref}
         data-slot="drawer-content"
         className={cn(
-          'fixed inset-x-0 bottom-0 z-50 mt-24 flex h-auto max-h-[96dvh] flex-col rounded-t-2xl border-t bg-background outline-none',
+          'fixed inset-x-0 bottom-0 z-50 mt-24 flex h-auto max-h-[96dvh] flex-col rounded-t-3xl border border-border bg-card text-card-foreground shadow-2xl shadow-black/15 outline-none',
           className,
         )}
         {...props}
@@ -52,6 +51,10 @@ function DrawerContent({
       </DrawerPrimitive.Content>
     </DrawerPortal>
   );
+});
+
+function DrawerHandle({ className, ...props }: React.ComponentProps<typeof DrawerPrimitive.Handle>) {
+  return <DrawerPrimitive.Handle data-slot="drawer-handle" className={cn('mx-auto flex shrink-0 justify-center', className)} {...props} />;
 }
 
 function DrawerHeader({ className, ...props }: React.ComponentProps<'div'>) {
@@ -70,4 +73,4 @@ function DrawerDescription({ className, ...props }: React.ComponentProps<typeof 
   return <DrawerPrimitive.Description data-slot="drawer-description" className={cn('text-sm text-muted-foreground', className)} {...props} />;
 }
 
-export { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerOverlay, DrawerPortal, DrawerTitle, DrawerTrigger };
+export { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHandle, DrawerHeader, DrawerOverlay, DrawerPortal, DrawerTitle, DrawerTrigger };

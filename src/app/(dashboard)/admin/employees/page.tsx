@@ -44,11 +44,13 @@ export default async function EmployeesPage() {
       key: 'joined',
       header: 'Joined',
       hideOnMobile: true,
+      hideInCompact: true,
       cell: (row) => <span className="text-xs text-muted-foreground">{row.joinDate ? formatDate(row.joinDate) : '—'}</span>,
     },
     {
       key: 'login',
       header: 'Login',
+      hideInCompact: true,
       hideOnMobile: true,
       cell: (row) => (row.user ? <span className="font-mono text-xs">{row.user.username}</span> : <span className="text-xs text-muted-foreground">No login</span>),
     },
@@ -99,6 +101,8 @@ export default async function EmployeesPage() {
       <DataTable
         columns={columns}
         rows={employees}
+        compact
+        compactLabel={(row) => row.name}
         getRowKey={(row) => row.id}
         mobileCard={(row) => (
           <div className="space-y-2">

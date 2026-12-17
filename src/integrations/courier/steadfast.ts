@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { isValidPhone } from '@/lib/validation/phone';
-import { normalizeProviderStatus } from '@/integrations/courier/status-map';
+import { CourierIntegrationError } from '@/integrations/courier/types';
 import type {
   CourierBookingRequest,
   CourierBookingResult,
@@ -10,8 +10,13 @@ import type {
   CourierPaymentConsignment,
   CourierPaymentListOptions,
   CourierPaymentSnapshot,
+  CourierFraudCheck,
+  CourierPageOptions,
   CourierPaymentSummary,
+  CourierPickupRequest,
   CourierProvider,
+  CourierProviderStatus,
+  CourierReturnRequest,
   CourierTrackingEvent,
   CourierTrackingSnapshot,
   CourierWebhookEvent,
@@ -23,7 +28,7 @@ const MAX_BULK_ORDERS = 500;
 const POLICE_STATION_CACHE_MS = 6 * 60 * 60 * 1000;
 
 type SteadfastBody = Record<string, unknown>;
-type PageOptions = { page?: number; perPage?: number; sort?: 'asc' | 'desc' };
+type PageOptions = CourierPageOptions;
 type PickupRequest = {
   address_id: string | number;
   police_station_id: string | number;
@@ -39,44 +44,23 @@ type ReturnRequest = {
   reason?: string;
 };
 
-export class CourierIntegrationError extends Error {
-  readonly provider: string;
-  readonly status: number | null;
-  readonly code: string | null;
-  readonly retryable: boolean;
-  readonly fieldErrors?: Record<string, string[]>;
-  readonly detail: unknown;
+export { CourierIntegrationError };
 
-  constructor(
-    provider: string,
-    message: string,
-    status: number | null = null,
-    detail: unknown = null,
-    options: { code?: string | null; retryable?: boolean; fieldErrors?: Record<string, string[]> } = {},
-  ) {
-    super(message);
-    this.name = 'CourierIntegrationError';
-    this.provider = provider;
-    this.status = status;
-    this.code = options.code ?? null;
-    this.retryable = options.retryable ?? false;
-    this.fieldErrors = options.fieldErrors;
-    this.detail = detail;
-  }
-}
-
-export type SteadfastProvider = CourierProvider & {
+export type SteadfastProvider = CourierProvider
+  & Required<Pick<CourierProvider, 'book' | 'cancel' | 'track' | 'verifyWebhook' | 'parseWebhook' | 'sanitizeWebhookEvent' | 'testConnection'>>
+  & {
   ping(credentials: CourierCredentials): Promise<{ ok: boolean; message: string; response: unknown }>;
   listPayments(credentials: CourierCredentials, options?: CourierPaymentListOptions): Promise<CourierPaymentSummary[]>;
   fetchPayment(credentials: CourierCredentials, paymentId: string): Promise<CourierPaymentSnapshot>;
-  fraudCheck(credentials: CourierCredentials, phone: string): Promise<unknown>;
+  normalizePaymentId(paymentId: string): string;
+  fraudCheck(credentials: CourierCredentials, phone: string): Promise<CourierFraudCheck>;
   getBalance(credentials: CourierCredentials): Promise<unknown>;
   getParcelStates(credentials: CourierCredentials): Promise<unknown>;
-  getParcelsByState(credentials: CourierCredentials, state: string, options?: PageOptions): Promise<unknown>;
+  getParcelsByState(credentials: CourierCredentials, state: string, options?: CourierPageOptions): Promise<unknown>;
   getStats(credentials: CourierCredentials, query?: Record<string, string>): Promise<unknown>;
-  createPickupRequest(credentials: CourierCredentials, request: PickupRequest): Promise<unknown>;
-  createReturnRequest(credentials: CourierCredentials, request: ReturnRequest): Promise<unknown>;
-  getReturnRequests(credentials: CourierCredentials, options?: PageOptions): Promise<unknown>;
+  createPickupRequest(credentials: CourierCredentials, request: CourierPickupRequest): Promise<unknown>;
+  createReturnRequest(credentials: CourierCredentials, request: CourierReturnRequest): Promise<unknown>;
+  getReturnRequests(credentials: CourierCredentials, options?: CourierPageOptions): Promise<unknown>;
   getReturnRequest(credentials: CourierCredentials, id: string | number): Promise<unknown>;
   getPoliceStations(credentials: CourierCredentials, forceRefresh?: boolean): Promise<unknown>;
   statusByConsignmentId(credentials: CourierCredentials, id: string | number): Promise<unknown>;
@@ -123,6 +107,15 @@ function responseRows(body: SteadfastBody | null, keys: string[] = ['data', 'pay
   return [];
 }
 
+function hasRowsContainer(body: SteadfastBody | null, keys: string[]): boolean {
+  if (!body) return false;
+  return keys.some((key) => {
+    if (Array.isArray(body[key])) return true;
+    const nested = asObject(body[key]);
+    return Boolean(nested && ['data', 'items', 'results'].some((nestedKey) => Array.isArray(nested[nestedKey])));
+  });
+}
+
 function unwrapObject(body: SteadfastBody | null): SteadfastBody | null {
   if (!body) return null;
   const data = asObject(body.data);
@@ -158,7 +151,7 @@ function redact(value: unknown, secrets: Array<string | null | undefined>): unkn
 }
 
 export function sanitizeSteadfastPayload(value: unknown, credentials: CourierCredentials): unknown {
-  return redact(value, [credentials.apiKey, credentials.secretKey, credentials.webhookSecret]);
+  return redact(value, [credentials.apiKey, credentials.secretKey, credentials.baseUrl, credentials.webhookSecret, credentials.paymentApiPath, ...Object.values(credentials.fields ?? {})]);
 }
 
 function messageFrom(body: SteadfastBody | null): string | null {
@@ -259,17 +252,17 @@ async function callJson(
     const code = providerCode && knownCodes.has(providerCode) ? providerCode : null;
     const generic = `Steadfast returned HTTP ${response.status}.`;
     const failure = statusMessage(response.status, code, generic);
-    const sanitizedErrors = redact(parsed?.errors ?? parsed?.validation_errors, [credentials.apiKey, credentials.secretKey, credentials.webhookSecret]);
+    const sanitizedErrors = redact(parsed?.errors ?? parsed?.validation_errors, [credentials.apiKey, credentials.secretKey, credentials.baseUrl, credentials.webhookSecret, credentials.paymentApiPath, ...Object.values(credentials.fields ?? {})]);
     const errors = fieldErrorsFrom(sanitizedErrors);
     throw new CourierIntegrationError(
       'steadfast',
       failure.message,
       response.status,
-      redact(parsed, [credentials.apiKey, credentials.secretKey, credentials.webhookSecret]),
+      redact(parsed, [credentials.apiKey, credentials.secretKey, credentials.baseUrl, credentials.webhookSecret, credentials.paymentApiPath, ...Object.values(credentials.fields ?? {})]),
       { code, retryable: failure.retryable, fieldErrors: errors },
     );
   }
-  return parsed ? (redact(parsed, [credentials.apiKey, credentials.secretKey, credentials.webhookSecret]) as SteadfastBody) : null;
+  return parsed ? (redact(parsed, [credentials.apiKey, credentials.secretKey, credentials.baseUrl, credentials.webhookSecret, credentials.paymentApiPath, ...Object.values(credentials.fields ?? {})]) as SteadfastBody) : null;
 }
 
 function normalizePageOptions(options: PageOptions = {}): Record<string, string> {
@@ -350,7 +343,7 @@ function parseBooking(response: SteadfastBody | null, request: CourierBookingReq
     invoice,
     trackingCode,
     trackingUrl,
-    status: normalizeProviderStatus(rawStatus),
+    status: normalizeSteadfastStatus(rawStatus),
     rawStatus,
     requestPayload,
     responsePayload: response,
@@ -410,6 +403,27 @@ function bulkRowToResult(row: SteadfastBody, request: CourierBookingRequest): Co
   }
 }
 
+const STEADFAST_STATUS_ALIASES: Record<string, CourierProviderStatus> = {
+  in_review: 'booked', pending: 'booked', booked: 'booked', accepted: 'booked', pickup_pending: 'booked',
+  delivery_processing: 'in_transit', cod_processing: 'in_transit', picked: 'in_transit', picked_up: 'in_transit',
+  in_transit: 'in_transit', transit: 'in_transit', out_for_delivery: 'in_transit',
+  partial_delivered_return_proccessing: 'in_transit', partial_delivered_return_rider_assigned: 'in_transit',
+  cancelled_return_proccessing: 'in_transit', cancelled_return_rider_assigned: 'in_transit',
+  delivered: 'delivered', partial_delivered: 'partial_delivered', partially_delivered: 'partial_delivered',
+  cancelled: 'cancelled', canceled: 'cancelled', partial_delivered_return_received: 'returned',
+  cancelled_return_received: 'returned', returned: 'returned', return: 'returned', returned_to_merchant: 'returned',
+  hold: 'unknown', delivered_approval_pending: 'unknown', partial_delivered_approval_pending: 'unknown',
+  cancelled_approval_pending: 'unknown', unknown_approval_pending: 'unknown', exceptional: 'unknown',
+  lost: 'unknown', damaged: 'unknown', unknown: 'unknown',
+};
+
+/** Steadfast raw status strings are translated here, never in application services. */
+export function normalizeSteadfastStatus(raw: string | null | undefined): CourierProviderStatus {
+  if (!raw) return 'unknown';
+  const key = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return STEADFAST_STATUS_ALIASES[key] ?? 'unknown';
+}
+
 function extractStatus(row: SteadfastBody | null): string | null {
   return asString(row?.delivery_status) ?? asString(row?.parcel_status) ?? asString(row?.status);
 }
@@ -422,7 +436,7 @@ function eventFromTrackingRow(row: SteadfastBody): CourierTrackingEvent {
   const rawStatus = asString(row.delivery_status) ?? asString(row.status) ?? 'unknown';
   return {
     at: asString(row.updated_at) ?? asString(row.created_at) ?? asString(row.event_time) ?? '',
-    status: normalizeProviderStatus(rawStatus),
+    status: normalizeSteadfastStatus(rawStatus),
     rawStatus,
     note: asString(row.tracking_message) ?? asString(row.message) ?? asString(row.note),
     payload: row,
@@ -453,20 +467,42 @@ export const steadfastProvider: SteadfastProvider = {
     docsUrl: 'https://portal.packzy.com/api/v1',
     description: 'Live Steadfast API. Configure the API key, secret key and separate webhook token. Credentials are sent server-side only.',
     credentialFields: [
-      { key: 'apiKey', label: 'API key', secret: true },
-      { key: 'secretKey', label: 'Secret key', secret: true },
-      { key: 'baseUrl', label: 'API base URL', hint: 'Leave empty to use https://portal.packzy.com/api/v1.', secret: false },
+      { key: 'apiKey', label: 'API key', secret: true, required: true },
+      { key: 'secretKey', label: 'Secret key', secret: true, required: true },
+      { key: 'baseUrl', label: 'API base URL', hint: 'Leave empty to use https://portal.packzy.com/api/v1.', inputType: 'url' },
+      { key: 'webhookSecret', label: 'Webhook token', hint: 'Same token configured with Steadfast for signed webhooks.', secret: true },
     ],
+    capabilities: ['booking', 'bulkBooking', 'cancellation', 'tracking', 'webhooks', 'connectionTest', 'payments', 'fraudCheck', 'balance', 'parcelStates', 'statistics', 'pickups', 'returns', 'policeStations'],
   },
 
   isConfigured(credentials) {
     return Boolean(credentials.apiKey?.trim() && credentials.secretKey?.trim());
   },
 
+  environmentCredentials() {
+    return {
+      apiKey: process.env.STEADFAST_API_KEY?.trim() || null,
+      secretKey: process.env.STEADFAST_SECRET_KEY?.trim() || null,
+      baseUrl: process.env.STEADFAST_API_BASE_URL?.trim() || null,
+      webhookSecret: process.env.STEADFAST_WEBHOOK_TOKEN?.trim() || null,
+    };
+  },
+
   async ping(credentials) {
     // Steadfast documents GET /ping as public: deliberately send no API credentials.
     const response = await callJson(credentials, '/ping', 'GET', undefined, { authenticated: false });
     return { ok: true, message: messageFrom(response) ?? 'Steadfast API is reachable.', response };
+  },
+
+  async testConnection(credentials) {
+    // The public /ping endpoint cannot confirm credentials. Use the authenticated
+    // balance endpoint so this test verifies both reachability and API keys.
+    await this.getBalance(credentials);
+    return { ok: true, message: 'Steadfast credentials are valid and the account endpoint responded.' };
+  },
+
+  normalizePaymentId(paymentId) {
+    return normalizeSteadfastPaymentId(paymentId);
   },
 
   async book(credentials, request: CourierBookingRequest): Promise<CourierBookingResult> {
@@ -566,13 +602,17 @@ export const steadfastProvider: SteadfastProvider = {
     const trackingCode = asString(current?.tracking_code) ?? asString(current?.trackingCode) ?? consignment.trackingCode;
     return {
       trackingCode,
-      status: normalizeProviderStatus(rawStatus),
+      status: normalizeSteadfastStatus(rawStatus),
       rawStatus,
       returnStatus: extractReturnStatus(current),
       note: asString(current?.tracking_message) ?? asString(current?.message) ?? events.at(-1)?.note ?? null,
       events,
       responsePayload: { status: current, history: historyPayload },
     };
+  },
+
+  webhookConfigured(credentials) {
+    return Boolean(credentials.webhookSecret?.trim() || process.env.STEADFAST_WEBHOOK_TOKEN?.trim());
   },
 
   verifyWebhook({ headers, rawBody, credentials }) {
@@ -603,9 +643,36 @@ export const steadfastProvider: SteadfastProvider = {
       invoice,
       trackingCode,
       status,
+      normalizedStatus: normalizeSteadfastStatus(status),
       note: asString(body.tracking_message) ?? asString(body.message) ?? asString(body.note),
       occurredAt: asString(body.updated_at) ?? asString(body.created_at),
       payload,
+    };
+  },
+
+  sanitizeWebhookEvent(event, credentials) {
+    const clean = (value: string | null) => {
+      if (value === null) return null;
+      return sanitizeSteadfastPayload(value, credentials) as string;
+    };
+    const normalizedStatus = clean(event.normalizedStatus);
+    const safeNormalizedStatus = normalizedStatus === null
+      ? null
+      : (['booked', 'in_transit', 'delivered', 'partial_delivered', 'returned', 'cancelled', 'unknown'].includes(normalizedStatus)
+        ? normalizedStatus as CourierProviderStatus
+        : 'unknown');
+    return {
+      ...event,
+      providerEventId: clean(event.providerEventId) ?? 'unknown',
+      eventType: clean(event.eventType) ?? 'unknown',
+      consignmentId: clean(event.consignmentId),
+      invoice: clean(event.invoice),
+      trackingCode: clean(event.trackingCode),
+      status: clean(event.status),
+      normalizedStatus: safeNormalizedStatus,
+      note: clean(event.note),
+      occurredAt: clean(event.occurredAt),
+      payload: sanitizeSteadfastPayload(event.payload, credentials),
     };
   },
 
@@ -626,17 +693,21 @@ export const steadfastProvider: SteadfastProvider = {
       const rows = responseRows(response, ['data', 'payments', 'results']);
       for (const row of rows) {
         const rawPaymentId = asString(row.payment_id) ?? asString(row.id);
-        if (!rawPaymentId) continue;
+        // Preserve malformed list entries so the payment service can reject the
+        // entire sync atomically instead of silently importing only some batches.
         payments.push({
-          paymentId: normalizeSteadfastPaymentId(rawPaymentId),
+          paymentId: rawPaymentId ? normalizeSteadfastPaymentId(rawPaymentId) : '',
           status: asString(row.status) ?? asString(row.status_label) ?? 'unknown',
           statusLabel: asString(row.status_label),
           method: asString(row.method),
           createdAt: asString(row.created_at),
           readyAt: asString(row.ready_at),
           paidAt: asString(row.paid_at),
-          amount: moneyString(row.amount) ?? moneyString(row.total),
+          amount: moneyString(row.total_received) ?? moneyString(row.amount) ?? moneyString(row.total),
           total: moneyString(row.total),
+          totalCollected: moneyString(row.total_collected) ?? moneyString(row.total_amount),
+          totalReceived: moneyString(row.total_received) ?? moneyString(row.amount) ?? moneyString(row.total),
+          totalOrderCount: asFiniteNumber(row.total_order_count ?? row.total_orders),
           dueBills: asFiniteNumber(row.due_bills),
           paidBills: asFiniteNumber(row.paid_bills),
           responsePayload: row,
@@ -654,28 +725,39 @@ export const steadfastProvider: SteadfastProvider = {
     const response = await callJson(credentials, `/payments/${encodeURIComponent(canonicalId)}`, 'GET');
     const body = unwrapObject(response);
     if (!body) throw new CourierIntegrationError('steadfast', 'Steadfast returned an empty payment response.');
-    const parcelRows = responseRows(body, ['consignments', 'parcels', 'orders', 'data']);
+    const rowKeys = ['consignments', 'parcels', 'orders', 'data'];
+    if (!hasRowsContainer(body, rowKeys)) {
+      throw new CourierIntegrationError('steadfast', 'Steadfast payment detail did not include its associated order rows.');
+    }
+    const parcelRows = responseRows(body, rowKeys);
     const consignments: CourierPaymentConsignment[] = parcelRows.map((row) => {
-      // Invoice is the documented merchant-order matching key. Other identifiers
-      // are retained only as a fallback reference for manual reconciliation.
+      const consignmentId = asString(row.consignment_id) ?? asString(row.consignmentId);
       const invoice = asString(row.invoice);
-      const reference = invoice ?? asString(row.consignment_id) ?? asString(row.tracking_code) ?? '';
+      const trackingCode = asString(row.tracking_code) ?? asString(row.trackingCode);
+      const reference = invoice ?? consignmentId ?? trackingCode ?? asString(row.reference) ?? '';
       return {
+        consignmentId,
         reference,
         invoice,
-        trackingCode: asString(row.tracking_code),
-        collectedAmount: moneyString(row.collected_amount),
+        trackingCode,
+        collectedAmount: moneyString(row.collected_amount) ?? moneyString(row.total_collected),
         deliveryCharge: moneyString(row.delivery_charge),
         codCharge: moneyString(row.cod_charge),
         otherCharge: moneyString(row.other_charge),
         returnCharge: moneyString(row.return_charge),
         responsePayload: row,
       };
-    }).filter((row) => row.reference.length > 0);
+    });
+    if (consignments.some((row) => !row.reference)) {
+      throw new CourierIntegrationError('steadfast', 'Steadfast payment detail contains an order row without any usable reference.');
+    }
 
     const resolvedPaymentId = asString(body.payment_id) ?? canonicalId;
-    const amount = moneyString(body.amount) ?? moneyString(body.total);
-    if (amount === null) throw new CourierIntegrationError('steadfast', 'Steadfast payment detail did not include a documented amount.');
+    const totalReceived =
+      moneyString(body.total_received) ??
+      moneyString(body.received_amount) ??
+      moneyString(body.amount);
+    if (totalReceived === null) throw new CourierIntegrationError('steadfast', 'Steadfast payment detail did not include a documented total received.');
     return {
       paymentId: normalizeSteadfastPaymentId(resolvedPaymentId),
       status: asString(body.status) ?? asString(body.status_label) ?? 'unknown',
@@ -684,10 +766,13 @@ export const steadfastProvider: SteadfastProvider = {
       createdAt: asString(body.created_at),
       readyAt: asString(body.ready_at),
       paidAt: asString(body.paid_at),
-      amount,
+      amount: totalReceived,
       total: moneyString(body.total),
+      totalCollected: moneyString(body.total_collected) ?? moneyString(body.total_amount),
+      totalReceived,
+      totalOrderCount: asFiniteNumber(body.total_order_count ?? body.total_orders) ?? parcelRows.length,
       dueBills: asFiniteNumber(body.due_bills),
-      paidBills: asFiniteNumber(body.paid_bills) ?? (parcelRows.length > 0 ? parcelRows.length : null),
+      paidBills: asFiniteNumber(body.paid_bills),
       deliveryCharge: moneyString(body.delivery_charge),
       codCharge: moneyString(body.cod_charge),
       otherCharge: moneyString(body.other_charge),
@@ -716,20 +801,34 @@ export const steadfastProvider: SteadfastProvider = {
   },
 
   async createPickupRequest(credentials, request) {
-    if (!request.address || !request.contact_number || !request.address_id || !request.police_station_id) {
+    if (!request.address || !request.contactPhone || !request.addressId || !request.policeStationId) {
       throw new CourierIntegrationError('steadfast', 'Pickup requests need a saved address, police station, address text and contact number.');
     }
-    if (request.address.length > 490 || request.note && request.note.length > 480 || request.contact_number.length > 40) {
+    if (request.address.length > 490 || request.note && request.note.length > 480 || request.contactPhone.length > 40) {
       throw new CourierIntegrationError('steadfast', 'Check pickup details: the address, note or contact number exceeds Steadfast limits.');
     }
-    return callJson(credentials, '/create_pickup_request', 'POST', request);
+    const payload: PickupRequest = {
+      address_id: request.addressId,
+      police_station_id: request.policeStationId,
+      address: request.address,
+      contact_number: request.contactPhone,
+      ...(request.note ? { note: request.note } : {}),
+      ...(request.estimatedQuantity !== undefined ? { estim_qty: request.estimatedQuantity } : {}),
+    };
+    return callJson(credentials, '/create_pickup_request', 'POST', payload);
   },
 
   async createReturnRequest(credentials, request) {
-    if (!request.consignment_id && !request.invoice && !request.tracking_code) {
+    if (!request.consignmentId && !request.invoice && !request.trackingCode) {
       throw new CourierIntegrationError('steadfast', 'Choose a consignment ID, invoice or tracking code for the return request.');
     }
-    return callJson(credentials, '/create_return_request', 'POST', request);
+    const payload: ReturnRequest = {
+      ...(request.consignmentId ? { consignment_id: request.consignmentId } : {}),
+      ...(request.invoice ? { invoice: request.invoice } : {}),
+      ...(request.trackingCode ? { tracking_code: request.trackingCode } : {}),
+      ...(request.reason ? { reason: request.reason } : {}),
+    };
+    return callJson(credentials, '/create_return_request', 'POST', payload);
   },
 
   async getReturnRequests(credentials, options = {}) {
@@ -751,7 +850,8 @@ export const steadfastProvider: SteadfastProvider = {
 
   async fraudCheck(credentials, phone) {
     if (!isValidPhone(phone)) throw new CourierIntegrationError('steadfast', 'Enter a valid Bangladeshi mobile number for the Steadfast fraud check.');
-    return callJson(credentials, `/fraud_check/score/${encodeURIComponent(phone.trim())}`, 'GET');
+    const payload = await callJson(credentials, `/fraud_check/score/${encodeURIComponent(phone.trim())}`, 'GET');
+    return parseFraudCheck(payload);
   },
 
   async statusByConsignmentId(credentials, id) {
@@ -783,22 +883,7 @@ export function normalizeSteadfastPaymentId(value: string): string {
 }
 
 /** Interpret the documented fraud response without turning null ratios into zero. */
-export function parseFraudCheck(payload: unknown): {
-  deliveryRatio: number | null;
-  cancellationRatio: number | null;
-  volumeBand: string | null;
-  volumeRange: string | null;
-  deliveredCount: number | null;
-  cancelledCount: number | null;
-  totalReports: number | null;
-  fraudCategories: unknown;
-  score: null;
-  level: null;
-  reasons: [];
-  scoringDisabled: true;
-  doubtfulReports: number | null;
-  raw: unknown;
-} {
+export function parseFraudCheck(payload: unknown): CourierFraudCheck {
   const row = unwrapObject(asObject(payload)) ?? {};
   return {
     deliveryRatio: asFiniteNumber(row.delivery_ratio),

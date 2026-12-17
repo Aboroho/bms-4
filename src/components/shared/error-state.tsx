@@ -27,7 +27,7 @@ export function ErrorState({
 
   return (
     <div className="flex min-h-[60vh] items-center justify-center px-4">
-      <div className="w-full max-w-lg space-y-5 rounded-xl border bg-card p-6 shadow-sm">
+      <div className="w-full max-w-lg space-y-5 rounded-2xl border border-border/80 bg-card p-6 shadow-lg shadow-foreground/[0.04]">
         <div className="flex items-start gap-3">
           <span className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive">
             <AlertTriangle className="size-5" />

@@ -8,17 +8,21 @@ import {
   cancelConsignmentSchema,
   courierAccountSchema,
   manualTrackingSchema,
+  resumeBookedOrderSchema,
   syncCourierSchema,
+  testCourierConnectionSchema,
 } from '@/features/courier/schemas';
 import {
   bookConsignment,
   cancelConsignment,
   clearCourierAccount,
   recordManualConsignment,
+  resumeBookedOrder,
   saveCourierAccount,
   simulateDemoCourierTick,
   syncCourierStatus,
   retryCourierWebhookEvent,
+  testCourierConnection,
 } from '@/features/courier/service';
 import { z } from 'zod';
 
@@ -39,7 +43,16 @@ export const saveCourierAccountAction = guardedAction(
   },
 );
 
-const providerInput = z.object({ provider: z.enum(['steadfast', 'demo', 'manual']) });
+export const testCourierConnectionAction = guardedAction(
+  { permissions: ['settings.manage'], schema: testCourierConnectionSchema, module: 'settings', action: 'COURIER_CONNECTION_TEST', entityType: 'CourierAccount' },
+  async ({ input, user }) => {
+    const result = await testCourierConnection(user, input.provider);
+    revalidatePath('/settings/courier');
+    return result;
+  },
+);
+
+const providerInput = z.object({ provider: z.string().trim().min(1).max(40).regex(/^[a-z0-9_-]+$/i, 'Provider IDs use letters, digits, hyphens, or underscores.') });
 
 export const clearCourierAccountAction = guardedAction(
   { permissions: ['settings.manage'], schema: providerInput, module: 'settings', action: 'COURIER_ACCOUNT_CLEAR', entityType: 'CourierAccount' },
@@ -66,6 +79,19 @@ export const recordManualConsignmentAction = guardedAction(
     await recordManualConsignment(user, input);
     refreshOrder(input.orderId);
     return { id: input.orderId };
+  },
+);
+
+/**
+ * Resumes a paused, already-booked order (§3.2). The booking is kept; only the
+ * reservation is re-established, and only when every line has stock again.
+ */
+export const resumeBookedOrderAction = guardedAction(
+  { permissions: ['orders.book_courier'], schema: resumeBookedOrderSchema, module: 'orders', action: 'RESUME_COURIER', entityType: 'Order' },
+  async ({ input, user }) => {
+    const result = await resumeBookedOrder(user, input);
+    refreshOrder(input.orderId);
+    return { id: input.orderId, from: result.from };
   },
 );
 

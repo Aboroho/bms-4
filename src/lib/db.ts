@@ -1,39 +1,50 @@
 import 'server-only';
 
-import { PrismaMariaDb } from '@prisma/adapter-mariadb';
-import { PrismaClient } from '@prisma/client';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { Prisma, PrismaClient } from '@prisma/client';
+import { recordPrismaQuery, startDbQueryProfiler } from '@/lib/db-query-profiler';
 
 /**
- * Single Prisma client backed by the MariaDB/MySQL driver adapter.
- *
- * Using the driver adapter (instead of a native query engine binary) keeps the
- * runtime portable: the client talks JSON protocol to the WASM query compiler
- * and executes SQL through the pure-JS `mariadb` driver.
+ * Single Prisma client backed by node-postgres through Prisma's driver adapter.
+ * The connection string is environment supplied, so direct Node.js and
+ * container deployments use the same runtime configuration.
  */
 function createPrismaClient() {
-  const url = process.env.DATABASE_URL;
-  if (!url) {
-    throw new Error('DATABASE_URL is not set. Copy .env.example to .env and configure your MySQL connection.');
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) {
+    throw new Error('DATABASE_URL is not set. Copy .env.example to .env and configure a PostgreSQL connection.');
   }
-  const parsed = new URL(url);
-  const adapter = new PrismaMariaDb({
-    host: parsed.hostname,
-    port: parsed.port ? Number(parsed.port) : 3306,
-    user: decodeURIComponent(parsed.username),
-    password: decodeURIComponent(parsed.password),
-    database: parsed.pathname.replace(/^\//, ''),
-    connectionLimit: Number(process.env.DATABASE_POOL_SIZE ?? 10),
-    acquireTimeout: 20_000,
-    connectTimeout: 10_000,
-    timezone: 'Z',
-    // DECIMAL columns come back as strings and are converted to Prisma.Decimal.
-    decimalAsNumber: false,
+
+  const protocol = new URL(connectionString).protocol;
+  if (protocol !== 'postgres:' && protocol !== 'postgresql:') {
+    throw new Error('DATABASE_URL must use the PostgreSQL postgresql:// or postgres:// scheme.');
+  }
+
+  const configuredPoolSize = Number(process.env.DATABASE_POOL_SIZE ?? 10);
+  const max = Number.isInteger(configuredPoolSize) && configuredPoolSize > 0 ? configuredPoolSize : 10;
+  const adapter = new PrismaPg({
+    connectionString,
+    max,
+    connectionTimeoutMillis: 10_000,
+    idleTimeoutMillis: 30_000,
+    application_name: 'shoes-bags-bms',
   });
 
-  return new PrismaClient({
-    adapter,
-    log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
-  });
+  const profilingEnabled = process.env.DATABASE_QUERY_PROFILING?.trim().toLowerCase() === 'true';
+  const logOptions: Array<Prisma.LogLevel | Prisma.LogDefinition> = [
+    ...(process.env.NODE_ENV === 'development' ? ['warn', 'error'] as const : ['error'] as const),
+    ...(profilingEnabled ? [{ emit: 'event', level: 'query' } as const] : []),
+  ];
+  const client = new PrismaClient({ adapter, log: logOptions });
+
+  if (profilingEnabled) {
+    const slowQueryMs = Number(process.env.DATABASE_SLOW_QUERY_MS ?? 100);
+    const intervalMs = Number(process.env.DATABASE_QUERY_PROFILE_INTERVAL_MS ?? 60_000);
+    client.$on('query', (event) => recordPrismaQuery(event.query, event.duration));
+    startDbQueryProfiler({ slowQueryMs, intervalMs });
+  }
+
+  return client;
 }
 
 const globalForPrisma = globalThis as unknown as { prisma?: ReturnType<typeof createPrismaClient> };

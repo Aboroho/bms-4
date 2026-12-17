@@ -51,7 +51,7 @@ export function SendAllToCourier({ count, filterQ, district }: { count: number; 
         <Truck className="size-3.5 sm:size-4" /> Send all to courier ({count})
       </Button>
 
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.65}
         open={open}
         onOpenChange={(next) => {
           if (!next) {

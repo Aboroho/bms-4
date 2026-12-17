@@ -141,7 +141,7 @@ export function RefundsPanel({
         </CardContent>
       </Card>
 
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.62}
         open={open}
         onOpenChange={setOpen}
         title="Record a refund"

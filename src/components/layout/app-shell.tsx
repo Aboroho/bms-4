@@ -2,11 +2,13 @@
 
 import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { Menu, Package2, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import Link from "next/link";
+import { Menu, Package2, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { SidebarNav } from "@/components/layout/sidebar";
+import { NavIcon } from "@/components/layout/nav-icon";
 import { NavigationProgress } from "@/components/shared/navigation-progress";
 import { StoreSelect, Topbar } from "@/components/layout/topbar";
 import type { NavGroup } from "@/features/auth/navigation";
@@ -91,12 +93,14 @@ export function AppShell({
       >
         Skip to content
       </a>
-      <NavigationProgress />
+      <React.Suspense fallback={null}>
+        <NavigationProgress />
+      </React.Suspense>
       <div className="flex min-h-dvh bg-background">
         {/* Desktop sidebar */}
         <aside
           className={cn(
-            "hidden shrink-0 border-r bg-sidebar text-sidebar-foreground transition-[width] duration-200 md:sticky md:top-0 md:flex md:h-dvh md:flex-col",
+            "hidden shrink-0 border-r border-sidebar-border bg-sidebar text-sidebar-foreground shadow-[4px_0_24px_-18px_rgba(15,23,42,0.14)] transition-[width] duration-200 md:sticky md:top-0 md:flex md:h-dvh md:flex-col motion-reduce:transition-none",
             collapsed ? "w-[72px]" : "w-[260px]",
           )}
         >
@@ -108,7 +112,7 @@ export function AppShell({
           />
         </aside>
 
-        {/* Mobile navigation drawer (snap drawer). */}
+        {/* Mobile side navigation sheet. */}
         <MobileNavDrawer
           open={mobileOpen}
           onOpenChange={setMobileOpen}
@@ -143,12 +147,12 @@ export function AppShell({
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="shrink-0 md:hidden"
-                  onClick={() => setMobileOpen(true)}
-                  aria-label="Open menu"
+                  className="shrink-0 transition-colors duration-200 motion-reduce:transition-none md:hidden"
+                  onClick={() => setMobileOpen((open) => !open)}
+                  aria-label={mobileOpen ? "Close menu" : "Open menu"}
                   aria-expanded={mobileOpen}
                 >
-                  <Menu className="size-5" aria-hidden />
+                  {mobileOpen ? <X className="size-5" aria-hidden /> : <Menu className="size-5" aria-hidden />}
                 </Button>
                 <div className="flex min-w-0 items-center gap-2 md:hidden">
                   <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
@@ -183,17 +187,91 @@ export function AppShell({
           />
           <main
             id="main-content"
-            className="min-w-0 flex-1 px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-4 sm:px-6 sm:pt-6 md:pb-6"
+            className="min-w-0 flex-1 px-4 pb-[calc(var(--mobile-bottom-nav-height)_+_1rem)] pt-5 sm:px-6 sm:pt-7 md:pb-8"
           >
             <div className="mx-auto w-full max-w-[1400px]">{children}</div>
           </main>
         </div>
       </div>
+      <MobileBottomNav groups={groups} pathname={pathname} onMenuClick={() => setMobileOpen((open) => !open)} menuOpen={mobileOpen} />
     </>
   );
 }
 
-const NAV_SNAP_POINTS: (number | string)[] = [0.55, 0.92];
+const BOTTOM_NAV_PRIORITY = [
+  { href: '/overview', label: 'Home' },
+  { href: '/orders', label: 'Orders' },
+  { href: '/inventory', label: 'Stock' },
+  { href: '/products', label: 'Products' },
+  { href: '/purchases', label: 'Buying' },
+  { href: '/customers', label: 'People' },
+  { href: '/payments', label: 'Payments' },
+  { href: '/reports', label: 'Reports' },
+] as const;
+
+function MobileBottomNav({
+  groups,
+  pathname,
+  onMenuClick,
+  menuOpen,
+}: {
+  groups: NavGroup[];
+  pathname: string;
+  onMenuClick: () => void;
+  menuOpen: boolean;
+}) {
+  const available = new Map(groups.flatMap((group) => group.items.map((item) => [item.href, item] as const)));
+  const items = BOTTOM_NAV_PRIORITY.flatMap((entry) => {
+    const item = available.get(entry.href);
+    return item ? [{ ...item, label: entry.label }] : [];
+  }).slice(0, 4);
+
+  return (
+    <nav
+      aria-label="Quick navigation"
+      className="mobile-bottom-nav fixed inset-x-0 bottom-0 z-40 border-t border-border/80 bg-card/95 px-2 pt-1 shadow-[0_-8px_28px_-18px_rgba(15,23,42,0.24)] backdrop-blur-xl supports-[backdrop-filter]:bg-card/85 md:hidden"
+    >
+      <div
+        className="mx-auto grid w-full gap-1"
+        style={{
+          gridTemplateColumns: `repeat(${items.length + 1}, minmax(0, 1fr))`,
+          maxWidth: `${(items.length + 1) * 4.5}rem`,
+        }}
+      >
+        {items.map((item) => {
+          const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              aria-current={active ? 'page' : undefined}
+              className={cn(
+                'flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl px-1 py-1 text-[10px] font-semibold transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none',
+                active ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground',
+              )}
+            >
+              <NavIcon name={item.icon} className="size-[18px]" />
+              <span className="max-w-full truncate">{item.label}</span>
+            </Link>
+          );
+        })}
+        <button
+          type="button"
+          onClick={onMenuClick}
+          aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+          aria-expanded={menuOpen}
+          className={cn(
+            'flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl px-1 py-1 text-[10px] font-semibold transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none',
+            menuOpen ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground',
+          )}
+        >
+          {menuOpen ? <X className="size-[18px]" aria-hidden /> : <Menu className="size-[18px]" aria-hidden />}
+          <span>Menu</span>
+        </button>
+      </div>
+    </nav>
+  );
+}
 
 function MobileNavDrawer({
   open,
@@ -210,29 +288,18 @@ function MobileNavDrawer({
   user: { name: string; roleName: string };
   storeSwitcher?: React.ReactNode;
 }) {
-  const [snap, setSnap] = React.useState<number | string | null>(NAV_SNAP_POINTS[1]);
-
-  React.useEffect(() => {
-    if (open) setSnap(NAV_SNAP_POINTS[1]);
-  }, [open]);
-
   return (
-    <Drawer
-      open={open}
-      onOpenChange={(next) => {
-        onOpenChange(next);
-        if (next) setSnap(NAV_SNAP_POINTS[1]);
-      }}
-      snapPoints={NAV_SNAP_POINTS}
-      activeSnapPoint={snap}
-      setActiveSnapPoint={setSnap}
-      fadeFromIndex={0}
-    >
-      <DrawerContent className="max-h-[96dvh]">
-        <DrawerHeader className="sr-only">
-          <DrawerTitle>Navigation</DrawerTitle>
-          <DrawerDescription>Browse the application sections.</DrawerDescription>
-        </DrawerHeader>
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent
+        side="left"
+        data-mobile-navigation-drawer=""
+        overlayClassName="mobile-navigation-overlay"
+        className="h-dvh w-[min(20rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)] gap-0 overflow-hidden border-r border-sidebar-border bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+      >
+        <SheetHeader className="sr-only">
+          <SheetTitle>Navigation</SheetTitle>
+          <SheetDescription>Browse the application sections.</SheetDescription>
+        </SheetHeader>
         <div className="min-h-0 flex-1 overflow-hidden">
           <SidebarNav
             groups={groups}
@@ -243,7 +310,7 @@ function MobileNavDrawer({
             storeSwitcher={storeSwitcher}
           />
         </div>
-      </DrawerContent>
-    </Drawer>
+      </SheetContent>
+    </Sheet>
   );
 }

@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { Prisma } from '@prisma/client';
-import { prisma } from '@/lib/db';
+import { prisma, type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
 import { DomainError, NotFoundError, ValidationError } from '@/lib/errors';
 import { nextDocumentNumber } from '@/lib/documents';
@@ -34,7 +34,7 @@ export async function findCustomersByPhone(rawPhone: string): Promise<CustomerMa
   if (!phone) return [];
   const customers = await prisma.customer.findMany({
     where: {
-      OR: [{ primaryPhone: { startsWith: phone } }, { altPhone: { startsWith: phone } }, { primaryPhone: { contains: phone } }],
+      OR: [{ primaryPhone: { startsWith: phone } }, { altPhone: { startsWith: phone } }, { primaryPhone: { contains: phone, mode: 'insensitive' } }],
       status: { not: 'ARCHIVED' },
     },
     take: 8,
@@ -102,8 +102,8 @@ export async function getCustomer(id: string): Promise<CustomerMatch & { notes: 
   };
 }
 
-export async function createCustomer(user: SessionUser, input: CustomerInput): Promise<{ id: string; code: string }> {
-  return withTransaction(async (tx) => {
+export async function createCustomer(user: SessionUser, input: CustomerInput, transaction?: Tx): Promise<{ id: string; code: string }> {
+  const create = async (tx: Tx) => {
     const code = await nextDocumentNumber(tx, 'CUSTOMER');
     const customer = await tx.customer.create({
       data: {
@@ -135,13 +135,20 @@ export async function createCustomer(user: SessionUser, input: CustomerInput): P
       afterData: { name: input.name, phone: input.primaryPhone },
     });
     return customer;
-  });
+  };
+  return transaction ? create(transaction) : withTransaction(create);
 }
 
-export async function updateCustomer(user: SessionUser, input: CustomerInput & { id: string }): Promise<void> {
-  await withTransaction(async (tx) => {
+export async function updateCustomer(user: SessionUser, input: CustomerInput & { id: string }, transaction?: Tx): Promise<void> {
+  const update = async (tx: Tx) => {
     const existing = await tx.customer.findUnique({ where: { id: input.id }, select: { id: true, name: true, primaryPhone: true, addresses: { select: { id: true } } } });
     if (!existing) throw new NotFoundError('Customer');
+    const ownedAddressIds = new Set(existing.addresses.map((address) => address.id));
+    const requestedAddressIds = input.addresses.map((address) => address.id).filter((id): id is string => Boolean(id));
+    if (new Set(requestedAddressIds).size !== requestedAddressIds.length) {
+      throw new ValidationError('A customer address may only be included once.');
+    }
+    if (requestedAddressIds.some((id) => !ownedAddressIds.has(id))) throw new NotFoundError('Customer address');
     if (existing.primaryPhone && existing.primaryPhone !== input.primaryPhone) {
       const hasOrders = await tx.order.count({ where: { customerId: existing.id } });
       if (hasOrders > 0) {
@@ -198,7 +205,9 @@ export async function updateCustomer(user: SessionUser, input: CustomerInput & {
       beforeData: { name: existing.name, phone: existing.primaryPhone },
       afterData: { name: input.name, phone: input.primaryPhone },
     });
-  });
+  };
+  if (transaction) await update(transaction);
+  else await withTransaction(update);
 }
 
 export async function archiveCustomer(user: SessionUser, id: string, reason: string): Promise<void> {
@@ -293,17 +302,17 @@ export async function listCustomers(params: {
       params.q
         ? {
             OR: [
-              { name: { contains: params.q } },
-              { code: { contains: params.q } },
-              { primaryPhone: { contains: params.q } },
-              { altPhone: { contains: params.q } },
+              { name: { contains: params.q, mode: 'insensitive' } },
+              { code: { contains: params.q, mode: 'insensitive' } },
+              { primaryPhone: { contains: params.q, mode: 'insensitive' } },
+              { altPhone: { contains: params.q, mode: 'insensitive' } },
             ],
           }
         : {},
-      params.filterName ? { name: { contains: params.filterName } } : {},
+      params.filterName ? { name: { contains: params.filterName, mode: 'insensitive' } } : {},
       // Phone matches either the primary or the alternative number.
       params.filterPhone
-        ? { OR: [{ primaryPhone: { contains: params.filterPhone } }, { altPhone: { contains: params.filterPhone } }] }
+        ? { OR: [{ primaryPhone: { contains: params.filterPhone, mode: 'insensitive' } }, { altPhone: { contains: params.filterPhone, mode: 'insensitive' } }] }
         : {},
       params.status && params.status !== 'ALL' ? { status: params.status } : {},
       activityWhere,
@@ -349,7 +358,7 @@ export async function listCustomers(params: {
   const [revenue, recency] = await Promise.all([
     prisma.order.groupBy({
       by: ['customerId'],
-      where: { customerId: { in: ids }, internalStatus: revenueStatuses },
+      where: { customerId: { in: ids }, status: revenueStatuses },
       _sum: { customerCollectable: true },
     }),
     prisma.order.groupBy({ by: ['customerId'], where: { customerId: { in: ids } }, _max: { orderDate: true } }),
@@ -412,14 +421,14 @@ export async function searchCustomers(rawQuery: string): Promise<CustomerMatch[]
   if (query.length < 2) return [];
   const digits = normalizePhone(query);
   const conditions: Prisma.CustomerWhereInput[] = [
-    { name: { contains: query } },
-    { code: { contains: query } },
-    { primaryPhone: { contains: query } },
-    { altPhone: { contains: query } },
+    { name: { contains: query, mode: 'insensitive' } },
+    { code: { contains: query, mode: 'insensitive' } },
+    { primaryPhone: { contains: query, mode: 'insensitive' } },
+    { altPhone: { contains: query, mode: 'insensitive' } },
   ];
   // A normalised phone lets "8801712…" and "01712…" find the same person.
   if (digits && digits !== query) {
-    conditions.push({ primaryPhone: { contains: digits } }, { altPhone: { contains: digits } });
+    conditions.push({ primaryPhone: { contains: digits, mode: 'insensitive' } }, { altPhone: { contains: digits, mode: 'insensitive' } });
   }
 
   const customers = await prisma.customer.findMany({
@@ -459,7 +468,7 @@ export async function searchCustomers(rawQuery: string): Promise<CustomerMatch[]
 export type PendingOrderMatch = {
   id: string;
   code: string;
-  internalStatus: string;
+  status: string;
   orderDate: Date;
   customerName: string;
   total: string;
@@ -481,7 +490,7 @@ export async function pendingOrdersForPhone(rawPhone: string, excludeOrderId?: s
   const orders = await prisma.order.findMany({
     where: {
       customerPhone: phone,
-      internalStatus: { in: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED'] },
+      status: { in: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED'] },
       ...(excludeOrderId ? { id: { not: excludeOrderId } } : {}),
     },
     orderBy: { createdAt: 'desc' },
@@ -489,7 +498,7 @@ export async function pendingOrdersForPhone(rawPhone: string, excludeOrderId?: s
     select: {
       id: true,
       code: true,
-      internalStatus: true,
+      status: true,
       orderDate: true,
       customerName: true,
       customerCollectable: true,
@@ -499,7 +508,7 @@ export async function pendingOrdersForPhone(rawPhone: string, excludeOrderId?: s
   return orders.map((order) => ({
     id: order.id,
     code: order.code,
-    internalStatus: order.internalStatus,
+    status: order.status,
     orderDate: order.orderDate,
     customerName: order.customerName,
     total: order.customerCollectable.toString(),

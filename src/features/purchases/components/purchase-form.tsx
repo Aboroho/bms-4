@@ -26,7 +26,7 @@ import {
   productValue,
   type DraftProduct,
 } from '@/features/purchases/components/purchase-product-list';
-import { createPurchaseAction, updatePurchaseAction } from '@/features/purchases/actions';
+import { createPurchaseAction, savePurchaseEditAction } from '@/features/purchases/actions';
 import { formatMoney, sum } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
 import { useLocalDraft } from '@/lib/use-local-draft';
@@ -35,36 +35,39 @@ import { generateIdempotencyKey } from '@/lib/utils';
 const formSchema = z.object({
   storeId: z.string().min(1, 'Choose a store'),
   purchaseDate: z.string().min(1, 'Choose a date'),
-  supplierId: z.string(),
-  supplierName: z.string(),
-  supplierContactPerson: z.string(),
-  supplierPhone: z.string(),
-  supplierEmail: z.string(),
-  supplierAddress: z.string(),
-  supplierInvoiceNo: z.string(),
+  vendorId: z.string(),
+  vendorName: z.string(),
+  vendorContactPerson: z.string(),
+  vendorPhone: z.string(),
+  vendorEmail: z.string(),
+  vendorAddress: z.string(),
+  invoiceNo: z.string(),
   declaredTotal: z.string(),
   extraCharge: z.string(),
   note: z.string(),
 });
 type FormValues = z.infer<typeof formSchema>;
 
-type PurchaseLineInput = { stockItemId: string; quantity: number; plannedUnitCost: string | null };
+type PurchaseLineInput = { id: string | null; stockItemId: string; quantity: number; unitCost: string | null };
 
 export type PurchaseFormInitial = {
   purchaseId: string;
   code: string;
   expectedVersion: number;
-  /** True once any stock has arrived: lines are locked, header stays editable. */
+  /**
+   * True once any stock has arrived. Lines stay editable for the ordered
+   * quantity, but never below what was already received or written off (§3.7).
+   */
   hasReceipts: boolean;
   storeId: string;
   purchaseDate: string;
-  supplierId: string;
-  supplierName: string;
-  supplierContactPerson: string;
-  supplierPhone: string;
-  supplierEmail: string;
-  supplierAddress: string;
-  supplierInvoiceNo: string;
+  vendorId: string;
+  vendorName: string;
+  vendorContactPerson: string;
+  vendorPhone: string;
+  vendorEmail: string;
+  vendorAddress: string;
+  invoiceNo: string;
   declaredTotal: string;
   extraCharge: string;
   note: string;
@@ -111,13 +114,13 @@ export function PurchaseForm({
     defaultValues: {
       storeId: activeStoreId && activeStoreId !== 'all' ? activeStoreId : stores[0]?.id ?? '',
       purchaseDate: initial?.purchaseDate ?? toDateInputValue(new Date()),
-      supplierId: initial?.supplierId ?? '',
-      supplierName: initial?.supplierName ?? '',
-      supplierContactPerson: initial?.supplierContactPerson ?? '',
-      supplierPhone: initial?.supplierPhone ?? '',
-      supplierEmail: initial?.supplierEmail ?? '',
-      supplierAddress: initial?.supplierAddress ?? '',
-      supplierInvoiceNo: initial?.supplierInvoiceNo ?? '',
+      vendorId: initial?.vendorId ?? '',
+      vendorName: initial?.vendorName ?? '',
+      vendorContactPerson: initial?.vendorContactPerson ?? '',
+      vendorPhone: initial?.vendorPhone ?? '',
+      vendorEmail: initial?.vendorEmail ?? '',
+      vendorAddress: initial?.vendorAddress ?? '',
+      invoiceNo: initial?.invoiceNo ?? '',
       declaredTotal: initial?.declaredTotal ?? '',
       extraCharge: initial?.extraCharge ?? '',
       note: initial?.note ?? '',
@@ -174,9 +177,10 @@ export function PurchaseForm({
         product.variants
           .filter((variant) => Number(variant.quantity) > 0)
           .map((variant) => ({
+            id: variant.lineId ?? null,
             stockItemId: variant.stockItemId,
             quantity: Number(variant.quantity),
-            plannedUnitCost: variant.unitCost || null,
+            unitCost: variant.unitCost || null,
           })),
       ),
     [products],
@@ -219,42 +223,58 @@ export function PurchaseForm({
     }
     setPending(true);
     if (initial) {
-      // Once stock has arrived the lines are fixed history: only the header
-      // (supplier, date, invoice, note) may change, exactly as spec 5.4 requires.
-      const header = await updatePurchaseAction({
+      /*
+       * Policy §3.7: while the purchase is open, the ordered quantity of every
+       * line can change — but never below what was already received or written
+       * off. The store and the variant of a line stay fixed.
+       */
+      const belowHistory = products
+        .flatMap((product) => product.variants)
+        .find((variant) => Number(variant.quantity) > 0 && Number(variant.quantity) < (variant.minQuantity ?? 0));
+      if (belowHistory) {
+        setLineError(
+          `${belowHistory.sku}: ordered quantity cannot be lower than the ${belowHistory.minQuantity} unit(s) already received or lost.`,
+        );
+        setPending(false);
+        return;
+      }
+      const saved = await savePurchaseEditAction({
         purchaseId: initial.purchaseId,
         expectedVersion: initial.expectedVersion,
-        purchaseDate: values.purchaseDate,
-        supplierId: values.supplierId || null,
-        supplierName: values.supplierName || null,
-        supplierContactPerson: values.supplierContactPerson || null,
-        supplierPhone: values.supplierPhone || null,
-        supplierEmail: values.supplierEmail || null,
-        supplierAddress: values.supplierAddress || null,
-        supplierInvoiceNo: values.supplierInvoiceNo || null,
-        declaredTotal: values.declaredTotal || null,
-        extraCharge: values.extraCharge || null,
-        note: values.note || null,
+        header: {
+          purchaseDate: values.purchaseDate,
+          vendorId: values.vendorId || null,
+          vendorName: values.vendorName || null,
+          vendorContactPerson: values.vendorContactPerson || null,
+          vendorPhone: values.vendorPhone || null,
+          vendorEmail: values.vendorEmail || null,
+          vendorAddress: values.vendorAddress || null,
+          invoiceNo: values.invoiceNo || null,
+          declaredTotal: values.declaredTotal || null,
+          extraCharge: values.extraCharge || null,
+          note: values.note || null,
+        },
+        lines: flatLines,
       });
       setPending(false);
-      if (header.ok) {
+      if (saved.ok) {
         toast.success(`Purchase ${initial.code} updated.`);
         router.push(`/purchases/${initial.purchaseId}`);
         router.refresh();
         return;
       }
-      setServerError(header.error);
+      setServerError(saved.error);
       return;
     }
     const result = await createPurchaseAction({
       ...values,
-      supplierId: values.supplierId || null,
-      supplierName: values.supplierName || null,
-      supplierContactPerson: values.supplierContactPerson || null,
-      supplierPhone: values.supplierPhone || undefined,
-      supplierEmail: values.supplierEmail || '',
-      supplierAddress: values.supplierAddress || null,
-      supplierInvoiceNo: values.supplierInvoiceNo || null,
+      vendorId: values.vendorId || null,
+      vendorName: values.vendorName || null,
+      vendorContactPerson: values.vendorContactPerson || null,
+      vendorPhone: values.vendorPhone || undefined,
+      vendorEmail: values.vendorEmail || '',
+      vendorAddress: values.vendorAddress || null,
+      invoiceNo: values.invoiceNo || null,
       declaredTotal: values.declaredTotal || null,
       extraCharge: values.extraCharge || null,
       note: values.note || null,
@@ -271,13 +291,13 @@ export function PurchaseForm({
         form.reset({
           storeId: values.storeId,
           purchaseDate: toDateInputValue(new Date()),
-          supplierId: '',
-          supplierName: '',
-          supplierContactPerson: '',
-          supplierPhone: '',
-          supplierEmail: '',
-          supplierAddress: '',
-          supplierInvoiceNo: '',
+          vendorId: '',
+          vendorName: '',
+          vendorContactPerson: '',
+          vendorPhone: '',
+          vendorEmail: '',
+          vendorAddress: '',
+          invoiceNo: '',
           declaredTotal: '',
           extraCharge: '',
           note: '',
@@ -299,7 +319,7 @@ export function PurchaseForm({
       for (const [field, messages] of Object.entries(result.fieldErrors)) {
         if (field in form.getValues() && field !== 'lines') fields[field] = messages;
       }
-      applyServerFieldErrors(form, fields, ['storeId', 'purchaseDate', 'supplierId', 'supplierName']);
+      applyServerFieldErrors(form, fields, ['storeId', 'purchaseDate', 'vendorId', 'vendorName']);
     }
   }, focusOnInvalid(form));
 
@@ -312,9 +332,9 @@ export function PurchaseForm({
 
   const formErrors = form.formState.errors;
   const lineIssue = Boolean(lineError) || products.length === 0;
-  const detailIssue = Boolean(formErrors.storeId || formErrors.purchaseDate || formErrors.supplierId || formErrors.supplierName);
+  const detailIssue = Boolean(formErrors.storeId || formErrors.purchaseDate || formErrors.vendorId || formErrors.vendorName);
   const stages: FormStage[] = [
-    { id: 'stage-details', label: 'Details', hint: 'Store, supplier & date', done: Boolean(storeId), error: detailIssue },
+    { id: 'stage-details', label: 'Details', hint: 'Store, vendor & date', done: Boolean(storeId), error: detailIssue },
     { id: 'stage-products', label: 'Products', hint: `${products.length} item${products.length === 1 ? '' : 's'}`, done: products.length > 0, error: lineIssue },
     { id: 'stage-totals', label: 'Review', hint: 'Totals & save', done: false, error: Boolean(serverError) },
   ];
@@ -335,8 +355,8 @@ export function PurchaseForm({
         {initial?.hasReceipts ? (
           <FormBanner
             tone="info"
-            title="Received quantities and costs are locked"
-            description="Stock has already arrived for this purchase, so the supplier and date can still change but the items and quantities cannot. Historical receiving batches are never rewritten."
+            title="Received, lost and extra quantities are locked"
+            description="Stock has already arrived for this purchase. You can correct an ordered quantity (never below received + lost) and change the header, but the receipt history itself is never rewritten — correct it from the purchase page."
           />
         ) : null}
         {hasDraft ? (
@@ -373,27 +393,27 @@ export function PurchaseForm({
               <Input id="purchaseDate" type="date" {...form.register('purchaseDate')} />
             </FormField>
             <FormField
-              id="supplierId"
-              label="Supplier"
-              description="Picks from the supplier directory; the purchase keeps its own copy of these details."
+              id="vendorId"
+              label="Vendor"
+              description="Picks from the vendor directory; the purchase keeps its own copy of these details."
             >
               <Select
-                value={form.watch('supplierId') || 'none'}
+                value={form.watch('vendorId') || 'none'}
                 onValueChange={(value) => {
                   const picked = suppliers.find((supplier) => supplier.id === value);
-                  form.setValue('supplierId', picked ? picked.id : '');
+                  form.setValue('vendorId', picked ? picked.id : '');
                   if (picked) {
-                    form.setValue('supplierName', picked.name);
-                    form.setValue('supplierContactPerson', picked.contactPerson ?? '');
-                    form.setValue('supplierPhone', picked.phone ?? '');
+                    form.setValue('vendorName', picked.name);
+                    form.setValue('vendorContactPerson', picked.contactPerson ?? '');
+                    form.setValue('vendorPhone', picked.phone ?? '');
                   }
                 }}
               >
-                <SelectTrigger id="supplierId">
-                  <SelectValue placeholder="Choose a supplier" />
+                <SelectTrigger id="vendorId">
+                  <SelectValue placeholder="Choose a vendor" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="none">No supplier record</SelectItem>
+                  <SelectItem value="none">No vendor record</SelectItem>
                   {suppliers.map((supplier) => (
                     <SelectItem key={supplier.id} value={supplier.id}>
                       {supplier.name}
@@ -402,23 +422,23 @@ export function PurchaseForm({
                 </SelectContent>
               </Select>
             </FormField>
-            <FormField id="supplierName" label="Supplier name on this purchase">
-              <Input id="supplierName" {...form.register('supplierName')} />
+            <FormField id="vendorName" label="Vendor name on this purchase">
+              <Input id="vendorName" {...form.register('vendorName')} />
             </FormField>
-            <FormField id="supplierContactPerson" label="Contact person">
-              <Input id="supplierContactPerson" {...form.register('supplierContactPerson')} />
+            <FormField id="vendorContactPerson" label="Contact person">
+              <Input id="vendorContactPerson" {...form.register('vendorContactPerson')} />
             </FormField>
-            <FormField id="supplierPhone" label="Supplier phone" error={form.formState.errors.supplierPhone?.message}>
-              <Input id="supplierPhone" inputMode="tel" {...form.register('supplierPhone')} />
+            <FormField id="vendorPhone" label="Vendor phone" error={form.formState.errors.vendorPhone?.message}>
+              <Input id="vendorPhone" inputMode="tel" {...form.register('vendorPhone')} />
             </FormField>
-            <FormField id="supplierInvoiceNo" label="Supplier invoice no.">
-              <Input id="supplierInvoiceNo" {...form.register('supplierInvoiceNo')} />
+            <FormField id="invoiceNo" label="Vendor invoice no.">
+              <Input id="invoiceNo" {...form.register('invoiceNo')} />
             </FormField>
-            <FormField id="supplierEmail" label="Supplier email" className="sm:col-span-2" error={form.formState.errors.supplierEmail?.message}>
-              <Input id="supplierEmail" type="email" {...form.register('supplierEmail')} />
+            <FormField id="vendorEmail" label="Vendor email" className="sm:col-span-2" error={form.formState.errors.vendorEmail?.message}>
+              <Input id="vendorEmail" type="email" {...form.register('vendorEmail')} />
             </FormField>
-            <FormField id="supplierAddress" label="Supplier address" className="sm:col-span-2">
-              <Input id="supplierAddress" {...form.register('supplierAddress')} />
+            <FormField id="vendorAddress" label="Vendor address" className="sm:col-span-2">
+              <Input id="vendorAddress" {...form.register('vendorAddress')} />
             </FormField>
             <FormField id="note" label="Internal note" className="sm:col-span-2">
               <Textarea id="note" rows={2} {...form.register('note')} />
@@ -429,11 +449,9 @@ export function PurchaseForm({
         <Card id="stage-products" className="scroll-mt-32">
           <CardHeader className="flex-row items-center justify-between gap-2">
             <CardTitle className="text-base">2. Products</CardTitle>
-            {!initial?.hasReceipts ? (
-              <Button type="button" size="sm" variant="outline" onClick={() => setPickerOpen(true)}>
-                <PackagePlus className="size-4" /> Add products
-              </Button>
-            ) : null}
+            <Button type="button" size="sm" variant="outline" onClick={() => setPickerOpen(true)}>
+              <PackagePlus className="size-4" /> Add products
+            </Button>
           </CardHeader>
           <CardContent className="space-y-3">
             {lineError ? (
@@ -441,13 +459,13 @@ export function PurchaseForm({
                 {lineError}
               </p>
             ) : null}
-            {initial?.hasReceipts ? (
-              <>
-                <p className="text-xs text-muted-foreground">
-                  Items are locked because stock has already been received against this purchase.
-                </p>
-                <PurchaseProductList products={products} onChange={setProducts} readOnly showCosts={showCosts} />
-              </>
+            {initial ? (
+              <PurchaseProductList
+                products={products}
+                onChange={setProducts}
+                showCosts={showCosts}
+                lockCommittedLines={initial.hasReceipts}
+              />
             ) : (
               <PurchaseProductList products={products} onChange={setProducts} showCosts={showCosts} />
             )}
@@ -466,16 +484,14 @@ export function PurchaseForm({
         </Card>
       </div>
 
-      {!initial ? (
-        <PurchaseProductPicker
-          open={pickerOpen}
-          onOpenChange={setPickerOpen}
-          existingProductIds={products.map((product) => product.productId)}
-          categories={categories}
-          brands={brands}
-          onConfirm={addProducts}
-        />
-      ) : null}
+      <PurchaseProductPicker
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        existingProductIds={products.map((product) => product.productId)}
+        categories={categories}
+        brands={brands}
+        onConfirm={addProducts}
+      />
 
       <div className="space-y-5">
         <Card id="stage-totals" className="scroll-mt-32">
@@ -507,7 +523,7 @@ export function PurchaseForm({
               <p className="text-xs text-muted-foreground">Cost totals are hidden for your role.</p>
             )}
             <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground">
-              Stock only moves when you receive. Delivery status is tracked on the purchase, independent of payment to the supplier.
+              Ordered units sit in In air at the purchase&apos;s store; only a receipt moves them Available. Quantity beyond the order is recorded as extra received once every ordered unit has arrived.
             </p>
           </CardContent>
         </Card>
@@ -533,7 +549,7 @@ export function PurchaseForm({
       </div>
 
       {/*
-       * A purchase is lines, supplier, delivery and totals — long enough that its
+       * A purchase is lines, vendor, delivery and totals — long enough that its
        * submit button fell below the fold on a phone. Same actions, in reach.
        */}
       <MobileFormActions>

@@ -4,6 +4,7 @@ import { Boxes, Package } from 'lucide-react';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
+import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
 import { filterInputClass } from '@/components/shared/filters-bar';
 import { Pagination } from '@/components/shared/pagination';
@@ -18,12 +19,12 @@ export const metadata: Metadata = { title: 'Inventory' };
 
 const PAGE_SIZE = 30;
 
-/** Quick filters from spec 4.1, mapped onto the stock status column. */
+/** Quick filters for the stock-status column (policy §5.1). */
 const QUICK_FILTERS = [
   { value: 'ALL', label: 'All' },
   { value: 'LOW', label: 'Low stock' },
   { value: 'OUT', label: 'Out of stock' },
-  { value: 'PENDING', label: 'Pending inspection' },
+  { value: 'NORMAL', label: 'Healthy' },
   { value: 'NEGATIVE', label: 'Negative stock' },
 ] as const;
 
@@ -57,9 +58,9 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   const showCosts = user.isAdministrator || user.permissions.has('costs.view');
   const canAdjust = user.isAdministrator || user.permissions.has('inventory.adjust');
   const canTransfer = user.isAdministrator || user.permissions.has('transfers.create');
+  const canViewMovements = user.isAdministrator || user.permissions.has('inventory.movements.view');
 
-  // "Pending inspection" is a bucket filter, not a status filter.
-  const stockStatus = tab === 'PENDING' ? 'ALL' : tab === 'ALL' ? filterStatus || 'ALL' : tab;
+  const stockStatus = tab === 'ALL' ? filterStatus || 'ALL' : tab;
 
   // Independent reads: filter options and inventory overview do not depend on each other.
   const [categories, brands, { rows, total, summary }] = await Promise.all([
@@ -79,8 +80,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
     }),
   ]);
 
-  const pendingOnly = tab === 'PENDING';
-  const visibleRows = pendingOnly ? rows.filter((row) => row.pendingInspection > 0) : rows;
+  const visibleRows = rows;
 
   const makeHref = (nextPage: number) => {
     const search = new URLSearchParams();
@@ -92,22 +92,22 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   };
 
   const storeName = scopedStoreId ? (context.stores.find((store) => store.id === scopedStoreId)?.name ?? 'Store') : 'All stores';
-  const activeFilterCount = [categoryId, brandId, filterStatus && filterStatus !== 'ALL' ? filterStatus : '', storeFilterValue !== 'all' && context.isAllStores ? storeFilterValue : ''].filter(Boolean).length;
+  const activeFilterCount = [tab !== 'ALL' ? tab : '', categoryId, brandId, filterStatus && filterStatus !== 'ALL' ? filterStatus : '', storeFilterValue !== 'all' && context.isAllStores ? storeFilterValue : ''].filter(Boolean).length;
 
   const summaryCards: Array<{ label: string; value: number; hint?: string }> = [
     { label: 'On-hand units', value: summary.onHand },
-    { label: 'Reserved units', value: summary.reserved },
+    { label: 'Booked units', value: summary.booked },
     { label: 'Available units', value: summary.available },
     { label: 'Low-stock variants', value: summary.lowStockVariants },
     { label: 'Out-of-stock variants', value: summary.outOfStockVariants },
-    { label: 'Pending Inspection', value: summary.pendingInspection },
     { label: 'Damaged', value: summary.damaged },
+    { label: 'In air', value: summary.inAir },
   ];
   if (showCosts) {
     summaryCards.push({
       label: 'Inventory value',
       value: summary.inventoryValue,
-      hint: 'Average Cost × (On-hand + Pending Inspection + In Transit). Damaged excluded.',
+      hint: 'Variant cost × units held by the business (On hand, Damaged, Incoming and Outgoing transit).',
     });
   }
 
@@ -115,7 +115,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
     <div className="space-y-4">
       <PageHeader
         title="Inventory"
-        description={`${storeName}${scopedStoreId ? '' : ' · consolidated'} · available = on-hand − reserved. Damaged and inspection stock are held separately from sellable stock.`}
+        description={`${storeName}${scopedStoreId ? '' : ' · consolidated'} · Available is the stored sellable balance; on-hand = Available + Booked. Damaged, in-transit and in-air stock are held separately from sellable stock.`}
         breadcrumbs={[{ label: 'Catalog' }, { label: 'Inventory' }]}
         actions={
           <>
@@ -123,12 +123,12 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
               <Link href="/inventory/adjustments">Adjustments</Link>
             </Button>
             {canAdjust ? (
-              <Button asChild size="sm">
+              <Button asChild size="sm" className="hidden md:inline-flex">
                 <Link href="/inventory/adjustments/new">Adjust Inventory</Link>
               </Button>
             ) : null}
             {canTransfer ? (
-              <Button asChild variant="outline" size="sm">
+              <Button asChild variant="outline" size="sm" className="hidden md:inline-flex">
                 <Link href="/transfers/new">Create Transfer</Link>
               </Button>
             ) : null}
@@ -147,7 +147,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
         ))}
       </div>
 
-      <div className="flex flex-wrap items-center gap-1">
+      <div className="scrollbar-thin -mx-1 hidden gap-1 overflow-x-auto px-1 pb-1 md:flex">
         {QUICK_FILTERS.map((filter) => {
           const active = tab === filter.value;
           const search = new URLSearchParams();
@@ -157,13 +157,13 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
           if (filter.value !== 'ALL') search.set('tab', filter.value);
           return (
             <Button key={filter.value} asChild size="sm" variant={active ? 'default' : 'ghost'}>
-              <Link href={`/inventory?${search.toString()}`}>{filter.label}</Link>
+              <Link href={`/inventory?${search.toString()}`} aria-current={active ? 'page' : undefined}>{filter.label}</Link>
             </Button>
           );
         })}
       </div>
 
-      <ResponsiveFilters
+      <ResponsiveFilters defaultHeight={0.68}
         action="/inventory"
         activeCount={activeFilterCount}
         clearHref="/inventory"
@@ -185,7 +185,11 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
         }
       >
         {q ? <input type="hidden" name="q" value={q} /> : null}
-        {tab !== 'ALL' ? <input type="hidden" name="tab" value={tab} /> : null}
+        <FilterField label="Quick stock view">
+          <select id="tab" name="tab" defaultValue={tab} className={`${filterInputClass()} w-full`}>
+            {QUICK_FILTERS.map((filter) => <option key={filter.value} value={filter.value}>{filter.label}</option>)}
+          </select>
+        </FilterField>
         <FilterField label="Store">
           <select id="store" name="store" defaultValue={storeFilterValue} className={`${filterInputClass()} w-full`}>
             {context.isAllStores ? <option value="all">All stores</option> : null}
@@ -248,6 +252,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
             showInTransit={!scopedStoreId}
             canAdjust={canAdjust}
             canTransfer={canTransfer}
+            canViewMovements={canViewMovements}
           />
           <Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={makeHref} />
         </>
@@ -255,9 +260,15 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
 
       <p className={cn('text-xs text-muted-foreground')}>
         <Package className="mr-1 inline size-3" />
-        Low stock means available above zero at or below the variant&apos;s threshold. Negative stock can only exist after an administrator
-        override.
+        Low stock means the Available balance is above zero and at or below the variant&apos;s threshold. Normal movements cannot make a real bucket negative; a negative figure signals legacy or inconsistent data and should be reconciled.
       </p>
+      <MobileCreateFab
+        label="Create inventory record"
+        items={[
+          ...(canAdjust ? [{ href: '/inventory/adjustments/new', label: 'Adjust inventory' }] : []),
+          ...(canTransfer ? [{ href: '/transfers/new', label: 'Create transfer' }] : []),
+        ]}
+      />
     </div>
   );
 }

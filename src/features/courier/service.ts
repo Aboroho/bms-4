@@ -4,29 +4,51 @@ import { createHash } from 'node:crypto';
 import type { CourierAccount, Prisma } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
-import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
+import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { money } from '@/lib/money';
 import { payableAfterAdvance } from '@/features/orders/pricing';
-import { applyCourierDeliveryPolicy, setCourierStatusFromProvider } from '@/features/orders/service';
+import { applyCourierDeliveryPolicy, assertOrderNotCancelledExchange, moveLinesToReady, setCourierStatusFromProvider, stockShortagesFor } from '@/features/orders/service';
 import { canTransitionCourier } from '@/features/orders/status';
 import {
   courierConfigurationSummary,
   getProvider,
+  hasCourierCapability,
   providerCredentials,
   resolveCourierForOrder,
   type ResolvedCourier,
 } from '@/integrations/courier';
-import { CourierIntegrationError, parseFraudCheck, sanitizeSteadfastPayload, steadfastProvider } from '@/integrations/courier/steadfast';
+import {
+  bookWithCourier,
+  bulkBookWithCourier,
+  cancelWithCourier,
+  checkCourierFraud as runCourierFraudCheck,
+  createCourierPickup as createCourierPickupAdapter,
+  createCourierReturn as createCourierReturnAdapter,
+  fetchCourierPayment,
+  getCourierBalance,
+  getCourierParcelsByState,
+  getCourierParcelStates,
+  getCourierPoliceStations,
+  getCourierReturn,
+  getCourierStatistics,
+  listCourierPaymentSummaries,
+  listCourierReturns,
+  parseCourierWebhook,
+  sanitizeCourierWebhookEvent,
+  testCourierConnection as testCourierConnectionAdapter,
+  trackWithCourier,
+  verifyCourierWebhook,
+} from '@/integrations/courier/service';
+import { CourierIntegrationError, type CourierCredentials, type CourierProviderStatus } from '@/integrations/courier/types';
+import { decryptCourierSecret, encryptCourierSecret } from '@/lib/courier-credentials';
 import { toCourierStatus } from '@/integrations/courier/status-map';
 import {
-  DEMO_WEBHOOK_SECRET,
   demoTrackingAt,
   demoWebhookPayload,
   demoWebhookSignature,
   isCourierDemoAllowed,
 } from '@/integrations/courier/demo';
-import type { CourierProviderStatus } from '@/integrations/courier/types';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import { normalizePhone } from '@/lib/validation/phone';
 
@@ -45,9 +67,30 @@ import { normalizePhone } from '@/lib/validation/phone';
 
 export type CourierSettingsView = Awaited<ReturnType<typeof courierConfigurationSummary>>;
 
+const LEGACY_SECRET_FIELDS = new Set(['apiKey', 'secretKey', 'webhookSecret']);
+
 function requireCourierPermission(user: SessionUser): void {
   if (!user.isAdministrator && !user.permissions.has('orders.courier')) {
     throw new ForbiddenError('You need the orders.courier permission to manage courier bookings.');
+  }
+}
+
+function storedCourierField(row: Partial<CourierAccount> | null | undefined, key: string): string | null {
+  if (!row) return null;
+  if (key === 'apiKey' || key === 'secretKey' || key === 'baseUrl' || key === 'webhookSecret' || key === 'paymentApiPath') {
+    return row[key] ?? null;
+  }
+  const value = row.providerFields;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const field = (value as Record<string, unknown>)[key];
+  return typeof field === 'string' ? field : null;
+}
+
+function encryptCredential(value: string | null): string | null {
+  try {
+    return encryptCourierSecret(value);
+  } catch {
+    throw new DomainError('Courier credential encryption is unavailable. Configure COURIER_CREDENTIALS_ENCRYPTION_KEY before saving credentials.', 'COURIER_ENCRYPTION_NOT_CONFIGURED');
   }
 }
 
@@ -55,8 +98,6 @@ export async function getCourierSettings(user: SessionUser) {
   const summary = await courierConfigurationSummary();
   const resolved = await resolveCourierForOrder();
   return {
-    // Whether each adapter can report payments at all drives the UI copy: a
-    // courier without a payment API must say so rather than offer a dead button.
     paymentSupport: Object.fromEntries(summary.map((entry) => [entry.provider.id, entry.supportsPayments])),
     providers: summary.map((entry) => ({
       ...entry,
@@ -65,113 +106,240 @@ export async function getCourierSettings(user: SessionUser) {
             provider: entry.account.provider,
             isActive: entry.account.isActive,
             isDefault: entry.account.isDefault,
-            apiKey: maskSecret(entry.account.apiKey),
-            secretKey: maskSecret(entry.account.secretKey),
-            baseUrl: entry.account.baseUrl,
-            webhookUrl: null,
-            webhookSecret: maskSecret(entry.account.webhookSecret),
+            apiKey: entry.account.apiKey ? '••••••••' : null,
+            secretKey: entry.account.secretKey ? '••••••••' : null,
+            baseUrl: entry.provider.credentialFields.some((field) => field.key === 'baseUrl' && field.secret)
+              ? (entry.account.baseUrl ? '••••••••' : null)
+              : entry.account.baseUrl,
+            webhookUrl: entry.account.webhookUrl,
+            webhookSecret: entry.account.webhookSecret ? '••••••••' : null,
+            fields: Object.fromEntries(entry.provider.credentialFields.map((field) => {
+              const value = storedCourierField(entry.account, field.key);
+              return [field.key, field.secret || LEGACY_SECRET_FIELDS.has(field.key) ? (value ? '••••••••' : null) : value];
+            })),
           }
         : null,
     })),
     demoAllowed: isCourierDemoAllowed(),
     effective: resolved ? { provider: resolved.provider.info.id, name: resolved.provider.info.name, source: resolved.source } : null,
     webhookPath: '/api/courier/webhook',
-    demoWebhookSecret: isCourierDemoAllowed() ? DEMO_WEBHOOK_SECRET : null,
-    demoDeliveryMinutes: 30,
     canManage: user.isAdministrator,
   };
 }
 
-function maskSecret(value: string | null): string | null {
-  return value ? '••••••••' : null;
-}
-
-/** Saves one provider account. Existing secrets survive an empty field. */
+/** Save one registered provider account; declared secret values are encrypted before persistence. */
 export async function saveCourierAccount(
   actor: SessionUser,
   input: {
     provider: string;
     isActive: boolean;
     isDefault: boolean;
-    apiKey: string | null;
-    secretKey: string | null;
-    baseUrl: string | null;
+    apiKey?: string | null;
+    secretKey?: string | null;
+    baseUrl?: string | null;
     webhookUrl?: string | null;
-    webhookSecret: string | null;
-    /** Provider-relative payment-report endpoint (spec 12.2). */
+    webhookSecret?: string | null;
+    providerFields?: Record<string, string | null | undefined>;
     paymentApiPath?: string | null;
   },
 ): Promise<{ id: string }> {
-  if (input.provider === 'demo' && !isCourierDemoAllowed()) {
+  const providerId = input.provider.trim().toLowerCase();
+  if (providerId === 'demo' && !isCourierDemoAllowed()) {
     throw new ValidationError('The demo courier can only be configured in development builds.');
   }
-  const provider = getProvider(input.provider);
-  const existing = await prisma.courierAccount.findUnique({ where: { provider: input.provider } });
-  // A masked value coming back from the form means "keep the stored secret".
-  const keep = (incoming: string | null, stored: string | null) =>
-    !incoming || incoming.includes('••••') ? stored : incoming;
-  const apiKey = keep(input.apiKey, existing?.apiKey ?? null);
-  const secretKey = keep(input.secretKey, existing?.secretKey ?? null);
-  const webhookSecret = keep(input.webhookSecret, existing?.webhookSecret ?? null);
-
-  if (input.provider === 'demo' && !apiKey) {
-    throw new ValidationError('Give the demo account any API key value to register it (for example "demo-key").');
+  const provider = getProvider(providerId);
+  const existing = await prisma.courierAccount.findUnique({ where: { provider: providerId } });
+  if (input.isDefault && !input.isActive) {
+    throw new ValidationError('Choose an active provider as the default for new bookings.', { isDefault: ['Activate the provider first.'] });
   }
-  if (provider.info.id === 'steadfast' && input.isActive) {
-    const effectiveCredentials = providerCredentials(
-      { provider: input.provider, apiKey, secretKey, baseUrl: input.baseUrl ?? null, webhookSecret, paymentApiPath: null },
-      input.provider,
-    );
-    if (!provider.isConfigured(effectiveCredentials)) {
-      throw new ValidationError('An active Steadfast account needs both an API key and a secret key, either here or in the server environment.');
+  if ((input.isActive || input.isDefault) && !hasCourierCapability(provider, 'booking')) {
+    throw new ValidationError(`${provider.info.name} cannot be selected for automated courier booking.`, { provider: ['This provider does not support booking.'] });
+  }
+  const declaredFields = provider.info.credentialFields;
+  const customFields = declaredFields.filter((field) => !['apiKey', 'secretKey', 'baseUrl', 'webhookSecret', 'paymentApiPath'].includes(field.key));
+  const submittedFields = input.providerFields ?? {};
+  const allowedKeys = new Set(customFields.map((field) => field.key));
+  const unknownKeys = Object.keys(submittedFields).filter((key) => !allowedKeys.has(key));
+  if (unknownKeys.length > 0) {
+    throw new ValidationError('The submitted settings do not match the registered provider fields.', { providerFields: [`Unsupported field: ${unknownKeys[0]}`] });
+  }
+  for (const field of declaredFields) {
+    if (field.maxLength === undefined) continue;
+    const value = ['apiKey', 'secretKey', 'baseUrl', 'webhookSecret', 'paymentApiPath'].includes(field.key)
+      ? (input as Record<string, unknown>)[field.key]
+      : submittedFields[field.key];
+    if (typeof value === 'string' && value.trim().length > field.maxLength) {
+      throw new ValidationError(`${field.label} must be at most ${field.maxLength} characters.`, { [field.key]: [`Maximum ${field.maxLength} characters.`] });
     }
   }
 
-  const account = await prisma.$transaction(async (tx) => {
-    const saved = await tx.courierAccount.upsert({
-      where: { provider: input.provider },
+  const mask = '••••';
+  const secretValue = (incoming: string | null | undefined, stored: string | null): string | null => {
+    if (!incoming || incoming.includes(mask)) return decryptCourierSecret(stored);
+    return incoming.trim() || decryptCourierSecret(stored);
+  };
+  const coreField = (key: 'apiKey' | 'secretKey' | 'baseUrl' | 'webhookSecret' | 'paymentApiPath', incoming: string | null | undefined): string | null => {
+    const stored = existing?.[key] ?? null;
+    const field = declaredFields.find((entry) => entry.key === key);
+    const submitted = field ? incoming : undefined;
+    const secret = LEGACY_SECRET_FIELDS.has(key) || Boolean(field?.secret);
+    if (secret) return encryptCredential(secretValue(submitted, stored));
+    if (submitted === undefined) return stored;
+    return submitted?.trim() || null;
+  };
+
+  const apiKey = coreField('apiKey', input.apiKey);
+  const secretKey = coreField('secretKey', input.secretKey);
+  const baseUrl = coreField('baseUrl', input.baseUrl);
+  const webhookSecret = coreField('webhookSecret', input.webhookSecret);
+  const paymentApiPath = coreField('paymentApiPath', input.paymentApiPath);
+  const providerFields: Record<string, string> = {};
+  if (existing?.providerFields && typeof existing.providerFields === 'object' && !Array.isArray(existing.providerFields)) {
+    for (const [key, value] of Object.entries(existing.providerFields as Record<string, unknown>)) {
+      if (typeof value === 'string') providerFields[key] = value;
+    }
+  }
+
+  for (const field of customFields) {
+    const hasIncoming = Object.prototype.hasOwnProperty.call(submittedFields, field.key);
+    const incoming = submittedFields[field.key];
+    const stored = storedCourierField(existing, field.key);
+    if (field.secret) {
+      const plaintext = !incoming || incoming.includes(mask) ? decryptCourierSecret(stored) : incoming.trim() || decryptCourierSecret(stored);
+      const encrypted = encryptCredential(plaintext);
+      if (encrypted) providerFields[field.key] = encrypted;
+      else delete providerFields[field.key];
+    } else if (hasIncoming) {
+      if (incoming?.trim()) providerFields[field.key] = incoming.trim();
+      else delete providerFields[field.key];
+    }
+  }
+
+  const candidateRow = {
+    provider: providerId,
+    apiKey,
+    secretKey,
+    baseUrl,
+    webhookSecret,
+    paymentApiPath,
+    providerFields: providerFields as Prisma.InputJsonValue,
+  };
+  const effectiveCredentials = providerCredentials(candidateRow as unknown as CourierAccount, providerId);
+  if (input.isActive) {
+    for (const field of declaredFields.filter((entry) => entry.required)) {
+      const value = ['apiKey', 'secretKey', 'baseUrl', 'webhookSecret', 'paymentApiPath'].includes(field.key)
+        ? effectiveCredentials[field.key as keyof CourierCredentials]
+        : effectiveCredentials.fields?.[field.key];
+      if (typeof value !== 'string' || value.trim().length === 0) {
+        throw new ValidationError(`${field.label} is required before this provider can be enabled.`, { [field.key]: ['Required'] });
+      }
+    }
+    if (!provider.isConfigured(effectiveCredentials)) {
+      throw new ValidationError(`${provider.info.name} is not fully configured. Complete its required settings before enabling it.`);
+    }
+  }
+
+  const saved = await prisma.$transaction(async (tx) => {
+    const account = await tx.courierAccount.upsert({
+      where: { provider: providerId },
       create: {
-        provider: input.provider,
+        provider: providerId,
         isActive: input.isActive,
         isDefault: input.isDefault,
         apiKey,
         secretKey,
-        baseUrl: input.baseUrl ?? null,
-        webhookUrl: input.webhookUrl ?? existing?.webhookUrl ?? null,
+        baseUrl,
+        webhookUrl: input.webhookUrl?.trim() || null,
         webhookSecret,
-        paymentApiPath: input.paymentApiPath?.trim() || null,
+        paymentApiPath,
+        providerFields: providerFields as Prisma.InputJsonValue,
       },
       update: {
         isActive: input.isActive,
         isDefault: input.isDefault,
         apiKey,
         secretKey,
-        baseUrl: input.baseUrl ?? null,
-        webhookUrl: input.webhookUrl ?? existing?.webhookUrl ?? null,
+        baseUrl,
+        webhookUrl: input.webhookUrl?.trim() || existing?.webhookUrl || null,
         webhookSecret,
-        paymentApiPath: input.paymentApiPath?.trim() || null,
+        paymentApiPath,
+        providerFields: providerFields as Prisma.InputJsonValue,
       },
       select: { id: true, provider: true },
     });
     if (input.isDefault) {
-      // Exactly one default: everything else is cleared in the same transaction.
-      await tx.courierAccount.updateMany({ where: { id: { not: saved.id } }, data: { isDefault: false } });
+      await tx.courierAccount.updateMany({ where: { id: { not: account.id } }, data: { isDefault: false } });
     }
     await recordActivity(tx, actor, {
       module: 'settings',
       action: 'COURIER_ACCOUNT_SAVED',
       entityType: 'CourierAccount',
-      entityId: saved.id,
-      entityRef: saved.provider,
-      afterData: { isActive: input.isActive, isDefault: input.isDefault, hasApiKey: Boolean(apiKey) },
+      entityId: account.id,
+      entityRef: account.provider,
+      afterData: {
+        isActive: input.isActive,
+        isDefault: input.isDefault,
+        configured: provider.isConfigured(effectiveCredentials),
+        credentialFields: declaredFields.map((field) => ({ key: field.key, configured: Boolean(
+          ['apiKey', 'secretKey', 'baseUrl', 'webhookSecret', 'paymentApiPath'].includes(field.key)
+            ? effectiveCredentials[field.key as keyof CourierCredentials]
+            : effectiveCredentials.fields?.[field.key],
+        ) })),
+      },
     });
-    return saved;
+    return account;
   });
-  return { id: account.id };
+  return { id: saved.id };
+}
+
+export async function testCourierConnection(user: SessionUser, providerId: string): Promise<{ message: string }> {
+  if (!user.isAdministrator && !user.permissions.has('settings.manage')) {
+    throw new ForbiddenError('You need the settings.manage permission to test courier connections.');
+  }
+  const resolved = await resolveSpecific(providerId.trim().toLowerCase());
+  if (!resolved.provider.isConfigured(resolved.credentials)) {
+    throw new DomainError(`${resolved.provider.info.name} is not fully configured. Save its required settings first.`, 'COURIER_NOT_CONFIGURED');
+  }
+  let result: { ok: boolean; message: string };
+  try {
+    result = await testCourierConnectionAdapter(resolved.provider, resolved.credentials);
+  } catch (error) {
+    await recordActivity(prisma, user, {
+      module: 'settings',
+      action: 'COURIER_CONNECTION_TESTED',
+      entityType: 'CourierAccount',
+      entityId: resolved.accountId,
+      entityRef: resolved.provider.info.id,
+      afterData: { ok: false, code: error instanceof CourierIntegrationError ? error.code : 'COURIER_CONNECTION_FAILED' },
+    });
+    if (error instanceof CourierIntegrationError) throw integrationDomainError(resolved.provider.info.name, error);
+    throw error;
+  }
+  if (!result.ok) {
+    await recordActivity(prisma, user, {
+      module: 'settings',
+      action: 'COURIER_CONNECTION_TESTED',
+      entityType: 'CourierAccount',
+      entityId: resolved.accountId,
+      entityRef: resolved.provider.info.id,
+      afterData: { ok: false, code: 'COURIER_CONNECTION_FAILED' },
+    });
+    throw new DomainError(result.message, 'COURIER_CONNECTION_FAILED');
+  }
+  await recordActivity(prisma, user, {
+    module: 'settings',
+    action: 'COURIER_CONNECTION_TESTED',
+    entityType: 'CourierAccount',
+    entityId: resolved.accountId,
+    entityRef: resolved.provider.info.id,
+    afterData: { ok: true },
+  });
+  return { message: result.message };
 }
 
 export async function clearCourierAccount(actor: SessionUser, providerId: string): Promise<void> {
-  const existing = await prisma.courierAccount.findUnique({ where: { provider: providerId }, select: { id: true } });
+  const normalizedProviderId = providerId.trim().toLowerCase();
+  const existing = await prisma.courierAccount.findUnique({ where: { provider: normalizedProviderId }, select: { id: true } });
   if (!existing) return;
   await prisma.$transaction(async (tx) => {
     await tx.courierAccount.delete({ where: { id: existing.id } });
@@ -180,7 +348,7 @@ export async function clearCourierAccount(actor: SessionUser, providerId: string
       action: 'COURIER_ACCOUNT_CLEARED',
       entityType: 'CourierAccount',
       entityId: existing.id,
-      entityRef: providerId,
+      entityRef: normalizedProviderId,
     });
   });
 }
@@ -208,7 +376,7 @@ async function loadBookingOrder(orderId: string) {
       id: true,
       code: true,
       storeId: true,
-      internalStatus: true,
+      status: true,
       courierStatus: true,
       customerName: true,
       customerPhone: true,
@@ -226,7 +394,8 @@ async function loadBookingOrder(orderId: string) {
         orderBy: { position: 'asc' },
         select: { productTitle: true, variantLabel: true, quantity: true, status: true },
       },
-      consignment: { select: { id: true } },
+      consignment: { select: { id: true, cancelledAt: true } },
+      version: true,
     },
   });
 }
@@ -265,22 +434,26 @@ async function prepareCourierBooking(
   const order = await loadBookingOrder(input.orderId);
   if (!order) throw new NotFoundError('Order');
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  assertOrderNotCancelledExchange(order);
   if (order.consignment) throw new DomainError('This order already has a courier booking. Refresh its tracking instead of booking another parcel.', 'ALREADY_BOOKED');
-  if (order.internalStatus !== 'CONFIRMED') {
-    const current = order.internalStatus.replaceAll('_', ' ').toLowerCase();
+  if (order.status !== 'CONFIRMED') {
+    const current = order.status.replaceAll('_', ' ').toLowerCase();
     throw new DomainError(`Must be Confirmed before courier booking (currently ${current}).`, 'ORDER_NOT_CONFIRMED');
   }
 
   const resolved = input.provider ? await resolveSpecific(input.provider) : await resolveCourierForOrder(order.id);
   if (!resolved) {
     throw new DomainError(
-      'No courier is configured. Add Steadfast credentials in Settings → Courier, or set up the demo courier in development.',
+      'No courier is configured. Set up a registered booking provider in Settings → Courier; development builds can also use the demo simulator.',
       'NO_COURIER',
     );
   }
   const { provider, credentials } = resolved;
   if (!provider.isConfigured(credentials)) {
     throw new DomainError(`${provider.info.name} is not fully configured. Add its credentials in Settings → Courier.`, 'COURIER_NOT_CONFIGURED');
+  }
+  if (!hasCourierCapability(provider, 'booking')) {
+    throw new DomainError(`${provider.info.name} does not support courier booking.`, 'COURIER_CAPABILITY_UNSUPPORTED');
   }
   if (provider.info.id === 'demo' && !isCourierDemoAllowed()) {
     throw new DomainError('The demo courier only runs in development builds.', 'DEMO_FORBIDDEN');
@@ -302,8 +475,8 @@ async function prepareCourierBooking(
     codAmount,
     request: {
       orderId: order.id,
-      // The order code is unique, immutable, and valid for Steadfast's invoice
-      // charset. It is reused for every retry and payout reconciliation.
+      // The order code is unique and immutable; adapters may use it as their
+      // stable booking reference and payout reconciliation key.
       orderCode: order.code,
       recipientName,
       recipientPhone,
@@ -326,11 +499,11 @@ function jsonInput(value: unknown): Prisma.InputJsonValue {
 async function persistBooking(user: SessionUser, prepared: PreparedBooking, result: import('@/integrations/courier/types').CourierBookingResult): Promise<void> {
   const { order, resolved, recipientName, recipientPhone, recipientAddress, note, codAmount } = prepared;
   const { provider } = resolved;
-  const rawStatus = result.rawStatus || 'in_review';
+  const rawStatus = result.rawStatus || 'unknown';
   await withTransaction(async (tx) => {
     const latestOrder = await tx.order.findUnique({
       where: { id: order.id },
-      select: { internalStatus: true, metadata: true },
+      select: { status: true, metadata: true },
     });
     if (!latestOrder) throw new NotFoundError('Order');
     await tx.courierConsignment.create({
@@ -352,6 +525,7 @@ async function persistBooking(user: SessionUser, prepared: PreparedBooking, resu
         metadata: {
           invoice: result.invoice,
           rawStatus,
+          normalizedStatus: result.status,
           lastSyncedAt: null,
           ...(result.serviceAlert ? { serviceAlert: result.serviceAlert } : {}),
         },
@@ -361,16 +535,13 @@ async function persistBooking(user: SessionUser, prepared: PreparedBooking, resu
     // Booking success is the only ordinary route from Confirmed to Ready to
     // Dispatch. Guard the write against a status change that raced the external
     // request; the successful courier booking is still retained if that happens.
-    if (latestOrder.internalStatus === 'CONFIRMED') {
+    if (latestOrder.status === 'CONFIRMED') {
       const moved = await tx.order.updateMany({
-        where: { id: order.id, internalStatus: 'CONFIRMED' },
-        data: { internalStatus: 'READY_TO_DISPATCH', version: { increment: 1 } },
+        where: { id: order.id, status: 'CONFIRMED' },
+        data: { status: 'READY_TO_DISPATCH', version: { increment: 1 } },
       });
       if (moved.count === 1) {
-        await tx.orderLine.updateMany({
-          where: { orderId: order.id, status: { in: ['PENDING', 'CONFIRMED'] } },
-          data: { status: 'READY_TO_DISPATCH' },
-        });
+        await moveLinesToReady(tx, user, order.id, order.code, order.storeId, `Booked with ${provider.info.name}`);
         await tx.orderStatusHistory.create({
           data: {
             orderId: order.id,
@@ -402,13 +573,31 @@ async function persistBooking(user: SessionUser, prepared: PreparedBooking, resu
         isSystem: false,
       },
     });
-    await setCourierStatusFromProvider(tx, order.id, toCourierStatus(rawStatus), {
+    await setCourierStatusFromProvider(tx, order.id, toCourierStatus(result.status), {
       note: `Booked with ${provider.info.name}`,
       actorName: user.name,
       isSystem: false,
       trackingCode: result.trackingCode,
       consignmentStatus: rawStatus,
     });
+    if (result.status === 'unknown') {
+      const reviewNote = `${provider.info.name} accepted the booking but reported an unrecognized courier status "${rawStatus}". The raw status was retained and staff review is required.`;
+      await tx.order.update({
+        where: { id: order.id },
+        data: { courierSyncStatus: 'REQUIRED', courierSyncNote: reviewNote, version: { increment: 1 } },
+      });
+      await recordActivity(tx, user, {
+        module: 'orders',
+        action: 'COURIER_STATUS_UNKNOWN',
+        entityType: 'Order',
+        entityId: order.id,
+        entityRef: order.code,
+        storeId: order.storeId,
+        reason: reviewNote,
+        beforeData: { courierStatus: order.courierStatus },
+        afterData: { courierStatus: 'UNKNOWN', rawStatus },
+      });
+    }
     await recordActivity(tx, user, {
       module: 'orders',
       action: 'COURIER_BOOKED',
@@ -417,7 +606,7 @@ async function persistBooking(user: SessionUser, prepared: PreparedBooking, resu
       entityRef: order.code,
       storeId: order.storeId,
       beforeData: { courierStatus: order.courierStatus },
-      afterData: { courierStatus: toCourierStatus(rawStatus), provider: provider.info.id, invoice: result.invoice, trackingCode: result.trackingCode },
+      afterData: { courierStatus: toCourierStatus(result.status), provider: provider.info.id, invoice: result.invoice, trackingCode: result.trackingCode },
     });
   });
 }
@@ -463,7 +652,7 @@ export async function bookConsignment(
   const prepared = await prepareCourierBooking(user, input);
   let result: import('@/integrations/courier/types').CourierBookingResult;
   try {
-    result = await prepared.resolved.provider.book(prepared.resolved.credentials, prepared.request);
+    result = await bookWithCourier(prepared.resolved.provider, prepared.resolved.credentials, prepared.request);
   } catch (error) {
     if (error instanceof CourierIntegrationError) throw integrationDomainError(prepared.resolved.provider.info.name, error);
     throw error;
@@ -505,14 +694,14 @@ export async function bookConsignmentsBulk(
       continue;
     }
 
-    if (provider.bookBulk && group.length > 1) {
+    if (hasCourierCapability(provider, 'bulkBooking') && group.length > 1) {
       let results: import('@/integrations/courier/types').CourierBulkBookingResult[];
       try {
-        results = await provider.bookBulk(first.resolved.credentials, group.map((item) => item.request));
+        results = await bulkBookWithCourier(provider, first.resolved.credentials, group.map((item) => item.request));
       } catch (error) {
         const reason = error instanceof CourierIntegrationError
           ? integrationDomainError(provider.info.name, error).message
-          : (error instanceof Error ? error.message : 'Steadfast bulk booking failed.');
+          : (error instanceof Error ? error.message : `${provider.info.name} bulk booking failed.`);
         for (const item of group) failed.push({ orderId: item.order.id, code: item.order.code, reason });
         continue;
       }
@@ -520,15 +709,15 @@ export async function bookConsignmentsBulk(
       for (let index = 0; index < group.length; index += 1) {
         const item = group[index]!;
         const result = results[index];
-        if (!result || result.invoice !== item.request.orderCode) {
-          failed.push({ orderId: item.order.id, code: item.order.code, reason: result?.message ?? 'Steadfast did not return a matching result for this invoice; nothing was attached.' });
+        if (!result || result.invoice !== item.request.orderCode || (result.booking && result.booking.invoice !== item.request.orderCode)) {
+          failed.push({ orderId: item.order.id, code: item.order.code, reason: result?.message ?? `${provider.info.name} did not return a matching result for this invoice; nothing was attached.` });
           continue;
         }
         if (!result.success || !result.booking) {
           const fieldSummary = result.fieldErrors
             ? Object.entries(result.fieldErrors).map(([field, messages]) => `${field}: ${messages.join(', ')}`).join('; ')
             : null;
-          failed.push({ orderId: item.order.id, code: item.order.code, reason: fieldSummary ?? result.message ?? 'Steadfast did not book this parcel.' });
+          failed.push({ orderId: item.order.id, code: item.order.code, reason: fieldSummary ?? result.message ?? `${provider.info.name} did not book this parcel.` });
           continue;
         }
         try {
@@ -543,7 +732,7 @@ export async function bookConsignmentsBulk(
 
     for (const item of group) {
       try {
-        const result = await provider.book(item.resolved.credentials, item.request);
+        const result = await bookWithCourier(provider, item.resolved.credentials, item.request);
         await safelyPersistBooking(user, item, result);
         updated.push({ orderId: item.order.id, code: item.order.code });
       } catch (error) {
@@ -558,9 +747,10 @@ export async function bookConsignmentsBulk(
 }
 
 export async function resolveSpecific(providerId: string): Promise<ResolvedCourier> {
-  const account = await prisma.courierAccount.findUnique({ where: { provider: providerId } });
-  const provider = getProvider(providerId);
-  const credentials = providerCredentials(account, providerId);
+  const normalizedProviderId = providerId.trim().toLowerCase();
+  const account = await prisma.courierAccount.findUnique({ where: { provider: normalizedProviderId } });
+  const provider = getProvider(normalizedProviderId);
+  const credentials = providerCredentials(account, normalizedProviderId);
   return { provider, credentials, accountId: account?.id ?? null, source: 'order', configured: provider.isConfigured(credentials) };
 }
 
@@ -580,7 +770,8 @@ export async function recordManualConsignment(
       id: true,
       code: true,
       storeId: true,
-      internalStatus: true,
+      status: true,
+      isExchange: true,
       courierStatus: true,
       customerName: true,
       customerPhone: true,
@@ -593,6 +784,7 @@ export async function recordManualConsignment(
   });
   if (!order) throw new NotFoundError('Order');
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  assertOrderNotCancelledExchange(order);
   /*
    * A tracking code is the courier's receipt for a parcel in their hands. It only
    * exists once the order has actually gone to them, so until then there is
@@ -612,8 +804,8 @@ export async function recordManualConsignment(
   // Recording an external booking is still a booking: without an existing
   // consignment it may only be recorded while Confirmed. Filling a tracking-code
   // gap on an already-saved consignment does not create another booking.
-  if (!order.consignment && order.internalStatus !== 'CONFIRMED') {
-    throw new DomainError(`Must be Confirmed before courier booking (currently ${order.internalStatus.replaceAll('_', ' ').toLowerCase()}).`, 'ORDER_NOT_CONFIRMED');
+  if (!order.consignment && order.status !== 'CONFIRMED') {
+    throw new DomainError(`Must be Confirmed before courier booking (currently ${order.status.replaceAll('_', ' ').toLowerCase()}).`, 'ORDER_NOT_CONFIRMED');
   }
   const clash = await prisma.courierConsignment.findFirst({ where: { trackingCode: input.trackingCode }, select: { id: true } });
   if (clash) throw new DomainError('That tracking code is already attached to another order.', 'TRACKING_IN_USE');
@@ -668,12 +860,9 @@ export async function recordManualConsignment(
         submittedById: user.id,
       },
     });
-    if (order.internalStatus === 'CONFIRMED') {
-      await tx.order.update({ where: { id: order.id }, data: { internalStatus: 'READY_TO_DISPATCH', version: { increment: 1 } } });
-      await tx.orderLine.updateMany({
-        where: { orderId: order.id, status: { in: ['PENDING', 'CONFIRMED'] } },
-        data: { status: 'READY_TO_DISPATCH' },
-      });
+    if (order.status === 'CONFIRMED') {
+      await tx.order.update({ where: { id: order.id }, data: { status: 'READY_TO_DISPATCH', version: { increment: 1 } } });
+      await moveLinesToReady(tx, user, order.id, order.code, order.storeId, `External courier booking recorded · ${input.reason.trim()}`);
       await tx.orderStatusHistory.create({
         data: {
           orderId: order.id,
@@ -726,14 +915,16 @@ export async function attemptCourierCancellationForOrderCancellation(
       id: true,
       code: true,
       storeId: true,
-      internalStatus: true,
+      status: true,
+      isExchange: true,
       courierStatus: true,
       consignment: { select: { id: true, provider: true, consignmentId: true, trackingCode: true, cancelledAt: true } },
     },
   });
   if (!order) throw new NotFoundError('Order');
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
-  if (!['READY_TO_DISPATCH', 'CANCELLED'].includes(order.internalStatus) || !order.consignment || order.consignment.cancelledAt) return;
+  assertOrderNotCancelledExchange(order);
+  if (!['READY_TO_DISPATCH', 'CANCELLED'].includes(order.status) || !order.consignment || order.consignment.cancelledAt) return;
 
   const recordFailure = async (detail: string, event = 'COURIER_CANCEL_FAILED') => {
     await withTransaction(async (tx) => {
@@ -774,7 +965,11 @@ export async function attemptCourierCancellationForOrderCancellation(
       await recordFailure('Courier cancellation is unavailable because the configured provider or credentials are missing.');
       return;
     }
-    const result = await resolved.provider.cancel(resolved.credentials, order.consignment);
+    if (!hasCourierCapability(resolved.provider, 'cancellation')) {
+      await recordFailure(`${resolved.provider.info.name} does not support remote cancellation. Contact the carrier; the order cancellation was not blocked.`, 'COURIER_CAPABILITY_UNSUPPORTED');
+      return;
+    }
+    const result = await cancelWithCourier(resolved.provider, resolved.credentials, order.consignment);
     if (!result.cancelled) {
       await recordFailure(`Courier refused cancellation: ${result.detail ?? 'no detail supplied.'}`);
       return;
@@ -805,6 +1000,69 @@ export async function attemptCourierCancellationForOrderCancellation(
   }
 }
 
+/**
+ * Resumes a booked order that was paused (On hold) or short-shipped (Pre-order).
+ *
+ * Policy §3.2: from On hold or Pre-order a booked order goes straight back to
+ * Ready to dispatch, and only when every line has the stock to be reserved
+ * again (§3.4). The consignment already exists, so nothing is sent to the
+ * courier here — this only re-establishes the reservation.
+ */
+export async function resumeBookedOrder(
+  user: SessionUser,
+  input: { orderId: string },
+): Promise<{ moved: number; from: string }> {
+  requireCourierPermission(user);
+  return withTransaction(async (tx) => {
+    const order = await loadBookingOrder(input.orderId);
+    if (!order) throw new NotFoundError('Order');
+    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    assertOrderNotCancelledExchange(order);
+    if (!['ON_HOLD', 'PRE_ORDER'].includes(order.status)) {
+      throw new DomainError('Only an On hold or Pre-order order can be resumed to Ready to dispatch.', 'NOT_RESUMABLE');
+    }
+    if (!order.consignment || order.consignment.cancelledAt) {
+      throw new DomainError('This order has no active courier booking to resume.', 'NOT_BOOKED');
+    }
+    const shortages = await stockShortagesFor(order.id, user);
+    if (shortages.length > 0) {
+      const first = shortages[0]!;
+      throw new DomainError(
+        `Not enough stock to resume: ${first.sku} needs ${first.required}, ${first.available} available.`,
+        'INSUFFICIENT_STOCK',
+      );
+    }
+    const updated = await tx.order.updateMany({
+      where: { id: order.id, status: { in: ['ON_HOLD', 'PRE_ORDER'] }, version: order.version },
+      data: { status: 'READY_TO_DISPATCH', version: { increment: 1 } },
+    });
+    if (updated.count !== 1) throw new ConflictError('The order changed while it was being resumed. Reload and try again.');
+    const moved = await moveLinesToReady(tx, user, order.id, order.code, order.storeId, 'Resumed from the courier booking');
+    await tx.orderStatusHistory.create({
+      data: {
+        orderId: order.id,
+        fromStatus: order.status,
+        toStatus: 'READY_TO_DISPATCH',
+        scope: 'ORDER',
+        reason: 'Resumed from the courier booking',
+        actorId: user.id,
+        actorName: user.name,
+      },
+    });
+    await recordActivity(tx, user, {
+      module: 'orders',
+      action: 'COURIER_BOOKING_RESUMED',
+      entityType: 'Order',
+      entityId: order.id,
+      entityRef: order.code,
+      storeId: order.storeId,
+      beforeData: { status: order.status },
+      afterData: { status: 'READY_TO_DISPATCH', lines: moved.moved },
+    });
+    return { moved: moved.moved, from: order.status };
+  });
+}
+
 export async function cancelConsignment(user: SessionUser, input: { orderId: string; reason: string }): Promise<void> {
   requireCourierPermission(user);
   if (input.reason.trim().length < 5) throw new ValidationError('A cancellation reason of at least 5 characters is required.', { reason: ['Required'] });
@@ -814,12 +1072,15 @@ export async function cancelConsignment(user: SessionUser, input: { orderId: str
       id: true,
       code: true,
       storeId: true,
+      status: true,
+      isExchange: true,
       courierStatus: true,
       consignment: { select: { id: true, provider: true, consignmentId: true, trackingCode: true, cancelledAt: true } },
     },
   });
   if (!order) throw new NotFoundError('Order');
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  assertOrderNotCancelledExchange(order);
   if (!order.consignment) throw new DomainError('This order has no consignment to cancel.', 'NO_CONSIGNMENT');
   if (order.consignment.cancelledAt) throw new DomainError('This consignment was already cancelled.', 'ALREADY_CANCELLED');
   if (['DELIVERED', 'RETURNED', 'PARTIAL_DELIVERED'].includes(order.courierStatus)) {
@@ -832,7 +1093,10 @@ export async function cancelConsignment(user: SessionUser, input: { orderId: str
     if (!resolved.provider.isConfigured(resolved.credentials)) {
       throw new DomainError('Courier credentials are missing, so the parcel cannot be cancelled at the courier.', 'COURIER_NOT_CONFIGURED');
     }
-    const result = await resolved.provider.cancel(resolved.credentials, order.consignment);
+    if (!hasCourierCapability(resolved.provider, 'cancellation')) {
+      throw new DomainError(`${resolved.provider.info.name} does not support remote cancellation.`, 'COURIER_CAPABILITY_UNSUPPORTED');
+    }
+    const result = await cancelWithCourier(resolved.provider, resolved.credentials, order.consignment);
     if (!result.cancelled)
       throw new DomainError(`The courier refused the cancellation: ${result.detail ?? 'no detail'}`, 'COURIER_CANCEL_FAILED');
     detail = result.detail;
@@ -876,12 +1140,14 @@ export async function syncCourierStatus(
       storeId: true,
       courierStatus: true,
       courierSyncStatus: true,
-      internalStatus: true,
+      status: true,
+      isExchange: true,
       consignment: { select: { id: true, provider: true, consignmentId: true, trackingCode: true, submittedAt: true, status: true, metadata: true } },
     },
   });
   if (!order) throw new NotFoundError('Order');
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  assertOrderNotCancelledExchange(order);
   if (!order.consignment) throw new DomainError('This order has no consignment to sync.', 'NO_CONSIGNMENT');
   if (order.consignment.provider === 'manual') {
     throw new DomainError('A manually booked parcel cannot be polled — update the status by hand.', 'MANUAL_COURIER');
@@ -896,8 +1162,12 @@ export async function syncCourierStatus(
   const lastSyncedAt = typeof existingMetadata.lastSyncedAt === 'string' ? existingMetadata.lastSyncedAt : null;
   if (lastSyncedAt && Date.now() - Date.parse(lastSyncedAt) < 60_000) {
     const rawStatus = order.consignment.status || 'unknown';
+    const storedNormalized = existingMetadata.normalizedStatus;
+    const normalizedStatus: CourierProviderStatus = typeof storedNormalized === 'string' && ['booked', 'in_transit', 'delivered', 'partial_delivered', 'returned', 'cancelled', 'unknown'].includes(storedNormalized)
+      ? storedNormalized as CourierProviderStatus
+      : 'unknown';
     return {
-      status: toCourierStatus(rawStatus),
+      status: storedNormalized ? toCourierStatus(normalizedStatus) : order.courierStatus,
       rawStatus,
       changed: false,
       needsSync: order.courierSyncStatus === 'REQUIRED',
@@ -906,14 +1176,17 @@ export async function syncCourierStatus(
     };
   }
 
-  const snapshot = await resolved.provider.track(resolved.credentials, {
+  if (!hasCourierCapability(resolved.provider, 'tracking')) {
+    throw new DomainError(`${resolved.provider.info.name} does not support status tracking.`, 'COURIER_CAPABILITY_UNSUPPORTED');
+  }
+  const snapshot = await trackWithCourier(resolved.provider, resolved.credentials, {
     consignmentId: order.consignment.consignmentId,
     trackingCode: order.consignment.trackingCode,
     invoice: order.code,
     bookedAt: order.consignment.submittedAt.toISOString(),
   });
   const rawStatus = snapshot.rawStatus || 'unknown';
-  const nextStatus = toCourierStatus(rawStatus);
+  const nextStatus = toCourierStatus(snapshot.status);
   const allowed = canTransitionCourier(order.courierStatus, nextStatus);
   const same = order.courierStatus === nextStatus;
   const syncedAt = new Date();
@@ -928,6 +1201,7 @@ export async function syncCourierStatus(
         metadata: {
           ...metadata,
           rawStatus,
+          normalizedStatus: snapshot.status,
           lastSyncedAt: syncedAt.toISOString(),
           ...(snapshot.returnStatus ? { returnStatus: snapshot.returnStatus } : {}),
           ...(snapshot.note ? { latestTrackingMessage: snapshot.note } : {}),
@@ -951,7 +1225,7 @@ export async function syncCourierStatus(
           providerEventId: `poll:${eventKey}`,
           orderId: order.id,
           eventType: 'tracking_update',
-          normalizedStatus: toCourierStatus(event.rawStatus),
+          normalizedStatus: toCourierStatus(event.status),
           payload: jsonInput(eventPayload),
           processingResult: event.note?.slice(0, 500) ?? `Tracking event synchronized from ${resolved.provider.info.name}.`,
           processed: true,
@@ -961,6 +1235,33 @@ export async function syncCourierStatus(
         };
       });
       await tx.courierEvent.createMany({ data, skipDuplicates: true });
+    }
+
+    if (snapshot.status === 'unknown') {
+      const note = `${resolved.provider.info.name} reported an unrecognized courier status "${rawStatus}". The raw status was retained and staff review is required.`;
+      await tx.order.update({
+        where: { id: order.id },
+        data: { courierSyncStatus: 'REQUIRED', courierSyncNote: note, version: { increment: 1 } },
+      });
+      await recordActivity(tx, user, {
+        module: 'orders',
+        action: 'COURIER_STATUS_UNKNOWN',
+        entityType: 'Order',
+        entityId: order.id,
+        entityRef: order.code,
+        storeId: order.storeId,
+        reason: note,
+        beforeData: { courierStatus: order.courierStatus },
+        afterData: { courierStatus: order.courierStatus, rawStatus },
+      });
+      return {
+        status: nextStatus,
+        rawStatus,
+        changed: false,
+        needsSync: true,
+        note,
+        lastSyncedAt: syncedAt.toISOString(),
+      };
     }
 
     if (same) {
@@ -1057,7 +1358,7 @@ function webhookEventId(input: {
   // Provider event ids are authoritative. A caller-supplied transport key must
   // never make the same provider event apply twice under a different identifier.
   const source = input.event.providerEventId || idempotencyKey || input.rawBody;
-  const containsCredential = [input.credentials.apiKey, input.credentials.secretKey, input.credentials.webhookSecret]
+  const containsCredential = [input.credentials.apiKey, input.credentials.secretKey, input.credentials.baseUrl, input.credentials.webhookSecret, input.credentials.paymentApiPath, ...Object.values(input.credentials.fields ?? {})]
     .some((secret) => Boolean(secret && source.includes(secret)));
   if (!containsCredential && source.length <= 120 && /^[\w.:/-]+$/.test(source)) return source;
   return createHash('sha256').update(source).digest('hex');
@@ -1129,7 +1430,7 @@ async function processStoredCourierEvent(input: {
     }
 
     const matchedConsignment = await findWebhookConsignment(tx, input.providerId, input.event);
-    const nextStatus = input.event.status ? toCourierStatus(input.event.status) : null;
+    const nextStatus = input.event.status ? toCourierStatus(input.event.normalizedStatus ?? 'unknown') : null;
     let result = `Recorded ${input.event.eventType} notification.`;
     let orderId: string | null = null;
     let processed = true;
@@ -1139,8 +1440,8 @@ async function processStoredCourierEvent(input: {
       // Different provider event IDs can arrive concurrently. Lock the parcel
       // and order before reading the saved timestamp/status so a stale event is
       // checked against the latest committed webhook, not a racing snapshot.
-      await tx.$queryRaw`SELECT id FROM CourierConsignment WHERE id = ${matchedConsignment.id} FOR UPDATE`;
-      await tx.$queryRaw`SELECT id FROM \`Order\` WHERE id = ${matchedConsignment.orderId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "CourierConsignment" WHERE "id" = ${matchedConsignment.id} FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${matchedConsignment.orderId} FOR UPDATE`;
       const consignment = await tx.courierConsignment.findUniqueOrThrow({
         where: { id: matchedConsignment.id },
         select: { id: true, orderId: true, status: true, metadata: true },
@@ -1151,6 +1452,10 @@ async function processStoredCourierEvent(input: {
         select: { id: true, code: true, storeId: true, courierStatus: true },
       });
       if (eventKind === 'delivery_status' && order && input.event.status && nextStatus) {
+        // An active parcel may still report after its exchange replacement is
+        // cancelled. Preserve provider facts and any review signal on the
+        // courier dimension; user-initiated courier actions are guarded above,
+        // and this path never reopens the order or its cancelled lines.
         const rawPayload = eventMetadata(input.event.payload);
         const metadata = eventMetadata(consignment.metadata);
         const incomingAt = webhookTimestamp(input.event.occurredAt);
@@ -1168,8 +1473,9 @@ async function processStoredCourierEvent(input: {
           (incomingAt && previousAt && incomingAt.getTime() < previousAt.getTime()) ||
           sameTimeDifferentStatus || ambiguousTerminalCorrectionWithoutTime,
         );
+        const unrecognizedStatus = input.event.normalizedStatus === null || input.event.normalizedStatus === 'unknown';
         const allowed = canTransitionCourier(order.courierStatus, nextStatus);
-        const applied = !outOfOrder && allowed && order.courierStatus !== nextStatus
+        const applied = !unrecognizedStatus && !outOfOrder && allowed && order.courierStatus !== nextStatus
           ? await setCourierStatusFromProvider(tx, order.id, nextStatus, {
               note: input.event.note,
               actorName: input.provider.info.name,
@@ -1189,6 +1495,7 @@ async function processStoredCourierEvent(input: {
               ...metadata,
               invoice: input.event.invoice ?? metadata.invoice ?? order.code,
               rawStatus: input.event.status,
+              normalizedStatus: input.event.normalizedStatus ?? 'unknown',
               latestDeliveryStatusAt: input.event.occurredAt,
               ...(codAmount !== undefined ? { reportedCodAmount: codAmount } : {}),
               ...(deliveryCharge !== undefined ? { reportedDeliveryCharge: deliveryCharge } : {}),
@@ -1202,20 +1509,24 @@ async function processStoredCourierEvent(input: {
           },
         });
 
-        if (outOfOrder || !allowed) {
+        if (outOfOrder || unrecognizedStatus || !allowed) {
           const conflict = outOfOrder
             ? `${input.provider.info.name} sent a stale or unordered delivery event (${input.event.status} at ${input.event.occurredAt ?? 'unknown time'}); the current courier status ${order.courierStatus} was preserved.`
-            : `${input.provider.info.name} reports ${input.event.status}; the courier workflow does not allow it from ${order.courierStatus}. The current courier status was preserved.`;
+            : unrecognizedStatus
+              ? `${input.provider.info.name} reported an unrecognized courier status "${input.event.status}". The raw status was retained and staff review is required.`
+              : `${input.provider.info.name} reports ${input.event.status}; the courier workflow does not allow it from ${order.courierStatus}. The current courier status was preserved.`;
           await tx.order.update({
             where: { id: order.id },
             data: { courierSyncStatus: 'REQUIRED', courierSyncNote: conflict, version: { increment: 1 } },
           });
           result = outOfOrder
             ? `Out-of-order courier event stored but not applied; ${order.courierStatus} remains current.`
-            : `Courier transition conflict stored but not applied; ${order.courierStatus} remains current.`;
+            : unrecognizedStatus
+              ? `Unknown courier status stored but not applied; ${order.courierStatus} remains current and needs review.`
+              : `Courier transition conflict stored but not applied; ${order.courierStatus} remains current.`;
           await recordActivity(tx, input.actor ?? null, {
             module: 'orders',
-            action: outOfOrder ? 'COURIER_WEBHOOK_OUT_OF_ORDER' : 'COURIER_SYNC_CONFLICT',
+            action: outOfOrder ? 'COURIER_WEBHOOK_OUT_OF_ORDER' : unrecognizedStatus ? 'COURIER_STATUS_UNKNOWN' : 'COURIER_SYNC_CONFLICT',
             entityType: 'Order',
             entityId: order.id,
             entityRef: order.code,
@@ -1229,7 +1540,7 @@ async function processStoredCourierEvent(input: {
         } else {
           result = `Courier status moved to ${nextStatus}; external status is ${input.event.status}.`;
         }
-        if (!outOfOrder && allowed && ['PARTIAL_DELIVERED', 'DELIVERED', 'RETURNED'].includes(nextStatus)) {
+        if (!outOfOrder && !unrecognizedStatus && allowed && ['PARTIAL_DELIVERED', 'DELIVERED', 'RETURNED'].includes(nextStatus)) {
           await applyCourierDeliveryPolicy(tx, order.id, nextStatus as 'DELIVERED' | 'PARTIAL_DELIVERED' | 'RETURNED', {
             providerName: input.provider.info.name,
             rawStatus: input.event.status,
@@ -1326,28 +1637,33 @@ export async function processCourierWebhook(input: {
   headers: Headers;
   payload: unknown;
 }): Promise<WebhookResult> {
-  if (input.provider === 'demo' && !isCourierDemoAllowed()) {
+  const providerId = input.provider.trim().toLowerCase();
+  if (providerId === 'demo' && !isCourierDemoAllowed()) {
     return { accepted: false, duplicate: false, reason: 'The demo courier is disabled outside development builds.', statusCode: 403 };
   }
   let provider: ReturnType<typeof getProvider>;
   try {
-    provider = getProvider(input.provider);
+    provider = getProvider(providerId);
   } catch {
     return { accepted: false, duplicate: false, reason: 'Unknown or unavailable courier provider.', statusCode: 404 };
   }
-  const account = await prisma.courierAccount.findUnique({ where: { provider: input.provider } });
-  const credentials = providerCredentials(account, input.provider);
-  if (!provider.verifyWebhook({ headers: input.headers, rawBody: input.rawBody, credentials })) {
+  if (!hasCourierCapability(provider, 'webhooks')) {
+    return { accepted: false, duplicate: false, reason: `${provider.info.name} does not accept webhooks.`, statusCode: 404 };
+  }
+  const account = await prisma.courierAccount.findUnique({ where: { provider: providerId } });
+  const credentials = providerCredentials(account, providerId);
+  if (!verifyCourierWebhook(provider, { headers: input.headers, rawBody: input.rawBody, credentials })) {
     return { accepted: false, duplicate: false, reason: 'Webhook authentication failed.', statusCode: 401 };
   }
-  const parsed = provider.parseWebhook(input.payload);
+  const parsed = parseCourierWebhook(provider, input.payload);
   if (!parsed) {
     return { accepted: false, duplicate: false, reason: 'Webhook payload does not match a supported event shape.', statusCode: 400 };
   }
-  const event = sanitizeSteadfastPayload(parsed, credentials) as typeof parsed;
+  const event = sanitizeCourierWebhookEvent(provider, parsed, credentials);
   const providerEventId = webhookEventId({ headers: input.headers, event, rawBody: input.rawBody, credentials });
+  const rawBodyHash = createHash('sha256').update(input.rawBody, 'utf8').digest('hex');
   let stored = await prisma.courierEvent.findUnique({
-    where: { provider_providerEventId: { provider: input.provider, providerEventId } },
+    where: { provider_providerEventId: { provider: providerId, providerEventId } },
     select: { id: true, processed: true, processingResult: true, orderId: true },
   });
   if (stored?.processed) {
@@ -1360,10 +1676,11 @@ export async function processCourierWebhook(input: {
     try {
       stored = await prisma.courierEvent.create({
         data: {
-          provider: input.provider,
+          provider: providerId,
           providerEventId,
           eventType: event.eventType.slice(0, 60),
           payload: event.payload as Prisma.InputJsonValue,
+          rawBodyHash,
           signatureValid: true,
           processed: false,
         },
@@ -1372,7 +1689,7 @@ export async function processCourierWebhook(input: {
     } catch (error) {
       if (!isUniqueConflict(error)) throw error;
       stored = await prisma.courierEvent.findUniqueOrThrow({
-        where: { provider_providerEventId: { provider: input.provider, providerEventId } },
+        where: { provider_providerEventId: { provider: providerId, providerEventId } },
         select: { id: true, processed: true, processingResult: true, orderId: true },
       });
       if (stored.processed || isUnmatchedWebhookResult(stored.processingResult)) {
@@ -1381,7 +1698,7 @@ export async function processCourierWebhook(input: {
     }
   }
 
-  return processStoredCourierEvent({ storedEventId: stored.id, providerId: input.provider, provider, event });
+  return processStoredCourierEvent({ storedEventId: stored.id, providerId, provider, event });
 }
 
 /**
@@ -1394,10 +1711,11 @@ export async function simulateDemoCourierTick(user: SessionUser, orderId: string
   if (!isCourierDemoAllowed()) throw new DomainError('The demo courier only runs in development builds.', 'DEMO_FORBIDDEN');
   const consignment = await prisma.courierConsignment.findFirst({
     where: { orderId, provider: 'demo' },
-    select: { trackingCode: true, submittedAt: true, orderId: true, order: { select: { storeId: true } } },
+    select: { trackingCode: true, submittedAt: true, orderId: true, order: { select: { storeId: true, status: true, isExchange: true } } },
   });
   if (!consignment?.trackingCode) throw new DomainError('This order has no demo consignment.', 'NO_CONSIGNMENT');
   if (!canAccessStore(user, consignment.order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  assertOrderNotCancelledExchange(consignment.order);
   const snapshot = demoTrackingAt(consignment.trackingCode, consignment.submittedAt.toISOString());
 
   // Replay every reached stop in order, the way a courier would deliver them, so
@@ -1439,6 +1757,7 @@ export async function recentCourierEvents(take = 15) {
       processedAt: true,
       orderId: true,
       payload: true,
+      rawBodyHash: true,
       order: { select: { id: true, code: true } },
     },
   });
@@ -1464,6 +1783,7 @@ export async function courierWebhookReviewPayload(eventId: string) {
     processed: event.processed,
     processingResult: event.processingResult,
     receivedAt: event.receivedAt,
+    rawBodyHash: event.rawBodyHash,
     payload: event.payload,
   };
 }
@@ -1483,9 +1803,10 @@ export async function retryCourierWebhookEvent(user: SessionUser, eventId: strin
   const provider = getProvider(stored.provider);
   const account = await prisma.courierAccount.findUnique({ where: { provider: stored.provider } });
   const credentials = providerCredentials(account, stored.provider);
-  const parsed = provider.parseWebhook(stored.payload);
+  if (!hasCourierCapability(provider, 'webhooks')) throw new DomainError(`${provider.info.name} no longer supports webhook processing.`, 'COURIER_CAPABILITY_UNSUPPORTED');
+  const parsed = parseCourierWebhook(provider, stored.payload);
   if (!parsed) throw new DomainError('The stored courier event no longer matches its provider format.', 'WEBHOOK_INVALID_EVENT');
-  const event = sanitizeSteadfastPayload(parsed, credentials) as typeof parsed;
+  const event = sanitizeCourierWebhookEvent(provider, parsed, credentials);
   const outcome = await processStoredCourierEvent({
     storedEventId: stored.id,
     providerId: stored.provider,
@@ -1498,24 +1819,86 @@ export async function retryCourierWebhookEvent(user: SessionUser, eventId: strin
   return { orderId: outcome.orderId ?? null };
 }
 
-/** Server-side Steadfast payment API access; credentials never leave here. */
-export async function fetchSteadfastPaymentReport(input: { startDate?: string; endDate?: string; page?: number; perPage?: number }) {
-  const resolved = await resolveSpecific('steadfast');
-  if (!resolved.provider.isConfigured(resolved.credentials)) throw new DomainError('Steadfast credentials are not configured.', 'COURIER_NOT_CONFIGURED');
-  return steadfastProvider.listPayments(resolved.credentials, input);
+/** Provider-independent payment reads; payment reconciliation writes stay in the Payments service. */
+export async function fetchCourierPaymentReport(
+  user: SessionUser,
+  providerId: string,
+  input: { startDate?: string; endDate?: string; page?: number; perPage?: number },
+) {
+  if (!user.isAdministrator && !user.permissions.has('payments.view')) throw new ForbiddenError('You need the payments.view permission to read courier statements.');
+  const resolved = await resolveSpecific(providerId.trim().toLowerCase());
+  if (!resolved.provider.isConfigured(resolved.credentials)) throw new DomainError(`${resolved.provider.info.name} is not configured.`, 'COURIER_NOT_CONFIGURED');
+  return listCourierPaymentSummaries(resolved.provider, resolved.credentials, input);
 }
 
-export async function fetchSteadfastPaymentDetail(id: string) {
-  const resolved = await resolveSpecific('steadfast');
-  if (!resolved.provider.isConfigured(resolved.credentials)) throw new DomainError('Steadfast credentials are not configured.', 'COURIER_NOT_CONFIGURED');
-  return steadfastProvider.fetchPayment(resolved.credentials, id);
+export async function fetchCourierPaymentDetail(user: SessionUser, providerId: string, paymentId: string) {
+  if (!user.isAdministrator && !user.permissions.has('payments.view')) throw new ForbiddenError('You need the payments.view permission to read courier payment details.');
+  const resolved = await resolveSpecific(providerId.trim().toLowerCase());
+  if (!resolved.provider.isConfigured(resolved.credentials)) throw new DomainError(`${resolved.provider.info.name} is not configured.`, 'COURIER_NOT_CONFIGURED');
+  return fetchCourierPayment(resolved.provider, resolved.credentials, paymentId);
 }
 
-export async function checkSteadfastFraud(phone: string) {
-  const resolved = await resolveSpecific('steadfast');
-  if (!resolved.provider.isConfigured(resolved.credentials)) throw new DomainError('Steadfast credentials are not configured.', 'COURIER_NOT_CONFIGURED');
-  const response = await steadfastProvider.fraudCheck(resolved.credentials, phone);
-  return parseFraudCheck(response);
+export async function checkCourierFraud(user: SessionUser, providerId: string, phone: string) {
+  requireCourierPermission(user);
+  const resolved = await resolveSpecific(providerId.trim().toLowerCase());
+  if (!resolved.provider.isConfigured(resolved.credentials)) throw new DomainError(`${resolved.provider.info.name} is not configured.`, 'COURIER_NOT_CONFIGURED');
+  return runCourierFraudCheck(resolved.provider, resolved.credentials, phone);
+}
+
+async function settingsCourierOperation(user: SessionUser, providerId: string, capability: Parameters<typeof hasCourierCapability>[1]) {
+  if (!user.isAdministrator && !user.permissions.has('settings.manage')) throw new ForbiddenError('You need the settings.manage permission to manage courier integrations.');
+  const resolved = await resolveSpecific(providerId.trim().toLowerCase());
+  if (!resolved.provider.isConfigured(resolved.credentials)) throw new DomainError(`${resolved.provider.info.name} is not configured.`, 'COURIER_NOT_CONFIGURED');
+  if (!hasCourierCapability(resolved.provider, capability)) {
+    throw new DomainError(`${resolved.provider.info.name} does not support the ${capability} operation.`, 'COURIER_CAPABILITY_UNSUPPORTED');
+  }
+  return resolved;
+}
+
+/** Provider-specific operational APIs remain behind capability-checked adapters. */
+export async function courierBalance(user: SessionUser, providerId: string) {
+  const resolved = await settingsCourierOperation(user, providerId, 'balance');
+  return getCourierBalance(resolved.provider, resolved.credentials);
+}
+
+export async function courierParcelStates(user: SessionUser, providerId: string) {
+  const resolved = await settingsCourierOperation(user, providerId, 'parcelStates');
+  return getCourierParcelStates(resolved.provider, resolved.credentials);
+}
+
+export async function courierParcelsByState(user: SessionUser, providerId: string, state: string, options?: import('@/integrations/courier/types').CourierPageOptions) {
+  const resolved = await settingsCourierOperation(user, providerId, 'parcelStates');
+  return getCourierParcelsByState(resolved.provider, resolved.credentials, state, options);
+}
+
+export async function courierStatistics(user: SessionUser, providerId: string, query?: Record<string, string>) {
+  const resolved = await settingsCourierOperation(user, providerId, 'statistics');
+  return getCourierStatistics(resolved.provider, resolved.credentials, query);
+}
+
+export async function createCourierPickup(user: SessionUser, providerId: string, request: import('@/integrations/courier/types').CourierPickupRequest) {
+  const resolved = await settingsCourierOperation(user, providerId, 'pickups');
+  return createCourierPickupAdapter(resolved.provider, resolved.credentials, request);
+}
+
+export async function createCourierReturn(user: SessionUser, providerId: string, request: import('@/integrations/courier/types').CourierReturnRequest) {
+  const resolved = await settingsCourierOperation(user, providerId, 'returns');
+  return createCourierReturnAdapter(resolved.provider, resolved.credentials, request);
+}
+
+export async function courierReturns(user: SessionUser, providerId: string, options?: import('@/integrations/courier/types').CourierPageOptions) {
+  const resolved = await settingsCourierOperation(user, providerId, 'returns');
+  return listCourierReturns(resolved.provider, resolved.credentials, options);
+}
+
+export async function courierReturn(user: SessionUser, providerId: string, id: string | number) {
+  const resolved = await settingsCourierOperation(user, providerId, 'returns');
+  return getCourierReturn(resolved.provider, resolved.credentials, id);
+}
+
+export async function courierPoliceStations(user: SessionUser, providerId: string, forceRefresh = false) {
+  const resolved = await settingsCourierOperation(user, providerId, 'policeStations');
+  return getCourierPoliceStations(resolved.provider, resolved.credentials, forceRefresh);
 }
 
 /** Pending simulators: demo consignments that have not finished their journey. */

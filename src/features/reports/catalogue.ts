@@ -35,6 +35,10 @@ export type ReportDefinition = {
   description: string;
   /** Profit figures are gated (spec 3: reports.profit). */
   needsProfit?: boolean;
+  /** Receipt and purchase valuation figures are gated (costs.view). */
+  needsCosts?: boolean;
+  /** The detailed stock-movement report is gated (inventory.movements.view). */
+  needsMovements?: boolean;
   /** Drill-down target for a row, when one exists. */
   drilldown?: 'orders' | 'purchases' | 'inventory';
   filters: ReportFilterKey[];
@@ -43,6 +47,15 @@ export type ReportDefinition = {
 };
 
 export const REPORT_CATEGORIES: ReportCategory[] = ['Sales', 'Inventory', 'Purchases', 'Courier', 'Returns and exchanges', 'Profit and loss'];
+
+/** Stock-status filter values and labels shared by the report page and API options. */
+export const REPORT_STOCK_STATUS_OPTIONS = [
+  { value: 'LOW', label: 'At or below threshold' },
+  { value: 'OUT', label: 'No available units' },
+  { value: 'BOOKED', label: 'Has booked units' },
+  { value: 'IN_TRANSIT', label: 'In transit' },
+  { value: 'DAMAGED', label: 'Has damaged units' },
+] as const;
 
 export const REPORTS: ReportDefinition[] = [
   {
@@ -92,9 +105,9 @@ export const REPORTS: ReportDefinition[] = [
   },
   {
     slug: 'current-stock',
-    title: 'Current stock',
+    title: 'Inventory position',
     category: 'Inventory',
-    description: 'On hand, reserved, available, pending inspection and damaged for every variant, right now.',
+    description: 'Stored Available and Booked balances, derived on-hand, all transit buckets, damaged, complete, lost and in-air stock for every variant.',
     drilldown: 'inventory',
     filters: ['category', 'stockStatus'],
   },
@@ -110,6 +123,7 @@ export const REPORTS: ReportDefinition[] = [
     title: 'Stock movement',
     category: 'Inventory',
     description: 'Opening, in, out and closing per variant for the period, built from the movement ledger.',
+    needsMovements: true,
     filters: ['movementType', 'store'],
   },
   {
@@ -132,6 +146,7 @@ export const REPORTS: ReportDefinition[] = [
     title: 'Purchases by supplier',
     category: 'Purchases',
     description: 'What was ordered from each supplier and how much has arrived.',
+    needsCosts: true,
     drilldown: 'purchases',
     filters: ['supplier'],
   },
@@ -147,7 +162,8 @@ export const REPORTS: ReportDefinition[] = [
     slug: 'purchase-costs',
     title: 'Purchase costs',
     category: 'Purchases',
-    description: 'Every receipt batch with its actual unit cost and value — the basis of the weighted average cost.',
+    description: "Every receipt batch with the unit cost recorded on the receipt and its line value. Receipt costs never rewrite the variant's current cost.",
+    needsCosts: true,
     filters: ['supplier'],
   },
   {
@@ -168,7 +184,7 @@ export const REPORTS: ReportDefinition[] = [
     slug: 'courier-charges',
     title: 'Courier charges',
     category: 'Courier',
-    description: 'Delivery, COD and other deductions the courier took, by courier.',
+    description: 'Courier delivery, COD and other deductions taken from orders, by courier. These are separate from delivery charges billed to customers.',
     filters: ['courier'],
   },
   {
@@ -182,7 +198,7 @@ export const REPORTS: ReportDefinition[] = [
     slug: 'returned-quantities',
     title: 'Returned quantities',
     category: 'Returns and exchanges',
-    description: 'What came back, what was restocked, what was written off, and what is still waiting for inspection.',
+    description: 'What came back, what was restocked, what was written off, and what is still in Incoming transit waiting to be received.',
     filters: ['reason'],
   },
   {
@@ -197,7 +213,7 @@ export const REPORTS: ReportDefinition[] = [
     title: 'Profit and loss',
     category: 'Profit and loss',
     description:
-      'Realised sales less product cost, courier deductions and refunds. Online orders count what the courier actually collected; in-store orders count the till.',
+      'Realised sales less product cost, customer delivery charges, courier deductions and refunds. Online orders count what the courier actually collected; in-store orders count the till.',
     needsProfit: true,
     filters: [],
   },
@@ -205,7 +221,7 @@ export const REPORTS: ReportDefinition[] = [
     slug: 'dispatch-today',
     title: 'Dispatched today',
     category: 'Inventory',
-    description: 'The packing sheet: dispatched today, still reserved, returned today and current stock per variant. Print it as CSV or PDF.',
+    description: 'The packing sheet: dispatched today, still reserved, returned today and current on-hand per variant. Print it as CSV or PDF.',
     filters: ['store'],
   },
   {

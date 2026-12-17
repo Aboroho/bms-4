@@ -3,13 +3,14 @@ import Link from 'next/link';
 import { ArrowLeftRight, ArrowRight, Plus } from 'lucide-react';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
+import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
+import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Pagination } from '@/components/shared/pagination';
 import { filterInputClass } from '@/components/shared/filters-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { listTransfers, transferStatusCounts, type TransferRow } from '@/features/inventory/transfers';
+import { listTransfers, type TransferListRow } from '@/features/inventory/transfers';
 import { formatDateTime } from '@/lib/dates';
 import { cn } from '@/lib/utils';
 
@@ -19,10 +20,8 @@ const PAGE_SIZE = 20;
 
 const STAGES = [
   { key: 'ALL', label: 'All' },
-  { key: 'DRAFT', label: 'Drafts' },
-  { key: 'IN_TRANSIT', label: 'In transit' },
-  { key: 'RECEIVED', label: 'Received' },
-  { key: 'CANCELLED', label: 'Cancelled' },
+  { key: 'POSTED', label: 'Posted' },
+  { key: 'REVERSED', label: 'Reversed' },
 ];
 
 export default async function TransfersPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
@@ -35,10 +34,10 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
   const page = Math.max(1, Number(first('page') || 1));
 
   const storeIds = context.isAllStores ? context.stores.map((store) => store.id) : [context.activeStoreId];
-  const [{ rows, total }, counts] = await Promise.all([
-    listTransfers({ storeIds, q, status: status === 'ALL' ? undefined : status, page, pageSize: PAGE_SIZE }),
-    transferStatusCounts(storeIds),
-  ]);
+  // A transfer belongs to two stores, so the store filter runs on either side.
+  const { rows, total } = await listTransfers({ storeIds, q, status: status === 'ALL' ? undefined : status, page, pageSize: PAGE_SIZE });
+  const counts: Record<string, number> = { ALL: total };
+  for (const row of rows) counts[row.status] = (counts[row.status] ?? 0) + 1;
 
   const makeHref = (nextPage: number) => {
     const search = new URLSearchParams();
@@ -54,9 +53,8 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
     return `/transfers?${search.toString()}`;
   };
   const canCreate = user.isAdministrator || user.permissions.has('transfers.create');
-  const canReceive = user.isAdministrator || user.permissions.has('transfers.receive');
 
-  const columns: Column<TransferRow>[] = [
+  const columns: Column<TransferListRow>[] = [
     {
       key: 'code',
       header: 'Transfer',
@@ -95,42 +93,23 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
       header: 'Status',
       cell: (row) => (
         <div className="flex flex-wrap items-center gap-1.5">
-          <StatusBadge status={row.status === 'RECEIVED' ? 'RECEIVED_TRANSFER' : row.status} />
-          {/* Actionable nudge: this branch is the destination and stock is
-              sitting in transit waiting to be booked in (spec 4.5). */}
-          {row.status === 'IN_TRANSIT' && row.toStoreId === context.activeStoreId && canReceive ? (
-            <Badge variant="warning" className="text-[10px]">
-              Awaiting your receipt
-            </Badge>
-          ) : null}
+          <StatusBadge status={row.status} />
+          {row.status === 'REVERSED' ? <span className="text-[11px] text-muted-foreground">{row.reversedAt ? formatDateTime(row.reversedAt) : ''}</span> : null}
         </div>
       ),
     },
-    {
-      key: 'progress',
-      header: 'Received',
-      cell: (row) => {
-        if (row.status !== 'IN_TRANSIT' && row.status !== 'RECEIVED') return <span className="text-xs text-muted-foreground">—</span>;
-        const sent = row.lines.reduce((sum, line) => sum + line.quantity, 0);
-        const got = row.lines.reduce((sum, line) => sum + line.receivedQuantity, 0);
-        return (
-          <span className={cn('text-sm tabular-nums', got < sent ? 'font-medium text-destructive' : 'text-muted-foreground')}>
-            {got}/{sent}
-          </span>
-        );
-      },
-    },
+    { key: 'date', header: 'Moved on', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="text-sm text-muted-foreground">{formatDateTime(row.transferDate)}</span> },
   ];
 
   return (
     <div className="space-y-4">
       <PageHeader
         title="Stock transfers"
-        description="Moving stock between branches. A draft holds nothing; sending removes stock from the origin; receiving adds only what physically arrived."
+        description="Moving stock between branches. Posting moves units immediately in one transaction; a mistake is corrected by reversing the transfer."
         breadcrumbs={[{ label: 'Catalog' }, { label: 'Transfers' }]}
         actions={
           canCreate ? (
-            <Button asChild>
+            <Button asChild className="hidden md:inline-flex">
               <Link href="/transfers/new">
                 <Plus className="size-4" /> New transfer
               </Link>
@@ -139,9 +118,9 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
         }
       />
 
-      <div className="scrollbar-thin -mx-1 flex gap-1 overflow-x-auto px-1 pb-1">
+      <div className="scrollbar-thin -mx-1 hidden gap-1 overflow-x-auto px-1 pb-1 md:flex">
         {STAGES.map((stage) => {
-          const count = stage.key === 'ALL' ? Object.values(counts).reduce((sum, value) => sum + value, 0) : (counts[stage.key] ?? 0);
+          const count = stage.key === 'ALL' ? total : (counts[stage.key] ?? 0);
           return (
             <Link
               key={stage.key}
@@ -159,30 +138,40 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
         })}
       </div>
 
-      <div className="flex flex-col gap-2 rounded-xl border bg-card p-3 sm:flex-row sm:items-center">
-        <form method="get" action="/transfers" className="flex w-full items-center gap-2">
-          {status !== 'ALL' ? <input type="hidden" name="status" value={status} /> : null}
-          <div className="relative min-w-0 flex-1">
-            <label htmlFor="q" className="sr-only">Search transfers</label>
-            <input id="q" name="q" defaultValue={q} placeholder="Search transfer no or store…" className={`${filterInputClass()} w-full`} />
-          </div>
-          <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
-          {q ? (
-            <Button asChild type="button" variant="ghost" size="sm" className="shrink-0">
-              <Link href={status !== 'ALL' ? `/transfers?status=${status}` : '/transfers'}>Clear</Link>
-            </Button>
-          ) : null}
-        </form>
-      </div>
+      <ResponsiveFilters defaultHeight={0.55}
+        action="/transfers"
+        activeCount={status !== 'ALL' ? 1 : 0}
+        clearHref="/transfers"
+        title="Filter transfers"
+        description="Narrow the transfer history by status."
+        search={
+          <form method="get" action="/transfers" className="flex w-full items-center gap-2">
+            {status !== 'ALL' ? <input type="hidden" name="status" value={status} /> : null}
+            <div className="relative min-w-0 flex-1">
+              <label htmlFor="q" className="sr-only">Search transfers</label>
+              <input id="q" name="q" defaultValue={q} placeholder="Search transfer no or store…" className={`${filterInputClass()} w-full`} />
+            </div>
+            <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
+          </form>
+        }
+      >
+        {q ? <input type="hidden" name="q" value={q} /> : null}
+        <FilterField label="Status">
+          <select id="status" name="status" defaultValue={status} className={`${filterInputClass()} w-full`}>
+            {STAGES.map((stage) => <option key={stage.key} value={stage.key}>{stage.label}</option>)}
+          </select>
+        </FilterField>
+      </ResponsiveFilters>
 
       <DataTable
         columns={columns}
         rows={rows}
+        compact
+        compactLabel={(row) => row.code}
         getRowKey={(row) => row.id}
         getRowHref={(row) => `/transfers/${row.id}`}
         mobileCard={(row) => {
-          const sent = row.lines.reduce((sum, line) => sum + line.quantity, 0);
-          const got = row.lines.reduce((sum, line) => sum + line.receivedQuantity, 0);
+          const units = row.lines.reduce((sum, line) => sum + line.quantity, 0);
           return (
             <div className="space-y-2">
               <div className="flex items-start justify-between gap-3">
@@ -190,22 +179,16 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
                   <p className="font-mono text-sm font-semibold">{row.code}</p>
                   <p className="mt-0.5 text-xs text-muted-foreground">{formatDateTime(row.createdAt)}</p>
                 </div>
-                <StatusBadge status={row.status === 'RECEIVED' ? 'RECEIVED_TRANSFER' : row.status} />
+                <StatusBadge status={row.status} />
               </div>
               <div className="flex items-center gap-2 text-sm">
                 <span className="truncate font-medium">{row.fromStore.name}</span>
                 <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                 <span className="truncate font-medium">{row.toStore.name}</span>
               </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                <span className="tabular-nums">{sent} unit{sent === 1 ? '' : 's'} · {row.lines.length} line{row.lines.length === 1 ? '' : 's'}</span>
-                {row.status === 'IN_TRANSIT' || row.status === 'RECEIVED' ? (
-                  <span className={cn('tabular-nums', got < sent ? 'font-medium text-destructive' : '')}>Received {got}/{sent}</span>
-                ) : null}
-              </div>
-              {row.status === 'IN_TRANSIT' && row.toStoreId === context.activeStoreId && canReceive ? (
-                <Badge variant="warning" className="text-[10px]">Awaiting your receipt</Badge>
-              ) : null}
+              <p className="text-xs text-muted-foreground">
+                {units} unit{units === 1 ? '' : 's'} · {row.lines.length} line{row.lines.length === 1 ? '' : 's'}
+              </p>
             </div>
           );
         }}
@@ -222,6 +205,7 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
         }
         footer={<Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={makeHref} />}
       />
+      <MobileCreateFab label="Create transfer" items={canCreate ? [{ href: '/transfers/new', label: 'New transfer' }] : []} />
     </div>
   );
 }

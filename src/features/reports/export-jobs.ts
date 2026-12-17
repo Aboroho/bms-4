@@ -3,9 +3,9 @@ import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/db';
 import type { SessionUser } from '@/lib/auth/session';
-import { NotFoundError, DomainError } from '@/lib/errors';
+import { ForbiddenError, NotFoundError, DomainError } from '@/lib/errors';
 import { raiseNotification } from '@/lib/notifications';
-import { runReport, type ReportFilters, type ReportRange } from '@/features/reports/engine';
+import { canRunReport, runReport, scopeReportFilters, type ReportFilters, type ReportRange } from '@/features/reports/engine';
 import { exportBytes, reportFileName, type ExportFormat } from '@/features/reports/export';
 import { reportBySlug } from '@/features/reports/catalogue';
 
@@ -36,7 +36,7 @@ export function parseFilters(query: string | null | undefined): ReportFilters {
   const params = new URLSearchParams(query ?? '');
   const storeIds = params.get('storeIds');
   return {
-    storeIds: storeIds ? storeIds.split(',').filter(Boolean) : null,
+    storeIds: storeIds === null ? null : storeIds ? storeIds.split(',').filter(Boolean) : [],
     channel: params.get('channel'),
     categoryId: params.get('categoryId'),
     brandId: params.get('brandId'),
@@ -57,6 +57,11 @@ export async function enqueueExport(
 ): Promise<{ token: string; queued: boolean }> {
   const definition = reportBySlug(input.slug);
   if (!definition) throw new NotFoundError('Report');
+  if (!user.isAdministrator && !user.permissions.has('reports.export')) {
+    throw new ForbiddenError('You do not have permission to export reports.');
+  }
+  if (!canRunReport(user, definition)) throw new ForbiddenError('That report is not available to you.');
+  const filters = scopeReportFilters(user, input.filters);
   const token = randomUUID();
   await prisma.reportExport.create({
     data: {
@@ -68,7 +73,7 @@ export async function enqueueExport(
       format: input.format,
       rangeFrom: input.range.from,
       rangeTo: input.range.to,
-      query: serializeFilters(input.filters),
+      query: serializeFilters(filters),
       status: 'QUEUED',
       fileName: reportFileName({ definition, table: { columns: [], rows: [] }, headline: [] }, input.range, input.format),
     },
@@ -119,16 +124,20 @@ async function drainQueue(): Promise<{ processed: number }> {
       const format = job.format as ExportFormat;
       const bytes = exportBytes(result, { from: job.rangeFrom, to: job.rangeTo }, format);
       const buffer = typeof bytes === 'string' ? Buffer.from(bytes, 'utf8') : Buffer.from(bytes);
-      await prisma.reportExport.update({
-        where: { id: job.id },
-        data: {
-          status: 'READY',
-          rowCount: result.table.rows.length,
-          byteSize: buffer.byteLength,
-          content: buffer,
-          fileName: reportFileName(result, { from: job.rangeFrom, to: job.rangeTo }, format),
-          completedAt: new Date(),
-        },
+      const fileName = reportFileName(result, { from: job.rangeFrom, to: job.rangeTo }, format);
+      await prisma.$transaction(async (tx) => {
+        // The PostgreSQL bytea parameter is binary-safe through the pg adapter.
+        await tx.reportExport.update({
+          where: { id: job.id },
+          data: {
+            content: buffer,
+            status: 'READY',
+            rowCount: result.table.rows.length,
+            byteSize: buffer.byteLength,
+            fileName,
+            completedAt: new Date(),
+          },
+        });
       });
       await raiseNotification({
         code: 'REPORT_EXPORT_READY',
@@ -171,7 +180,7 @@ async function loadSessionUser(userId: string) {
   });
   if (!record || !record.isActive) return null;
   const permissions = new Set(record.role.rolePermissions.map((entry) => entry.permission.key));
-  if (!record.role.isAdministrator && !permissions.has('reports.view')) return null;
+  if (!record.role.isAdministrator && (!permissions.has('reports.view') || !permissions.has('reports.export'))) return null;
   const session: SessionUser = {
     id: record.id,
     name: record.name,
@@ -196,6 +205,19 @@ export async function getExportForDownload(user: SessionUser, token: string) {
   if (!job) throw new NotFoundError('Export');
   // An export belongs to the person who asked for it, and to administrators.
   if (job.userId !== user.id && !user.isAdministrator) throw new DomainError('That export belongs to someone else.', 'FORBIDDEN');
+  if (!user.isAdministrator && !user.permissions.has('reports.export')) {
+    throw new DomainError('You no longer have permission to export reports.', 'FORBIDDEN');
+  }
+  const definition = reportBySlug(job.reportSlug);
+  if (!definition || !canRunReport(user, definition)) {
+    throw new DomainError('You no longer have permission to access this report export.', 'FORBIDDEN');
+  }
+  if (!user.isAdministrator) {
+    const scopedStores = parseFilters(job.query).storeIds;
+    if (!scopedStores || scopedStores.some((storeId) => !user.storeIds.includes(storeId))) {
+      throw new DomainError('You no longer have access to all stores included in this export.', 'FORBIDDEN');
+    }
+  }
   if (job.status !== 'READY' || !job.content) throw new DomainError('That export is not ready yet.', 'NOT_READY');
   await prisma.reportExport.update({ where: { id: job.id }, data: { downloadCount: { increment: 1 } } });
   return { fileName: job.fileName ?? `${job.reportSlug}.${job.format}`, format: job.format as ExportFormat, content: Buffer.from(job.content) };

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { KeyRound, Pencil, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { MobileCreateFabButton } from '@/components/shared/mobile-create-fab';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -91,9 +92,12 @@ export function UserDialog({
   return (
     <>
       {mode === 'create' ? (
-        <Button onClick={() => setOpen(true)}>
-          <Plus className="size-4" /> Add staff
-        </Button>
+        <>
+          <Button onClick={() => setOpen(true)} className="hidden md:inline-flex">
+            <Plus className="size-4" /> Add staff
+          </Button>
+          <MobileCreateFabButton label="Add staff account" onClick={() => setOpen(true)} />
+        </>
       ) : (
         <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
           <Pencil className="size-3.5" /> Edit
@@ -104,7 +108,7 @@ export function UserDialog({
        * access and a password. On a phone that is the bottom drawer, not a
        * modal whose footer disappears behind the keyboard.
        */}
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.68}
         open={open}
         onOpenChange={setOpen}
         title={mode === 'create' ? 'Add a staff account' : `Edit ${user?.name}`}
@@ -235,7 +239,7 @@ export function ResetPasswordDialog({ userId, name }: { userId: string; name: st
       <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
         <KeyRound className="size-3.5" /> Password
       </Button>
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.55}
         open={open}
         onOpenChange={setOpen}
         title={`Reset the password for ${name}`}

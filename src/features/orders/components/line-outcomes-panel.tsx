@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { ArrowRight, Check, PackageCheck, RotateCcw, Truck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { ReceiveExchangeGoodsButton } from '@/features/returns/components/receive-exchange-goods-button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -42,12 +43,23 @@ type Allocation = {
   availableByTarget: Partial<Record<ReturnDeliveryStatus, number>>;
   status: string;
   history: StatusEvent[];
+  exchangeReceipt?: {
+    exchangeLinkId: string;
+    exchangeOrderCode: string;
+    productTitle: string;
+    variantLabel: string | null;
+    sku: string;
+    quantity: number;
+    storeId: string;
+    storeName: string;
+    canReceive: boolean;
+  } | null;
 };
 
 type Draft = { targetStatus: ReturnDeliveryStatus | ''; quantity: string };
 
 const STATUS_SET = new Set<string>(Object.keys(RETURN_DELIVERY_STATUS_LABELS));
-const RECEIPT_STATUSES = new Set<ReturnDeliveryStatus>(['RETURNED', 'EXCHANGED', 'DAMAGED']);
+const RECEIPT_STATUSES = new Set<ReturnDeliveryStatus>(['RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST']);
 
 function labelFor(status: string): string {
   return Object.prototype.hasOwnProperty.call(RETURN_DELIVERY_STATUS_LABELS, status)
@@ -63,14 +75,20 @@ function inventoryEffect(from: string, to: ReturnDeliveryStatus, quantity: numbe
   if (to === 'RETURN_PROCESSING') {
     return 'No inventory adjustment. This records an expected return only; stock changes when the goods are physically received.';
   }
+  if (from === 'DISPATCHED' && to === 'RETURNED') {
+    return `Move ${quantity} unit(s) from Outgoing transit back to Available at ${storeName || 'the order store'}. Confirm physical receipt and inspection before recording this final outcome.`;
+  }
   if (to === 'DELIVERED' && (from === 'RETURNED' || from === 'EXCHANGED')) {
-    return `Deduct ${quantity} unit(s) from sellable stock at the original receipt location(s). The server checks available stock and rejects the reversal if it is insufficient.`;
+    return `Move ${quantity} unit(s) from Available back into Complete at the original receipt location(s), undoing the receipt. The server rejects it if Available no longer holds the units.`;
   }
   if (to === 'DELIVERED') return 'No inventory adjustment.';
   if (to === 'DAMAGED') {
-    return `Add ${quantity} unit(s) to damaged inventory at ${storeName || 'the selected receiving store'}.`;
+    return `Move ${quantity} unit(s) from Incoming transit to damaged inventory at ${storeName || 'the selected receiving store'}.`;
   }
-  return `Add ${quantity} unit(s) to sellable inventory at ${storeName || 'the selected receiving store'}.`;
+  if (to === 'LOST') {
+    return `Write off ${quantity} unit(s) from Incoming transit to Lost at ${storeName || 'the selected receiving store'}.`;
+  }
+  return `Move ${quantity} unit(s) from Incoming transit to Available at ${storeName || 'the selected receiving store'}, where they become sellable again.`;
 }
 
 function availableForTarget(allocation: Allocation, target: ReturnDeliveryStatus): number {
@@ -80,14 +98,16 @@ function availableForTarget(allocation: Allocation, target: ReturnDeliveryStatus
 function visibleTargets(
   allocation: Allocation,
   canRecordDelivery: boolean,
-  canManageReturns: boolean,
-  canManageExchanges: boolean,
+  canStartReturn: boolean,
+  canReceiveReturn: boolean,
 ): ReturnDeliveryStatus[] {
   return allowedReturnDeliveryTransitions(allocation.status).filter((target) => {
-    if (availableForTarget(allocation, target) <= 0) return false;
-    if (allocation.status === 'DISPATCHED' && target === 'DELIVERED') return canRecordDelivery;
-    if (allocation.status === 'EXCHANGE_PROCESSING' || allocation.status === 'EXCHANGED') return canManageExchanges;
-    return canManageReturns;
+    if (availableForTarget(allocation, target) <= 0 || target === 'EXCHANGED') return false;
+    if (target === 'RETURN_PROCESSING') return canStartReturn;
+    if (allocation.status === 'DISPATCHED' && target === 'RETURNED') return canReceiveReturn;
+    if (allocation.status === 'RETURN_PROCESSING' && ['RETURNED', 'DAMAGED', 'LOST'].includes(target)) return canReceiveReturn;
+    if (target === 'DELIVERED') return canRecordDelivery;
+    return false;
   });
 }
 
@@ -97,8 +117,8 @@ export function LineOutcomesPanel({
   version,
   allocations,
   canRecordDelivery,
-  canManageReturns,
-  canManageExchanges,
+  canStartReturn,
+  canReceiveReturn,
   stores,
   defaultStoreId,
 }: {
@@ -106,8 +126,8 @@ export function LineOutcomesPanel({
   version: number;
   allocations: Allocation[];
   canRecordDelivery: boolean;
-  canManageReturns: boolean;
-  canManageExchanges: boolean;
+  canStartReturn: boolean;
+  canReceiveReturn: boolean;
   stores: Array<{ id: string; name: string }>;
   defaultStoreId: string;
 }) {
@@ -118,6 +138,7 @@ export function LineOutcomesPanel({
   const [reason, setReason] = React.useState('');
   const [note, setNote] = React.useState('');
   const [storeId, setStoreId] = React.useState(defaultStoreId);
+  const [physicallyReceivedAndInspected, setPhysicallyReceivedAndInspected] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
   const activeAllocation = allocations.find((allocation) => allocation.id === activeAllocationId) ?? null;
@@ -125,11 +146,13 @@ export function LineOutcomesPanel({
   const activeTarget = activeDraft?.targetStatus || '';
   const activeQuantity = Number(activeDraft?.quantity ?? 0);
   const needsReceipt = Boolean(activeTarget && needsPhysicalReceipt(activeTarget));
+  const directCourierReturn = activeAllocation?.status === 'DISPATCHED' && activeTarget === 'RETURNED';
   const activeStoreName = stores.find((store) => store.id === storeId)?.name ?? '';
   const canConfirm = Boolean(
     activeAllocation && activeTarget &&
       Number.isInteger(activeQuantity) && activeQuantity > 0 && activeQuantity <= availableForTarget(activeAllocation, activeTarget) &&
-      (!needsReceipt || Boolean(storeId)),
+      (!needsReceipt || Boolean(storeId)) &&
+      (!directCourierReturn || physicallyReceivedAndInspected),
   );
 
   const openConfirmation = (allocation: Allocation) => {
@@ -139,6 +162,7 @@ export function LineOutcomesPanel({
     setReason('');
     setNote('');
     setStoreId(defaultStoreId || stores[0]?.id || '');
+    setPhysicallyReceivedAndInspected(false);
     setError(null);
     setActiveAllocationId(allocation.id);
   };
@@ -160,6 +184,7 @@ export function LineOutcomesPanel({
         quantity: activeQuantity,
         targetStatus: activeTarget,
         storeId: needsReceipt ? storeId : null,
+        physicallyReceivedAndInspected,
         reason: reason.trim() || null,
         note: note.trim() || null,
       });
@@ -188,7 +213,7 @@ export function LineOutcomesPanel({
             <Truck className="size-4" /> Product history &amp; quantity status
           </CardTitle>
           <CardDescription>
-            Each row is an independently tracked quantity allocation. Use the controls on that row to move only the selected units; partial changes split a new allocation and keep the remaining history separate.
+            Each row is an independently tracked quantity allocation. Use the controls on that row to move only the selected units; partial changes split a new allocation. Linked exchange goods are received here so their original line, link and inventory movement settle together.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -197,7 +222,7 @@ export function LineOutcomesPanel({
               No dispatched quantity allocations yet. Product delivery history appears after the order is dispatched.
             </p>
           ) : allocations.map((allocation) => {
-            const targets = visibleTargets(allocation, canRecordDelivery, canManageReturns, canManageExchanges);
+            const targets = visibleTargets(allocation, canRecordDelivery, canStartReturn, canReceiveReturn);
             const draft = drafts[allocation.id] ?? { targetStatus: '', quantity: String(allocation.availableQuantity) };
             const quantity = Number(draft.quantity);
             const targetAvailable = draft.targetStatus
@@ -257,6 +282,8 @@ export function LineOutcomesPanel({
                         ))}
                       </SelectContent>
                     </Select>
+                  ) : allocation.exchangeReceipt ? (
+                    <p className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-center text-xs text-muted-foreground">Original goods awaiting receipt</p>
                   ) : (
                     <p className="rounded-md bg-muted/40 px-3 py-2 text-center text-xs text-muted-foreground">No available transition</p>
                   )}
@@ -291,6 +318,21 @@ export function LineOutcomesPanel({
                       <RotateCcw className="size-4" />
                       Change to {draft.targetStatus ? RETURN_DELIVERY_STATUS_LABELS[draft.targetStatus] : '…'}
                     </Button>
+                  ) : allocation.exchangeReceipt ? (
+                    allocation.exchangeReceipt.canReceive ? (
+                      <ReceiveExchangeGoodsButton
+                        exchangeLinkId={allocation.exchangeReceipt.exchangeLinkId}
+                        exchangeOrderCode={allocation.exchangeReceipt.exchangeOrderCode}
+                        productTitle={allocation.exchangeReceipt.productTitle}
+                        variantLabel={allocation.exchangeReceipt.variantLabel}
+                        sku={allocation.exchangeReceipt.sku}
+                        quantity={allocation.exchangeReceipt.quantity}
+                        storeId={allocation.exchangeReceipt.storeId}
+                        storeName={allocation.exchangeReceipt.storeName}
+                      />
+                    ) : (
+                      <p className="rounded-md border px-3 py-2 text-center text-xs text-muted-foreground">Exchange permission and receiving-store access required</p>
+                    )
                   ) : null}
                 </div>
 
@@ -332,7 +374,7 @@ export function LineOutcomesPanel({
         </CardContent>
       </Card>
 
-      <ResponsiveDialog
+      <ResponsiveDialog mobileDefaultHeight={0.68}
         open={Boolean(activeAllocation && activeTarget)}
         onOpenChange={(open) => { if (!open) closeConfirmation(); }}
         title={activeTarget ? `Confirm change to ${labelFor(activeTarget)}` : 'Confirm quantity status change'}
@@ -358,6 +400,18 @@ export function LineOutcomesPanel({
               <div><dt className="text-xs text-muted-foreground">Quantity being changed</dt><dd className="font-semibold tabular-nums">{activeQuantity}</dd></div>
               <div className="sm:col-span-2"><dt className="text-xs text-muted-foreground">Inventory effect</dt><dd className="mt-0.5 break-words">{inventoryEffect(activeAllocation.status, activeTarget, activeQuantity, activeStoreName)}</dd></div>
             </dl>
+
+            {directCourierReturn ? (
+              <label className="flex items-start gap-3 rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
+                <input
+                  type="checkbox"
+                  checked={physicallyReceivedAndInspected}
+                  onChange={(event) => setPhysicallyReceivedAndInspected(event.target.checked)}
+                  className="mt-0.5 size-4 rounded border-input"
+                />
+                <span>I confirm these goods have been physically received from the courier and inspected.</span>
+              </label>
+            ) : null}
 
             {needsReceipt ? (
               <div className="space-y-1.5">
