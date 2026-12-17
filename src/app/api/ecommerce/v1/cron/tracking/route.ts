@@ -2,9 +2,14 @@ import { timingSafeEqual } from 'node:crypto';
 import { apiFailure, apiSuccess } from '@/lib/api/http';
 import { withApiCors } from '@/lib/api/cors';
 import { processEcommerceTrackingRetries } from '@/features/ecommerce/tracking';
+import { processEcommerceTrackingEventRetries } from '@/features/ecommerce/event-tracking';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
+// Divide a 40-record total across both queues; process sequentially to keep the
+// two queues' bounded workers from exceeding the route's 10-delivery limit.
+const RETRY_BATCH_LIMIT = 40;
+const RETRY_BATCH_PER_QUEUE = RETRY_BATCH_LIMIT / 2;
 
 function matchesSecret(received: string | null, configured: string): boolean {
   if (!received) return false;
@@ -22,7 +27,9 @@ async function post(request: Request): Promise<Response> {
   const token = authorization.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? null;
   if (!matchesSecret(token, configured)) return apiFailure('UNAUTHENTICATED', 'A valid cron credential is required.', 401);
   try {
-    return apiSuccess(await processEcommerceTrackingRetries());
+    const webhookEvents = await processEcommerceTrackingRetries(RETRY_BATCH_PER_QUEUE);
+    const platformEvents = await processEcommerceTrackingEventRetries(RETRY_BATCH_PER_QUEUE);
+    return apiSuccess({ webhookEvents, platformEvents });
   } catch {
     return apiFailure('INTERNAL', 'Tracking retry processing failed.', 500);
   }

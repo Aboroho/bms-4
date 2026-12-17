@@ -4,6 +4,10 @@ import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
 import {
   createEcommerceSiteSchema,
+  ecommerceSiteIdSchema,
+  ecommerceTrackingPreviewSchema,
+  ecommerceTrackingSettingsSchema,
+  ecommerceTrackingTestSchema,
   issueEcommerceCredentialSchema,
   siteCredentialIdSchema,
   updateEcommerceProductsSchema,
@@ -13,12 +17,19 @@ import {
 import {
   createEcommerceSite,
   issueEcommerceCredential,
+  issueEcommerceFeedToken,
   retryEcommerceTracking,
   revokeEcommerceCredential,
   updateEcommerceProducts,
   updateEcommerceSite,
   updateEcommerceStores,
 } from '@/features/ecommerce/service';
+import {
+  previewEcommerceTrackingMapping,
+  retryEcommerceTrackingEvent,
+  testEcommerceTrackingProvider,
+  updateEcommerceTrackingSettings,
+} from '@/features/ecommerce/event-tracking';
 
 const refreshSite = (siteId?: string) => {
   revalidatePath('/ecommerce');
@@ -70,6 +81,15 @@ export const issueEcommerceCredentialAction = guardedAction(
   },
 );
 
+export const issueEcommerceFeedTokenAction = guardedAction(
+  { permissions: ['ecommerce.manage'], schema: ecommerceSiteIdSchema, module: 'ecommerce', action: 'FEED_TOKEN_ROTATE', entityType: 'EcommerceSite' },
+  async ({ input, user }) => {
+    const result = await issueEcommerceFeedToken(user, input.siteId);
+    refreshSite(input.siteId);
+    return result;
+  },
+);
+
 export const revokeEcommerceCredentialAction = guardedAction(
   { permissions: ['ecommerce.keys.manage'], schema: siteCredentialIdSchema, module: 'ecommerce', action: 'CREDENTIAL_REVOKE', entityType: 'EcommerceApiCredential' },
   async ({ input, user }) => {
@@ -80,10 +100,40 @@ export const revokeEcommerceCredentialAction = guardedAction(
 );
 
 export const retryEcommerceTrackingAction = guardedAction(
-  { permissions: ['ecommerce.tracking.retry'], schema: siteCredentialIdSchema.extend({ logId: siteCredentialIdSchema.shape.credentialId }), module: 'ecommerce', action: 'TRACKING_RETRY', entityType: 'EcommerceTrackingLog' },
+  { permissions: ['ecommerce.tracking.retry'], schema: ecommerceSiteIdSchema.extend({ logId: siteCredentialIdSchema.shape.credentialId }), module: 'ecommerce', action: 'TRACKING_RETRY', entityType: 'EcommerceTrackingLog' },
   async ({ input, user }) => {
     const result = await retryEcommerceTracking(user, input.siteId, input.logId);
     refreshSite(input.siteId);
+    return result;
+  },
+);
+
+export const updateEcommerceTrackingSettingsAction = guardedAction(
+  { permissions: ['ecommerce.manage'], schema: ecommerceTrackingSettingsSchema, module: 'ecommerce', action: 'TRACKING_SETTINGS_UPDATE', entityType: 'EcommerceSite' },
+  async ({ input, user }) => {
+    const result = await updateEcommerceTrackingSettings(user, input);
+    refreshSite(input.siteId);
+    revalidatePath(`/ecommerce/${input.siteId}/tracking`);
+    return result;
+  },
+);
+
+export const previewEcommerceTrackingMappingAction = guardedAction(
+  { permissions: ['ecommerce.manage'], schema: ecommerceTrackingPreviewSchema, module: 'ecommerce', action: 'TRACKING_MAPPING_PREVIEW', entityType: 'EcommerceSite' },
+  async ({ input, user }) => previewEcommerceTrackingMapping(user, input),
+);
+
+export const testEcommerceTrackingProviderAction = guardedAction(
+  { permissions: ['ecommerce.manage'], schema: ecommerceTrackingTestSchema, module: 'ecommerce', action: 'TRACKING_TEST_SEND', entityType: 'EcommerceSite' },
+  async ({ input, user }) => testEcommerceTrackingProvider(user, input),
+);
+
+export const retryEcommerceTrackingEventAction = guardedAction(
+  { permissions: ['ecommerce.tracking.retry'], schema: ecommerceSiteIdSchema.extend({ eventRecordId: siteCredentialIdSchema.shape.credentialId }), module: 'ecommerce', action: 'TRACKING_EVENT_RETRY', entityType: 'EcommerceTrackingEvent' },
+  async ({ input, user }) => {
+    const result = await retryEcommerceTrackingEvent(user, input.siteId, input.eventRecordId);
+    refreshSite(input.siteId);
+    revalidatePath(`/ecommerce/${input.siteId}/tracking`);
     return result;
   },
 );

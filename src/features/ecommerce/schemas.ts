@@ -34,7 +34,8 @@ export const updateEcommerceSiteSchema = z.object({
   name: z.string().trim().min(2).max(150).optional(),
   publicBaseUrl: httpsUrl.nullable().optional(),
   isActive: z.boolean().optional(),
-  defaultStoreId: z.string().min(1).nullable().optional(),
+  orderStoreId: z.string().min(1).nullable().optional(),
+  allowLowStockOrders: z.boolean().optional(),
   // Core BMS prices and order invoices are denominated in Bangladeshi taka.
   currency: z.literal('BDT').optional(),
   codEnabled: z.boolean().optional(),
@@ -55,8 +56,6 @@ export const updateEcommerceStoresSchema = z.object({
   siteId: z.string().min(1),
   stores: z.array(z.object({
     storeId: z.string().min(1),
-    acceptsOrders: z.boolean(),
-    publishesInventory: z.boolean(),
   }).strict()).max(100),
 }).strict().refine((input) => new Set(input.stores.map((store) => store.storeId)).size === input.stores.length, {
   message: 'A store may only be selected once.',
@@ -81,7 +80,8 @@ export const issueEcommerceCredentialSchema = z.object({
   path: ['scopes'],
 });
 
-export const siteCredentialIdSchema = z.object({ siteId: z.string().min(1), credentialId: z.string().min(1) }).strict();
+export const ecommerceSiteIdSchema = z.object({ siteId: z.string().min(1) }).strict();
+export const siteCredentialIdSchema = ecommerceSiteIdSchema.extend({ credentialId: z.string().min(1) }).strict();
 
 const cartItems = z.array(z.object({ stockItemId: z.string().min(1), quantity: positiveInt }).strict())
   .min(1).max(50)
@@ -108,18 +108,19 @@ function validateDeliveryLocation(
 
 export const ecommerceCartQuoteSchema = z.object({
   items: cartItems,
-  storeId: z.string().min(1).optional(),
+  couponCode: z.string().trim().min(1).max(80).optional(),
   deliveryDistrict: z.string().trim().min(2).max(100).transform(canonicalDistrict).refine(isKnownDistrict, 'Choose a valid Bangladesh district.').optional(),
 }).strict();
 
 export const ecommercePlaceOrderSchema = z.object({
   items: cartItems,
-  storeId: z.string().min(1).optional(),
   customerName: z.string().trim().min(2).max(150),
   customerPhone: phoneField,
   customerAltPhone: optionalPhoneField,
   ...deliveryAddress.shape,
   externalOrderId: z.string().trim().min(1).max(120).optional(),
+  purchaseEventId: z.string().trim().min(1).max(160).optional(),
+  couponCode: z.string().trim().min(1).max(80).optional(),
   paymentMethod: z.enum(['COD']).default('COD'),
 }).strict().superRefine((input, ctx) => validateDeliveryLocation(input, ctx));
 
@@ -172,6 +173,106 @@ export const ecommerceInventoryQuerySchema = z.object({
   sku: z.string().trim().min(1).max(80).optional(),
 }).strict().refine((query) => Boolean(query.stockItemId) !== Boolean(query.sku), 'Provide exactly one of stockItemId or sku.');
 
+export const ecommerceInventoryBulkSchema = z.object({
+  stockItemIds: z.array(z.string().min(1)).min(1).max(100).optional(),
+  skus: z.array(z.string().trim().min(1).max(80)).min(1).max(100).optional(),
+}).strict().refine((input) => Boolean(input.stockItemIds) !== Boolean(input.skus), 'Provide exactly one list: stockItemIds or skus.')
+  .refine((input) => new Set(input.stockItemIds ?? input.skus).size === (input.stockItemIds ?? input.skus)?.length, 'Inventory items must be unique.');
+
+export const ecommerceCartPatchSchema = z.object({
+  items: cartItems.optional(),
+  couponCode: z.union([z.string().trim().min(1).max(80), z.literal(''), z.null()]).optional(),
+}).strict().refine((input) => input.items !== undefined || input.couponCode !== undefined, 'Provide cart items or a coupon update.');
+
+export const ecommerceCartMergeSchema = z.object({
+  sourceCartId: z.string().min(1).max(60),
+  sourceCartToken: z.string().min(20).max(200),
+}).strict();
+
+export const ecommerceCouponValidateSchema = z.object({
+  code: z.string().trim().min(1).max(80),
+  subtotal: z.union([z.string(), z.number()]).refine((value) => Number.isFinite(Number(value)) && Number(value) >= 0),
+}).strict();
+
+export const ecommerceCustomerPasswordSchema = z.object({
+  currentPassword: z.string().min(1).max(128),
+  newPassword: z.string().min(10).max(128),
+}).strict();
+
+export const ecommerceGuestTrackingSchema = z.object({
+  code: z.string().trim().min(3).max(30),
+  phone: phoneField,
+}).strict();
+
+export const ecommerceTrackingPlatformSchema = z.enum(['meta', 'google', 'tiktok']);
+export const ecommerceTrackingEventNameSchema = z.enum([
+  'PageView', 'ViewContent', 'Search', 'AddToCart', 'InitiateCheckout', 'AddPaymentInfo',
+  'Purchase', 'Lead', 'CompleteRegistration',
+]);
+
+export const ecommerceTrackingEventSchema = z.object({
+  platform: ecommerceTrackingPlatformSchema,
+  event_name: ecommerceTrackingEventNameSchema,
+  event_id: z.string().trim().min(1).max(160),
+  event_time: z.union([z.number().int().positive(), z.string().datetime()]).optional(),
+  page_url: z.string().url().max(2000).optional(),
+  referrer: z.string().url().max(2000).optional(),
+  search_string: z.string().trim().max(200).optional(),
+  value: z.union([z.string(), z.number()]).refine((value) => Number.isFinite(Number(value)) && Number(value) >= 0).optional(),
+  currency: z.literal('BDT').optional(),
+  customer: z.object({ email: z.string().trim().email().max(191).optional(), phone: z.string().trim().max(30).optional() }).strict().optional(),
+  order: z.object({
+    id: z.string().min(1).max(60).optional(),
+    code: z.string().min(1).max(30).optional(),
+    value: z.union([z.string(), z.number()]).refine((value) => Number.isFinite(Number(value)) && Number(value) >= 0).optional(),
+    currency: z.literal('BDT').optional(),
+    items: z.array(z.object({ sku: z.string().max(80), quantity: positiveInt, price: z.union([z.string(), z.number()]) }).strict()).max(50).optional(),
+  }).strict().optional(),
+}).strict();
+
+export const ecommerceTrackingBatchSchema = z.object({
+  events: z.array(ecommerceTrackingEventSchema).min(1).max(100),
+}).strict();
+
+const trackingMappingFieldSchema = z.object({
+  source: z.enum([
+    'event.event_id', 'event.event_name', 'event.event_time', 'event.page_url', 'event.referrer', 'event.search_string',
+    'event.value', 'event.currency', 'customer.email', 'customer.phone', 'order.id', 'order.code', 'order.value',
+    'order.currency', 'order.items', 'site.name',
+  ]),
+  transform: z.enum(['identity', 'trim', 'lowercase', 'uppercase', 'sha256', 'number', 'money', 'json']).default('identity'),
+  defaultValue: z.unknown().optional(),
+}).strict();
+
+export const ecommerceTrackingMappingSchema = z.record(
+  z.enum(['meta', 'google', 'tiktok']),
+  z.record(ecommerceTrackingEventNameSchema, z.record(z.string().trim().min(1).max(80), trackingMappingFieldSchema)),
+);
+
+export const ecommerceTrackingPreviewSchema = z.object({
+  siteId: z.string().min(1),
+  platform: ecommerceTrackingPlatformSchema,
+  eventName: ecommerceTrackingEventNameSchema,
+  mapping: ecommerceTrackingMappingSchema.optional(),
+}).strict();
+
+export const ecommerceTrackingTestSchema = z.object({
+  siteId: z.string().min(1),
+  platform: ecommerceTrackingPlatformSchema,
+  eventName: ecommerceTrackingEventNameSchema,
+  testCode: z.string().trim().min(3).max(100),
+}).strict();
+
+export const ecommerceTrackingSettingsSchema = z.object({
+  siteId: z.string().min(1),
+  meta: z.object({ enabled: z.boolean(), pixelId: z.string().trim().max(100).nullable().optional(), accessToken: z.string().max(2000).optional(), clearAccessToken: z.boolean().optional() }).strict().optional(),
+  google: z.object({ enabled: z.boolean(), measurementId: z.string().trim().max(100).nullable().optional(), apiSecret: z.string().max(2000).optional(), clearApiSecret: z.boolean().optional() }).strict().optional(),
+  tiktok: z.object({ enabled: z.boolean(), pixelId: z.string().trim().max(100).nullable().optional(), accessToken: z.string().max(2000).optional(), clearAccessToken: z.boolean().optional() }).strict().optional(),
+  eventToggles: z.record(ecommerceTrackingEventNameSchema, z.boolean()).optional(),
+  dataMapping: ecommerceTrackingMappingSchema.optional(),
+  resetMapping: z.boolean().optional(),
+}).strict();
+
 export const ecommercePathIdSchema = z.string().min(1).max(60);
 export const ecommerceIdempotencyKeySchema = idempotencyKey;
 
@@ -180,3 +281,5 @@ export type UpdateEcommerceSiteInput = z.infer<typeof updateEcommerceSiteSchema>
 export type EcommerceCartQuoteInput = z.infer<typeof ecommerceCartQuoteSchema>;
 export type EcommercePlaceOrderInput = z.infer<typeof ecommercePlaceOrderSchema>;
 export type EcommerceRegisterInput = z.infer<typeof ecommerceRegisterSchema>;
+export type EcommerceTrackingEventInput = z.infer<typeof ecommerceTrackingEventSchema>;
+export type EcommerceTrackingSettingsInput = z.infer<typeof ecommerceTrackingSettingsSchema>;

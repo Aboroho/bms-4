@@ -28,6 +28,13 @@ describe('Ecommerce API authentication and credentials', () => {
     expect(spec.openapi).toBe('3.1.0');
     expect(spec.paths).toHaveProperty('/orders');
     expect(spec.paths).toHaveProperty('/inventory/availability');
+    expect(spec.paths).toHaveProperty('/carts/{cartId}/coupon');
+    expect(spec.paths).toHaveProperty('/tracking/events/batch');
+    expect(spec.paths).toHaveProperty('/feeds/meta');
+    const feed = spec.paths['/feeds/meta'] as { get?: { security?: Array<Record<string, string[]>> } };
+    expect(feed.get?.security).toEqual([{ feedToken: [] }, { feedTokenHeader: [] }]);
+    const cartCoupon = spec.paths['/carts/{cartId}/coupon'] as { delete?: unknown };
+    expect(cartCoupon.delete).toBeDefined();
   });
 
   it('rejects requests without a credential before reading request site identifiers', async () => {
@@ -36,6 +43,16 @@ describe('Ecommerce API authentication and credentials', () => {
     const payload = await response.json() as { ok: boolean; error: { code: string } };
     expect(response.status).toBe(401);
     expect(payload.ok).toBe(false);
+    expect(payload.error.code).toBe('UNAUTHENTICATED');
+  });
+
+  it('requires a dedicated feed token and never falls back to a site API key', async () => {
+    const secret = cryptoHelpers.createApiCredentialSecret('live');
+    const response = await handleEcommerceApiRequest(new Request('https://example.test/api/ecommerce/v1/feeds/meta', {
+      headers: { authorization: `Bearer ${secret}` },
+    }), ['feeds', 'meta']);
+    const payload = await response.json() as { ok: boolean; error: { code: string } };
+    expect(response.status).toBe(401);
     expect(payload.error.code).toBe('UNAUTHENTICATED');
   });
 
@@ -60,7 +77,8 @@ describe('Ecommerce API authentication and credentials', () => {
       updatedAt: now,
       configuration: {
         siteId: 'site-bound-to-key',
-        defaultStoreId: null,
+        orderStoreId: null,
+        allowLowStockOrders: true,
         currency: 'BDT',
         codEnabled: true,
         guestCheckoutEnabled: true,
@@ -109,6 +127,23 @@ describe('Ecommerce API authentication and credentials', () => {
     expect(context.scopes.has('read')).toBe(true);
     expect(findCredential).toHaveBeenCalledWith(expect.objectContaining({ where: { secretHash: cryptoHelpers.sha256(secret) } }));
     expect(updateLastUsed).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'credential-1', revokedAt: null } }));
+  });
+
+  it('authenticates Meta feed tokens from the query or header using only the stored hash', async () => {
+    const token = `ec_feed_${'A'.repeat(43)}`;
+    const tokenHash = cryptoHelpers.sha256(token);
+    const findSite = vi.spyOn(ecommercePrisma.ecommerceSite, 'findFirst').mockResolvedValue({
+      id: 'feed-site', name: 'Feed shop', slug: 'feed-shop', publicBaseUrl: 'https://shop.example.test', isActive: true,
+      configuration: { siteId: 'feed-site', feedTokenHash: tokenHash, metaFeedEnabled: true }, stores: [],
+    } as never);
+    const queryContext = await cryptoHelpers.authenticateEcommerceFeedRequest(new Request(`https://bms.example/api/ecommerce/v1/feeds/meta?token=${encodeURIComponent(token)}`));
+    const headerContext = await cryptoHelpers.authenticateEcommerceFeedRequest(new Request('https://bms.example/api/ecommerce/v1/feeds/meta?token=', {
+      headers: { 'x-ecommerce-feed-token': token },
+    }));
+    expect(queryContext.siteId).toBe('feed-site');
+    expect(headerContext.siteId).toBe('feed-site');
+    expect(findSite).toHaveBeenNthCalledWith(1, expect.objectContaining({ where: { isActive: true, configuration: { is: { feedTokenHash: tokenHash, metaFeedEnabled: true } } } }));
+    expect(findSite).toHaveBeenNthCalledWith(2, expect.objectContaining({ where: { isActive: true, configuration: { is: { feedTokenHash: tokenHash, metaFeedEnabled: true } } } }));
   });
 
   it('creates random site credential strings and hashes only the presented value', () => {

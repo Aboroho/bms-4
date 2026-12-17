@@ -18,7 +18,8 @@ export type EcommerceApiContext = {
     publicBaseUrl: string | null;
     isActive: boolean;
     configuration: {
-      defaultStoreId: string | null;
+      orderStoreId: string | null;
+      allowLowStockOrders: boolean;
       currency: string;
       codEnabled: boolean;
       guestCheckoutEnabled: boolean;
@@ -35,8 +36,6 @@ export type EcommerceApiContext = {
     stores: Array<{
       siteId: string;
       storeId: string;
-      acceptsOrders: boolean;
-      publishesInventory: boolean;
       store: { id: string; name: string; code: string; type: 'STORE' | 'WAREHOUSE'; isActive: boolean };
     }>;
   };
@@ -87,6 +86,26 @@ export function readBearerToken(request: Request): string | null {
   const authorization = request.headers.get('authorization');
   const match = authorization?.match(/^Bearer\s+(.+)$/i);
   return match?.[1]?.trim() ?? null;
+}
+
+export async function authenticateEcommerceFeedRequest(request: Request): Promise<EcommerceApiContext> {
+  const url = new URL(request.url);
+  const token = url.searchParams.get('token')?.trim() || request.headers.get('x-ecommerce-feed-token')?.trim() || '';
+  if (!/^ec_feed_[A-Za-z0-9_-]{43}$/.test(token)) {
+    throw new ApiRequestError(401, 'UNAUTHENTICATED', 'A valid Ecommerce feed token is required.');
+  }
+  const site = await prisma.ecommerceSite.findFirst({
+    where: { isActive: true, configuration: { is: { feedTokenHash: sha256(token), metaFeedEnabled: true } } },
+    include: {
+      configuration: true,
+      stores: {
+        include: { store: { select: { id: true, name: true, code: true, type: true, isActive: true } } },
+        orderBy: { store: { name: 'asc' } },
+      },
+    },
+  });
+  if (!site || !site.configuration) throw new ApiRequestError(401, 'UNAUTHENTICATED', 'A valid Ecommerce feed token is required.');
+  return { siteId: site.id, isTest: false, scopes: new Set(['read']), site };
 }
 
 export async function authenticateEcommerceRequest(request: Request): Promise<EcommerceApiContext> {

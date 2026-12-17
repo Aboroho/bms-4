@@ -45,6 +45,7 @@ describe('Ecommerce request schemas', () => {
       items: [{ stockItemId: 'stock-1', quantity: 1 }],
     };
     expect(ecommercePlaceOrderSchema.parse(safeOrder)).toMatchObject({ deliveryDistrict: 'Dhaka' });
+    expect(() => ecommercePlaceOrderSchema.parse({ ...safeOrder, storeId: 'request-selected-store' })).toThrow();
   });
 
   it('validates account passwords, Bangladesh addresses and a single default address', () => {

@@ -13,7 +13,7 @@ describe('API CORS policy', () => {
       headers: {
         origin: 'https://portal.example.com',
         'access-control-request-method': 'POST',
-        'access-control-request-headers': 'authorization, content-type, accept, idempotency-key, x-ecommerce-customer-token',
+        'access-control-request-headers': 'authorization, content-type, accept, idempotency-key, x-ecommerce-customer-token, x-ecommerce-cart-token, x-ecommerce-feed-token',
       },
     });
 
@@ -21,7 +21,7 @@ describe('API CORS policy', () => {
     expect(response.status).toBe(204);
     expect(response.headers.get('access-control-allow-origin')).toBe('https://portal.example.com');
     expect(response.headers.get('access-control-allow-methods')).toBe('POST');
-    expect(response.headers.get('access-control-allow-headers')).toBe('Accept, Authorization, Content-Type, Idempotency-Key, X-Ecommerce-Customer-Token');
+    expect(response.headers.get('access-control-allow-headers')).toBe('Accept, Authorization, Content-Type, Idempotency-Key, X-Ecommerce-Customer-Token, X-Ecommerce-Cart-Token, X-Ecommerce-Feed-Token');
     expect(response.headers.get('access-control-max-age')).toBe('600');
     expect(response.headers.get('access-control-allow-credentials')).toBeNull();
     expect(response.headers.get('vary')).toContain('Access-Control-Request-Headers');

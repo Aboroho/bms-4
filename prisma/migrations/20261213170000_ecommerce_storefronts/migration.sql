@@ -16,7 +16,8 @@ CREATE TABLE `EcommerceSite` (
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE TABLE `EcommerceSiteConfig` (
   `siteId` VARCHAR(191) NOT NULL,
-  `defaultStoreId` VARCHAR(191) NULL,
+  `orderStoreId` VARCHAR(191) NULL,
+  `allowLowStockOrders` BOOLEAN NOT NULL DEFAULT true,
   `currency` CHAR(3) NOT NULL DEFAULT 'BDT',
   `codEnabled` BOOLEAN NOT NULL DEFAULT true,
   `guestCheckoutEnabled` BOOLEAN NOT NULL DEFAULT true,
@@ -29,17 +30,17 @@ CREATE TABLE `EcommerceSiteConfig` (
   `metaFeedDescription` VARCHAR(500) NULL,
   `trackingWebhookUrl` VARCHAR(1000) NULL,
   `trackingWebhookSecret` TEXT NULL,
+  `feedTokenHash` CHAR(64) NULL,
   `version` INTEGER NOT NULL DEFAULT 0,
   `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updatedAt` DATETIME(3) NOT NULL,
   PRIMARY KEY (`siteId`),
-  INDEX `idx_EcommerceSiteConfig_defaultStoreId` (`defaultStoreId`)
+  UNIQUE INDEX `uq_EcommerceSiteConfig_feedTokenHash` (`feedTokenHash`),
+  INDEX `idx_EcommerceSiteConfig_orderStoreId` (`orderStoreId`)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE TABLE `EcommerceSiteStore` (
   `siteId` VARCHAR(191) NOT NULL,
   `storeId` VARCHAR(191) NOT NULL,
-  `acceptsOrders` BOOLEAN NOT NULL DEFAULT true,
-  `publishesInventory` BOOLEAN NOT NULL DEFAULT true,
   `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`siteId`, `storeId`),
   INDEX `idx_EcommerceSiteStore_storeId` (`storeId`)
@@ -153,9 +154,83 @@ CREATE TABLE `EcommerceTrackingLog` (
   INDEX `idx_EcommerceTrackingLog_status_leaseExpiresAt` (`status`, `leaseExpiresAt`),
   INDEX `idx_EcommerceTrackingLog_orderId_createdAt` (`orderId`, `createdAt`)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE TABLE `EcommerceTrackingConfig` (
+  `siteId` VARCHAR(191) NOT NULL,
+  `metaEnabled` BOOLEAN NOT NULL DEFAULT false,
+  `metaPixelId` VARCHAR(100) NULL,
+  `metaAccessTokenEncrypted` TEXT NULL,
+  `googleEnabled` BOOLEAN NOT NULL DEFAULT false,
+  `googleMeasurementId` VARCHAR(100) NULL,
+  `googleApiSecretEncrypted` TEXT NULL,
+  `tiktokEnabled` BOOLEAN NOT NULL DEFAULT false,
+  `tiktokPixelId` VARCHAR(100) NULL,
+  `tiktokAccessTokenEncrypted` TEXT NULL,
+  `eventToggles` JSON NULL,
+  `dataMapping` JSON NULL,
+  `version` INTEGER NOT NULL DEFAULT 0,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updatedAt` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`siteId`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE TABLE `EcommerceTrackingEvent` (
+  `id` VARCHAR(191) NOT NULL,
+  `siteId` VARCHAR(191) NOT NULL,
+  `orderId` VARCHAR(191) NULL,
+  `platform` VARCHAR(20) NOT NULL,
+  `eventName` VARCHAR(60) NOT NULL,
+  `eventId` VARCHAR(160) NOT NULL,
+  `payload` JSON NOT NULL,
+  `status` VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+  `attempts` INTEGER NOT NULL DEFAULT 0,
+  `nextAttemptAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `leaseToken` VARCHAR(60) NULL,
+  `leaseExpiresAt` DATETIME(3) NULL,
+  `lastHttpStatus` INTEGER NULL,
+  `lastError` VARCHAR(500) NULL,
+  `deliveredAt` DATETIME(3) NULL,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updatedAt` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE INDEX `uq_EcommerceTrackingEvent_siteId_platform_eventName_eventId` (`siteId`, `platform`, `eventName`, `eventId`),
+  INDEX `idx_EcommerceTrackingEvent_siteId_status_nextAttemptAt` (`siteId`, `status`, `nextAttemptAt`),
+  INDEX `idx_EcommerceTrackingEvent_platform_status_nextAttemptAt` (`platform`, `status`, `nextAttemptAt`),
+  INDEX `idx_EcommerceTrackingEvent_orderId_createdAt` (`orderId`, `createdAt`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE TABLE `EcommerceCart` (
+  `id` VARCHAR(191) NOT NULL,
+  `siteId` VARCHAR(191) NOT NULL,
+  `customerAccountId` VARCHAR(191) NULL,
+  `tokenHash` CHAR(64) NOT NULL,
+  `items` JSON NOT NULL,
+  `couponCode` VARCHAR(80) NULL,
+  `expiresAt` DATETIME(3) NOT NULL,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updatedAt` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE INDEX `uq_EcommerceCart_tokenHash` (`tokenHash`),
+  INDEX `idx_EcommerceCart_siteId_customerAccountId_expiresAt` (`siteId`, `customerAccountId`, `expiresAt`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE TABLE `EcommerceCoupon` (
+  `id` VARCHAR(191) NOT NULL,
+  `siteId` VARCHAR(191) NOT NULL,
+  `code` VARCHAR(80) NOT NULL,
+  `discountType` VARCHAR(10) NOT NULL,
+  `discountValue` DECIMAL(14,2) NOT NULL,
+  `minSubtotal` DECIMAL(14,2) NOT NULL DEFAULT 0,
+  `startsAt` DATETIME(3) NULL,
+  `expiresAt` DATETIME(3) NULL,
+  `maxUses` INTEGER NULL,
+  `usageCount` INTEGER NOT NULL DEFAULT 0,
+  `isActive` BOOLEAN NOT NULL DEFAULT true,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updatedAt` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE INDEX `uq_EcommerceCoupon_siteId_code` (`siteId`, `code`),
+  INDEX `idx_EcommerceCoupon_siteId_isActive_expiresAt` (`siteId`, `isActive`, `expiresAt`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 ALTER TABLE `EcommerceSiteConfig` ADD CONSTRAINT `fk_EcommerceSiteConfig_site` FOREIGN KEY (`siteId`) REFERENCES `EcommerceSite`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
-ALTER TABLE `EcommerceSiteConfig` ADD CONSTRAINT `fk_EcommerceSiteConfig_defaultStore` FOREIGN KEY (`defaultStoreId`) REFERENCES `Store`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE `EcommerceSiteConfig` ADD CONSTRAINT `fk_EcommerceSiteConfig_orderStore` FOREIGN KEY (`orderStoreId`) REFERENCES `Store`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
 ALTER TABLE `EcommerceSiteStore` ADD CONSTRAINT `fk_EcommerceSiteStore_site` FOREIGN KEY (`siteId`) REFERENCES `EcommerceSite`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE `EcommerceSiteStore` ADD CONSTRAINT `fk_EcommerceSiteStore_store` FOREIGN KEY (`storeId`) REFERENCES `Store`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE `EcommerceSiteProduct` ADD CONSTRAINT `fk_EcommerceSiteProduct_site` FOREIGN KEY (`siteId`) REFERENCES `EcommerceSite`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
@@ -171,3 +246,9 @@ ALTER TABLE `EcommerceIdempotencyRecord` ADD CONSTRAINT `fk_EcommerceIdempotency
 ALTER TABLE `EcommerceIdempotencyRecord` ADD CONSTRAINT `fk_EcommerceIdempotencyRecord_order` FOREIGN KEY (`orderId`) REFERENCES `Order`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
 ALTER TABLE `EcommerceTrackingLog` ADD CONSTRAINT `fk_EcommerceTrackingLog_site` FOREIGN KEY (`siteId`) REFERENCES `EcommerceSite`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE `EcommerceTrackingLog` ADD CONSTRAINT `fk_EcommerceTrackingLog_order` FOREIGN KEY (`orderId`) REFERENCES `Order`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE `EcommerceTrackingConfig` ADD CONSTRAINT `fk_EcommerceTrackingConfig_site` FOREIGN KEY (`siteId`) REFERENCES `EcommerceSite`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE `EcommerceTrackingEvent` ADD CONSTRAINT `fk_EcommerceTrackingEvent_site` FOREIGN KEY (`siteId`) REFERENCES `EcommerceSite`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE `EcommerceTrackingEvent` ADD CONSTRAINT `fk_EcommerceTrackingEvent_order` FOREIGN KEY (`orderId`) REFERENCES `Order`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE `EcommerceCart` ADD CONSTRAINT `fk_EcommerceCart_site` FOREIGN KEY (`siteId`) REFERENCES `EcommerceSite`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE `EcommerceCart` ADD CONSTRAINT `fk_EcommerceCart_customerAccount` FOREIGN KEY (`customerAccountId`) REFERENCES `EcommerceCustomerAccount`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE `EcommerceCoupon` ADD CONSTRAINT `fk_EcommerceCoupon_site` FOREIGN KEY (`siteId`) REFERENCES `EcommerceSite`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;

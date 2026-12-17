@@ -245,10 +245,14 @@ function buildDdl(dmmf, schema) {
       if (field.isUnique && !isPk) uniques.push([col]);
     }
 
-    // Composite primary key (id as relation fields) — Prisma marks fields with isId
-    const idFields = model.fields.filter((f) => f.isId);
-    if (idFields.length > 1) {
-      primaryKey = idFields.map((f) => quoteId(f.dbName ?? f.name));
+    // Prisma represents @@id fields on the model's primaryKey metadata; unlike
+    // @id, those fields do not carry `isId` themselves in the schema-parser DMMF.
+    const idFieldNames = model.primaryKey?.fields;
+    const idFields = Array.isArray(idFieldNames) && idFieldNames.length
+      ? idFieldNames.map((name) => model.fields.find((field) => field.name === name)).filter(Boolean)
+      : model.fields.filter((field) => field.isId);
+    if (idFields.length) {
+      primaryKey = idFields.map((field) => quoteId(field.dbName ?? field.name));
     }
 
     for (const idx of model.uniqueIndexes ?? []) {

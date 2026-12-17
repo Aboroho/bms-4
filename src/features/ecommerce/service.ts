@@ -12,14 +12,14 @@ import type { SessionUser } from '@/lib/auth/session';
 import type { PermissionKey } from '@/lib/permissions';
 import { canonicalDistrict, isKnownDistrict } from '@/lib/geo/bd-locations';
 import { dec } from '@/lib/money';
+import { buildAssociatedAvailabilityMap, findConfiguredOrderStore, isAggregateStockSufficient, storefrontOrderStatus } from '@/features/ecommerce/store-policy';
 import { priceOrder } from '@/features/orders/pricing';
-import { getAvailability } from '@/features/inventory/service';
+import { recordActivity } from '@/lib/activity';
 import { createCustomer, updateCustomer } from '@/features/customers/service';
 import type { CustomerInput } from '@/features/customers/schemas';
 import { changeOrderStatus, createOrder, type EcommerceOrderCreateContext } from '@/features/orders/service';
 import {
   createApiCredentialSecret,
-  decryptEcommerceSecret,
   encryptEcommerceSecret,
   sha256,
   type EcommerceApiContext,
@@ -79,27 +79,43 @@ function requireSiteConfig(context: EcommerceApiContext) {
   return config;
 }
 
-function orderStores(context: EcommerceApiContext): EcommerceStoreBinding[] {
-  return context.site.stores.filter((entry) => entry.acceptsOrders && entry.store.isActive);
-}
-
 function inventoryStores(context: EcommerceApiContext): EcommerceStoreBinding[] {
-  return context.site.stores.filter((entry) => entry.publishesInventory && entry.store.isActive);
+  return context.site.stores.filter((entry) => entry.store.isActive);
 }
 
-function assertStoreForOrder(context: EcommerceApiContext, storeId: string): EcommerceStoreBinding {
-  const binding = orderStores(context).find((entry) => entry.storeId === storeId);
-  if (!binding) throw new ValidationError('Choose an active order-fulfilment store configured for this storefront.', { storeId: ['Store is not enabled for this site'] });
+function configuredOrderStore(context: EcommerceApiContext): EcommerceStoreBinding {
+  const config = requireSiteConfig(context);
+  if (!config.orderStoreId) {
+    throw new ValidationError('An order-creation store must be configured before this storefront can accept orders.', {
+      orderStoreId: ['Choose one associated order-creation store'],
+    });
+  }
+  const binding = findConfiguredOrderStore(config.orderStoreId, inventoryStores(context));
+  if (!binding) {
+    throw new ValidationError('The configured order-creation store is no longer associated with this storefront.', {
+      orderStoreId: ['Choose an active store associated with this site'],
+    });
+  }
   return binding;
 }
 
-function defaultOrderStore(context: EcommerceApiContext): EcommerceStoreBinding {
-  const allowed = orderStores(context);
-  const config = requireSiteConfig(context);
-  const selected = allowed.find((entry) => entry.storeId === config.defaultStoreId) ?? allowed[0];
-  if (!selected) throw new ValidationError('No active fulfilment store is configured for this storefront.');
-  return selected;
+function associatedStoreIds(context: EcommerceApiContext): string[] {
+  return inventoryStores(context).map((entry) => entry.storeId);
 }
+
+type AvailabilityDb = Pick<Tx, 'inventoryBalance'>;
+
+async function getAggregatedAvailability(db: AvailabilityDb, context: EcommerceApiContext, stockItemIds: string[]) {
+  const ids = [...new Set(stockItemIds)];
+  const stores = associatedStoreIds(context);
+  const balances = ids.length && stores.length ? await db.inventoryBalance.findMany({
+    where: { stockItemId: { in: ids }, bucket: 'AVAILABLE', storeId: { in: stores } },
+    select: { stockItemId: true, storeId: true, bucket: true, quantity: true },
+  }) : [];
+  return buildAssociatedAvailabilityMap(ids, stores, balances);
+}
+
+const publicOrderStatus = storefrontOrderStatus;
 
 function productsForSiteWhere(context: EcommerceApiContext): Prisma.ProductWhereInput {
   const config = requireSiteConfig(context);
@@ -175,7 +191,7 @@ function publicOrderShape(order: {
   return {
     id: order.id,
     code: order.code,
-    status: order.status,
+    status: publicOrderStatus(order.status),
     courierStatus: order.courierStatus,
     paymentMethod: 'COD' as const,
     customerCollectable: String(order.customerCollectable),
@@ -189,7 +205,7 @@ function publicOrderShape(order: {
       quantity: line.quantity,
       unitPrice: String(line.unitPrice),
       lineTotal: String(line.lineTotal),
-      ...(line.status ? { status: line.status } : {}),
+      ...(line.status ? { status: publicOrderStatus(line.status) } : {}),
     })),
     ...(order.consignment ? { tracking: { provider: order.consignment.provider, trackingCode: order.consignment.trackingCode, trackingUrl: order.consignment.trackingUrl } } : {}),
   };
@@ -296,7 +312,8 @@ export async function getEcommerceSiteAdmin(user: SessionUser, siteId: string) {
     isActive: site.isActive,
     createdAt: site.createdAt.toISOString(),
     configuration: site.configuration ? {
-      defaultStoreId: site.configuration.defaultStoreId,
+      orderStoreId: site.configuration.orderStoreId,
+      allowLowStockOrders: site.configuration.allowLowStockOrders,
       currency: site.configuration.currency,
       codEnabled: site.configuration.codEnabled,
       guestCheckoutEnabled: site.configuration.guestCheckoutEnabled,
@@ -309,6 +326,7 @@ export async function getEcommerceSiteAdmin(user: SessionUser, siteId: string) {
       metaFeedDescription: site.configuration.metaFeedDescription,
       trackingWebhookUrl: user.isAdministrator || user.permissions.has('ecommerce.manage') ? site.configuration.trackingWebhookUrl : null,
       trackingWebhookSecretConfigured: Boolean(site.configuration.trackingWebhookSecret),
+      metaFeedTokenConfigured: Boolean(site.configuration.feedTokenHash),
     } : null,
     stores: site.stores.map((binding) => ({
       storeId: binding.storeId,
@@ -316,8 +334,7 @@ export async function getEcommerceSiteAdmin(user: SessionUser, siteId: string) {
       code: binding.store.code,
       type: binding.store.type,
       isActive: binding.store.isActive,
-      acceptsOrders: binding.acceptsOrders,
-      publishesInventory: binding.publishesInventory,
+      isOrderStore: site.configuration?.orderStoreId === binding.storeId,
     })),
     credentials: site.apiCredentials.map((credential) => ({
       ...credential,
@@ -354,14 +371,14 @@ export async function updateEcommerceSite(user: SessionUser, input: UpdateEcomme
   return withTransaction(async (tx) => {
     const existing = await tx.ecommerceSite.findUnique({
       where: { id: input.siteId },
-      include: { configuration: true, stores: { select: { storeId: true, acceptsOrders: true, store: { select: { isActive: true } } } } },
+      include: { configuration: true, stores: { select: { storeId: true, store: { select: { isActive: true } } } } },
     });
     if (!existing) throw new NotFoundError('Ecommerce site');
     const nextPublicBaseUrl = input.publicBaseUrl === undefined ? existing.publicBaseUrl : input.publicBaseUrl;
     const nextFeedEnabled = input.metaFeedEnabled ?? existing.configuration?.metaFeedEnabled ?? false;
     if (nextFeedEnabled && !nextPublicBaseUrl) throw new ValidationError('Set the public HTTPS storefront URL before enabling the Meta feed.', { publicBaseUrl: ['Required for product links'] });
-    if (input.defaultStoreId && !existing.stores.some((binding) => binding.storeId === input.defaultStoreId && binding.acceptsOrders && binding.store.isActive)) {
-      throw new ValidationError('The default fulfilment store must be enabled for orders on this site.', { defaultStoreId: ['Choose an enabled order store'] });
+    if (input.orderStoreId && !existing.stores.some((binding) => binding.storeId === input.orderStoreId && binding.store.isActive)) {
+      throw new ValidationError('The order-creation store must be actively associated with this site.', { orderStoreId: ['Choose an associated active store'] });
     }
     if (input.trackingWebhookUrl) {
       try { assertHttpsPublicWebhookUrl(input.trackingWebhookUrl); }
@@ -379,7 +396,8 @@ export async function updateEcommerceSite(user: SessionUser, input: UpdateEcomme
       siteId: input.siteId,
       shippingRules: { districtCharges: {} } as Prisma.InputJsonObject,
     };
-    if (input.defaultStoreId !== undefined) { configData.defaultStoreId = input.defaultStoreId; createData.defaultStoreId = input.defaultStoreId; }
+    if (input.orderStoreId !== undefined) { configData.orderStoreId = input.orderStoreId; createData.orderStoreId = input.orderStoreId; }
+    if (input.allowLowStockOrders !== undefined) { configData.allowLowStockOrders = input.allowLowStockOrders; createData.allowLowStockOrders = input.allowLowStockOrders; }
     if (input.currency !== undefined) { configData.currency = input.currency; createData.currency = input.currency; }
     if (input.codEnabled !== undefined) { configData.codEnabled = input.codEnabled; createData.codEnabled = input.codEnabled; }
     if (input.guestCheckoutEnabled !== undefined) { configData.guestCheckoutEnabled = input.guestCheckoutEnabled; createData.guestCheckoutEnabled = input.guestCheckoutEnabled; }
@@ -402,27 +420,58 @@ export async function updateEcommerceSite(user: SessionUser, input: UpdateEcomme
     }
 
     await tx.ecommerceSiteConfig.upsert({ where: { siteId: input.siteId }, create: createData, update: configData });
+    if (input.orderStoreId !== undefined && input.orderStoreId !== (existing.configuration?.orderStoreId ?? null)) {
+      await recordActivity(tx, user, {
+        module: 'ecommerce', action: 'ORDER_STORE_POLICY_UPDATE', entityType: 'EcommerceSite', entityId: input.siteId,
+        beforeData: { orderStoreId: existing.configuration?.orderStoreId ?? null },
+        afterData: { orderStoreId: input.orderStoreId },
+        reason: 'Order-creation store changes apply to future orders only.',
+      });
+    }
+    if (input.allowLowStockOrders !== undefined && input.allowLowStockOrders !== (existing.configuration?.allowLowStockOrders ?? true)) {
+      await recordActivity(tx, user, {
+        module: 'ecommerce', action: 'LOW_STOCK_ORDER_POLICY_UPDATE', entityType: 'EcommerceSite', entityId: input.siteId,
+        beforeData: { allowLowStockOrders: existing.configuration?.allowLowStockOrders ?? true },
+        afterData: { allowLowStockOrders: input.allowLowStockOrders },
+        reason: 'Low-aggregate-stock policy changes apply to future orders only.',
+      });
+    }
     return { siteId: input.siteId, updated: true };
   });
 }
 
-export async function updateEcommerceStores(user: SessionUser, siteId: string, stores: Array<{ storeId: string; acceptsOrders: boolean; publishesInventory: boolean }>) {
+export async function updateEcommerceStores(user: SessionUser, siteId: string, stores: Array<{ storeId: string }>) {
   assertPermission(user, 'ecommerce.manage');
   const ids = stores.map((entry) => entry.storeId);
   const existingStores = await prisma.store.findMany({ where: { id: { in: ids }, isActive: true }, select: { id: true } });
   if (existingStores.length !== ids.length) throw new ValidationError('One or more selected stores are missing or inactive.');
   return withTransaction(async (tx) => {
-    const site = await tx.ecommerceSite.findUnique({ where: { id: siteId }, include: { configuration: true } });
+    const site = await tx.ecommerceSite.findUnique({
+      where: { id: siteId },
+      include: { configuration: true, stores: { select: { storeId: true } } },
+    });
     if (!site) throw new NotFoundError('Ecommerce site');
-    if (site.configuration?.defaultStoreId && !stores.some((entry) => entry.storeId === site.configuration?.defaultStoreId && entry.acceptsOrders)) {
-      await tx.ecommerceSiteConfig.update({ where: { siteId }, data: { defaultStoreId: null } });
+    if (site.configuration?.orderStoreId && !ids.includes(site.configuration.orderStoreId)) {
+      throw new ValidationError('Choose a different order-creation store before removing the current one.', {
+        stores: ['The configured order-creation store must remain associated'],
+      });
     }
+    const beforeStoreIds = site.stores.map((entry) => entry.storeId).sort();
+    const afterStoreIds = [...ids].sort();
     await tx.ecommerceSiteStore.deleteMany({ where: { siteId, ...(ids.length ? { storeId: { notIn: ids } } : {}) } });
     for (const entry of stores) {
       await tx.ecommerceSiteStore.upsert({
         where: { siteId_storeId: { siteId, storeId: entry.storeId } },
-        create: { siteId, storeId: entry.storeId, acceptsOrders: entry.acceptsOrders, publishesInventory: entry.publishesInventory },
-        update: { acceptsOrders: entry.acceptsOrders, publishesInventory: entry.publishesInventory },
+        create: { siteId, storeId: entry.storeId },
+        update: {},
+      });
+    }
+    if (JSON.stringify(beforeStoreIds) !== JSON.stringify(afterStoreIds)) {
+      await recordActivity(tx, user, {
+        module: 'ecommerce', action: 'AVAILABILITY_STORES_UPDATE', entityType: 'EcommerceSite', entityId: siteId,
+        beforeData: { availabilityStoreIds: beforeStoreIds },
+        afterData: { availabilityStoreIds: afterStoreIds },
+        reason: 'Availability store changes affect future inventory aggregation and orders only; existing orders are unchanged.',
       });
     }
     return { siteId, stores: stores.length };
@@ -482,33 +531,55 @@ export async function revokeEcommerceCredential(user: SessionUser, siteId: strin
   return { credentialId, revoked: true };
 }
 
-export async function getOrCreatePlaygroundSecret(user: SessionUser, siteId: string): Promise<string> {
+export async function issueEcommerceFeedToken(user: SessionUser, siteId: string) {
+  assertPermission(user, 'ecommerce.manage');
+  const site = await prisma.ecommerceSite.findUnique({ where: { id: siteId }, select: { id: true, configuration: true } });
+  if (!site) throw new NotFoundError('Ecommerce site');
+  const token = `ec_feed_${randomBytes(32).toString('base64url')}`;
+  const tokenHash = sha256(token);
+  await withTransaction(async (tx) => {
+    await tx.ecommerceSiteConfig.upsert({
+      where: { siteId },
+      create: { siteId, shippingRules: { districtCharges: {} } as Prisma.InputJsonObject, feedTokenHash: tokenHash },
+      update: { feedTokenHash: tokenHash },
+    });
+    await recordActivity(tx, user, {
+      module: 'ecommerce', action: 'FEED_TOKEN_ROTATE', entityType: 'EcommerceSite', entityId: siteId,
+      beforeData: { configured: Boolean(site.configuration?.feedTokenHash) },
+      afterData: { configured: true },
+      reason: 'The previous feed token was invalidated. Plaintext is shown once and is not audited.',
+    });
+  });
+  return { token, feedPath: `/api/ecommerce/v1/feeds/meta?token=${encodeURIComponent(token)}`, shownOnce: true };
+}
+
+export async function createShortLivedPlaygroundCredential(user: SessionUser, siteId: string) {
   assertPermission(user, 'ecommerce.playground');
-  const site = await prisma.ecommerceSite.findUnique({ where: { id: siteId }, select: { id: true, isActive: true, name: true } });
+  const site = await prisma.ecommerceSite.findUnique({ where: { id: siteId }, select: { id: true, isActive: true } });
   if (!site) throw new NotFoundError('Ecommerce site');
   if (!site.isActive) throw new ValidationError('Activate this site before using the playground.');
-  const now = new Date();
-  const existing = await prisma.ecommerceApiCredential.findFirst({
-    where: { siteId, isTest: true, createdById: user.id, revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }], secretCiphertext: { not: null } },
-    orderBy: { createdAt: 'desc' },
-    select: { secretCiphertext: true },
-  });
-  if (existing?.secretCiphertext) return decryptEcommerceSecret(existing.secretCiphertext);
   const secret = createApiCredentialSecret('test');
-  await prisma.ecommerceApiCredential.create({
+  const expiresAt = new Date(Date.now() + 5 * 60_000);
+  const credential = await prisma.ecommerceApiCredential.create({
     data: {
       siteId,
-      label: `Admin playground — ${user.name}`.slice(0, 80),
+      label: `Temporary playground request — ${user.name}`.slice(0, 80),
       keyPrefix: secret.slice(0, 16),
       secretHash: sha256(secret),
-      secretCiphertext: encryptEcommerceSecret(secret),
       scopes: ['read', 'write', 'customer'],
       isTest: true,
       createdById: user.id,
       createdByName: user.name,
+      expiresAt,
     },
+    select: { id: true },
   });
-  return secret;
+  return { secret, credentialId: credential.id };
+}
+
+export async function deleteShortLivedPlaygroundCredential(user: SessionUser, siteId: string, credentialId: string) {
+  assertPermission(user, 'ecommerce.playground');
+  await prisma.ecommerceApiCredential.deleteMany({ where: { id: credentialId, siteId, isTest: true, createdById: user.id } });
 }
 
 export async function retryEcommerceTracking(user: SessionUser, siteId: string, logId: string) {
@@ -530,7 +601,7 @@ export async function listEcommerceTrackingLogs(user: SessionUser, siteId: strin
 }
 
 // ---------------------------------------------------------------------------
-// Public site-scoped catalogue, configuration and store-wise Available stock
+// Public site-scoped catalogue, configuration and aggregate Available stock
 // ---------------------------------------------------------------------------
 
 export function getPublicEcommerceConfig(context: EcommerceApiContext) {
@@ -540,24 +611,40 @@ export function getPublicEcommerceConfig(context: EcommerceApiContext) {
     currency: config.currency,
     codEnabled: config.codEnabled,
     guestCheckoutEnabled: config.guestCheckoutEnabled,
+    allowLowStockOrders: config.allowLowStockOrders,
+    orderStoreConfigured: Boolean(findConfiguredOrderStore(config.orderStoreId, inventoryStores(context))),
     defaultDeliveryCharge: String(config.defaultDeliveryCharge ?? '0.00'),
     freeShippingThreshold: config.freeShippingThreshold === null ? null : String(config.freeShippingThreshold),
     shippingRules: parseShippingRules(config.shippingRules),
     catalogMode: config.catalogMode,
-    stores: context.site.stores.filter((entry) => entry.store.isActive).map((entry) => ({
-      id: entry.storeId,
-      name: entry.store.name,
-      code: entry.store.code,
-      acceptsOrders: entry.acceptsOrders,
-      publishesInventory: entry.publishesInventory,
-    })),
   };
 }
 
-function productWhereWithSearch(context: EcommerceApiContext, query?: string, productId?: string): Prisma.ProductWhereInput {
+type ProductListFilters = {
+  category?: string;
+  brand?: string;
+  featured?: boolean;
+  minPrice?: string;
+  maxPrice?: string;
+};
+
+function productWhereWithSearch(context: EcommerceApiContext, query?: string, productId?: string, filters: ProductListFilters = {}): Prisma.ProductWhereInput {
   const where = productsForSiteWhere(context);
   where.stockItems = { some: { isActive: true } };
   if (productId) where.id = productId;
+  if (filters.category) where.category = { slug: filters.category };
+  if (filters.brand) where.brand = { slug: filters.brand };
+  if (filters.featured !== undefined) where.isFeatured = filters.featured;
+  if (filters.minPrice !== undefined || filters.maxPrice !== undefined) {
+    const range = {
+      ...(filters.minPrice !== undefined ? { gte: new Prisma.Decimal(filters.minPrice) } : {}),
+      ...(filters.maxPrice !== undefined ? { lte: new Prisma.Decimal(filters.maxPrice) } : {}),
+    };
+    where.stockItems = { some: { isActive: true, OR: [
+      { discountPrice: range },
+      { discountPrice: null, sellingPrice: range },
+    ] } };
+  }
   if (query) {
     where.OR = [
       { title: { contains: query } },
@@ -569,18 +656,33 @@ function productWhereWithSearch(context: EcommerceApiContext, query?: string, pr
   return where;
 }
 
-export async function listPublicEcommerceProducts(context: EcommerceApiContext, params: { q?: string; page?: number; pageSize?: number; productId?: string }) {
+export async function listPublicEcommerceProducts(context: EcommerceApiContext, params: {
+  q?: string; page?: number; pageSize?: number; productId?: string; productSlug?: string; excludeProductId?: string;
+  category?: string; brand?: string; featured?: boolean; minPrice?: string; maxPrice?: string;
+  sort?: 'title' | 'newest' | 'price_asc' | 'price_desc'; inStockOnly?: boolean;
+}) {
   const stores = inventoryStores(context);
   const storeIds = stores.map((entry) => entry.storeId);
   const page = Math.max(1, params.page ?? 1);
   const pageSize = Math.max(1, Math.min(params.pageSize ?? 20, 100));
-  const where = productWhereWithSearch(context, params.q, params.productId);
+  const filters: ProductListFilters = { category: params.category, brand: params.brand, featured: params.featured, minPrice: params.minPrice, maxPrice: params.maxPrice };
+  const where = productWhereWithSearch(context, params.q, params.productId, filters);
+  if (params.productSlug) where.slug = params.productSlug;
+  if (params.excludeProductId) where.id = { not: params.excludeProductId };
+  if (params.inStockOnly) {
+    const stockedIds = storeIds.length ? await prisma.inventoryBalance.findMany({
+      where: { bucket: 'AVAILABLE', storeId: { in: storeIds }, quantity: { gt: 0 } },
+      select: { stockItemId: true }, distinct: ['stockItemId'], take: 10_000,
+    }) : [];
+    where.AND = [...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []), { stockItems: { some: { isActive: true, id: { in: stockedIds.map((entry) => entry.stockItemId) } } } }];
+  }
+  const priceSort = params.sort === 'price_asc' || params.sort === 'price_desc';
   const [products, total] = await Promise.all([
     prisma.product.findMany({
       where,
-      orderBy: { title: 'asc' },
-      skip: (page - 1) * pageSize,
-      take: pageSize,
+      orderBy: params.sort === 'newest' ? { createdAt: 'desc' } : { title: 'asc' },
+      skip: priceSort ? 0 : (page - 1) * pageSize,
+      take: priceSort ? 2000 : pageSize,
       select: {
         id: true,
         title: true,
@@ -603,7 +705,7 @@ export async function listPublicEcommerceProducts(context: EcommerceApiContext, 
             imageUrl: true,
             balances: {
               where: { bucket: 'AVAILABLE', ...(storeIds.length ? { storeId: { in: storeIds } } : { storeId: '__none__' }) },
-              select: { quantity: true, storeId: true },
+              select: { quantity: true },
             },
           },
         },
@@ -614,7 +716,7 @@ export async function listPublicEcommerceProducts(context: EcommerceApiContext, 
 
   const data = products.map((product) => {
     const items = product.stockItems.map((item) => {
-      const balanceByStore = new Map(item.balances.map((balance) => [balance.storeId, balance.quantity]));
+      const available = item.balances.reduce((total, balance) => total + balance.quantity, 0);
       return {
         id: item.id,
         sku: item.sku,
@@ -623,12 +725,8 @@ export async function listPublicEcommerceProducts(context: EcommerceApiContext, 
         price: String(item.discountPrice ?? item.sellingPrice),
         listPrice: String(item.listPrice),
         imageUrl: item.imageUrl ?? product.primaryImage,
-        availabilityByStore: stores.map((store) => ({
-          storeId: store.storeId,
-          storeCode: store.store.code,
-          storeName: store.store.name,
-          available: balanceByStore.get(store.storeId) ?? 0,
-        })),
+        available,
+        inStock: available > 0,
       };
     });
     return {
@@ -642,11 +740,78 @@ export async function listPublicEcommerceProducts(context: EcommerceApiContext, 
       variants: items,
     };
   });
-  return { items: data, page, pageSize, total, pageCount: Math.ceil(total / pageSize) };
+  const sorted = priceSort ? [...data].sort((left, right) => {
+    const leftPrice = Math.min(...left.variants.map((item) => Number(item.price)), Number.POSITIVE_INFINITY);
+    const rightPrice = Math.min(...right.variants.map((item) => Number(item.price)), Number.POSITIVE_INFINITY);
+    return params.sort === 'price_asc' ? leftPrice - rightPrice : rightPrice - leftPrice;
+  }) : data;
+  const pageItems = priceSort ? sorted.slice((page - 1) * pageSize, page * pageSize) : sorted;
+  return { items: pageItems, page, pageSize, total, pageCount: Math.ceil(total / pageSize) };
+}
+
+export async function getPublicEcommerceProduct(context: EcommerceApiContext, identifier: string) {
+  const product = await prisma.product.findFirst({
+    where: { AND: [productsForSiteWhere(context), { OR: [{ id: identifier }, { slug: identifier }] }] },
+    select: { id: true },
+  });
+  if (!product) return null;
+  const result = await listPublicEcommerceProducts(context, { productId: product.id, page: 1, pageSize: 1 });
+  return result.items[0] ?? null;
+}
+
+export async function listPublicEcommerceCategories(context: EcommerceApiContext) {
+  const categories = await prisma.category.findMany({
+    where: { isActive: true, products: { some: productsForSiteWhere(context) } },
+    orderBy: { name: 'asc' },
+    select: { id: true, name: true, slug: true, parentId: true, _count: { select: { products: { where: productsForSiteWhere(context) } } } },
+  });
+  return categories.map(({ _count, ...category }) => ({ ...category, productCount: _count.products }));
+}
+
+export async function listPublicEcommerceBrands(context: EcommerceApiContext) {
+  const brands = await prisma.brand.findMany({
+    where: { isActive: true, products: { some: productsForSiteWhere(context) } },
+    orderBy: { name: 'asc' },
+    select: { id: true, name: true, slug: true, _count: { select: { products: { where: productsForSiteWhere(context) } } } },
+  });
+  return brands.map(({ _count, ...brand }) => ({ ...brand, productCount: _count.products }));
+}
+
+export async function getPublicEcommerceRelatedProducts(context: EcommerceApiContext, identifier: string, limit = 8) {
+  const product = await prisma.product.findFirst({
+    where: { AND: [productsForSiteWhere(context), { OR: [{ id: identifier }, { slug: identifier }] }] },
+    select: { id: true, category: { select: { slug: true } } },
+  });
+  if (!product) return [];
+  const results = await listPublicEcommerceProducts(context, { category: product.category.slug, excludeProductId: product.id, page: 1, pageSize: Math.max(1, Math.min(limit, 20)) });
+  return results.items;
+}
+
+export async function getPublicEcommerceSearchSuggestions(context: EcommerceApiContext, query: string) {
+  const cleaned = query.trim().slice(0, 100);
+  if (cleaned.length < 2) return { query: cleaned, suggestions: [] };
+  const products = await listPublicEcommerceProducts(context, { q: cleaned, page: 1, pageSize: 8 });
+  return { query: cleaned, suggestions: products.items.map((product) => ({ id: product.id, title: product.title, slug: product.slug, imageUrl: product.imageUrl, price: product.variants.length ? product.variants[0].price : null })) };
+}
+
+export async function getPublicEcommerceInventoryBulk(context: EcommerceApiContext, input: { stockItemIds?: string[]; skus?: string[] }) {
+  const stockItems = await prisma.stockItem.findMany({
+    where: {
+      isActive: true,
+      ...(input.stockItemIds ? { id: { in: input.stockItemIds } } : { sku: { in: input.skus ?? [] } }),
+      product: productWhereWithSearch(context),
+    },
+    orderBy: { sku: 'asc' },
+    select: { id: true, sku: true, title: true, variantLabel: true, product: { select: { title: true } } },
+  });
+  const availability = await getAggregatedAvailability(prisma, context, stockItems.map((item) => item.id));
+  return stockItems.map((item) => {
+    const available = availability.get(item.id) ?? 0;
+    return { stockItemId: item.id, sku: item.sku, title: item.product.title, variant: item.variantLabel, available, inStock: available > 0 };
+  });
 }
 
 export async function getPublicEcommerceInventory(context: EcommerceApiContext, input: { stockItemId?: string; sku?: string }) {
-  const stores = inventoryStores(context);
   const stockItem = await prisma.stockItem.findFirst({
     where: {
       isActive: true,
@@ -656,17 +821,14 @@ export async function getPublicEcommerceInventory(context: EcommerceApiContext, 
     select: { id: true, sku: true, title: true, variantLabel: true, product: { select: { title: true } } },
   });
   if (!stockItem) throw new NotFoundError('Published catalogue item');
-  const balances = stores.length ? await prisma.inventoryBalance.findMany({
-    where: { stockItemId: stockItem.id, bucket: 'AVAILABLE', storeId: { in: stores.map((entry) => entry.storeId) } },
-    select: { storeId: true, quantity: true },
-  }) : [];
-  const byStore = new Map(balances.map((balance) => [balance.storeId, balance.quantity]));
+  const available = (await getAggregatedAvailability(prisma, context, [stockItem.id])).get(stockItem.id) ?? 0;
   return {
     stockItemId: stockItem.id,
     sku: stockItem.sku,
     title: stockItem.product.title,
     variant: stockItem.variantLabel,
-    availableByStore: stores.map((store) => ({ storeId: store.storeId, storeCode: store.store.code, storeName: store.store.name, available: byStore.get(store.storeId) ?? 0 })),
+    available,
+    inStock: available > 0,
   };
 }
 
@@ -686,25 +848,32 @@ async function getPurchasableItems(tx: Pick<Tx, 'stockItem'>, context: Ecommerce
 
 export async function quoteEcommerceCart(context: EcommerceApiContext, input: EcommerceCartQuoteInput) {
   const config = requireSiteConfig(context);
-  const binding = input.storeId ? assertStoreForOrder(context, input.storeId) : defaultOrderStore(context);
   const items = await getPurchasableItems(prisma, context, input.items);
-  const availability = binding.publishesInventory
-    ? await getAvailability(binding.storeId, items.map((item) => item.stockItemId))
-    : null;
-  const totals = priceOrder({ lines: items.map((item) => ({ quantity: item.quantity, unitPrice: item.unitPrice })) });
-  const deliveryCharge = shippingCharge(context, totals.customerCollectable.toString(), input.deliveryDistrict);
-  const finalTotals = priceOrder({ lines: items.map((item) => ({ quantity: item.quantity, unitPrice: item.unitPrice })), deliveryCharge });
+  const availability = await getAggregatedAvailability(prisma, context, items.map((item) => item.stockItemId));
+  const stockSufficient = isAggregateStockSufficient(items, availability);
+  const orderStoreConfigured = Boolean(findConfiguredOrderStore(config.orderStoreId, inventoryStores(context)));
+  const linePricing = items.map((item) => ({ quantity: item.quantity, unitPrice: item.unitPrice }));
+  const subtotal = priceOrder({ lines: linePricing });
+  const coupon = input.couponCode ? await resolveEcommerceCoupon(prisma, context, input.couponCode, subtotal.customerCollectable) : null;
+  const discounted = priceOrder({ lines: linePricing, orderDiscountType: coupon?.discountType, orderDiscountValue: coupon?.discountValue });
+  const deliveryCharge = shippingCharge(context, discounted.customerCollectable.toString(), input.deliveryDistrict);
+  const finalTotals = priceOrder({ lines: linePricing, orderDiscountType: coupon?.discountType, orderDiscountValue: coupon?.discountValue, deliveryCharge });
   return {
-    store: { id: binding.storeId, code: binding.store.code, name: binding.store.name, publishesInventory: binding.publishesInventory },
     currency: config.currency,
     items: items.map((item) => ({
       stockItemId: item.stockItemId,
       title: item.title,
       quantity: item.quantity,
       unitPrice: item.unitPrice,
-      available: availability ? availability.get(item.stockItemId)?.available ?? 0 : null,
+      available: availability.get(item.stockItemId) ?? 0,
+      inStock: (availability.get(item.stockItemId) ?? 0) > 0,
     })),
-    subtotal: totals.customerCollectable.toFixed(2),
+    stockSufficient,
+    orderStoreConfigured,
+    canPlaceOrder: config.codEnabled && orderStoreConfigured && (config.allowLowStockOrders || stockSufficient),
+    subtotal: subtotal.customerCollectable.toFixed(2),
+    discount: finalTotals.orderDiscountAmount.toFixed(2),
+    couponCode: coupon?.code ?? null,
     deliveryCharge: finalTotals.deliveryCharge.toFixed(2),
     customerCollectable: finalTotals.customerCollectable.toFixed(2),
     codAvailable: config.codEnabled,
@@ -716,6 +885,149 @@ export async function getEcommerceShippingQuote(context: EcommerceApiContext, in
   if (!isKnownDistrict(district)) throw new ValidationError('Choose a valid Bangladesh district.');
   const charge = shippingCharge(context, input.subtotal, district);
   return { district, currency: requireSiteConfig(context).currency, deliveryCharge: charge };
+}
+
+async function resolveEcommerceCoupon(
+  db: Pick<Tx, 'ecommerceCoupon'>,
+  context: EcommerceApiContext,
+  code: string,
+  subtotal: Prisma.Decimal | string | number,
+) {
+  const normalizedCode = code.trim().toUpperCase();
+  const coupon = await db.ecommerceCoupon.findFirst({
+    where: { siteId: context.siteId, code: normalizedCode, isActive: true },
+    select: { id: true, code: true, discountType: true, discountValue: true, minSubtotal: true, startsAt: true, expiresAt: true, maxUses: true, usageCount: true },
+  });
+  const now = new Date();
+  if (!coupon || (coupon.startsAt && coupon.startsAt > now) || (coupon.expiresAt && coupon.expiresAt <= now) || (coupon.maxUses !== null && coupon.usageCount >= coupon.maxUses)) {
+    throw new ValidationError('This coupon code is not valid for this storefront.');
+  }
+  if (dec(String(subtotal)).lessThan(coupon.minSubtotal)) throw new ValidationError('The cart subtotal does not meet this coupon’s minimum.');
+  if (coupon.discountType !== 'FIXED' && coupon.discountType !== 'PERCENT') throw new ValidationError('This coupon is not configured correctly.');
+  return { ...coupon, discountType: coupon.discountType as 'FIXED' | 'PERCENT', discountValue: String(coupon.discountValue) };
+}
+
+async function consumeEcommerceCoupon(tx: Tx, context: EcommerceApiContext, coupon: { id: string; maxUses: number | null }) {
+  const now = new Date();
+  const result = await tx.ecommerceCoupon.updateMany({
+    where: {
+      id: coupon.id,
+      siteId: context.siteId,
+      isActive: true,
+      ...(coupon.maxUses === null ? {} : { usageCount: { lt: coupon.maxUses } }),
+      AND: [
+        { OR: [{ startsAt: null }, { startsAt: { lte: now } }] },
+        { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+      ],
+    },
+    data: { usageCount: { increment: 1 } },
+  });
+  if (result.count !== 1) throw new ConflictError('This coupon is no longer available.');
+}
+
+export async function listPublicEcommerceCoupons(context: EcommerceApiContext) {
+  const now = new Date();
+  return prisma.ecommerceCoupon.findMany({
+    where: { siteId: context.siteId, isActive: true, OR: [{ startsAt: null }, { startsAt: { lte: now } }], AND: [{ OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }] },
+    orderBy: { code: 'asc' },
+    select: { code: true, discountType: true, discountValue: true, minSubtotal: true, expiresAt: true },
+  }).then((coupons) => coupons.map((coupon) => ({ ...coupon, discountValue: String(coupon.discountValue), minSubtotal: String(coupon.minSubtotal), expiresAt: coupon.expiresAt?.toISOString() ?? null })));
+}
+
+export async function validatePublicEcommerceCoupon(context: EcommerceApiContext, input: { code: string; subtotal: string | number }) {
+  const coupon = await resolveEcommerceCoupon(prisma, context, input.code, input.subtotal);
+  const preview = priceOrder({ lines: [{ quantity: 1, unitPrice: input.subtotal }], orderDiscountType: coupon.discountType, orderDiscountValue: coupon.discountValue });
+  return { valid: true, code: coupon.code, discountType: coupon.discountType, discountValue: coupon.discountValue, estimatedDiscount: preview.orderDiscountAmount.toFixed(2), currency: requireSiteConfig(context).currency };
+}
+
+function readCartToken(request: Request): string {
+  const token = request.headers.get('x-ecommerce-cart-token')?.trim();
+  if (!token || token.length < 20 || token.length > 200) throw new ApiRequestError(401, 'CART_TOKEN_REQUIRED', 'A valid X-Ecommerce-Cart-Token is required.');
+  return token;
+}
+
+async function getOwnedEcommerceCart(context: EcommerceApiContext, request: Request, cartId: string, identity?: EcommerceCustomerIdentity | null) {
+  const tokenHash = sha256(readCartToken(request));
+  const cart = await prisma.ecommerceCart.findFirst({ where: { id: cartId, siteId: context.siteId, tokenHash, expiresAt: { gt: new Date() } } });
+  if (!cart) throw new NotFoundError('Cart');
+  if (cart.customerAccountId && cart.customerAccountId !== identity?.accountId) {
+    throw new ApiRequestError(401, 'UNAUTHENTICATED', 'Sign in to the customer account that owns this cart.');
+  }
+  return cart;
+}
+
+function cartItemsFromJson(value: Prisma.JsonValue): Array<{ stockItemId: string; quantity: number }> {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is { stockItemId: string; quantity: number } => Boolean(item && typeof item === 'object' && !Array.isArray(item) && typeof (item as { stockItemId?: unknown }).stockItemId === 'string' && Number.isInteger((item as { quantity?: unknown }).quantity) && Number((item as { quantity: number }).quantity) > 0));
+}
+
+function ecommerceCartShape(cart: { id: string; items: Prisma.JsonValue; couponCode: string | null; expiresAt: Date }) {
+  return { id: cart.id, items: cartItemsFromJson(cart.items), couponCode: cart.couponCode, expiresAt: cart.expiresAt.toISOString() };
+}
+
+export async function createEcommerceCart(context: EcommerceApiContext, request: Request) {
+  const customer = await getEcommerceCustomerIdentity(context, request, false);
+  const token = randomBytes(32).toString('base64url');
+  const cart = await prisma.ecommerceCart.create({ data: {
+    siteId: context.siteId,
+    customerAccountId: customer?.accountId ?? null,
+    tokenHash: sha256(token),
+    items: [] as Prisma.InputJsonArray,
+    expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60_000),
+  } });
+  return { ...ecommerceCartShape(cart), cartToken: token };
+}
+
+export async function getEcommerceCart(context: EcommerceApiContext, request: Request, cartId: string) {
+  const customer = await getEcommerceCustomerIdentity(context, request, false);
+  const cart = await getOwnedEcommerceCart(context, request, cartId, customer);
+  const items = cartItemsFromJson(cart.items);
+  const quote = items.length ? await quoteEcommerceCart(context, { items, ...(cart.couponCode ? { couponCode: cart.couponCode } : {}) }) : null;
+  return { ...ecommerceCartShape(cart), quote };
+}
+
+export async function updateEcommerceCart(context: EcommerceApiContext, request: Request, cartId: string, input: { items?: Array<{ stockItemId: string; quantity: number }>; couponCode?: string | null }) {
+  const customer = await getEcommerceCustomerIdentity(context, request, false);
+  const cart = await getOwnedEcommerceCart(context, request, cartId, customer);
+  const nextItems = input.items ?? cartItemsFromJson(cart.items);
+  if (nextItems.length) await getPurchasableItems(prisma, context, nextItems);
+  const updated = await prisma.ecommerceCart.update({ where: { id: cart.id }, data: {
+    ...(input.items ? { items: input.items as Prisma.InputJsonArray } : {}),
+    ...(input.couponCode !== undefined ? { couponCode: input.couponCode || null } : {}),
+  } });
+  return ecommerceCartShape(updated);
+}
+
+export async function deleteEcommerceCart(context: EcommerceApiContext, request: Request, cartId: string) {
+  const customer = await getEcommerceCustomerIdentity(context, request, false);
+  const cart = await getOwnedEcommerceCart(context, request, cartId, customer);
+  await prisma.ecommerceCart.delete({ where: { id: cart.id } });
+  return { deleted: true };
+}
+
+export async function mergeEcommerceCart(context: EcommerceApiContext, request: Request, targetCartId: string, sourceCartId: string, sourceCartToken: string) {
+  const customer = await getEcommerceCustomerIdentity(context, request);
+  const target = await getOwnedEcommerceCart(context, request, targetCartId, customer);
+  const source = await prisma.ecommerceCart.findFirst({ where: { id: sourceCartId, siteId: context.siteId, tokenHash: sha256(sourceCartToken), expiresAt: { gt: new Date() } } });
+  if (!source) throw new NotFoundError('Source cart');
+  if (source.customerAccountId && source.customerAccountId !== customer?.accountId) throw new ApiRequestError(403, 'FORBIDDEN', 'The source cart is not available to this customer.');
+  if (source.id === target.id) return { ...ecommerceCartShape(target), merged: false };
+  const quantities = new Map<string, number>();
+  for (const item of [...cartItemsFromJson(target.items), ...cartItemsFromJson(source.items)]) {
+    quantities.set(item.stockItemId, (quantities.get(item.stockItemId) ?? 0) + item.quantity);
+  }
+  const items = [...quantities].map(([stockItemId, quantity]) => ({ stockItemId, quantity }));
+  if (items.length > 50 || items.some((item) => item.quantity > 999)) throw new ValidationError('The merged cart exceeds the supported item limits.');
+  await getPurchasableItems(prisma, context, items);
+  const merged = await prisma.ecommerceCart.update({ where: { id: target.id }, data: { items: items as Prisma.InputJsonArray, customerAccountId: customer!.accountId, couponCode: target.couponCode ?? source.couponCode } });
+  await prisma.ecommerceCart.delete({ where: { id: source.id } });
+  return { ...ecommerceCartShape(merged), merged: true };
+}
+
+export async function validateEcommerceCart(context: EcommerceApiContext, request: Request, cartId: string) {
+  const cart = await getEcommerceCart(context, request, cartId);
+  if (!cart.items.length) throw new ValidationError('Add at least one item before validating the cart.');
+  return cart.quote;
 }
 
 // ---------------------------------------------------------------------------
@@ -732,8 +1044,12 @@ function formatOrderFromTransaction(order: {
   createdAt: Date;
   lines: Array<{ id: string; productTitle: string; variantLabel: string | null; sku: string; quantity: number; unitPrice: Prisma.Decimal; lineTotal: Prisma.Decimal; status: string }>;
   consignment: { provider: string; trackingCode: string | null; trackingUrl: string | null } | null;
-}, currency: string) {
-  return { ...publicOrderShape(order), currency };
+}, currency: string, purchaseEventId: string) {
+  return { ...publicOrderShape(order), currency, purchaseEventId };
+}
+
+function stablePurchaseEventId(orderId: string): string {
+  return `purchase_${sha256(orderId).slice(0, 48)}`;
 }
 
 export async function placeEcommerceOrder(
@@ -742,18 +1058,12 @@ export async function placeEcommerceOrder(
   idempotencyKey: string,
   customer?: EcommerceCustomerIdentity | null,
 ) {
-  const config = requireSiteConfig(context);
-  if (!config.codEnabled || input.paymentMethod !== 'COD') throw new ValidationError('Cash on delivery is not enabled for this storefront.');
-  if (!customer && !config.guestCheckoutEnabled) throw new ValidationError('Sign in to a customer account before checking out.');
-  const binding = input.storeId ? assertStoreForOrder(context, input.storeId) : defaultOrderStore(context);
   const normalizedInput = {
     ...input,
     deliveryDistrict: canonicalDistrict(input.deliveryDistrict),
   };
   const requestHash = requestDigest({ order: normalizedInput, customerAccountId: customer?.accountId ?? null });
   const scopedKey = scopedOrderIdempotencyKey(context.siteId, idempotencyKey);
-  const stores = orderStores(context).map((entry) => entry.storeId);
-  const actor = apiActor(context.site, stores, customer?.accountId, customer?.name);
 
   const createOrReplay = async () => withTransaction(async (tx) => {
     const existing = await tx.ecommerceIdempotencyRecord.findUnique({ where: { siteId_key: { siteId: context.siteId, key: idempotencyKey } } });
@@ -765,13 +1075,29 @@ export async function placeEcommerceOrder(
         select: { id: true, code: true, status: true, courierStatus: true, customerCollectable: true, deliveryCharge: true, createdAt: true, lines: { select: { id: true, productTitle: true, variantLabel: true, sku: true, quantity: true, unitPrice: true, lineTotal: true, status: true }, orderBy: { position: 'asc' } }, consignment: { select: { provider: true, trackingCode: true, trackingUrl: true } } },
       });
       if (!order) throw new NotFoundError('Order');
-      return formatOrderFromTransaction(order, config.currency);
+      const replayCurrency = context.site.configuration?.currency ?? 'BDT';
+      return formatOrderFromTransaction(order, replayCurrency, input.purchaseEventId ?? stablePurchaseEventId(order.id));
     }
+
+    const config = requireSiteConfig(context);
+    if (!config.codEnabled || input.paymentMethod !== 'COD') throw new ValidationError('Cash on delivery is not enabled for this storefront.');
+    if (!customer && !config.guestCheckoutEnabled) throw new ValidationError('Sign in to a customer account before checking out.');
+    const binding = configuredOrderStore(context);
+    const actor = apiActor(context.site, [binding.storeId], customer?.accountId, customer?.name);
 
     await tx.ecommerceIdempotencyRecord.create({ data: { siteId: context.siteId, key: idempotencyKey, requestHash } });
     const purchased = await getPurchasableItems(tx, context, input.items);
-    const subtotal = priceOrder({ lines: purchased.map((item) => ({ quantity: item.quantity, unitPrice: item.unitPrice })) });
-    const deliveryCharge = shippingCharge(context, subtotal.customerCollectable.toString(), normalizedInput.deliveryDistrict);
+    const aggregateAvailability = await getAggregatedAvailability(tx, context, purchased.map((item) => item.stockItemId));
+    if (!config.allowLowStockOrders && !isAggregateStockSufficient(purchased, aggregateAvailability)) {
+      throw new ValidationError('One or more items do not have enough aggregate Available stock for this storefront.', {
+        items: ['Low-aggregate-stock orders are disabled for this site'],
+      });
+    }
+    const linePricing = purchased.map((item) => ({ quantity: item.quantity, unitPrice: item.unitPrice }));
+    const subtotal = priceOrder({ lines: linePricing });
+    const coupon = input.couponCode ? await resolveEcommerceCoupon(tx, context, input.couponCode, subtotal.customerCollectable) : null;
+    const discounted = priceOrder({ lines: linePricing, orderDiscountType: coupon?.discountType, orderDiscountValue: coupon?.discountValue });
+    const deliveryCharge = shippingCharge(context, discounted.customerCollectable.toString(), normalizedInput.deliveryDistrict);
     const stockItems = purchased.map((item) => ({ stockItemId: item.stockItemId, quantity: item.quantity, unitPrice: item.unitPrice }));
     const createInput = {
       storeId: binding.storeId,
@@ -791,8 +1117,8 @@ export async function placeEcommerceOrder(
       lines: stockItems.map((item) => ({ stockItemId: item.stockItemId, quantity: item.quantity, unitPrice: item.unitPrice, discountType: null, discountValue: null })),
       initialStatus: 'PENDING' as const,
       deliveryCharge,
-      orderDiscountType: null,
-      orderDiscountValue: null,
+      orderDiscountType: coupon?.discountType ?? null,
+      orderDiscountValue: coupon?.discountValue ?? null,
       amountPaid: null,
       idempotencyKey: scopedKey,
     };
@@ -804,25 +1130,42 @@ export async function placeEcommerceOrder(
       isTest: context.isTest,
     };
     const created = await createOrder(actor, createInput, tx, ecommerceContext);
+    if (coupon) await consumeEcommerceCoupon(tx, context, coupon);
     const order = await tx.order.findUniqueOrThrow({
       where: { id: created.id },
       select: { id: true, code: true, status: true, courierStatus: true, customerCollectable: true, deliveryCharge: true, createdAt: true, lines: { select: { id: true, productTitle: true, variantLabel: true, sku: true, quantity: true, unitPrice: true, lineTotal: true, status: true }, orderBy: { position: 'asc' } }, consignment: { select: { provider: true, trackingCode: true, trackingUrl: true } } },
     });
     await tx.ecommerceIdempotencyRecord.update({ where: { siteId_key: { siteId: context.siteId, key: idempotencyKey } }, data: { orderId: created.id } });
-    return formatOrderFromTransaction(order, config.currency);
+    return formatOrderFromTransaction(order, config.currency, input.purchaseEventId ?? stablePurchaseEventId(order.id));
   });
 
+  let result: Awaited<ReturnType<typeof createOrReplay>>;
   try {
-    return await createOrReplay();
+    result = await createOrReplay();
   } catch (error) {
     if (!isUniqueConstraintError(error)) throw error;
     const existing = await prisma.ecommerceIdempotencyRecord.findUnique({ where: { siteId_key: { siteId: context.siteId, key: idempotencyKey } } });
     if (existing) {
       if (existing.requestHash !== requestHash) throw new ConflictError('This Idempotency-Key was already used with a different order request.');
-      if (existing.orderId) return getSafeOrder(existing.orderId, context.siteId, customer?.accountId);
+      if (existing.orderId) {
+        const order = await getSafeOrder(existing.orderId, context.siteId, customer?.accountId);
+        return { ...order, purchaseEventId: input.purchaseEventId ?? stablePurchaseEventId(existing.orderId) };
+      }
     }
     throw error;
   }
+
+  // Server-side Purchase delivery is best-effort and isolated from the order
+  // transaction. Playground/test credentials never emit live provider events.
+  if (!context.isTest) {
+    try {
+      const { enqueueEcommercePurchaseEvent } = await import('@/features/ecommerce/event-tracking');
+      await enqueueEcommercePurchaseEvent(context, result.id, result.purchaseEventId);
+    } catch (error) {
+      console.error('[ecommerce-tracking] Purchase mapping/enqueue failed', error instanceof Error ? error.name : 'UnknownError');
+    }
+  }
+  return result;
 }
 
 async function createCustomerSession(accountId: string, siteId: string) {
@@ -885,6 +1228,18 @@ export async function loginEcommerceCustomer(context: EcommerceApiContext, input
   if (!account || !valid) throw new ApiRequestError(401, 'INVALID_CREDENTIALS', 'The email/phone or password is incorrect.');
   const session = await createCustomerSession(account.id, account.siteId);
   return { customer: customerPublicShape({ id: account.customerId, name: account.customer.name, email: account.email, phone: account.phone, altPhone: account.customer.altPhone, addresses: account.customer.addresses }), customerToken: session.token, expiresAt: session.expiresAt };
+}
+
+export async function changeEcommerceCustomerPassword(context: EcommerceApiContext, identity: EcommerceCustomerIdentity, input: { currentPassword: string; newPassword: string }) {
+  const account = await prisma.ecommerceCustomerAccount.findFirst({ where: { id: identity.accountId, siteId: context.siteId, isActive: true }, select: { id: true, passwordHash: true } });
+  const valid = account ? await verifyPassword({ hash: account.passwordHash, password: input.currentPassword }).catch(() => false) : false;
+  if (!account || !valid) throw new ApiRequestError(401, 'INVALID_CREDENTIALS', 'The current password is incorrect.');
+  const passwordHash = await hashPassword(input.newPassword);
+  await withTransaction(async (tx) => {
+    await tx.ecommerceCustomerAccount.update({ where: { id: account.id }, data: { passwordHash } });
+    await tx.ecommerceCustomerSession.updateMany({ where: { siteId: context.siteId, accountId: account.id, id: { not: identity.sessionId }, revokedAt: null }, data: { revokedAt: new Date() } });
+  });
+  return { passwordUpdated: true, otherSessionsRevoked: true };
 }
 
 export async function getEcommerceCustomerIdentity(context: EcommerceApiContext, request: Request, required = true): Promise<EcommerceCustomerIdentity | null> {
@@ -966,7 +1321,7 @@ export async function updateEcommerceCustomerProfile(context: EcommerceApiContex
     addresses,
   };
   await withTransaction(async (tx) => {
-    await updateCustomer(apiActor(context.site, orderStores(context).map((entry) => entry.storeId), identity.accountId, customerInput.name), customerInput, tx);
+    await updateCustomer(apiActor(context.site, associatedStoreIds(context), identity.accountId, customerInput.name), customerInput, tx);
     await tx.ecommerceCustomerAccount.update({ where: { id: account.id }, data: { email: nextEmail, phone: nextPhone } });
   });
   return getEcommerceCustomerProfile(context, identity);
@@ -1041,7 +1396,7 @@ export async function getEcommerceCustomerOrderTracking(context: EcommerceApiCon
   return {
     id: order.id,
     code: order.code,
-    status: order.status,
+    status: publicOrderStatus(order.status),
     courierStatus: order.courierStatus,
     createdAt: order.createdAt.toISOString(),
     updatedAt: order.updatedAt.toISOString(),
@@ -1052,7 +1407,38 @@ export async function getEcommerceCustomerOrderTracking(context: EcommerceApiCon
       status: order.consignment.status,
       submittedAt: order.consignment.submittedAt.toISOString(),
     } : null,
-    events: order.statusHistory.map((event) => ({ from: event.fromStatus, to: event.toStatus, scope: event.scope, at: event.createdAt.toISOString() })),
+    events: order.statusHistory.map((event) => ({ from: event.fromStatus ? publicOrderStatus(event.fromStatus) : null, to: publicOrderStatus(event.toStatus), scope: event.scope, at: event.createdAt.toISOString() })),
+  };
+}
+
+export async function getEcommerceGuestOrderTracking(context: EcommerceApiContext, input: { code: string; phone: string }) {
+  const normalizedPhone = normalizePhone(input.phone) ?? input.phone.replace(/[\s()-]/g, '');
+  const order = await prisma.order.findFirst({
+    where: {
+      code: input.code,
+      customerPhone: normalizedPhone,
+      ecommerceOrder: { siteId: context.siteId },
+    },
+    select: {
+      id: true, code: true, status: true, courierStatus: true, createdAt: true, updatedAt: true,
+      consignment: { select: { provider: true, trackingCode: true, trackingUrl: true, status: true, submittedAt: true } },
+    },
+  });
+  if (!order) throw new NotFoundError('Order');
+  return {
+    id: order.id,
+    code: order.code,
+    status: publicOrderStatus(order.status),
+    courierStatus: order.courierStatus,
+    createdAt: order.createdAt.toISOString(),
+    updatedAt: order.updatedAt.toISOString(),
+    tracking: order.consignment ? {
+      provider: order.consignment.provider,
+      trackingCode: order.consignment.trackingCode,
+      trackingUrl: order.consignment.trackingUrl,
+      status: order.consignment.status,
+      submittedAt: order.consignment.submittedAt.toISOString(),
+    } : null,
   };
 }
 

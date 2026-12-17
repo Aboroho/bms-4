@@ -5,6 +5,7 @@ import { DomainError } from '@/lib/errors';
 import { ApiRequestError, apiFailure, apiSuccess, statusForApiCode } from '@/lib/api/http';
 import { isUniqueConstraintError } from '@/lib/db-utils';
 import {
+  authenticateEcommerceFeedRequest,
   authenticateEcommerceRequest,
   requireEcommerceScope,
   type EcommerceApiContext,
@@ -12,7 +13,13 @@ import {
 import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/openapi';
 import {
   ecommerceAddressSchema,
+  ecommerceCartMergeSchema,
+  ecommerceCartPatchSchema,
   ecommerceCartQuoteSchema,
+  ecommerceCouponValidateSchema,
+  ecommerceCustomerPasswordSchema,
+  ecommerceGuestTrackingSchema,
+  ecommerceInventoryBulkSchema,
   ecommerceInventoryQuerySchema,
   ecommerceLoginSchema,
   ecommerceOrderQuerySchema,
@@ -20,28 +27,48 @@ import {
   ecommercePlaceOrderSchema,
   ecommerceProfilePatchSchema,
   ecommerceRegisterSchema,
+  ecommerceTrackingBatchSchema,
+  ecommerceTrackingEventSchema,
 } from '@/features/ecommerce/schemas';
+import { DISTRICTS, DIVISIONS, upazilasOf } from '@/lib/geo/bd-locations';
 import {
   addEcommerceCustomerAddress,
   buildMetaCommerceFeed,
   cancelEcommerceCustomerOrder,
+  changeEcommerceCustomerPassword,
+  createEcommerceCart,
+  deleteEcommerceCart,
   deleteEcommerceCustomerAddress,
+  getEcommerceCart,
   getEcommerceCustomerIdentity,
   getEcommerceCustomerOrder,
   getEcommerceCustomerOrderTracking,
+  getEcommerceGuestOrderTracking,
   getEcommerceCustomerProfile,
   getEcommerceShippingQuote,
   getPublicEcommerceConfig,
   getPublicEcommerceInventory,
+  getPublicEcommerceInventoryBulk,
+  getPublicEcommerceProduct,
+  getPublicEcommerceRelatedProducts,
+  getPublicEcommerceSearchSuggestions,
+  listPublicEcommerceBrands,
+  listPublicEcommerceCategories,
+  listPublicEcommerceCoupons,
   listEcommerceCustomerOrders,
   listPublicEcommerceProducts,
   loginEcommerceCustomer,
   logoutEcommerceCustomer,
+  mergeEcommerceCart,
   placeEcommerceOrder,
   quoteEcommerceCart,
   registerEcommerceCustomer,
+  updateEcommerceCart,
   updateEcommerceCustomerProfile,
+  validateEcommerceCart,
+  validatePublicEcommerceCoupon,
 } from '@/features/ecommerce/service';
+import { storeEcommerceTrackingEvent, storeEcommerceTrackingEvents } from '@/features/ecommerce/event-tracking';
 
 const MAX_JSON_BYTES = 1_048_576;
 
@@ -91,6 +118,19 @@ function queryString(value: string | null, max = 100): string | undefined {
   return trimmed;
 }
 
+function queryBoolean(value: string | null): boolean | undefined {
+  if (value === null || value === '') return undefined;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  throw new ApiRequestError(422, 'VALIDATION', 'Expected true or false.');
+}
+
+function queryMoney(value: string | null): string | undefined {
+  if (value === null || value === '') return undefined;
+  if (!/^\d{1,10}(?:\.\d{1,2})?$/.test(value)) throw new ApiRequestError(422, 'VALIDATION', 'Expected a non-negative amount with up to two decimal places.');
+  return value;
+}
+
 function domainErrorResponse(error: unknown): Response {
   if (error instanceof ApiRequestError) return apiFailure(error.code, error.message, error.status, { fieldErrors: error.fieldErrors });
   if (error instanceof DomainError) return apiFailure(error.code, error.message, statusForApiCode(error.code), { fieldErrors: error.fieldErrors, details: error.details });
@@ -114,24 +154,61 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
   const url = new URL(request.url);
   const body = () => readJson(request);
 
-  if (path.length === 1 && path[0] === 'config' && method === 'GET') {
+  if (path.length === 1 && path[0] === 'health' && method === 'GET') {
+    requireRead(context);
+    return apiSuccess({ status: 'ok', site: context.site.slug, checkedAt: new Date().toISOString() });
+  }
+
+  if (path.length === 1 && (path[0] === 'site' || path[0] === 'config') && method === 'GET') {
     requireRead(context);
     return apiSuccess(getPublicEcommerceConfig(context));
   }
 
-  if (path[0] === 'catalog' && path[1] === 'products') {
+  if (path.length === 1 && path[0] === 'locations' && method === 'GET') {
     requireRead(context);
-    if (path.length === 2 && method === 'GET') {
+    const districtName = queryString(url.searchParams.get('district'), 100);
+    if (districtName) {
+      const district = DISTRICTS.find((entry) => entry.en.toLowerCase() === districtName.toLowerCase());
+      if (!district) return apiFailure('NOT_FOUND', 'Bangladesh district not found.', 404);
+      return apiSuccess({ district: district.en, division: district.division, upazilas: upazilasOf(district.en) });
+    }
+    return apiSuccess({ divisions: DIVISIONS, districts: DISTRICTS.map(({ en, bn, division }) => ({ name: en, nameBn: bn, division })) });
+  }
+
+  if (path[0] === 'catalog' && path.length >= 2) {
+    requireRead(context);
+    if (path[1] === 'categories' && path.length === 2 && method === 'GET') return apiSuccess(await listPublicEcommerceCategories(context));
+    if (path[1] === 'brands' && path.length === 2 && method === 'GET') return apiSuccess(await listPublicEcommerceBrands(context));
+    if (path[1] === 'search' && path[2] === 'suggestions' && path.length === 3 && method === 'GET') {
+      const q = queryString(url.searchParams.get('q'), 100) ?? '';
+      return apiSuccess(await getPublicEcommerceSearchSuggestions(context, q));
+    }
+    if (path[1] === 'products' && path.length === 2 && method === 'GET') {
       const q = queryString(url.searchParams.get('q'), 100);
       const page = intParam(url.searchParams.get('page'), 1, 1, 100_000);
       const pageSize = intParam(url.searchParams.get('pageSize'), 20, 1, 100);
-      return apiSuccess(await listPublicEcommerceProducts(context, { q, page, pageSize }));
+      const sort = queryString(url.searchParams.get('sort'), 20);
+      if (sort && !['title', 'newest', 'price_asc', 'price_desc'].includes(sort)) throw new ApiRequestError(422, 'VALIDATION', 'Unsupported product sort.');
+      return apiSuccess(await listPublicEcommerceProducts(context, {
+        q, page, pageSize,
+        category: queryString(url.searchParams.get('category'), 180),
+        brand: queryString(url.searchParams.get('brand'), 180),
+        minPrice: queryMoney(url.searchParams.get('minPrice')),
+        maxPrice: queryMoney(url.searchParams.get('maxPrice')),
+        featured: queryBoolean(url.searchParams.get('featured')),
+        inStockOnly: queryBoolean(url.searchParams.get('inStock')),
+        sort: sort as 'title' | 'newest' | 'price_asc' | 'price_desc' | undefined,
+      }));
     }
-    if (path.length === 3 && method === 'GET') {
-      const productId = ecommercePathIdSchema.parse(path[2]);
-      const result = await listPublicEcommerceProducts(context, { productId, page: 1, pageSize: 1 });
-      if (!result.items[0]) return apiFailure('NOT_FOUND', 'Product is not published for this storefront.', 404);
-      return apiSuccess(result.items[0]);
+    if (path[1] === 'products' && path.length === 4 && path[3] === 'related' && method === 'GET') {
+      const identifier = ecommercePathIdSchema.parse(path[2]);
+      const limit = intParam(url.searchParams.get('limit'), 8, 1, 20);
+      return apiSuccess(await getPublicEcommerceRelatedProducts(context, identifier, limit));
+    }
+    if (path[1] === 'products' && path.length === 3 && method === 'GET') {
+      const identifier = ecommercePathIdSchema.parse(path[2]);
+      const product = await getPublicEcommerceProduct(context, identifier);
+      return product ? apiSuccess(product) : apiFailure('NOT_FOUND', 'Product is not published for this storefront.', 404);
     }
   }
 
@@ -141,9 +218,88 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
     return apiSuccess(await getPublicEcommerceInventory(context, parsed));
   }
 
-  if ((path.length === 2 && path[0] === 'cart' && path[1] === 'quote' || path.length === 2 && path[0] === 'checkout' && path[1] === 'quote') && method === 'POST') {
+  if (path.length === 3 && path[0] === 'inventory' && path[1] === 'availability' && path[2] === 'bulk' && method === 'POST') {
+    requireRead(context);
+    const input = ecommerceInventoryBulkSchema.parse(await body());
+    return apiSuccess(await getPublicEcommerceInventoryBulk(context, input));
+  }
+
+  if (path.length === 1 && path[0] === 'carts' && method === 'POST') {
+    requireWrite(context);
+    if (request.headers.has('x-ecommerce-customer-token')) requireCustomer(context);
+    return apiSuccess(await createEcommerceCart(context, request), 201);
+  }
+
+  if (path.length === 2 && path[0] === 'carts') {
+    const cartId = ecommercePathIdSchema.parse(path[1]);
+    if (method === 'GET') {
+      requireRead(context);
+      if (request.headers.has('x-ecommerce-customer-token')) requireCustomer(context);
+      return apiSuccess(await getEcommerceCart(context, request, cartId));
+    }
+    if (method === 'PATCH') {
+      requireWrite(context);
+      if (request.headers.has('x-ecommerce-customer-token')) requireCustomer(context);
+      return apiSuccess(await updateEcommerceCart(context, request, cartId, ecommerceCartPatchSchema.parse(await body())));
+    }
+    if (method === 'DELETE') {
+      requireWrite(context);
+      if (request.headers.has('x-ecommerce-customer-token')) requireCustomer(context);
+      return apiSuccess(await deleteEcommerceCart(context, request, cartId));
+    }
+  }
+
+  if (path.length === 3 && path[0] === 'carts') {
+    const cartId = ecommercePathIdSchema.parse(path[1]);
+    if (path[2] === 'validate' && method === 'POST') {
+      requireRead(context);
+      if (request.headers.has('x-ecommerce-customer-token')) requireCustomer(context);
+      return apiSuccess(await validateEcommerceCart(context, request, cartId));
+    }
+    if (path[2] === 'coupon' && method === 'POST') {
+      requireWrite(context);
+      if (request.headers.has('x-ecommerce-customer-token')) requireCustomer(context);
+      const input = z.object({ code: z.string().trim().min(1).max(80) }).strict().parse(await body());
+      return apiSuccess(await updateEcommerceCart(context, request, cartId, { couponCode: input.code }));
+    }
+    if (path[2] === 'coupon' && method === 'DELETE') {
+      requireWrite(context);
+      if (request.headers.has('x-ecommerce-customer-token')) requireCustomer(context);
+      return apiSuccess(await updateEcommerceCart(context, request, cartId, { couponCode: null }));
+    }
+    if (path[2] === 'merge' && method === 'POST') {
+      requireWrite(context);
+      requireCustomer(context);
+      const input = ecommerceCartMergeSchema.parse(await body());
+      return apiSuccess(await mergeEcommerceCart(context, request, cartId, input.sourceCartId, input.sourceCartToken));
+    }
+  }
+
+  if ((path.length === 2 && path[0] === 'cart' && path[1] === 'quote' || path.length === 2 && path[0] === 'checkout' && (path[1] === 'quote' || path[1] === 'validate')) && method === 'POST') {
     requireRead(context);
     return apiSuccess(await quoteEcommerceCart(context, ecommerceCartQuoteSchema.parse(await body())));
+  }
+
+  if (path.length === 1 && path[0] === 'coupons' && method === 'GET') {
+    requireRead(context);
+    return apiSuccess(await listPublicEcommerceCoupons(context));
+  }
+
+  if (path.length === 2 && path[0] === 'coupons' && path[1] === 'validate' && method === 'POST') {
+    requireRead(context);
+    return apiSuccess(await validatePublicEcommerceCoupon(context, ecommerceCouponValidateSchema.parse(await body())));
+  }
+
+  if (path.length === 2 && path[0] === 'payments' && path[1] === 'methods' && method === 'GET') {
+    requireRead(context);
+    const config = getPublicEcommerceConfig(context);
+    return apiSuccess({ methods: config.codEnabled ? [{ id: 'COD', name: 'Cash on delivery', enabled: true }] : [] });
+  }
+
+  if (path.length === 2 && path[0] === 'shipping' && path[1] === 'methods' && method === 'GET') {
+    requireRead(context);
+    const config = getPublicEcommerceConfig(context);
+    return apiSuccess({ currency: config.currency, defaultDeliveryCharge: config.defaultDeliveryCharge, freeShippingThreshold: config.freeShippingThreshold, rules: config.shippingRules });
   }
 
   if (path.length === 2 && path[0] === 'shipping' && path[1] === 'quote' && method === 'POST') {
@@ -152,7 +308,7 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
     return apiSuccess(await getEcommerceShippingQuote(context, schema.parse(await body())));
   }
 
-  if (path.length === 1 && path[0] === 'orders') {
+  if (path.length === 1 && (path[0] === 'orders' || path[0] === 'checkout')) {
     if (method === 'POST') {
       requireWrite(context);
       const input = ecommercePlaceOrderSchema.parse(await body());
@@ -162,13 +318,25 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
       const customer = await getEcommerceCustomerIdentity(context, request, false);
       return apiSuccess(await placeEcommerceOrder(context, input, key, customer), 201);
     }
-    if (method === 'GET') {
+    if (path[0] === 'orders' && method === 'GET') {
       requireRead(context);
       requireCustomer(context);
       const identity = await getEcommerceCustomerIdentity(context, request);
       const query = ecommerceOrderQuerySchema.parse({ page: url.searchParams.get('page') ?? undefined, pageSize: url.searchParams.get('pageSize') ?? undefined });
       return apiSuccess(await listEcommerceCustomerOrders(context, identity!, query.page, query.pageSize));
     }
+  }
+
+  if (path.length === 2 && path[0] === 'orders' && path[1] === 'track' && method === 'GET' || path.length === 2 && path[0] === 'tracking' && path[1] === 'guest' && method === 'GET') {
+    requireRead(context);
+    const input = ecommerceGuestTrackingSchema.parse({ code: url.searchParams.get('code'), phone: url.searchParams.get('phone') });
+    return apiSuccess(await getEcommerceGuestOrderTracking(context, input));
+  }
+
+  if (path.length === 3 && path[0] === 'tracking' && path[1] === 'orders' && method === 'GET') {
+    requireRead(context);
+    const input = ecommerceGuestTrackingSchema.parse({ code: path[2], phone: url.searchParams.get('phone') });
+    return apiSuccess(await getEcommerceGuestOrderTracking(context, input));
   }
 
   if (path[0] === 'orders' && path.length >= 2) {
@@ -193,8 +361,15 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
     if (path[1] === 'login' && method === 'POST') return apiSuccess(await loginEcommerceCustomer(context, ecommerceLoginSchema.parse(await body())));
   }
 
+  if (path.length === 3 && path[0] === 'customers' && path[1] === 'auth' && (path[2] === 'register' || path[2] === 'login')) {
+    requireCustomer(context);
+    if (path[2] === 'register' && method === 'POST') return apiSuccess(await registerEcommerceCustomer(context, ecommerceRegisterSchema.parse(await body())), 201);
+    if (path[2] === 'login' && method === 'POST') return apiSuccess(await loginEcommerceCustomer(context, ecommerceLoginSchema.parse(await body())));
+  }
+
   if (path.length === 2 && path[0] === 'customers' && path[1] === 'logout' && method === 'POST') {
     requireCustomer(context);
+    await getEcommerceCustomerIdentity(context, request);
     return apiSuccess(await logoutEcommerceCustomer(context, request));
   }
 
@@ -204,6 +379,13 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
     const identity = await getEcommerceCustomerIdentity(context, request);
     if (method === 'GET') return apiSuccess(await getEcommerceCustomerProfile(context, identity!));
     if (method === 'PATCH') return apiSuccess(await updateEcommerceCustomerProfile(context, identity!, ecommerceProfilePatchSchema.parse(await body())));
+  }
+
+  if (path.length === 3 && path[0] === 'customers' && path[1] === 'me' && path[2] === 'password' && method === 'POST') {
+    requireCustomer(context);
+    requireWrite(context);
+    const identity = await getEcommerceCustomerIdentity(context, request);
+    return apiSuccess(await changeEcommerceCustomerPassword(context, identity!, ecommerceCustomerPasswordSchema.parse(await body())));
   }
 
   if (path.length === 3 && path[0] === 'customers' && path[1] === 'me' && path[2] === 'addresses') {
@@ -233,6 +415,17 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
     }
   }
 
+  if (path.length === 2 && path[0] === 'tracking' && path[1] === 'events' && method === 'POST') {
+    requireWrite(context);
+    return apiSuccess(await storeEcommerceTrackingEvent(context, ecommerceTrackingEventSchema.parse(await body())), 202);
+  }
+
+  if (path.length === 3 && path[0] === 'tracking' && path[1] === 'events' && path[2] === 'batch' && method === 'POST') {
+    requireWrite(context);
+    const batch = ecommerceTrackingBatchSchema.parse(await body());
+    return apiSuccess(await storeEcommerceTrackingEvents(context, batch.events), 202);
+  }
+
   if (path.length === 2 && path[0] === 'feeds' && path[1] === 'meta' && method === 'GET') {
     requireRead(context);
     const feed = await buildMetaCommerceFeed(context);
@@ -254,7 +447,10 @@ export async function handleEcommerceApiRequest(request: Request, path: string[]
     return new Response(JSON.stringify(ECOMMERCE_OPENAPI), { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=300' } });
   }
   try {
-    const context = await authenticateEcommerceRequest(request);
+    const isMetaFeed = path.length === 2 && path[0] === 'feeds' && path[1] === 'meta' && request.method.toUpperCase() === 'GET';
+    const context = isMetaFeed
+      ? await authenticateEcommerceFeedRequest(request)
+      : await authenticateEcommerceRequest(request);
     return await dispatch(context, request, path);
   } catch (error) {
     return domainErrorResponse(error);

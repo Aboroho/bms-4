@@ -25,7 +25,7 @@ export default async function EcommerceSiteOverviewPage({ params }: PageContext)
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <Metric title="Site status"><Badge variant={site.isActive ? 'default' : 'secondary'}>{site.isActive ? 'Active' : 'Inactive'}</Badge></Metric>
       <Metric title="Catalogue mode">{site.configuration?.catalogMode === 'SELECTED' ? 'Selected products' : 'All active products'}</Metric>
-      <Metric title="Fulfilment stores">{site.stores.filter((store) => store.acceptsOrders && store.isActive).length}</Metric>
+      <Metric title="Availability stores">{site.stores.filter((store) => store.isActive).length}</Metric>
       <Metric title="Ecommerce orders">{site.counts.orders}</Metric>
     </div>
     <div className="grid gap-4 lg:grid-cols-2">

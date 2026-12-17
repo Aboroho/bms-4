@@ -19,8 +19,18 @@ export const DELETE = withApiCors(handle);
 export async function OPTIONS(request: Request, context: RouteContext) {
   const { path } = await context.params;
   const section = path[0];
-  const methods = section === 'customers' || section === 'orders'
+  const methods = section === 'customers'
     ? ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
-    : ['GET', 'POST'];
+    : section === 'carts'
+      ? ['GET', 'POST', 'PATCH', 'DELETE']
+      : section === 'checkout' || section === 'cart'
+        ? ['POST']
+        : section === 'inventory' && path[2] === 'bulk'
+          ? ['POST']
+          : section === 'tracking' && path[1] === 'events'
+            ? ['POST']
+            : section === 'feeds' || section === 'health' || section === 'catalog' || section === 'shipping' || section === 'payments' || section === 'locations' || section === 'site' || section === 'config' || section === 'openapi.json'
+              ? ['GET']
+              : ['GET', 'POST'];
   return apiCorsPreflight(request, methods);
 }
