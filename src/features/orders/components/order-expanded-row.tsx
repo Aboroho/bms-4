@@ -126,7 +126,7 @@ export function OrderExpandedRow({ order }: { order: OrderListRow }) {
   );
 }
 
-const CHANNEL_LABELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other' };
+const CHANNEL_LABELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other', WEBSITE: 'Website' };
 
 /**
  * Mobile expanded order details.

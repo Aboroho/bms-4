@@ -39,7 +39,7 @@ import { generateIdempotencyKey } from '@/lib/utils';
 
 const formSchema = z.object({
   storeId: z.string().min(1, 'Choose a store'),
-  channel: z.enum(['FACEBOOK', 'IN_STORE', 'OTHER']),
+  channel: z.enum(['FACEBOOK', 'IN_STORE', 'OTHER', 'WEBSITE']),
   orderDate: z.string().min(1),
   deliveryCharge: z.string(),
   orderDiscountType: z.enum(['FIXED', 'PERCENT']),
@@ -54,6 +54,7 @@ const CHANNELS = [
   { value: 'FACEBOOK', label: 'Facebook' },
   { value: 'IN_STORE', label: 'In store' },
   { value: 'OTHER', label: 'Other' },
+  { value: 'WEBSITE', label: 'Website' },
 ] as const;
 
 export type ExchangeContext = {
@@ -77,7 +78,7 @@ export type ExchangeContext = {
     upazila: string;
     note: string;
   };
-  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER';
+  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER' | 'WEBSITE';
   storeId: string;
 };
 
@@ -86,7 +87,7 @@ export type OrderFormInitial = {
   code: string;
   expectedVersion: number;
   orderDate: string;
-  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER';
+  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER' | 'WEBSITE';
   deliveryCharge: string;
   orderDiscountType: 'FIXED' | 'PERCENT' | null;
   orderDiscountValue: string;
@@ -873,12 +874,16 @@ export function OrderForm({
               </Select>
             </FormField>
             <FormField id="channel" label="Channel" required>
-              <Select value={form.watch('channel')} onValueChange={(value) => form.setValue('channel', value as FormValues['channel'])}>
+              <Select
+                value={form.watch('channel')}
+                onValueChange={(value) => form.setValue('channel', value as FormValues['channel'])}
+                disabled={initial?.channel === 'WEBSITE' || exchange?.channel === 'WEBSITE'}
+              >
                 <SelectTrigger id="channel">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {CHANNELS.map((channel) => (
+                  {CHANNELS.filter((channel) => channel.value !== 'WEBSITE' || initial?.channel === 'WEBSITE' || exchange?.channel === 'WEBSITE').map((channel) => (
                     <SelectItem key={channel.value} value={channel.value}>
                       {channel.label}
                     </SelectItem>

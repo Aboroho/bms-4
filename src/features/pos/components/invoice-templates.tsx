@@ -79,7 +79,7 @@ export function ThermalInvoice({ invoice, settings }: Props) {
       <div style={{ fontSize: `${s.thermalTitleFontSizePt}pt`, fontWeight: 700, textAlign: 'center', marginBottom: '1mm' }}>INVOICE</div>
       <div className="thermal-row"><span>Invoice</span><span style={{ fontWeight: 700 }}>{invoice.code}</span></div>
       <div className="thermal-row"><span>Date</span><span>{fmtDate(invoice.createdAt)}</span></div>
-      <div className="thermal-row"><span>Channel</span><span>{invoice.isInStore ? 'In-store sale' : invoice.channel === 'FACEBOOK' ? 'Facebook' : 'Other'}</span></div>
+      <div className="thermal-row"><span>Channel</span><span>{invoice.isInStore ? 'In-store sale' : invoice.channel === 'FACEBOOK' ? 'Facebook' : invoice.channel === 'WEBSITE' ? 'Website' : 'Other'}</span></div>
       {invoice.customer.name ? <div className="thermal-row"><span>Customer</span><span>{invoice.customer.name}</span></div> : null}
       {invoice.customer.phone ? <div className="thermal-row"><span>Phone</span><span>{invoice.customer.phone}</span></div> : null}
       {invoice.cashierName ? <div className="thermal-row"><span>Cashier</span><span>{invoice.cashierName}</span></div> : null}
@@ -205,7 +205,7 @@ export function NormalInvoice({ invoice, settings }: Props) {
           <div style={{ fontSize: '1.5em', fontWeight: 700, letterSpacing: '0.02em' }}>INVOICE</div>
           <div style={{ marginTop: '2mm' }}><span className="n-muted">Invoice # </span><span style={{ fontWeight: 700, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>{invoice.code}</span></div>
           <div><span className="n-muted">Date: </span>{fmtDate(invoice.createdAt)}</div>
-          <div><span className="n-muted">Channel: </span>{invoice.isInStore ? 'In-store sale' : invoice.channel === 'FACEBOOK' ? 'Facebook' : 'Other'}</div>
+          <div><span className="n-muted">Channel: </span>{invoice.isInStore ? 'In-store sale' : invoice.channel === 'FACEBOOK' ? 'Facebook' : invoice.channel === 'WEBSITE' ? 'Website' : 'Other'}</div>
         </div>
       </div>
 

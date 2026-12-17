@@ -463,6 +463,7 @@ export async function createExchangeOrder(
         code: true,
         storeId: true,
         version: true,
+        ecommerceOrder: { select: { siteId: true, customerAccountId: true, isTest: true } },
         lines: {
           select: { id: true, stockItemId: true, quantity: true, status: true, returnedQuantity: true, exchangedQuantity: true, productTitle: true, variantLabel: true, sku: true },
         },
@@ -515,6 +516,13 @@ export async function createExchangeOrder(
         idempotencyKey: `exchange-order-${randomUUID()}`,
       },
       tx,
+      original.ecommerceOrder
+        ? {
+            siteId: original.ecommerceOrder.siteId,
+            customerAccountId: original.ecommerceOrder.customerAccountId,
+            isTest: original.ecommerceOrder.isTest,
+          }
+        : undefined,
     ));
 
     // Original quantities: Delivered → Exchange processing (Complete → Incoming).
@@ -1123,7 +1131,7 @@ export async function getExchangeDraft(
   return {
     originalOrder: { id: order.id, code: order.code },
     storeId: order.storeId,
-    channel: order.channel as 'FACEBOOK' | 'IN_STORE' | 'OTHER',
+    channel: order.channel,
     customer: {
       id: order.customerId,
       name: order.customerName,

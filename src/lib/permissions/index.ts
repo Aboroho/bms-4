@@ -82,6 +82,12 @@ export type PermissionKey =
   | 'employees.manage'
   | 'settings.manage'
   | 'activity.view'
+  | 'ecommerce.view'
+  | 'ecommerce.playground'
+  | 'ecommerce.manage'
+  | 'ecommerce.keys.manage'
+  | 'ecommerce.tracking.view'
+  | 'ecommerce.tracking.retry'
   | 'price_tags.print'
   | 'invoices.print'
   | 'pos.settings';
@@ -191,6 +197,14 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'settings.manage', label: 'Manage settings', group: 'Administration', adminOnly: false },
   { key: 'pos.settings', label: 'Manage POS printing settings', group: 'Administration', adminOnly: false },
   { key: 'activity.view', label: 'View activity history', group: 'Administration', adminOnly: false },
+
+  // Ecommerce storefront administration
+  { key: 'ecommerce.view', label: 'View ecommerce sites and API documentation', group: 'Ecommerce', adminOnly: false },
+  { key: 'ecommerce.playground', label: 'Use the site-bound ecommerce API test playground', group: 'Ecommerce', adminOnly: true },
+  { key: 'ecommerce.manage', label: 'Create sites and manage storefront configuration', group: 'Ecommerce', adminOnly: true },
+  { key: 'ecommerce.keys.manage', label: 'Create and revoke ecommerce API credentials', group: 'Ecommerce', adminOnly: true },
+  { key: 'ecommerce.tracking.view', label: 'View ecommerce tracking delivery logs', group: 'Ecommerce', adminOnly: false },
+  { key: 'ecommerce.tracking.retry', label: 'Retry ecommerce tracking deliveries', group: 'Ecommerce', adminOnly: true },
 ];
 
 export const ALL_PERMISSION_KEYS = PERMISSIONS.map((p) => p.key);

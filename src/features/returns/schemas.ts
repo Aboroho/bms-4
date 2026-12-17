@@ -85,7 +85,7 @@ export const createExchangeOrderSchema = z.object({
   originalOrderId: z.string().min(1),
   selections: z.array(exchangeSelectionSchema).min(1, 'Select the items being exchanged').max(100),
   storeId: z.string().min(1, 'Choose a store'),
-  channel: z.enum(['FACEBOOK', 'IN_STORE', 'OTHER']),
+  channel: z.enum(['FACEBOOK', 'IN_STORE', 'OTHER', 'WEBSITE']),
   orderDate: z.string().trim().max(40).optional(),
   customerId: z.string().nullish().transform((value) => (value ? value : null)),
   customerName: z.string().trim().min(2, 'Enter the customer name').max(150),

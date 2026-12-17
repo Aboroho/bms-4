@@ -20,7 +20,7 @@ export type InvoiceLineItem = {
 export type OrderInvoiceViewModel = {
   orderId: string;
   code: string;
-  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER';
+  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER' | 'WEBSITE';
   createdAt: string;
   orderDate: string;
   store: { name: string; address: string | null; phone: string | null; code: string };

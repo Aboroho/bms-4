@@ -54,6 +54,13 @@ export const NAV_GROUPS: NavGroup[] = [
     ],
   },
   { label: 'People', items: [{ label: 'Customers', href: '/customers', icon: 'Users', permission: 'customers.view' }] },
+  {
+    label: 'Ecommerce',
+    items: [
+      { label: 'Storefront sites', href: '/ecommerce', icon: 'ShoppingBag', permission: 'ecommerce.view', exact: true },
+      { label: 'API documentation', href: '/ecommerce/docs', icon: 'FileText', permission: 'ecommerce.view' },
+    ],
+  },
   { label: 'Payments', items: [{ label: 'Courier Payment', href: '/payments', icon: 'Wallet', permission: 'payments.view' }] },
   { label: 'Insight', items: [{ label: 'Reports', href: '/reports', icon: 'BarChart3', permission: 'reports.view' }] },
   {

@@ -91,7 +91,7 @@ function dateText(url: URL, key: string): string | undefined {
 
 const COURIER_STATUSES = ['NOT_BOOKED', 'BOOKED', 'IN_TRANSIT', 'DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED', 'CANCELLED', 'UNKNOWN'] as const;
 const SETTLEMENT_STATUSES = ['NOT_APPLICABLE', 'UNSETTLED', 'IN_PAYMENT', 'SETTLED'] as const;
-const ORDER_CHANNELS = ['FACEBOOK', 'IN_STORE', 'OTHER'] as const;
+const ORDER_CHANNELS = ['FACEBOOK', 'IN_STORE', 'OTHER', 'WEBSITE'] as const;
 const ORDER_FLAGS = ['courier_sync', 'courier_conflict', 'exchange_not_received', 'return_pending', 'delivery_attention'] as const;
 const TRANSFER_STATUSES = ['POSTED', 'REVERSED'] as const;
 const CUSTOMER_STATUSES = ['ACTIVE', 'INACTIVE', 'ARCHIVED'] as const;

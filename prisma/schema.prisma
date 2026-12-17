@@ -22,6 +22,11 @@ enum RecordStatus {
   ARCHIVED
 }
 
+enum EcommerceCatalogMode {
+  ALL_ACTIVE
+  SELECTED
+}
+
 enum StoreType {
   STORE
   WAREHOUSE
@@ -36,6 +41,7 @@ enum OrderChannel {
   FACEBOOK
   IN_STORE
   OTHER
+  WEBSITE
 }
 
 enum OrderStatus {
@@ -355,6 +361,8 @@ model Store {
   notifications   Notification[]
   racks           InventoryRack[]
   rackPending     RackPending[]
+  ecommerceSiteStores      EcommerceSiteStore[]
+  ecommerceDefaultForSites EcommerceSiteConfig[] @relation("EcommerceDefaultStore")
 }
 
 model Employee {
@@ -384,6 +392,196 @@ model BarcodeSequence {
   /// Sequence name, e.g. "variant_ean13".
   id      String @id @db.VarChar(30)
   counter Int
+}
+
+// Ecommerce storefronts (kept separate from shared catalogue and operations)
+// ---------------------------------------------------------------------------
+
+model EcommerceSite {
+  id                 String                       @id @default(cuid())
+  name               String                       @db.VarChar(150)
+  slug               String                       @unique @db.VarChar(100)
+  publicBaseUrl      String?                      @db.VarChar(500)
+  isActive           Boolean                      @default(true)
+  configuration      EcommerceSiteConfig?
+  stores             EcommerceSiteStore[]
+  products           EcommerceSiteProduct[]
+  apiCredentials     EcommerceApiCredential[]
+  customerAccounts   EcommerceCustomerAccount[]
+  orders             EcommerceOrder[]
+  trackingLogs       EcommerceTrackingLog[]
+  idempotencyRecords EcommerceIdempotencyRecord[]
+  createdAt          DateTime                     @default(now())
+  updatedAt          DateTime                     @updatedAt
+
+  @@index([isActive])
+}
+
+model EcommerceSiteConfig {
+  siteId                String               @id
+  site                  EcommerceSite        @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  defaultStoreId        String?
+  defaultStore          Store?               @relation("EcommerceDefaultStore", fields: [defaultStoreId], references: [id], onDelete: SetNull)
+  currency              String               @default("BDT") @db.Char(3)
+  codEnabled            Boolean              @default(true)
+  guestCheckoutEnabled  Boolean              @default(true)
+  defaultDeliveryCharge Decimal              @default(0) @db.Decimal(14, 2)
+  freeShippingThreshold Decimal?             @db.Decimal(14, 2)
+  shippingRules         Json
+  catalogMode           EcommerceCatalogMode @default(ALL_ACTIVE)
+  metaFeedEnabled       Boolean              @default(false)
+  metaFeedTitle         String?              @db.VarChar(150)
+  metaFeedDescription   String?              @db.VarChar(500)
+  trackingWebhookUrl    String?              @db.VarChar(1000)
+  /// AES-256-GCM encrypted with ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY; never returned to a client.
+  trackingWebhookSecret String?              @db.Text
+  version               Int                  @default(0)
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+
+  @@index([defaultStoreId])
+}
+
+model EcommerceSiteStore {
+  siteId             String
+  site               EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  storeId            String
+  store              Store         @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  acceptsOrders      Boolean       @default(true)
+  publishesInventory Boolean       @default(true)
+  createdAt          DateTime      @default(now())
+
+  @@id([siteId, storeId])
+  @@index([storeId])
+}
+
+model EcommerceSiteProduct {
+  siteId      String
+  site        EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  isPublished Boolean       @default(true)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@id([siteId, productId])
+  @@index([productId, isPublished])
+}
+
+model EcommerceApiCredential {
+  id               String        @id @default(cuid())
+  siteId           String
+  site             EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  label            String        @db.VarChar(80)
+  keyPrefix        String        @unique @db.VarChar(32)
+  /// SHA-256 of the high-entropy credential; plaintext is only shown once at creation.
+  secretHash       String        @unique @db.Char(64)
+  /// Encrypted copy only for the server-side admin test playground; never sent to a browser.
+  secretCiphertext String?       @db.Text
+  scopes           Json
+  isTest           Boolean       @default(false)
+  createdById      String?       @db.VarChar(60)
+  createdByName    String?       @db.VarChar(150)
+  expiresAt        DateTime?
+  revokedAt        DateTime?
+  lastUsedAt       DateTime?
+  createdAt        DateTime      @default(now())
+
+  @@index([siteId, revokedAt])
+  @@index([siteId, isTest, createdById])
+}
+
+model EcommerceCustomerAccount {
+  id           String                     @id @default(cuid())
+  siteId       String
+  site         EcommerceSite              @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  customerId   String
+  customer     Customer                   @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  email        String?                    @db.VarChar(191)
+  phone        String?                    @db.VarChar(30)
+  passwordHash String                     @db.VarChar(255)
+  isActive     Boolean                    @default(true)
+  sessions     EcommerceCustomerSession[]
+  orders       EcommerceOrder[]
+  createdAt    DateTime                   @default(now())
+  updatedAt    DateTime                   @updatedAt
+
+  @@unique([siteId, customerId])
+  @@unique([siteId, email])
+  @@unique([siteId, phone])
+  @@unique([id, siteId])
+  @@index([siteId, isActive])
+}
+
+model EcommerceCustomerSession {
+  id         String                   @id @default(cuid())
+  siteId     String
+  accountId  String
+  account    EcommerceCustomerAccount @relation(fields: [accountId, siteId], references: [id, siteId], onDelete: Cascade)
+  tokenHash  String                   @unique @db.Char(64)
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  lastUsedAt DateTime?
+  createdAt  DateTime                 @default(now())
+
+  @@index([siteId, accountId, expiresAt])
+}
+
+model EcommerceOrder {
+  id                String                    @id @default(cuid())
+  siteId            String
+  site              EcommerceSite             @relation(fields: [siteId], references: [id], onDelete: Restrict)
+  orderId           String                    @unique
+  order             Order                     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  customerAccountId String?
+  customerAccount   EcommerceCustomerAccount? @relation(fields: [customerAccountId], references: [id], onDelete: SetNull)
+  externalOrderId   String?                   @db.VarChar(120)
+  requestHash       String?                   @db.Char(64)
+  isTest            Boolean                   @default(false)
+  createdAt         DateTime                  @default(now())
+
+  @@unique([siteId, externalOrderId])
+  @@index([siteId, customerAccountId, createdAt])
+  @@index([siteId, isTest, createdAt])
+}
+
+model EcommerceIdempotencyRecord {
+  siteId      String
+  site        EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  key         String        @db.VarChar(120)
+  requestHash String        @db.Char(64)
+  orderId     String?       @unique
+  order       Order?        @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@id([siteId, key])
+  @@index([siteId, createdAt])
+}
+
+model EcommerceTrackingLog {
+  id             String        @id @default(cuid())
+  siteId         String
+  site           EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  orderId        String
+  order          Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  sourceId       String        @unique @db.VarChar(160)
+  eventType      String        @db.VarChar(60)
+  payload        Json
+  status         String        @default("PENDING") @db.VarChar(20)
+  attempts       Int           @default(0)
+  nextAttemptAt  DateTime      @default(now())
+  leaseToken     String?       @db.VarChar(60)
+  leaseExpiresAt DateTime?
+  lastHttpStatus Int?
+  lastError      String?       @db.VarChar(500)
+  deliveredAt    DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@index([siteId, status, nextAttemptAt])
+  @@index([status, leaseExpiresAt])
+  @@index([orderId, createdAt])
 }
 
 // ---------------------------------------------------------------------------
@@ -472,6 +670,7 @@ model Product {
   createdAt         DateTime           @default(now())
   updatedAt         DateTime           @updatedAt
   archivedAt        DateTime?
+  ecommerceSiteOverrides EcommerceSiteProduct[]
 
   @@index([categoryId])
   @@index([brandId])
@@ -1023,6 +1222,7 @@ model Customer {
   createdAt    DateTime          @default(now())
   updatedAt    DateTime          @updatedAt
   archivedAt   DateTime?
+  ecommerceAccounts EcommerceCustomerAccount[]
 
   @@index([primaryPhone])
   @@index([altPhone])
@@ -1126,6 +1326,9 @@ model Order {
   deliveries          OrderDeliveryLog[]
   courierEvents       CourierEvent[]
   notifications       Notification[]
+  ecommerceOrder         EcommerceOrder?
+  ecommerceIdempotencyRecord EcommerceIdempotencyRecord?
+  ecommerceTrackingLogs  EcommerceTrackingLog[]
 
   createdById    String?
   createdByName  String?   @db.VarChar(150)

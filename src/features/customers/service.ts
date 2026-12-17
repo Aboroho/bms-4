@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { Prisma } from '@prisma/client';
-import { prisma } from '@/lib/db';
+import { prisma, type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
 import { DomainError, NotFoundError, ValidationError } from '@/lib/errors';
 import { nextDocumentNumber } from '@/lib/documents';
@@ -102,8 +102,8 @@ export async function getCustomer(id: string): Promise<CustomerMatch & { notes: 
   };
 }
 
-export async function createCustomer(user: SessionUser, input: CustomerInput): Promise<{ id: string; code: string }> {
-  return withTransaction(async (tx) => {
+export async function createCustomer(user: SessionUser, input: CustomerInput, transaction?: Tx): Promise<{ id: string; code: string }> {
+  const create = async (tx: Tx) => {
     const code = await nextDocumentNumber(tx, 'CUSTOMER');
     const customer = await tx.customer.create({
       data: {
@@ -135,13 +135,20 @@ export async function createCustomer(user: SessionUser, input: CustomerInput): P
       afterData: { name: input.name, phone: input.primaryPhone },
     });
     return customer;
-  });
+  };
+  return transaction ? create(transaction) : withTransaction(create);
 }
 
-export async function updateCustomer(user: SessionUser, input: CustomerInput & { id: string }): Promise<void> {
-  await withTransaction(async (tx) => {
+export async function updateCustomer(user: SessionUser, input: CustomerInput & { id: string }, transaction?: Tx): Promise<void> {
+  const update = async (tx: Tx) => {
     const existing = await tx.customer.findUnique({ where: { id: input.id }, select: { id: true, name: true, primaryPhone: true, addresses: { select: { id: true } } } });
     if (!existing) throw new NotFoundError('Customer');
+    const ownedAddressIds = new Set(existing.addresses.map((address) => address.id));
+    const requestedAddressIds = input.addresses.map((address) => address.id).filter((id): id is string => Boolean(id));
+    if (new Set(requestedAddressIds).size !== requestedAddressIds.length) {
+      throw new ValidationError('A customer address may only be included once.');
+    }
+    if (requestedAddressIds.some((id) => !ownedAddressIds.has(id))) throw new NotFoundError('Customer address');
     if (existing.primaryPhone && existing.primaryPhone !== input.primaryPhone) {
       const hasOrders = await tx.order.count({ where: { customerId: existing.id } });
       if (hasOrders > 0) {
@@ -198,7 +205,9 @@ export async function updateCustomer(user: SessionUser, input: CustomerInput & {
       beforeData: { name: existing.name, phone: existing.primaryPhone },
       afterData: { name: input.name, phone: input.primaryPhone },
     });
-  });
+  };
+  if (transaction) await update(transaction);
+  else await withTransaction(update);
 }
 
 export async function archiveCustomer(user: SessionUser, id: string, reason: string): Promise<void> {

@@ -145,6 +145,7 @@ export function OrderFilters({
             <option value="FACEBOOK">Facebook</option>
             <option value="IN_STORE">In-store</option>
             <option value="OTHER">Other</option>
+            <option value="WEBSITE">Website</option>
           </select>
         </FilterField>
         <FilterField label="Courier">

@@ -1,0 +1,20 @@
+import type { Metadata } from 'next';
+import { PageHeader } from '@/components/shared/page-header';
+import { EcommerceSiteNav, EcommerceStoresForm } from '@/features/ecommerce/components/admin';
+import { getEcommerceSiteAdmin, listEcommerceStoreOptions } from '@/features/ecommerce/service';
+import { requirePermission } from '@/lib/auth/session';
+
+export const metadata: Metadata = { title: 'Ecommerce site stores' };
+
+type PageContext = { params: Promise<{ siteId: string }> };
+
+export default async function EcommerceSiteStoresPage({ params }: PageContext) {
+  const user = await requirePermission('ecommerce.view', 'ecommerce.manage');
+  const { siteId } = await params;
+  const [site, options] = await Promise.all([getEcommerceSiteAdmin(user, siteId), listEcommerceStoreOptions(user)]);
+  return <div className="space-y-5">
+    <PageHeader title={`${site.name} · Stores`} description="Bind specific active stores to this storefront. Only these bindings can fulfil orders or publish store-wise Available inventory." breadcrumbs={[{ label: 'Administration' }, { label: 'Ecommerce', href: '/ecommerce' }, { label: site.name, href: `/ecommerce/${site.id}` }, { label: 'Stores' }]} />
+    <EcommerceSiteNav site={site} canManage={user.isAdministrator || user.permissions.has('ecommerce.manage')} canKeys={user.isAdministrator || user.permissions.has('ecommerce.keys.manage')} canPlayground={user.isAdministrator || user.permissions.has('ecommerce.playground')} canTracking={user.isAdministrator || user.permissions.has('ecommerce.tracking.view')} />
+    <EcommerceStoresForm siteId={site.id} stores={site.stores} options={options} />
+  </div>;
+}

@@ -34,6 +34,7 @@ import { canResolveDeliveryAttention } from '@/features/orders/permissions';
 import { hasOrderStatusOverride } from '@/lib/permissions';
 import type { CreateOrderInput, UpdateOrderInput } from '@/features/orders/schemas';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas';
+import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/tracking';
 
 /**
  * Order lifecycle service (policy §7–§9).
@@ -183,7 +184,27 @@ async function syncCustomerAddress(
 /* Create                                                                      */
 /* -------------------------------------------------------------------------- */
 
-export async function createOrder(user: SessionUser, rawInput: CreateOrderInput, transaction?: Tx): Promise<{ id: string; code: string }> {
+export type EcommerceOrderCreateContext = {
+  /** Derived from the authenticated Ecommerce API credential; never from the request body. */
+  siteId: string;
+  customerAccountId?: string | null;
+  requestHash?: string | null;
+  externalOrderId?: string | null;
+  isTest?: boolean;
+};
+
+export async function createOrder(
+  user: SessionUser,
+  rawInput: CreateOrderInput,
+  transaction?: Tx,
+  ecommerce?: EcommerceOrderCreateContext,
+): Promise<{ id: string; code: string }> {
+  if (rawInput.channel === 'WEBSITE' && !ecommerce) {
+    throw new ValidationError('Website orders must be created through an authenticated Ecommerce site.');
+  }
+  if (ecommerce && rawInput.channel !== 'WEBSITE') {
+    throw new ValidationError('Ecommerce orders must use the Website channel.');
+  }
   requireChannelDetails(rawInput);
   const input = normalizeDeliveryLocation(rawInput);
   const create = async (tx: Tx) => {
@@ -312,6 +333,19 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput,
         createdById: user.id,
         createdByName: user.name,
         idempotencyKey: input.idempotencyKey ?? null,
+        ...(ecommerce
+          ? {
+              ecommerceOrder: {
+                create: {
+                  site: { connect: { id: ecommerce.siteId } },
+                  customerAccount: ecommerce.customerAccountId ? { connect: { id: ecommerce.customerAccountId } } : undefined,
+                  requestHash: ecommerce.requestHash ?? null,
+                  externalOrderId: ecommerce.externalOrderId ?? null,
+                  isTest: ecommerce.isTest ?? false,
+                },
+              },
+            }
+          : {}),
         ...(inStore ? { confirmedAt: new Date(), deliveredAt: new Date() } : {}),
         lines: {
           create: input.lines.map((line, index) => {
@@ -415,6 +449,7 @@ export async function createOrder(user: SessionUser, rawInput: CreateOrderInput,
       afterData: { collectable: totals.customerCollectable.toString(), lines: input.lines.length, status },
     });
     await recalculateOrderProfitLoss(tx, order.id);
+    if (ecommerce) await enqueueEcommerceTrackingEvent(tx, order.id, 'order.created');
     return order;
   };
   return transaction ? create(transaction) : withTransaction(create);
@@ -971,6 +1006,7 @@ export async function changeOrderStatus(
 
     if (dispatching) {
       const result = await dispatchOrderTx(tx, user, order, reasonText || 'Parcel dispatched');
+      await enqueueEcommerceTrackingEvent(tx, input.orderId, 'order.dispatched');
       return { from: result.from, to: 'DISPATCHED' as OrderStatus, affectedLines: result.moved };
     }
 
@@ -1086,6 +1122,7 @@ export async function changeOrderStatus(
       beforeData: { status: order.status },
       afterData: { status: after.status },
     });
+    await enqueueEcommerceTrackingEvent(tx, order.id, `order.${after.status.toLowerCase()}`);
     return { from: order.status, to: after.status, affectedLines: order.lines.length };
   };
   return transaction ? execute(transaction) : withTransaction(execute);
@@ -1235,6 +1272,7 @@ export async function recordLineStatusChangesTx(
     beforeData: { status: order.status },
     afterData: { status: derived?.to ?? order.status, changes: applied },
   });
+  await enqueueEcommerceTrackingEvent(tx, order.id, 'order.line_status_changed');
   return { orderId: order.id, orderStatus: (derived?.to ?? order.status) as OrderStatus, lines: applied };
 }
 
@@ -1324,6 +1362,7 @@ export async function markOrderDispatched(
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
     assertOrderNotCancelledExchange(order);
     const result = await dispatchOrderTx(tx, user, order, input.note?.trim() || 'Parcel dispatched');
+    await enqueueEcommerceTrackingEvent(tx, order.id, 'order.dispatched');
     return { moved: result.moved };
   });
 }
@@ -1858,6 +1897,7 @@ export async function setCourierStatusFromProvider(
         isSystem: detail.isSystem ?? true,
       },
     });
+    await enqueueEcommerceTrackingEvent(tx, order.id, `courier.${courierStatus.toLowerCase()}`);
   }
   return { changed, needsSync };
 }

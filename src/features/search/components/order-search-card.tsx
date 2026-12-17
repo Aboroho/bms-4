@@ -10,7 +10,7 @@ import { formatPhone } from '@/lib/validation/phone';
 import { cn } from '@/lib/utils';
 import type { OrderListRow } from '@/features/orders/service';
 
-const CHANNELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other' };
+const CHANNELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other', WEBSITE: 'Website' };
 
 export function OrderSearchCard({ row }: { row: OrderListRow }) {
   const location = [row.deliveryUpazila, row.deliveryDistrict].filter(Boolean).join(', ');

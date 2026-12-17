@@ -12,14 +12,15 @@
     "db:migrate": "bash scripts/db-migrate.sh",
     "db:reset": "bash scripts/db-reset.sh",
     "db:seed": "node --conditions=react-server --import tsx prisma/seed.ts",
-    "test": "vitest run",
-    "test:unit": "vitest run tests/unit",
+    "test": "npm run verify:ecommerce-policy && vitest run",
+    "test:unit": "npm run verify:ecommerce-policy && vitest run tests/unit",
     "test:integration": "node scripts/test-db.mjs && vitest run tests/integration",
     "typecheck": "tsc --noEmit",
     "db:test:setup": "node scripts/test-db.mjs",
     "test:e2e": "node scripts/e2e.mjs",
     "test:ui": "vitest run --config vitest.ui.config.mts",
-    "courier:encrypt-credentials": "node --conditions=react-server --import tsx scripts/maintenance/encrypt-courier-credentials.ts"
+    "courier:encrypt-credentials": "node --conditions=react-server --import tsx scripts/maintenance/encrypt-courier-credentials.ts",
+    "verify:ecommerce-policy": "node scripts/check-ecommerce-policy-unchanged.mjs"
   },
   "dependencies": {
     "@date-fns/tz": "^1.5.0",

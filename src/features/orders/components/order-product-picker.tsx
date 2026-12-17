@@ -71,7 +71,7 @@ export function OrderProductPicker({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   storeId: string | null;
-  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER';
+  channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER' | 'WEBSITE';
   lines: PickedOrderLine[];
   onLinesChange: (lines: PickedOrderLine[]) => void;
   categories: Array<{ id: string; name: string }>;

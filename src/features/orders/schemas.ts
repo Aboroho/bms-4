@@ -49,7 +49,7 @@ export const createOrderAddressSchema = z.object({
 
 export const createOrderSchema = createOrderAddressSchema.extend({
   storeId: z.string().min(1, 'Choose a store'),
-  channel: z.enum(['FACEBOOK', 'IN_STORE', 'OTHER']),
+  channel: z.enum(['FACEBOOK', 'IN_STORE', 'OTHER', 'WEBSITE']),
   orderDate: dateInput,
   customerId: z.string().optional().nullable(),
   /*

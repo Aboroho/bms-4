@@ -34,7 +34,7 @@ export const metadata: Metadata = { title: 'Orders' };
 
 const PAGE_SIZE = 25;
 
-const CHANNELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other' };
+const CHANNELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other', WEBSITE: 'Website' };
 
 /** Every internal status, in workflow order, for the quick filters and indicators. */
 
