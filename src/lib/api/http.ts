@@ -54,6 +54,7 @@ export function statusForApiCode(code: string | undefined): number {
     case 'EXCHANGE_GOODS_ALREADY_RECEIVED':
     case 'EXCHANGE_RELATIONSHIP_ACTIVE':
     case 'HAS_CONSIGNMENT':
+    case 'HAS_INVENTORY_HISTORY':
     case 'HAS_MONEY':
     case 'HAS_ORDERS':
     case 'HAS_RECEIPTS':

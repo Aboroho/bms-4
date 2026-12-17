@@ -8,18 +8,19 @@
  *
  * Supply-chain policy §7–§8:
  *   - a line row holds exactly one status; partial changes split the row;
- *   - the order status is derived from line quantities and is never edited;
+ *   - the order status is derived from line quantities except for system-owned Ready Parcel `PACKAGED`;
  *   - Available is the only sellable bucket; Booked holds reservations, and every other bucket is inert to order creation.
  */
 import type { CourierStatus, OrderLineStatus, OrderStatus, SettlementStatus } from '@prisma/client';
 
-/** Display order of derived order statuses: the lifecycle, start to finish. */
+/** Display order of order statuses: the lifecycle, start to finish. */
 export const STATUS_ORDER: OrderStatus[] = [
   'PENDING',
   'CONFIRMED',
   'PRE_ORDER',
   'ON_HOLD',
   'READY_TO_DISPATCH',
+  'PACKAGED',
   'DISPATCHED',
   'DELIVERED',
   'RETURN_PROCESSING',
@@ -58,6 +59,7 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   PRE_ORDER: 'Pre-order',
   ON_HOLD: 'On hold',
   READY_TO_DISPATCH: 'Ready to dispatch',
+  PACKAGED: 'Packaged',
   DISPATCHED: 'Dispatched',
   DELIVERED: 'Delivered',
   RETURN_PROCESSING: 'Return processing',
@@ -111,8 +113,8 @@ export const LINE_TRANSITIONS: Record<OrderLineStatus, OrderLineStatus[]> = {
   PRE_ORDER: [],
   ON_HOLD: [],
   READY_TO_DISPATCH: [],
-  // Dispatch is recorded at order level (only from Ready to dispatch) and stamps
-  // every line with it. A physically received and inspected courier return may
+  // Dispatch is recorded at order level from Ready to dispatch or Packaged and
+  // stamps every active line with it. A physically received and inspected courier return may
   // be recorded directly as Returned; the service requires an explicit receipt
   // confirmation and posts the outgoing-transit → Available movement atomically.
   DISPATCHED: ['DELIVERED', 'RETURN_PROCESSING', 'RETURNED'],
@@ -169,9 +171,11 @@ export const ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   CONFIRMED: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'CANCELLED'],
   PRE_ORDER: ['PENDING', 'CONFIRMED', 'ON_HOLD', 'CANCELLED'],
   ON_HOLD: ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'CANCELLED'],
-  // The only edge into `DISPATCHED` is the dispatch action itself, taken while
-  // the parcel is Ready to dispatch (see `markOrderDispatched`).
+  // Dispatched is reached only by the courier handoff action, from Ready to
+  // dispatch or Packaged; it is never a manually selected status.
   READY_TO_DISPATCH: ['DISPATCHED', 'ON_HOLD', 'PRE_ORDER', 'CANCELLED'],
+  // Ready Parcel moves inventory once during packing; dispatch only records the courier handoff.
+  PACKAGED: ['DISPATCHED'],
   /*
    * A cancelled order may be reopened before dispatch, to any pre-dispatch
    * status (§3.1). Pending and Confirmed re-reserve the stock (and are refused
@@ -203,8 +207,9 @@ export function canTransitionOrder(from: OrderStatus, to: OrderStatus): boolean 
   return ORDER_TRANSITIONS[from]?.includes(to) ?? false;
 }
 
-/** Derived-only order statuses: reached from line quantities, never picked. */
+/** Non-manual order statuses: derived from line quantities or set by the Ready Parcel confirmation workflow. */
 export const DERIVED_ONLY_ORDER_STATUSES: OrderStatus[] = [
+  'PACKAGED',
   'DELIVERED',
   'RETURN_PROCESSING',
   'EXCHANGE_PROCESSING',
@@ -400,6 +405,7 @@ export const ORDER_STATUS_TONES: Record<OrderStatus, StatusTone> = {
   PRE_ORDER: 'info',
   ON_HOLD: 'warning',
   READY_TO_DISPATCH: 'info',
+  PACKAGED: 'info',
   DISPATCHED: 'info',
   DELIVERED: 'success',
   RETURN_PROCESSING: 'warning',

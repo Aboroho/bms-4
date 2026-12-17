@@ -54,7 +54,7 @@ export {
  * Order status rules.
  *
  * An order carries three INDEPENDENT status dimensions:
- *   1. status         — derived from line-item quantities (never edited directly).
+ *   1. status         — derived from line-item quantities, except the system-owned Ready Parcel `PACKAGED` state (never manually edited).
  *   2. courierStatus  — what the courier reports.
  *   3. settlementStatus — whether the courier has paid us.
  *

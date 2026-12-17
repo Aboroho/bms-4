@@ -213,7 +213,7 @@ export const REPORTS: ReportDefinition[] = [
     title: 'Profit and loss',
     category: 'Profit and loss',
     description:
-      'Realised sales less product cost, customer delivery charges, courier deductions and refunds. Online orders count what the courier actually collected; in-store orders count the till.',
+      'Operational profit/loss projection: collected sales less carried product cost (including dispatched and Ready Parcel transit exposure), customer delivery charges, courier deductions and refunds. Restocked returns release cost; online orders count what the courier actually collected and in-store orders count the till.',
     needsProfit: true,
     filters: [],
   },

@@ -356,18 +356,38 @@ export type RackOutPlanSnapshotRow = {
   expectedStockVersion: number;
 };
 
-/** Applies a previously-created Default out plan as one indivisible rack operation. */
-export async function applyRackOutPlan(
+export type RackOutPlanInput = {
+  storeId: string;
+  stockItemId: string;
+  expectedPendingVersion: number;
+  expectedPendingOut: number;
+  rows: RackOutPlanSnapshotRow[];
+  idempotencyKey?: string;
+};
+
+export type RackOutPlanResult = {
+  stockItemId: string;
+  applied: number;
+  pendingOutRemaining: number;
+  rackMutations: Array<{
+    rackId: string;
+    rackNumber: number;
+    rackStockId: string;
+    quantity: number;
+    beforeQuantity: number;
+    afterQuantity: number;
+    beforeVersion: number;
+    afterVersion: number;
+  }>;
+};
+
+/** Applies a previously-created plan inside the caller's transaction. */
+export async function applyRackOutPlanInTransaction(
   user: SessionUser,
-  input: {
-    storeId: string;
-    stockItemId: string;
-    expectedPendingVersion: number;
-    expectedPendingOut: number;
-    rows: RackOutPlanSnapshotRow[];
-    idempotencyKey: string;
-  },
-): Promise<{ stockItemId: string; applied: number; pendingOutRemaining: number }> {
+  tx: Tx,
+  input: RackOutPlanInput,
+  options: { activityAction?: string; requireNoPendingIn?: boolean } = {},
+): Promise<RackOutPlanResult> {
   requireRackPermission(user, 'inventory.racks.out');
   assertQuantity(input.expectedPendingOut);
   if (input.rows.length === 0) throw new ValidationError('There is no rack stock in this plan to remove.');
@@ -383,63 +403,90 @@ export async function applyRackOutPlan(
   const applied = input.rows.reduce((sum, row) => sum + row.quantity, 0);
   if (applied > input.expectedPendingOut) throw new ValidationError('The pick plan exceeds the pending rack-out quantity.');
 
+  await lockStore(tx, input.storeId, user);
+  const pending = await lockRackPending(tx, input.storeId, input.stockItemId);
+  if (
+    pending.version !== input.expectedPendingVersion || pending.pendingOut !== input.expectedPendingOut ||
+    (options.requireNoPendingIn && pending.pendingIn !== 0)
+  ) {
+    throw new ConflictError('Pending rack work changed after this pick was saved. Refresh and resolve the pending movement first.');
+  }
+  const lockedRacks = await tx.$queryRaw<LockedRack[]>`
+    SELECT "id", "storeId", "number", "version" FROM "InventoryRack"
+    WHERE "storeId" = ${input.storeId} AND "id" IN (${Prisma.join(rackIds)})
+    ORDER BY "id" FOR UPDATE
+  `;
+  if (lockedRacks.length !== rackIds.length) {
+    throw new ConflictError('A rack in this pick is no longer in the selected store. Refresh and try again.');
+  }
+  const racksById = new Map(lockedRacks.map((rack) => [rack.id, rack]));
+  const stocks = new Map<string, LockedRackStock>();
+  for (const rackId of [...rackIds].sort()) {
+    stocks.set(rackId, await lockRackStock(tx, rackId, input.stockItemId));
+  }
+  for (const row of input.rows) {
+    const stock = stocks.get(row.rackId)!;
+    if (stock.version !== row.expectedStockVersion || stock.quantity !== row.expectedRackQuantity) {
+      throw new ConflictError('Rack stock changed after this pick was saved. Nothing was removed; refresh the batch and try again.');
+    }
+    if (stock.quantity < row.quantity) {
+      throw new ConflictError(`Rack ${racksById.get(row.rackId)!.number} no longer has enough stock for this pick. Nothing was removed.`);
+    }
+  }
+
+  // Validate the entire fixed plan before making any write, then execute it in
+  // the saved order. No per-row re-sorting or allocation recalculation occurs.
+  const now = new Date();
+  for (const row of input.rows) {
+    const stock = stocks.get(row.rackId)!;
+    const updated = await tx.rackStock.updateMany({
+      where: { id: stock.id, version: row.expectedStockVersion, quantity: row.expectedRackQuantity },
+      data: { quantity: { decrement: row.quantity }, version: { increment: 1 }, updatedAt: now },
+    });
+    if (updated.count !== 1) throw new VersionConflictError('rack stock');
+  }
+  const pendingUpdated = await tx.rackPending.updateMany({
+    where: { id: pending.id, version: input.expectedPendingVersion, pendingOut: { gte: applied }, ...(options.requireNoPendingIn ? { pendingIn: 0 } : {}) },
+    data: { pendingOut: { decrement: applied }, version: { increment: 1 }, updatedAt: now },
+  });
+  if (pendingUpdated.count !== 1) throw new VersionConflictError('pending rack task');
+  for (const rackId of [...rackIds].sort()) await touchRack(tx, rackId, user);
+  const rackMutations = input.rows.map((row) => {
+    const stock = stocks.get(row.rackId)!;
+    const rack = racksById.get(row.rackId)!;
+    return {
+      rackId: row.rackId,
+      rackNumber: rack.number,
+      rackStockId: stock.id,
+      quantity: row.quantity,
+      beforeQuantity: stock.quantity,
+      afterQuantity: stock.quantity - row.quantity,
+      beforeVersion: stock.version,
+      afterVersion: stock.version + 1,
+    };
+  });
+  await recordActivity(tx, user, {
+    module: 'inventory.racks',
+    action: options.activityAction ?? 'RACK_OUT_PLAN_COMPLETED',
+    entityType: 'RackStock',
+    entityId: input.stockItemId,
+    entityRef: `Rack out ${applied} units`,
+    storeId: input.storeId,
+    afterData: { applied, racks: rackMutations.map((row) => ({ rackId: row.rackId, quantity: row.quantity })) },
+  });
+  return { stockItemId: input.stockItemId, applied, pendingOutRemaining: pending.pendingOut - applied, rackMutations };
+}
+
+/** Applies a previously-created Default out plan as one indivisible rack operation. */
+export async function applyRackOutPlan(
+  user: SessionUser,
+  input: RackOutPlanInput & { idempotencyKey: string },
+): Promise<RackOutPlanResult> {
   return withTransaction(async (tx) => {
     await reserveMutation(tx, input.idempotencyKey);
-    await lockStore(tx, input.storeId, user);
-    const pending = await lockRackPending(tx, input.storeId, input.stockItemId);
-    if (pending.version !== input.expectedPendingVersion || pending.pendingOut !== input.expectedPendingOut) {
-      throw new ConflictError('Pending rack-out quantity changed after this plan was generated. Refresh and generate a new plan.');
-    }
-    const lockedRacks = await tx.$queryRaw<LockedRack[]>`
-      SELECT "id", "storeId", "number", "version" FROM "InventoryRack"
-      WHERE "storeId" = ${input.storeId} AND "id" IN (${Prisma.join(rackIds)})
-      ORDER BY "id" FOR UPDATE
-    `;
-    if (lockedRacks.length !== rackIds.length) {
-      throw new ConflictError('A rack in this pick plan is no longer in the selected store. Refresh and generate a new plan.');
-    }
-    const racksById = new Map(lockedRacks.map((rack) => [rack.id, rack]));
-    const stocks = new Map<string, LockedRackStock>();
-    for (const rackId of [...rackIds].sort()) {
-      stocks.set(rackId, await lockRackStock(tx, rackId, input.stockItemId));
-    }
-    for (const row of input.rows) {
-      const stock = stocks.get(row.rackId)!;
-      if (stock.version !== row.expectedStockVersion || stock.quantity !== row.expectedRackQuantity) {
-        throw new ConflictError('Rack stock changed after this pick plan was generated. Refresh and generate a new plan.');
-      }
-      if (stock.quantity < row.quantity) {
-        throw new ConflictError(`Rack ${racksById.get(row.rackId)!.number} no longer has enough stock for this plan. Refresh and generate a new plan.`);
-      }
-    }
-
-    // Validate the entire fixed plan before making any write, then execute it in
-    // the exact order generated by planRackPick. No per-row re-sorting occurs.
-    for (const row of input.rows) {
-      const stock = stocks.get(row.rackId)!;
-      const updated = await tx.rackStock.updateMany({
-        where: { id: stock.id, version: row.expectedStockVersion, quantity: row.expectedRackQuantity },
-        data: { quantity: { decrement: row.quantity }, version: { increment: 1 }, updatedAt: new Date() },
-      });
-      if (updated.count !== 1) throw new VersionConflictError('rack stock');
-    }
-    const pendingUpdated = await tx.rackPending.updateMany({
-      where: { id: pending.id, version: input.expectedPendingVersion, pendingOut: { gte: applied } },
-      data: { pendingOut: { decrement: applied }, version: { increment: 1 }, updatedAt: new Date() },
-    });
-    if (pendingUpdated.count !== 1) throw new VersionConflictError('pending rack task');
-    for (const rackId of [...rackIds].sort()) await touchRack(tx, rackId, user);
-    await recordActivity(tx, user, {
-      module: 'inventory.racks',
-      action: 'RACK_OUT_PLAN_COMPLETED',
-      entityType: 'RackStock',
-      entityId: input.stockItemId,
-      entityRef: `Rack out ${applied} units`,
-      storeId: input.storeId,
-      afterData: { applied, racks: input.rows.map((row) => ({ rackId: row.rackId, quantity: row.quantity })) },
-    });
-    await finishMutation(tx, input.idempotencyKey, input.stockItemId);
-    return { stockItemId: input.stockItemId, applied, pendingOutRemaining: pending.pendingOut - applied };
+    const result = await applyRackOutPlanInTransaction(user, tx, input);
+    await finishMutation(tx, input.idempotencyKey!, input.stockItemId);
+    return result;
   });
 }
 

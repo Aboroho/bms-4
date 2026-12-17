@@ -96,7 +96,7 @@ const ADMIN_PAGES = [
   ['/inventory/racks', 'Rack list'],
   ['/inventory/racks/pending', 'Pending rack assign'],
   ['/inventory/racks/transfer', 'Rack transfer'],
-  ['/inventory/racks/suggestions', 'Rack suggestion'],
+  ['/inventory/racks/ready-parcel', 'Ready Parcel'],
   ['/payments', 'Payments'],
   ['/returns', 'Returns'],
   ['/customers', 'Customers'],

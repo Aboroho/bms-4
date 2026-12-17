@@ -262,6 +262,9 @@ function isOrderAggregate(value: unknown, expectedId: string): value is Record<s
   if (!isRecord(value) || value.id !== expectedId || typeof value.code !== 'string' || !value.code.trim()) return false;
   if (!isRecord(value.store) || typeof value.store.id !== 'string' || typeof value.store.name !== 'string') return false;
   if (!(value.orderDate instanceof Date) || !(value.createdAt instanceof Date) || !(value.grossAmount instanceof Prisma.Decimal)) return false;
+  // Required to distinguish current order-detail cache payloads from legacy
+  // entries written before the packaged-at timeline milestone was added.
+  if (value.packagedAt !== null && !(value.packagedAt instanceof Date)) return false;
   if (!Array.isArray(value.lines) || !value.lines.every((line) =>
     isRecord(line) && typeof line.id === 'string' && typeof line.stockItemId === 'string' &&
     typeof line.productTitle === 'string' && typeof line.sku === 'string' &&

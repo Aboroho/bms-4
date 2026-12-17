@@ -11,14 +11,16 @@ import { NotFoundError } from '@/lib/errors';
  *
  * Online:
  *   collected (courier collected + any up-front payment)
- *   − delivered lines' cost
+ *   − outcome-classified line cost (Delivered, return/exchange in progress,
+ *     Exchanged, Damaged, or Lost; restocked Returned releases cost)
  *   − customer delivery charge (what we billed for delivery)
  *   − courier deductions (what the courier took from the parcel)
  * In store:
- *   collected − delivered lines' cost
+ *   collected − outcome-classified line cost
  *
- * Restocked returns release their cost through the received/dispositioned unit
- * counters; damaged units keep theirs, so a write-off remains a loss.
+ * Dispatched and Ready Parcel-Packaged quantities remain outcome-unclassified
+ * here until a courier outcome; aggregate P&L separately presents carried
+ * in-transit cost exposure. Damaged units keep cost, so a write-off remains a loss.
  */
 
 export type OrderProfit = Awaited<ReturnType<typeof orderProfitDetail>>;
@@ -82,9 +84,11 @@ export async function orderProfitDetail(orderId: string) {
   const lines = order.lines.map((line) => {
     const delivered = line.status === 'DELIVERED' || line.status === 'EXCHANGED';
     /*
-     * A line that is only Dispatched is still with the courier: the sale is not
-     * realised yet, so it is neither revenue nor cost. The cost is recognised
-     * with the first outcome the courier reports (delivered, returning, lost).
+     * A line that is only Dispatched is still awaiting a courier outcome, so it
+     * is neither realized revenue nor outcome-classified cost in this detail
+     * view. Ready Parcel leaves its lines Ready to dispatch when the order is
+     * Packaged; those quantities are also unclassified here even though
+     * aggregate P&L shows their carried in-transit cost exposure.
      */
     const costBearing = ['DELIVERED', 'EXCHANGE_PROCESSING', 'EXCHANGED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'LOST'].includes(line.status);
     // The snapshot is per unit and survives a split unchanged. A restocked
@@ -152,8 +156,8 @@ export async function orderProfitDetail(orderId: string) {
       marginOnCollected: collected.isZero() ? null : Number(profit.div(collected).times(100).toFixed(1)),
     },
     formula: inStore
-      ? 'Collected − delivered product cost − refunds'
-      : 'Collected − delivered product cost − courier charge − delivery charge − refunds',
+      ? 'Collected − outcome-classified product cost − refunds'
+      : 'Collected − outcome-classified product cost − courier charge − delivery charge − refunds',
   };
 }
 

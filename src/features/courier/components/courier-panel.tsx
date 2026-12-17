@@ -161,15 +161,15 @@ export function CourierPanel({
   };
 
   const isDemo = consignment?.provider === 'demo';
-  const finished = ['DELIVERED', 'RETURNED', 'PARTIAL_DELIVERED'].includes(courierStatus);
+  const finished = ['DELIVERED', 'RETURNED', 'PARTIAL_DELIVERED', 'CANCELLED'].includes(courierStatus);
   const canBookNow = canBook && !consignment && orderConfirmed && courierStatus === 'NOT_BOOKED';
   /** The order has physically gone to a courier, with or without a consignment row. */
   const sentToCourier =
     Boolean(consignment) ||
     ['BOOKED', 'PICKED_UP', 'IN_TRANSIT', 'OUT_FOR_DELIVERY', 'PARTIALLY_DELIVERED', 'DELIVERED'].includes(courierStatus);
-  // Dispatch needs a booking to hand over, and cannot be repeated: the order
-  // leaves this card's "booked" stage exactly once.
-  const showDispatch = canDispatch && status === 'READY_TO_DISPATCH' && Boolean(consignment) && !consignment?.cancelledAt;
+  // Dispatch needs a live booking and cannot be repeated. Packaged orders have
+  // already moved stock to Outgoing transit; this action records only handoff.
+  const showDispatch = canDispatch && (status === 'READY_TO_DISPATCH' || status === 'PACKAGED') && Boolean(consignment) && !consignment?.cancelledAt && courierStatus !== 'CANCELLED';
   /*
    * §3.2: a booked order that was paused (On hold) or short-shipped (Pre-order)
    * goes back to Ready to dispatch from here, once its stock is available again.
@@ -192,7 +192,9 @@ export function CourierPanel({
     startTransition(async () => {
       const result = await markOrderDispatchedAction({ orderId, note: null });
       if (result.ok) {
-        toast.success('Parcel dispatched. Record the courier outcomes on each line when they arrive.');
+        toast.success(status === 'PACKAGED'
+          ? 'Courier handoff recorded. Ready Parcel already moved stock; record the courier outcomes when they arrive.'
+          : 'Parcel dispatched. Record the courier outcomes on each line when they arrive.');
         router.refresh();
       } else {
         toast.error(result.error);
@@ -306,7 +308,7 @@ export function CourierPanel({
             </Button>
           ) : null}
 
-          {consignment && canBook && !consignment.cancelledAt && !finished && courierStatus !== 'NOT_BOOKED' ? (
+          {consignment && canBook && status !== 'PACKAGED' && !consignment.cancelledAt && !finished && courierStatus !== 'NOT_BOOKED' ? (
             <Button size="sm" variant="destructive-outline" onClick={() => setDialog('cancel')} disabled={pending}>
               <Ban className="size-3.5" /> Cancel parcel
             </Button>
@@ -322,7 +324,11 @@ export function CourierPanel({
         <p className="text-[11px] text-muted-foreground">
           The courier status is its own dimension. Booking a parcel does not dispatch the order, and a courier “delivered” event never
           settles payment.
-          {showDispatch ? ' Booking is done — mark the order dispatched when the goods physically leave.' : ''}
+          {status === 'PACKAGED'
+            ? ' Ready Parcel moved stock to Outgoing transit; keep the active booking for courier handoff.'
+            : showDispatch
+              ? ' Booking is done — mark the order dispatched when the goods physically leave.'
+              : ''}
         </p>
       </CardContent>
 

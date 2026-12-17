@@ -9,6 +9,7 @@ describe('API HTTP contract', () => {
     expect(statusForApiCode('FORBIDDEN')).toBe(403);
     expect(statusForApiCode('NOT_FOUND')).toBe(404);
     expect(statusForApiCode('VERSION_CONFLICT')).toBe(409);
+    expect(statusForApiCode('HAS_INVENTORY_HISTORY')).toBe(409);
     expect(statusForApiCode('SELF_LOCKOUT')).toBe(409);
     expect(statusForApiCode('VALIDATION')).toBe(422);
     expect(statusForApiCode('INTEGRATION')).toBe(502);

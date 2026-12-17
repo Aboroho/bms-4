@@ -26,6 +26,7 @@ const ORDER_DETAIL_SELECT = {
   orderDate: true,
   createdAt: true,
   confirmedAt: true,
+  packagedAt: true,
   dispatchedAt: true,
   deliveredAt: true,
   cancelledAt: true,

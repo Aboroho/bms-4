@@ -45,7 +45,19 @@ describe('permission catalogue', () => {
     }
   });
 
-  it('shows only the rack navigation sections granted to each capability', () => {
+  it('defines Ready Parcel capabilities separately from rack operations', () => {
+    for (const key of [
+      'inventory.ready_parcel.view',
+      'inventory.ready_parcel.start',
+      'inventory.ready_parcel.update',
+      'inventory.ready_parcel.confirm',
+      'inventory.ready_parcel.discard',
+    ]) {
+      expect(PERMISSIONS.find((permission) => permission.key === key)).toMatchObject({ group: 'Inventory', adminOnly: false });
+    }
+  });
+
+  it('shows rack and Ready Parcel navigation only to their corresponding viewers', () => {
     const hasRackLink = (permissions: string[], href: string) =>
       visibleGroups(permissions, false).flatMap((group) => group.items).some((item) => item.href === href);
     expect(hasRackLink(['inventory.racks.view'], '/inventory/racks')).toBe(true);
@@ -53,6 +65,8 @@ describe('permission catalogue', () => {
     expect(hasRackLink(['inventory.racks.in'], '/inventory/racks/pending')).toBe(true);
     expect(hasRackLink(['inventory.racks.out'], '/inventory/racks/pending')).toBe(true);
     expect(hasRackLink(['inventory.racks.transfer'], '/inventory/racks/transfer')).toBe(true);
+    expect(hasRackLink(['inventory.ready_parcel.view'], '/inventory/racks/ready-parcel')).toBe(true);
+    expect(hasRackLink(['inventory.racks.view'], '/inventory/racks/ready-parcel')).toBe(false);
     expect(hasRackLink(['inventory.view'], '/inventory/racks')).toBe(false);
   });
 

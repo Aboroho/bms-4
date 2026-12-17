@@ -1,0 +1,54 @@
+# Permission matrix
+
+## Authorization rules
+
+- Permission keys are defined in `src/lib/permissions/index.ts`, stored through Role → RolePermission → Permission, and checked in pages/actions/services/API routes.
+- A non-administrator normally needs every permission explicitly listed by the action. A small number of reads deliberately accept “any of” a documented set.
+- Administrators bypass permission checks. Store assignment is separate: a non-admin still needs access to every store named in a mutation or selected for a store-scoped read.
+- `adminOnly: true` keys cannot be granted to a non-administrator role. The administrator role itself is protected by the role administration service.
+- Hiding a menu item is UX, not security. A mutation must remain guarded even if its button is absent.
+- `orders.status_override` is a legacy persisted key accepted for compatibility; new grants use `orders.status.override`.
+
+## Permission catalogue
+
+`A` marks permissions declared administrator-only in the current catalogue. Other keys are configurable on non-admin roles, subject to service/business checks.
+
+| Area | Permission keys (implementation meaning) |
+|---|---|
+| Catalogue | `products.view`, `products.create`, `products.edit`, `products.archive`, `products.restore`, `products.delete`, `costs.view`, `catalog_settings.manage`, `price_tags.print` |
+| Inventory & locations | `inventory.view`, `inventory.racks.view`, `inventory.racks.manage`, `inventory.racks.in`, `inventory.racks.out`, `inventory.racks.transfer`, `inventory.ready_parcel.view`, `inventory.ready_parcel.start`, `inventory.ready_parcel.update`, `inventory.ready_parcel.confirm`, `inventory.ready_parcel.discard`, `inventory.adjust`, `inventory.adjust.approve`, `inventory.adjust.reverse`, `inventory.override` **(A)**, `inventory.movements.view`, `inventory.cost.view`, `inventory.reconcile`, `transfers.view`, `transfers.create`, `transfers.reverse` **(A)** |
+| Purchasing & suppliers | `purchases.view`, `purchases.create`, `purchases.edit`, `purchases.cancel`, `purchases.receive`, `purchases.complete`, `purchases.extra_received`, `suppliers.view`, `suppliers.manage` |
+| Customers | `customers.view`, `customers.create`, `customers.edit`, `customers.archive`, `customers.restore`, `customers.delete` |
+| Orders | `orders.view`, `orders.create`, `orders.edit`, `orders.edit_price`, `orders.confirm`, `orders.hold`, `orders.cancel`, `orders.delete`, `orders.courier`, `orders.mark_dispatched`, `orders.book_courier`, `orders.status.override`, `orders.status_override` (legacy), `orders.edit_after_dispatch` **(A)**, `orders.stock_override` **(A)**, `invoices.print` |
+| Returns & exchanges | `returns.manage`, `returns.inspect`, `returns.process`, `returns.delivery_result`, `returns.outcome`, `exchanges.manage`, `exchanges.goods_receipt_override` **(A)**, `refunds.record`, `refunds.manage`, `refunds.override` **(A)** |
+| Courier payments | `payments.view`, `payments.sync`, `payments.create`, `payments.match` |
+| Reports & finance | `reports.view`, `reports.export`, `reports.profit`, `audit.accounting` |
+| Administration | `users.manage`, `roles.manage`, `employees.manage`, `settings.manage`, `activity.view`, `pos.settings` |
+| Ecommerce | `ecommerce.view`, `ecommerce.playground` **(A)**, `ecommerce.manage` **(A)**, `ecommerce.keys.manage` **(A)**, `ecommerce.tracking.view`, `ecommerce.tracking.retry` **(A)** |
+
+## High-impact action mapping
+
+| Operation | Required permission(s) / extra gate |
+|---|---|
+| Create product / edit catalogue | `products.create` / `products.edit`; store scope for stock operations as applicable. |
+| See purchase costs / valuation | `costs.view`; purchase cost fields are redacted from reads without it. |
+| Create or post stock correction | `inventory.adjust`; approval uses `inventory.adjust.approve`; reverse uses `inventory.adjust.reverse`. Non-admin creator cannot approve/post their own adjustment. Workflow-owned bucket corrections require `inventory.override` (admin-only) and reason kind `OTHER`. |
+| Create/reverse store transfer | `transfers.create` / `transfers.reverse` plus access to both source and destination stores; reversal needs source coverage at destination. |
+| Start/view Ready Parcel batches | `inventory.ready_parcel.start` / `inventory.ready_parcel.view`; selected-store scope is enforced independently. |
+| Update Ready Parcel decisions and controls | `inventory.ready_parcel.update` for package/skip decisions, navigation, pause/resume, suggestion refresh/reset; reset releases a frozen pick only after it is unchecked or skipped. |
+| Confirm/discard Ready Parcel batch | Confirmation requires both `inventory.ready_parcel.confirm` and `inventory.racks.out`; discard requires `inventory.ready_parcel.discard` and applies no stock movement. |
+| Receive/complete/cancel purchase | `purchases.receive` / `purchases.complete` / `purchases.cancel`; purchase store is immutable and access is rechecked. |
+| Create order / edit order | `orders.create` / `orders.edit`; post-dispatch edits also need admin-only `orders.edit_after_dispatch`. Price changes additionally use `orders.edit_price`. |
+| Confirm / hold / cancel / physical dispatch | `orders.confirm`, `orders.hold`, `orders.cancel`, `orders.mark_dispatched` respectively. Each target is independently authorized. Stock override is administrator-only. |
+| Book/cancel/sync courier | `orders.courier`; resuming an already-booked order uses `orders.book_courier`. Provider capability/configuration is checked separately. |
+| Permanently delete a cancelled order | `orders.delete`, store access, and strict no-money/no-consignment/no-return-or-active-exchange/no-ledger-history gates. Exchange order deletion is administrator-only. |
+| Start return / outcome | `returns.process` and/or `returns.outcome` as action-specific; physical inspection uses `returns.inspect`; workspace visibility uses `returns.manage`. |
+| Exchange | `orders.create` + `exchanges.manage`; replacement-store access, source-store access, delivered line eligibility, quantity and version checks. |
+| Refund | `refunds.record`; manage/edit/delete uses `refunds.manage`; cumulative refund above collected requires administrator-only `refunds.override` and reason. |
+| Payment matching | `payments.match`; matching order search also requires `orders.view`. Manual entry uses `payments.create`, API sync uses `payments.sync`. |
+| Report and export | `reports.view`; export needs `reports.export`; profit data additionally needs `reports.profit`; purchase costs additionally need `costs.view`; movement reports may need `inventory.movements.view`. |
+| Courier booking/settings | Booking actions require `orders.courier`; saving provider accounts is restricted to administrator. Provider capability and configuration are also checked. |
+| Internal v1 API | Better Auth user session plus the same feature permission/store checks as the web action. |
+| Ecommerce API | Site API credential scopes and site policy; independent of internal employee roles. Admin maintenance/playground screens use Ecommerce permission keys. |
+
+This matrix is a readable summary, not an exhaustive per-route schema. `API.md` describes operation-specific API permissions; source action declarations/services are authoritative when a gate changes.

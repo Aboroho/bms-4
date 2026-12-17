@@ -1061,11 +1061,11 @@ describe('cancelled exchange read-only policy', () => {
     await expect(deleteCancelledOrder(staffWithDeleteGrant, { orderId: created.orderId, reason: 'Remove cancelled exchange' }))
       .rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(deleteCancelledOrder(admin, { orderId: created.orderId, reason: 'Remove cancelled exchange' }))
-      .resolves.toEqual({ originalOrderId: original.id });
+      .rejects.toMatchObject({ code: 'HAS_INVENTORY_HISTORY' });
 
-    expect(await prisma.order.findUnique({ where: { id: created.orderId } })).toBeNull();
+    expect(await prisma.order.findUnique({ where: { id: created.orderId } })).not.toBeNull();
     const auditLink = await prisma.exchangeLink.findFirstOrThrow({ where: { originalOrderId: original.id, status: 'CANCELLED' } });
-    expect(auditLink.exchangeOrderId).toBeNull();
+    expect(auditLink.exchangeOrderId).toBe(created.orderId);
   });
 });
 

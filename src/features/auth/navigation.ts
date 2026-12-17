@@ -43,7 +43,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Rack list', href: '/inventory/racks', icon: 'Boxes', permission: ['inventory.racks.view', 'inventory.racks.manage'], exact: true },
       { label: 'Rack transfer', href: '/inventory/racks/transfer', icon: 'ArrowLeftRight', permission: 'inventory.racks.transfer', exact: true },
       { label: 'Pending rack assign', href: '/inventory/racks/pending', icon: 'Package', permission: ['inventory.racks.view', 'inventory.racks.in', 'inventory.racks.out'], exact: true },
-      { label: 'Rack suggestion', href: '/inventory/racks/suggestions', icon: 'ScanBarcode', permission: 'inventory.racks.view', exact: true },
+      { label: 'Ready Parcel', href: '/inventory/racks/ready-parcel', icon: 'PackageCheck', permission: 'inventory.ready_parcel.view', exact: true },
     ],
   },
   {

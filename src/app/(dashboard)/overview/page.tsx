@@ -26,8 +26,8 @@ export default async function OverviewPage() {
 
   const scope = storeIds ? { storeId: { in: storeIds } } : {};
   const [newOrders, toDispatch, awaitingSettlement, products, recentOrders, warnings, inventoryWarnings, courierUnconfigured] = await Promise.all([
-    prisma.order.count({ where: { ...scope, status: { in: ['PENDING', 'ON_HOLD', 'PRE_ORDER', 'CONFIRMED', 'READY_TO_DISPATCH'] } } }),
-    prisma.order.count({ where: { ...scope, status: { in: ['CONFIRMED', 'READY_TO_DISPATCH'] } } }),
+    prisma.order.count({ where: { ...scope, status: { in: ['PENDING', 'ON_HOLD', 'PRE_ORDER', 'CONFIRMED', 'READY_TO_DISPATCH', 'PACKAGED'] } } }),
+    prisma.order.count({ where: { ...scope, status: { in: ['CONFIRMED', 'READY_TO_DISPATCH', 'PACKAGED'] } } }),
     prisma.order.count({ where: { ...scope, courierStatus: { in: ['BOOKED', 'IN_TRANSIT', 'DELIVERED'] }, settlementStatus: { notIn: ['SETTLED', 'NOT_APPLICABLE'] } } }),
     prisma.product.count({ where: { archivedAt: null } }),
     prisma.order.findMany({
@@ -106,8 +106,8 @@ export default async function OverviewPage() {
       ) : null}
 
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        <StatCard label="Active orders" value={newOrders} hint="Pending, on hold, confirmed or ready" icon={ShoppingBag} href="/orders" />
-        <StatCard label="Ready to dispatch" value={toDispatch} hint="Confirmed & ready for courier" icon={Truck} href="/orders?status=READY_TO_DISPATCH" tone={toDispatch > 0 ? 'info' : 'default'} />
+        <StatCard label="Active orders" value={newOrders} hint="Pending, on hold, pre-order, confirmed, ready or packaged" icon={ShoppingBag} href="/orders" />
+        <StatCard label="Ready to dispatch" value={toDispatch} hint="Confirmed, ready or packaged for courier" icon={Truck} href="/orders?status=CONFIRMED&status=READY_TO_DISPATCH&status=PACKAGED" tone={toDispatch > 0 ? 'info' : 'default'} />
         <StatCard label="Awaiting settlement" value={awaitingSettlement} hint="Delivered but not yet paid by courier" icon={Wallet} href="/orders?settlement=UNSETTLED" tone={awaitingSettlement > 0 ? 'warning' : 'default'} />
         <StatCard label="Active products" value={products} hint="Non-archived catalogue items" icon={Package} href="/products" />
       </div>

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const schema = readFileSync('prisma/schema.prisma', 'utf8');
@@ -65,5 +65,22 @@ describe('PostgreSQL baseline migration', () => {
     expect(migration).toContain('CONSTRAINT "InventoryMovement_exact_typed_line_ref" CHECK');
     expect(migration).toContain('"referenceType" = \'PURCHASE\'');
     expect(migration).toContain('"receiptLineId" IS NULL');
+  });
+
+  it('keeps semicolons out of SQL line comments so the JavaScript migration adapter does not split comments into statements', () => {
+    const migrationFiles = readdirSync('prisma/migrations', { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => `prisma/migrations/${entry.name}/migration.sql`);
+    const commentSemicolons = migrationFiles.flatMap((file) =>
+      readFileSync(file, 'utf8')
+        .split('\n')
+        .flatMap((line, index) => {
+          const commentStart = line.indexOf('--');
+          return commentStart >= 0 && line.indexOf(';', commentStart) >= 0
+            ? [`${file}:${index + 1}: ${line.trim()}`]
+            : [];
+        }),
+    );
+    expect(commentSemicolons).toEqual([]);
   });
 });

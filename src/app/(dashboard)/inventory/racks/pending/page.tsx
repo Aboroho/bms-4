@@ -44,7 +44,7 @@ export default async function PendingRackPage({ searchParams }: { searchParams: 
   if (canView || user.isAdministrator || user.permissions.has('inventory.racks.manage')) availableSections.push('list');
   if (user.isAdministrator || user.permissions.has('inventory.racks.transfer')) availableSections.push('transfer');
   availableSections.push('pending');
-  if (canView) availableSections.push('suggestions');
+  if (user.isAdministrator || user.permissions.has('inventory.ready_parcel.view')) availableSections.push('ready-parcel');
   const makeHref = (nextPage: number) => {
     const query = new URLSearchParams({ store: storeId, task, page: String(nextPage) });
     if (q) query.set('q', q);
@@ -72,7 +72,7 @@ export default async function PendingRackPage({ searchParams }: { searchParams: 
           <Button type="submit" variant="outline" className="min-h-11 min-w-11 px-3" aria-label="Search pending rack work"><Search className="size-4" /><span className="sr-only sm:not-sr-only">Search</span></Button>
         </form>
       </div>
-      <RackPendingWorkspace key={storeId} storeId={storeId} task={task} rows={result.rows} racks={racks} canRackIn={canRackIn} canRackOut={canRackOut} />
+      <RackPendingWorkspace key={storeId} task={task} rows={result.rows} racks={racks} canRackIn={canRackIn} canRackOut={canRackOut} />
       <Pagination page={page} pageSize={PAGE_SIZE} total={result.total} makeHref={makeHref} />
     </div>
   );

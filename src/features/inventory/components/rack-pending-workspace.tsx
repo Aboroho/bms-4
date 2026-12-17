@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowDownToLine, ChevronDown, Loader2, PackageOpen, Sparkles } from 'lucide-react';
+import { ArrowDownToLine, ChevronDown, Loader2, PackageOpen } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -10,22 +10,18 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { generateIdempotencyKey } from '@/lib/utils';
-import { applyRackInAction, applyRackOutAction, applyRackOutPlanAction, createRackOutPlanAction } from '@/features/inventory/rack-actions';
-import type { RackOutPlanInput } from '@/features/inventory/rack-schemas';
+import { applyRackInAction, applyRackOutAction } from '@/features/inventory/rack-actions';
 import type { PendingRackRow, RackOption } from '@/features/inventory/rack-queries';
 
 const selectClass = 'min-h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm';
-type Plan = Extract<Awaited<ReturnType<typeof createRackOutPlanAction>>, { ok: true }>['data'];
 
 export function RackPendingWorkspace({
-  storeId,
   task,
   rows,
   racks,
   canRackIn,
   canRackOut,
 }: {
-  storeId: string;
   task: 'IN' | 'OUT';
   rows: PendingRackRow[];
   racks: RackOption[];
@@ -39,7 +35,7 @@ export function RackPendingWorkspace({
       ) : task === 'IN' ? (
         <div className="space-y-3">{rows.map((row) => <RackInCard key={row.stockItemId} row={row} racks={racks} canRackIn={canRackIn} />)}</div>
       ) : (
-        <div className="space-y-3">{rows.map((row) => <RackOutCard key={row.stockItemId} row={row} storeId={storeId} canRackOut={canRackOut} />)}</div>
+        <div className="space-y-3">{rows.map((row) => <RackOutCard key={row.stockItemId} row={row} canRackOut={canRackOut} />)}</div>
       )}
     </div>
   );
@@ -106,12 +102,11 @@ function RackInCard({ row, racks, canRackIn }: { row: PendingRackRow; racks: Rac
   );
 }
 
-function RackOutCard({ row, storeId, canRackOut }: { row: PendingRackRow; storeId: string; canRackOut: boolean }) {
+function RackOutCard({ row, canRackOut }: { row: PendingRackRow; canRackOut: boolean }) {
   const router = useRouter();
   const [expanded, setExpanded] = React.useState(false);
   const [rackId, setRackId] = React.useState('');
   const [quantity, setQuantity] = React.useState(String(Math.min(row.pendingOut, row.rackStocks[0]?.quantity ?? row.pendingOut)));
-  const [plan, setPlan] = React.useState<Plan | null>(null);
   const [pending, startTransition] = React.useTransition();
   const [fading, setFading] = React.useState(false);
   const totalRackStock = row.rackStocks.reduce((total, rack) => total + rack.quantity, 0);
@@ -122,21 +117,8 @@ function RackOutCard({ row, storeId, canRackOut }: { row: PendingRackRow; storeI
   React.useEffect(() => {
     setRackId('');
     setQuantity(String(Math.min(row.pendingOut, row.rackStocks[0]?.quantity ?? row.pendingOut)));
-    setPlan(null);
     setFading(false);
   }, [row.version, row.pendingOut, row.rackStocks]);
-
-  const generatePlan = () => {
-    startTransition(async () => {
-      const result = await createRackOutPlanAction({ storeId, stockItemId: row.stockItemId, expectedPendingVersion: row.version, expectedPendingOut: row.pendingOut });
-      if (!result.ok) {
-        toast.error(result.error);
-        if (result.code === 'CONFLICT' || result.code === 'VERSION_CONFLICT') router.refresh();
-        return;
-      }
-      setPlan(result.data);
-    });
-  };
 
   const outManually = (event: React.FormEvent) => {
     event.preventDefault();
@@ -158,37 +140,6 @@ function RackOutCard({ row, storeId, canRackOut }: { row: PendingRackRow; storeI
       }
       toast.success(`Removed ${result.data.quantity} unit(s) from Rack ${selectedRack.rackNumber}.`);
       if (result.data.pendingRemaining === 0) {
-        setFading(true);
-        window.setTimeout(() => router.refresh(), 250);
-      } else router.refresh();
-    });
-  };
-
-  const outAll = () => {
-    if (!plan || plan.rows.length === 0) return;
-    startTransition(async () => {
-      const result = await applyRackOutPlanAction({
-        storeId,
-        stockItemId: row.stockItemId,
-        expectedPendingVersion: plan.expectedPendingVersion,
-        expectedPendingOut: plan.expectedPendingOut,
-        rows: plan.rows.map(({ rackId: plannedRackId, quantity: plannedQuantity, expectedRackQuantity, expectedStockVersion }) => ({
-          rackId: plannedRackId,
-          quantity: plannedQuantity,
-          expectedRackQuantity,
-          expectedStockVersion,
-        })),
-        idempotencyKey: generateIdempotencyKey(),
-      } as RackOutPlanInput);
-      if (!result.ok) {
-        toast.error(result.error);
-        setPlan(null);
-        if (result.code === 'CONFLICT' || result.code === 'VERSION_CONFLICT') router.refresh();
-        return;
-      }
-      toast.success(`Removed ${result.data.applied} unit(s) using the saved pick plan.`);
-      setPlan(null);
-      if (result.data.pendingOutRemaining === 0) {
         setFading(true);
         window.setTimeout(() => router.refresh(), 250);
       } else router.refresh();
@@ -220,22 +171,6 @@ function RackOutCard({ row, storeId, canRackOut }: { row: PendingRackRow; storeI
                   <div className="space-y-1.5"><Label htmlFor={`rack-out-qty-${row.stockItemId}`}>Out quantity</Label><Input id={`rack-out-qty-${row.stockItemId}`} type="number" inputMode="numeric" min="1" max={manualMax || undefined} step="1" value={quantity} onChange={(event) => setQuantity(event.target.value)} disabled={pending || !selectedRack} className="min-h-11" /></div>
                   <Button type="submit" variant="outline" className="min-h-11" disabled={pending || !selectedRack || !Number(quantity) || Number(quantity) > manualMax}>{pending ? <Loader2 className="size-4 animate-spin" /> : <ArrowDownToLine className="size-4" />} Out</Button>
                 </form>
-                <div className="rounded-xl border border-primary/20 bg-primary/5 p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div><p className="flex items-center gap-1.5 text-sm font-semibold"><Sparkles className="size-4 text-primary" /> Default out</p><p className="mt-1 text-xs text-muted-foreground">Plan once by lowest rack quantity, then rack number. The plan will not be recalculated.</p></div>
-                    {!plan ? <Button type="button" variant="outline" className="min-h-11" onClick={generatePlan} disabled={pending}>{pending ? <Loader2 className="size-4 animate-spin" /> : null} Generate plan</Button> : null}
-                  </div>
-                  {plan ? (
-                    <div className="mt-3 space-y-3">
-                      {plan.rows.length ? <ol className="space-y-2" aria-label="Fixed rack out plan">{plan.rows.map((plannedRow, index) => <li key={`${plannedRow.rackId}-${index}`} className="flex min-h-11 items-center justify-between rounded-lg border bg-background px-3 py-2 text-sm"><span>Rack {plannedRow.rackNumber}</span><span className="font-semibold tabular-nums">{plannedRow.quantity} unit(s)</span></li>)}</ol> : <p className="text-sm text-muted-foreground">No rack stock is available for this pending quantity.</p>}
-                      {plan.shortfall > 0 ? <p className="text-sm font-medium text-warning-foreground">{plan.shortfall} not yet racked; put it away before it can be removed.</p> : null}
-                      <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-                        <Button type="button" variant="ghost" className="min-h-11" onClick={() => setPlan(null)} disabled={pending}>Cancel plan</Button>
-                        <Button type="button" className="min-h-11" onClick={outAll} disabled={pending || plan.rows.length === 0}>{pending ? <Loader2 className="size-4 animate-spin" /> : null} Out all ({plan.planned})</Button>
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
               </>
             ) : <p className="text-sm text-muted-foreground">You can view this task, but do not have permission to remove stock from racks.</p>}
           </div>

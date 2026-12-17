@@ -34,7 +34,7 @@ export default async function RackTransferPage({ searchParams }: { searchParams:
   const availableSections: RackSectionKey[] = ['transfer'];
   if (user.isAdministrator || user.permissions.has('inventory.racks.view') || user.permissions.has('inventory.racks.manage')) availableSections.push('list');
   if (user.isAdministrator || user.permissions.has('inventory.racks.view') || user.permissions.has('inventory.racks.in') || user.permissions.has('inventory.racks.out')) availableSections.push('pending');
-  if (user.isAdministrator || user.permissions.has('inventory.racks.view')) availableSections.push('suggestions');
+  if (user.isAdministrator || user.permissions.has('inventory.ready_parcel.view')) availableSections.push('ready-parcel');
 
   return (
     <RackTransferWorkspace

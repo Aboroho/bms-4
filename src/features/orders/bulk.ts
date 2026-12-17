@@ -73,8 +73,8 @@ export function commonTargets(statuses: OrderStatus[]): OrderStatus[] {
   if (statuses.length === 0) return [];
   const [first, ...rest] = statuses;
   // Dispatch is a workflow action rather than a manual header edit, but it is
-  // still bulk-applicable: the transition matrix only offers it from Ready to
-  // dispatch, so selecting any other status alongside it drops it again.
+  // still bulk-applicable from Ready to dispatch or Packaged; other statuses
+  // must not be mixed into the selected handoff set.
   const isBulkTarget = (status: OrderStatus) => BULK_TARGETS.has(status) || status === 'DISPATCHED';
   const candidates = allowedOrderTransitions(first!).filter((status) => status !== first && isBulkTarget(status) && !WORKFLOW_ONLY_BULK_TARGETS.has(status));
   return candidates.filter((status) => rest.every((from) => allowedOrderTransitions(from).includes(status)));
@@ -95,6 +95,7 @@ async function blockReasonFor(
     storeId: string;
     isExchange: boolean;
     courierStatus: CourierStatus;
+    readyParcelRackOutBatchId: string | null;
     consignment: { cancelledAt: Date | null } | null;
   },
   target: OrderStatus,
@@ -102,6 +103,9 @@ async function blockReasonFor(
   allowStockOverride: boolean,
 ): Promise<string | null> {
   const from = order.status;
+  if (from === 'PACKAGED' && target !== 'DISPATCHED') {
+    return `${order.code} is Packaged; only the courier dispatch handoff is allowed.`;
+  }
   if (from === 'CANCELLED' && order.isExchange) {
     return `${order.code}: cancelled exchange orders are view-only and cannot be changed.`;
   }
@@ -111,11 +115,14 @@ async function blockReasonFor(
   if (target === 'DISPATCHED' && !override) {
     /*
      * Dispatch is the physical handover, so it has the same preconditions as
-     * the courier card: the parcel is Ready to dispatch and a live (not
-     * cancelled) courier booking exists. A bulk move cannot conjure either.
+     * the order workflow: the parcel is Ready to dispatch or Packaged and has
+     * a live (not cancelled) courier booking. A bulk move cannot conjure either.
      */
-    if (from !== 'READY_TO_DISPATCH') {
-      return `${order.code} is ${STATUS_FLOW_LABEL(from)}; only a Ready to dispatch order can be dispatched.`;
+    if (from !== 'READY_TO_DISPATCH' && from !== 'PACKAGED') {
+      return `${order.code} is ${STATUS_FLOW_LABEL(from)}; only a Ready to dispatch or Packaged order can be dispatched.`;
+    }
+    if ((from === 'PACKAGED') !== Boolean(order.readyParcelRackOutBatchId)) {
+      return `${order.code}: the Packaged status and Ready Parcel inventory reference do not match; contact an administrator before dispatch.`;
     }
     if (order.courierStatus === 'NOT_BOOKED' || !order.consignment) {
       return `${order.code}: book the courier before marking it dispatched.`;
@@ -233,6 +240,7 @@ export async function previewBulkStatus(
       storeId: true,
       isExchange: true,
       courierStatus: true,
+      readyParcelRackOutBatchId: true,
       consignment: { select: { cancelledAt: true } },
       lines: { select: { quantity: true, status: true } },
     },
@@ -299,9 +307,13 @@ export async function previewBulkStatus(
     const targetHolds = input.target === 'PENDING' || input.target === 'CONFIRMED';
     const heldAfter = targetHolds ? units : 0;
     if (heldAfter > heldNow) unitsToReserve += heldAfter - heldNow;
-    // Dispatch moves the reserved units with the courier instead of releasing them.
-    if (input.target === 'DISPATCHED') unitsToDispatch += units;
-    else if (heldNow > heldAfter) unitsToRelease += heldNow - heldAfter;
+    // Only the ordinary path moves Booked units to Outgoing transit; Ready
+    // Parcel already posted that movement before a Packaged order is handed off.
+    if (input.target === 'DISPATCHED') {
+      if (order.status !== 'PACKAGED') unitsToDispatch += units;
+    } else if (heldNow > heldAfter) {
+      unitsToRelease += heldNow - heldAfter;
+    }
     // Booking/cancelling consignments is an external call, surfaced as a warning.
     if (input.target === 'READY_TO_DISPATCH' || (input.target === 'CANCELLED' && order.courierStatus !== 'NOT_BOOKED')) courierCalls += 1;
   }

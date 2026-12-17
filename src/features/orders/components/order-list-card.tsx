@@ -34,9 +34,9 @@ export function rowTargets(row: OrderListRow): RowActionTarget[] {
   ]);
   if (skip.has(row.status)) return [];
   const shortLines = row.lines.filter((line) => line.status === 'ON_HOLD' || line.status === 'PRE_ORDER');
-  // Dispatch is the physical handover: only a Ready to dispatch order with a
-  // live (not cancelled) courier booking can take it, exactly as the service
-  // and the courier card enforce.
+  // Dispatch is the physical handover: Ready to dispatch or Packaged orders
+  // with a live (not cancelled) courier booking can take it, exactly as the
+  // service enforces. Packaged skips the duplicate inventory movement.
   const liveBooking = Boolean(row.consignment) && !row.consignment?.cancelledAt && row.courierStatus !== 'NOT_BOOKED' && row.courierStatus !== 'CANCELLED';
   const booked = row.courierStatus !== 'NOT_BOOKED' || Boolean(row.consignment);
   const notReadyLines = row.lines.filter((line) => line.status !== 'CANCELLED' && line.status !== 'READY_TO_DISPATCH');
@@ -47,7 +47,9 @@ export function rowTargets(row: OrderListRow): RowActionTarget[] {
     .map((status) => ({
       status,
       effect:
-        ACTION_EFFECTS[status] ?? 'The order moves to this status. Stock rules and the transition matrix still apply.',
+        status === 'DISPATCHED' && row.status === 'PACKAGED'
+          ? 'Ready Parcel already moved these units to Outgoing transit; this action records the live courier handoff without another stock movement.'
+          : ACTION_EFFECTS[status] ?? 'The order moves to this status. Stock rules and the transition matrix still apply.',
       warnings:
         status === 'DISPATCHED' && notReadyLines.length > 0
           ? [`${notReadyLines.length} line(s) are not Ready to dispatch yet — dispatch only moves quantities that are Ready to dispatch.`]

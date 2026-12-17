@@ -1,14 +1,20 @@
 #!/usr/bin/env node
 /**
  * Prepares the dedicated integration-test database without dropping the
- * database. Existing data is cleared only when TEST_DB_RESET_CONFIRM exactly
- * names the target; a missing database is created empty.
+ * database. An existing test database is reset only when TEST_DB_RESET_CONFIRM
+ * exactly names the target; reset drops and recreates its public schema so the
+ * checked-in migrations (including database-only triggers) are applied cleanly.
+ * This exact-name guard is not user/operator authorization: use only a target
+ * explicitly approved as disposable. Never run this destructive setup in production.
  */
 import { execSync } from 'node:child_process';
 import { Client } from 'pg';
 import { loadEnv } from './env.mjs';
 
 loadEnv(['.env.test', '.env']);
+if (process.env.NODE_ENV === 'production') {
+  throw new Error('Refusing to prepare or reset the integration-test database in production.');
+}
 const baseUrl = process.env.DATABASE_URL ?? 'postgresql://bms:bmspass@127.0.0.1:5432/bms_test?schema=public';
 const parsed = new URL(baseUrl);
 if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
@@ -23,7 +29,7 @@ if (!/^[A-Za-z0-9_]+$/.test(testDatabase) || !/test/i.test(testDatabase)) {
 const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
 const localHosts = new Set(['localhost', '127.0.0.1', '::1']);
 if (!localHosts.has(host) && process.env.ALLOW_REMOTE_TEST_DATABASE !== 'YES') {
-  throw new Error('Refusing to create or clear a non-local test database without ALLOW_REMOTE_TEST_DATABASE=YES.');
+  throw new Error('Refusing to create or reset a non-local test database without ALLOW_REMOTE_TEST_DATABASE=YES.');
 }
 
 const adminUrl = new URL(baseUrl);
@@ -37,7 +43,7 @@ try {
   const existing = await admin.query('SELECT 1 FROM pg_database WHERE datname = $1', [testDatabase]);
   exists = existing.rowCount > 0;
   if (exists && process.env.TEST_DB_RESET_CONFIRM !== testDatabase) {
-    throw new Error(`Database ${testDatabase} already exists. Set TEST_DB_RESET_CONFIRM=${testDatabase} to clear its rows and use it for tests.`);
+    throw new Error(`Database ${testDatabase} already exists. Set TEST_DB_RESET_CONFIRM=${testDatabase} to reset its public schema and use it for tests.`);
   }
   if (!exists) await admin.query(`CREATE DATABASE ${quoteIdentifier(testDatabase)}`);
 } finally {
@@ -48,19 +54,21 @@ const testUrl = new URL(baseUrl);
 testUrl.pathname = `/${testDatabase}`;
 const testDatabaseUrl = testUrl.toString();
 if (exists) {
-  execSync('node scripts/clear-database-data.mjs', {
-    stdio: 'inherit',
-    env: {
-      ...process.env,
-      DATABASE_URL: testDatabaseUrl,
-      RESET_DATABASE_NAME: testDatabase,
-      ALLOW_TEST_DATABASE_RESET: 'YES',
-      ...(localHosts.has(host) ? {} : { ALLOW_REMOTE_DATABASE_RESET: 'YES' }),
-    },
+  const testDatabaseClient = new Client({
+    connectionString: testDatabaseUrl,
+    connectionTimeoutMillis: 10_000,
+    application_name: 'bms-test-db-reset',
   });
+  try {
+    await testDatabaseClient.connect();
+    await testDatabaseClient.query('DROP SCHEMA IF EXISTS public CASCADE');
+    await testDatabaseClient.query('CREATE SCHEMA public');
+  } finally {
+    await testDatabaseClient.end();
+  }
 }
 
-execSync('npx prisma db push --skip-generate --accept-data-loss', {
+execSync('npx prisma migrate deploy', {
   stdio: 'inherit',
   env: { ...process.env, DATABASE_URL: testDatabaseUrl },
 });

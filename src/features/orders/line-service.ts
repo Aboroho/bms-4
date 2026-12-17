@@ -314,6 +314,8 @@ export async function applyLineTransitions(
      * the caller has already checked the order-level matrix.
      */
     orderLevelMove?: boolean;
+    /** The movement was posted during an earlier Ready Parcel package confirmation. */
+    skipInventoryMovements?: boolean;
   },
 ): Promise<Array<{ lineId: string; from: OrderLineStatus; to: OrderLineStatus; quantity: number }>> {
   /*
@@ -337,7 +339,7 @@ export async function applyLineTransitions(
       );
     }
     const transitStoreId = request.transitStoreId ?? input.orderStoreId;
-    const plan = movementForLineTransition({
+    const plan = input.skipInventoryMovements ? null : movementForLineTransition({
       stockItemId: line.stockItemId,
       from: line.status,
       to: request.targetStatus,
@@ -374,7 +376,7 @@ export async function applyLineTransitions(
     }
     const transitStoreId = request.transitStoreId ?? input.orderStoreId;
 
-    const plan = movementForLineTransition({
+    const plan = input.skipInventoryMovements ? null : movementForLineTransition({
       stockItemId: line.stockItemId,
       from: line.status,
       to: request.targetStatus,
@@ -470,6 +472,10 @@ export async function rederiveOrderStatus(
     where: { id: orderId },
     select: { id: true, code: true, storeId: true, status: true, version: true, deliveredAt: true },
   });
+  // Ready Parcel is a persisted package-preparation state between Ready and
+  // Dispatched. Unrelated courier/payment updates must not derive it backwards
+  // from line statuses that intentionally remain Ready to dispatch.
+  if (order.status === 'PACKAGED') return null;
   const lines = await tx.orderLine.findMany({ where: { orderId }, select: { status: true, quantity: true } });
   const derived = deriveOrderStatus(lines);
   if (derived === null) return null;

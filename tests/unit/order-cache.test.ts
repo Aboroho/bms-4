@@ -160,6 +160,7 @@ type TestAggregate = {
   ecommerceOrder: { site: { id: string } } | null;
   orderDate: Date;
   createdAt: Date;
+  packagedAt: Date | null;
   grossAmount: Prisma.Decimal;
   lines: Array<{ id: string; stockItemId: string; productTitle: string; sku: string; quantity: number; status: string; unitPrice: Prisma.Decimal }>;
   bigNote?: string;
@@ -190,6 +191,7 @@ function aggregate(id: string, fields: Partial<TestAggregate> = {}): TestAggrega
     ecommerceOrder: null,
     orderDate: new Date('2026-12-13T12:00:00.000Z'),
     createdAt: new Date('2026-12-13T12:00:00.000Z'),
+    packagedAt: null,
     grossAmount: new Prisma.Decimal('105.40'),
     lines: [{ id: `line-${id}`, stockItemId: 'stock-1', productTitle: 'Cache Item', sku: 'CACHE-ITEM', quantity: 2, status: 'PENDING', unitPrice: new Prisma.Decimal('52.70') }],
     statusHistory: [],
@@ -339,6 +341,9 @@ describe('Redis order-detail cache core', () => {
     });
     const serialized = serializeOrderCacheEntry(value, '1', 100_000);
     expect(serialized).not.toBeNull();
+    const legacyValue: Partial<TestAggregate> & Pick<TestAggregate, 'id' | 'code'> = { ...value };
+    delete legacyValue.packagedAt;
+    expect(serializeOrderCacheEntry(legacyValue, '1', 100_000)).toBeNull();
     expect(parseOrderCacheEntry<TestAggregate>(serialized!, value.id)?.aggregate.rawJson).toEqual(value.rawJson);
     expect(parseOrderCacheEntry<TestAggregate>(serialized!, value.id, Buffer.byteLength(serialized!, 'utf8') - 1)).toBeNull();
     expect(serializeOrderCacheEntry(value, '1', Buffer.byteLength(serialized!, 'utf8') - 1)).toBeNull();

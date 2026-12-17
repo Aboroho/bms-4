@@ -45,6 +45,13 @@ describe('pending orders by phone', () => {
     expect((await pendingOrdersForPhone('+8801712345678')).map((o) => o.id)).toContain(id);
     expect(await pendingOrdersForPhone('01799999999')).toEqual([]);
   });
+  it('includes a Ready Parcel packaged order in duplicate-phone matches', async () => {
+    const { id } = await createOrder(admin, baseOrder());
+    // Ready Parcel owns this order-level state; this test focuses on the query's open-status filter.
+    await prisma.order.update({ where: { id }, data: { status: 'PACKAGED' } });
+    expect((await pendingOrdersForPhone('01712345678')).map((order) => order.id)).toContain(id);
+  });
+
   it('ignores cancelled orders and the order being edited', async () => {
     const { id } = await createOrder(admin, baseOrder());
     expect(await pendingOrdersForPhone('01712345678', id)).toEqual([]);

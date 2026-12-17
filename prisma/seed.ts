@@ -81,8 +81,12 @@ async function main() {
   const rackPermissionKeys = [
     'inventory.racks.view', 'inventory.racks.manage', 'inventory.racks.in', 'inventory.racks.out', 'inventory.racks.transfer',
   ];
-  if (!rackPermissionKeys.every((key) => managerKeys.includes(key as (typeof managerKeys)[number]))) {
-    throw new Error('Store Manager seed permissions must include all five current rack capabilities.');
+  const readyParcelPermissionKeys = [
+    'inventory.ready_parcel.view', 'inventory.ready_parcel.start', 'inventory.ready_parcel.update',
+    'inventory.ready_parcel.confirm', 'inventory.ready_parcel.discard',
+  ];
+  if (![...rackPermissionKeys, ...readyParcelPermissionKeys].every((key) => managerKeys.includes(key as (typeof managerKeys)[number]))) {
+    throw new Error('Store Manager seed permissions must include current rack and Ready Parcel capabilities.');
   }
   const managerRole = await prisma.role.upsert({
     where: { name: 'Store Manager' },

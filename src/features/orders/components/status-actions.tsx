@@ -15,9 +15,9 @@ import type { OrderStatus } from '@prisma/client';
 /**
  * Status menu built from the transition matrix. Transitions that change stock
  * explain the effect before they run. Dispatch is offered from Ready to
- * dispatch while a live courier booking exists (the same handover the courier
- * card records). A reason of at least 5 characters is required for a
- * cancellation or any override; every dialog shows the reason box so the move
+ * dispatch or Packaged while a live courier booking exists (the same handover
+ * the courier card records). A reason of at least 5 characters is required for
+ * a cancellation or any override; every dialog shows the reason box so the move
  * can carry an optional note.
  */
 export function OrderStatusActions({
@@ -60,6 +60,7 @@ export function OrderStatusActions({
   // These moves have dedicated, audited workflows (quantity-level delivery,
   // return receipt, exchange linking) and are not generic status edits.
   const derivedOnly = new Set<OrderStatus>([
+    'PACKAGED',
     'DELIVERED',
     'PARTIALLY_DELIVERED',
     'RETURN_PROCESSING',
@@ -70,9 +71,9 @@ export function OrderStatusActions({
     'EXCHANGED',
     'MIXED',
   ]);
-  // Dispatch appears in the workflow list only when the handover can actually
-  // happen: Ready to dispatch, with a courier booking that has not been cancelled.
-  const dispatchOffered = currentStatus === 'READY_TO_DISPATCH' && booked && !consignmentCancelled;
+  // Dispatch appears only with a live booking. A packaged parcel was already moved
+  // to Outgoing transit, so dispatch records handover without deducting stock again.
+  const dispatchOffered = (currentStatus === 'READY_TO_DISPATCH' || currentStatus === 'PACKAGED') && booked && !consignmentCancelled;
   /*
    * §3.2: once the courier holds the parcel the order cannot go back to Pending
    * or Confirmed — On hold and Pre-order are the only pauses. Hiding the two
@@ -140,7 +141,9 @@ export function OrderStatusActions({
    * a courier — that is the line-level delivery workflow.
    */
   const stockEffect = (status: OrderStatus) => {
-    if (status === 'DISPATCHED') return 'The parcel leaves the store: every Ready to dispatch line becomes Dispatched and its units move from Booked to Outgoing transit.';
+    if (status === 'DISPATCHED') return currentStatus === 'PACKAGED'
+      ? 'The courier handoff is recorded; Ready Parcel already moved these units to Outgoing transit, so stock is not deducted again.'
+      : 'The parcel leaves the store: every Ready to dispatch line becomes Dispatched and its units move from Booked to Outgoing transit.';
     if (status === 'CANCELLED') return 'Booked units return to Available, so they can be sold again. Nothing physically moves.';
     if (status === 'PRE_ORDER' || status === 'ON_HOLD') return 'Units leave Booked and return to Available; the order no longer reserves them.';
     if (status === 'PENDING' || status === 'CONFIRMED') return 'Units move from Available to Booked for this store. They stay in the store until dispatch.';

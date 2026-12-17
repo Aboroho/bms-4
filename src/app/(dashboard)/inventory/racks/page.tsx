@@ -39,7 +39,7 @@ export default async function InventoryRacksPage({ searchParams }: { searchParam
   const availableSections: RackSectionKey[] = ['list'];
   if (user.isAdministrator || user.permissions.has('inventory.racks.transfer')) availableSections.push('transfer');
   if (canView || user.isAdministrator || user.permissions.has('inventory.racks.in') || user.permissions.has('inventory.racks.out')) availableSections.push('pending');
-  if (canView) availableSections.push('suggestions');
+  if (user.isAdministrator || user.permissions.has('inventory.ready_parcel.view')) availableSections.push('ready-parcel');
   const makeHref = (nextPage: number) => {
     const query = new URLSearchParams({ store: storeId, view, page: String(nextPage) });
     if (q) query.set('q', q);

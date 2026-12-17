@@ -40,9 +40,12 @@ export async function saveUpload(file: File): Promise<StoredFile> {
 }
 
 export function resolveUpload(relativePath: string): string | null {
-  const dir = uploadDir();
-  const resolved = path.resolve(dir, relativePath);
-  if (!resolved.startsWith(path.resolve(dir))) return null;
+  const root = path.resolve(uploadDir());
+  const resolved = path.resolve(root, relativePath);
+  const relative = path.relative(root, resolved);
+  // A plain startsWith check accepts sibling paths such as uploads-backup.
+  // Require a non-empty relative path fully contained under the upload root.
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
   return resolved;
 }
 

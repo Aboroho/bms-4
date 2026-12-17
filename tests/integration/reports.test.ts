@@ -8,6 +8,8 @@ import { recalculateOrderProfitLoss } from '@/features/orders/line-service';
 import { withTransaction } from '@/lib/db-utils';
 import { bookConsignment } from '@/features/courier/service';
 import { createReturn, markReturned } from '@/features/returns/service';
+import { applyRackTask, createRack } from '@/features/inventory/racks';
+import { confirmReadyParcelBatch, setReadyParcelDecision, startReadyParcelBatch } from '@/features/inventory/ready-parcel';
 import { runReport, type ReportFilters } from '@/features/reports/engine';
 import { toCsv, toPdf, toXlsx } from '@/features/reports/export';
 import { orderProfitDetail } from '@/features/reports/order-profit';
@@ -204,9 +206,66 @@ describe('profit and loss rules', () => {
 
     const detail = await orderProfitDetail(order.id);
     expect(detail.totals.collected.toFixed(2)).toBe('0.00');
-    // Nothing delivered means no cost carried either, so it nets to zero rather than a fake loss.
+    // Order-profit detail waits for a courier outcome and does not realize in-flight cost.
     expect(detail.totals.productCost.toFixed(2)).toBe('0.00');
     expect(detail.totals.profit.toFixed(2)).toBe('0.00');
+  });
+
+  it('counts Ready Parcel packages as carried transit cost in aggregate P&L before courier handoff', async () => {
+    const order = await makeOrder({ quantity: 1 });
+    await advance(order.id, ['CONFIRMED']);
+    await bookConsignment(admin, {
+      orderId: order.id,
+      recipientName: 'Report Buyer',
+      recipientPhone: '01712345678',
+      recipientAddress: '9 Report Road, Bogura',
+      codAmount: '1060.00',
+      note: null,
+    });
+
+    const rack = await createRack(admin, { storeId, number: 1, idempotencyKey: unique('report-ready-rack') });
+    const pending = await prisma.rackPending.findUniqueOrThrow({ where: { storeId_stockItemId: { storeId, stockItemId } } });
+    await applyRackTask(admin, {
+      rackId: rack.id,
+      stockItemId,
+      task: 'IN',
+      quantity: 10,
+      expectedStockVersion: 0,
+      expectedPendingVersion: pending.version,
+      idempotencyKey: unique('report-ready-rack-in'),
+    });
+
+    const started = await startReadyParcelBatch(admin, { storeId, idempotencyKey: unique('report-ready-start') });
+    const batch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: started.batchId } });
+    const entry = await prisma.readyParcelBatchOrder.findFirstOrThrow({ where: { batchId: batch.id } });
+    await setReadyParcelDecision(admin, {
+      storeId,
+      batchId: batch.id,
+      expectedBatchVersion: batch.version,
+      entryId: entry.id,
+      expectedEntryVersion: entry.version,
+      decision: 'PACKAGED',
+      idempotencyKey: unique('report-ready-package'),
+    });
+    const currentBatch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: batch.id } });
+    await confirmReadyParcelBatch(admin, {
+      storeId,
+      batchId: batch.id,
+      expectedBatchVersion: currentBatch.version,
+      idempotencyKey: unique('report-ready-confirm'),
+    });
+
+    const report = await runReport(admin, 'profit-and-loss', filters(), RANGE());
+    const row = report!.table.rows.find((entry) => entry.__id === order.id)!;
+    expect(row).toMatchObject({ status: 'PACKAGED', productCost: '600.00', profit: '-600.00' });
+    const pickList = await runReport(admin, 'ready-to-dispatch', filters(), RANGE());
+    expect(pickList!.table.rows).toHaveLength(0);
+    const dispatchSheet = await runReport(admin, 'dispatch-today', filters(), RANGE());
+    expect(dispatchSheet!.table.rows).toHaveLength(0);
+
+    // Detail continues to defer line cost until a courier outcome; that projection difference is documented.
+    const detail = await orderProfitDetail(order.id);
+    expect(detail.totals.productCost.toFixed(2)).toBe('0.00');
   });
 
   it('counts the up-front payment for an online order before the courier settles', async () => {

@@ -356,7 +356,7 @@ measurement-led index selection remains a deployment-side step.
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm test` | Vitest (unit + integration) |
 | `npm run test:unit` | Unit tests only |
-| `npm run test:integration` | Prepares a PostgreSQL test database without dropping it, then runs the integration suite; set `TEST_DB_RESET_CONFIRM` to the exact name to clear an existing test database |
+| `npm run test:integration` | Prepares a PostgreSQL test database without dropping the database; an existing test database's `public` schema is reset and migrated only when `TEST_DB_RESET_CONFIRM` exactly matches its name. Obtain explicit operator/user authorization for the exact target and reset scope first; the variable is only a script guard. |
 | `npm run test:e2e` | End-to-end smoke against a running server (`--base` to point elsewhere) |
 | `npm run db:migrate` | Creates the missing PostgreSQL database if needed (role needs `CREATEDB`), applies the checked-in migrations and verifies the inventory policy constraint |
 | `RESET_DATABASE_NAME=<name> npm run db:reset` | Development-only destructive data reset; preserves schema and migration history, synchronizes schema and runs the development seed |
@@ -411,23 +411,42 @@ and pending work atomically without changing inventory buckets.
 
 The Rack list provides searchable rack and variant views with lazy-loaded rack
 details. Pending rack-in is assigned partially to a staff-selected rack, with no
-automatic location recommendation. Rack-out can be processed partially or with
-a fixed **Default out** plan: positive-stock racks are picked by lowest quantity
-first, then lowest rack number. The plan is not recalculated at submission; any
-stale pending or rack-stock snapshot is rejected. Uncovered quantities remain
-pending and are reported as not yet racked. Read-only suggestions use that same
-planner for Ready-to-dispatch order lines, show shortfalls, and are suppressed
-while the variant has pending rack-in or rack-out work.
+automatic location recommendation. Manual rack-out remains available for
+staff-selected source racks and quantities; each action validates current rack
+and pending-work versions. Rack transfers stage net moves between two racks in
+one store, preserve staged moves while searching or paging, and validate all
+stock snapshots before one atomic save.
 
-Rack transfers stage net moves between two racks in one store, preserve staged
-moves while searching or paging, and validate all stock snapshots before one
-atomic save. Rack management, rack-in, rack-out, rack transfer, and rack stock / suggestion viewing have separate permissions:
-`inventory.racks.manage`, `inventory.racks.in`, `inventory.racks.out`,
-`inventory.racks.transfer`, and `inventory.racks.view`. The Store Manager role
-receives all five by default. Mutations are store-locked, idempotent, and use
-optimistic versions to provide clear stale-data feedback. Rack work does not
-require a rack to exist or have enough assigned stock before the related
-inventory movement can post.
+**Ready Parcel** replaces the former read-only Rack Suggestion page. It creates
+one persistent, resumable batch per selected store from a stable ordered snapshot
+of eligible Ready-to-dispatch orders. Each order is one parcel. The shared rack
+picker chooses positive stock by lowest current quantity, then rack number, and
+batch suggestions subtract allocations already marked Packaged. Packaging and
+skip decisions, navigation, pause/resume, actor timestamps, and frozen rack picks
+are persisted server-side. Unchecking or skipping keeps a saved pick until an
+explicit reset releases it and calculates a new suggestion from current stock.
+Skips make no inventory movement and leave the order Ready to dispatch.
+Confirmation locks and revalidates the batch, orders, rack stock, and pending
+work, then atomically writes `Booked → Outgoing transit` movements, removes the
+matching stock from racks, and marks orders **Packaged**. Packaged is not yet
+courier-dispatched: delivery outcomes remain unavailable until the handoff. A
+later courier dispatch records the handoff without posting those inventory
+movements a second time. Completed batches retain an immutable historical
+snapshot; discard requires explicit confirmation and applies no stock changes.
+
+Rack management, rack-in, rack-out, rack transfer, rack stock viewing, and Ready
+Parcel capabilities are separate permissions. `inventory.racks.manage`,
+`inventory.racks.in`, `inventory.racks.out`, `inventory.racks.transfer`, and
+`inventory.racks.view` control rack operations. The batch workflow uses
+`inventory.ready_parcel.view`, `.start`, `.update`, `.confirm`, and `.discard`;
+confirmation also requires rack-out permission. The Store Manager role receives
+these non-administrator permissions by default. Mutations are store-locked,
+idempotent, and use optimistic versions to provide clear stale-data feedback.
+Ordinary inventory movements can post without an existing rack or enough
+assigned rack stock; any rack-in/out delta is retained as pending work. Ready
+Parcel confirmation is stricter by design: it revalidates the frozen rack picks,
+rack balances, and pending tasks before committing package-time rack-out and the
+inventory movement atomically.
 
 | Inventory movement shape | Default rack task |
 | --- | --- |
@@ -483,26 +502,35 @@ preserve the current courier status. `courierSyncStatus` and the separate delive
 attention flag surface reconciliation work; attention cannot be cleared while
 physical delivery quantities or linked return/exchange receipts remain outstanding.
 
-**Order, courier, returns, and exchange workflow.** The order status is derived
-from line quantities (§5): when every line holds one status the order is that
-status, and specific combinations (Delivered + Return processing → PD processing,
-Delivered + Exchanged → Partially exchanged, and so on) are checked before the
-generic `MIXED`.
+**Order, courier, returns, and exchange workflow.** The order status is normally
+derived from line quantities (§5): when every line holds one status the order is
+that status, with Ready Parcel's order-only **Packaged** state as the explicit
+pre-handoff exception. Specific combinations (Delivered + Return processing →
+PD processing, Delivered + Exchanged → Partially exchanged, and so on) are
+checked before the generic `MIXED`.
 
 Before dispatch, the pre-dispatch statuses — Pending, Confirmed, Pre-order, On
 hold and Cancelled — move with the **whole order** (§3), never one line at a time;
 `READY_TO_DISPATCH` is produced only by a successful courier booking, and a booked
-order can never go back to Pending or Confirmed. Dispatch itself is an
-order-level action available only from Ready to dispatch: it stamps **every line**
-`DISPATCHED` and moves each line's units `Booked → Outgoing transit` (§3.3,
-§7). From then on the line matrix takes over and each line reports only the
-courier's outcome — Delivered, Return processing, and through them the return,
-exchange, damage and loss dispositions. Terminal statuses have no ordinary edge;
-a correction is an authorized reversal that restores the previous status and
-reverses its movement. Cancelled may be reopened to any pre-dispatch status
-before dispatch, and a paused booked order resumes to Ready to dispatch when its
-stock is available again. Bulk status actions cannot skip that workflow or
-dispatch orders with ambiguous line states.
+order can never go back to Pending or Confirmed. Ready Parcel adds the order-only
+**Packaged** state after rack picks have been confirmed: its inventory has already
+moved to `Outgoing transit`, but the courier handoff has not yet been recorded.
+Dispatch is an order-level action from either Ready to dispatch or Packaged. The
+ordinary path stamps **every line** `DISPATCHED` and moves units from the `Booked`
+bucket to `Outgoing transit`; the Packaged path only records the handoff,
+avoiding a second inventory movement (§3.3, §7). Delivery/return outcomes are
+unavailable until that handoff.
+From then on the line matrix takes over and each line reports the courier's
+outcome — Delivered, Return processing, and through them the return, exchange,
+damage and loss dispositions. Terminal statuses have no ordinary edge; a
+correction is an authorized reversal that restores the previous status and
+reverses its movement. Cancelled may be reopened to an eligible pre-dispatch
+status before dispatch; Packaged orders cannot be cancelled or reopened this way.
+A paused booked order resumes to Ready to dispatch when its stock is available
+again. Bulk status actions cannot skip that workflow or dispatch orders with
+ambiguous line states.
+
+Permanent deletion is narrower than cancellation. A cancelled order may be removed only if it has no money, courier consignment, return/exchange history, or inventory movements. The inventory ledger is append-only: when reservations or other stock changes have been posted, the order remains cancelled so its typed movement references and audit evidence are retained. This reconciles the deletion action with the irreversible-ledger invariant; deleting a cancelled order never deletes or detaches ledger history.
 
 The order detail page places exactly six tabs below the header and order timeline:
 **Line Items**, **Customer & Courier**, **Return & Delivery**, **Exchange**,
@@ -585,15 +613,20 @@ disabled in production.
 - `tests/integration` — real PostgreSQL, one test file per area: catalogue,
   inventory, purchases, orders, transfers/adjustments, payments, administration,
   courier and returns. `scripts/test-db.mjs` creates a missing test database or,
-  after exact `TEST_DB_RESET_CONFIRM` confirmation, clears rows from an existing
-  test database without dropping it, then synchronizes the Prisma schema.
+  after an explicitly authorized target plus exact `TEST_DB_RESET_CONFIRM`, drops
+  and recreates only the existing test database's `public` schema, applies
+  checked-in migrations, and re-verifies the database-only inventory constraint.
+  The environment variable is a script guard, not authorization; it never drops
+  the database itself.
 
 Concurrency is covered by racing the same operation (concurrent sales, double
 dispatch, two simultaneous courier bookings, duplicate webhook deliveries) and
 asserting the invariant rather than a particular interleaving.
 
-Integration tests reset only the test database and never truncate shared tables;
-they delete child rows first and use unique factories, so runs are safe to repeat.
+Integration test factories delete child rows first and use unique fixtures. The
+setup script can reset a configured test database's entire `public` schema, so
+run it only against an explicitly authorized disposable target; exact-name
+confirmation alone is not approval. Never point it at a shared or business DB.
 
 `scripts/e2e.mjs` drives a running server over HTTP with real sign-in cookies:
 every rail page renders, the list filters work, the stage-navigated forms serve

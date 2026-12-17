@@ -4,7 +4,19 @@ import { createTestClient } from './setup';
 import { createCategory, createPurchaseMovementReference, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { applyMovements, getAvailability } from '@/features/inventory/service';
-import { bookConsignment } from '@/features/courier/service';
+import { applyRackTask, createRack } from '@/features/inventory/racks';
+import {
+  confirmReadyParcelBatch,
+  getReadyParcelPageData,
+  pauseReadyParcelBatch,
+  resetReadyParcelAllocation,
+  resumeReadyParcelBatch,
+  setReadyParcelDecision,
+  skipReadyParcelOrder,
+  startReadyParcelBatch,
+} from '@/features/inventory/ready-parcel';
+import { bookConsignment, cancelConsignment } from '@/features/courier/service';
+import { loadCourierInvoicePrintRows, searchCourierInvoiceOrders } from '@/features/pos/courier-invoice';
 import { withTransaction } from '@/lib/db-utils';
 import { bulkChangeStatus, bulkBookCourier, commonTargets, overridePreview, previewBulkStatus } from '@/features/orders/bulk';
 import { canTransitionLine, deriveOrderStatusFromLines, permissionForTransition } from '@/features/orders/status';
@@ -467,6 +479,248 @@ describe('changeOrderStatus', () => {
   });
 });
 
+describe('Ready Parcel dispatch handoff', () => {
+  it('freezes and explicitly resets a rack pick, packages atomically, and does not move stock again at dispatch', async () => {
+    const { id: orderId } = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(clerk, { orderId, status: 'CONFIRMED' });
+    await bookOrder(orderId);
+
+    const rack = await createRack(admin, { storeId, number: 1, idempotencyKey: unique('ready-parcel-rack') });
+    const pending = await prisma.rackPending.findUniqueOrThrow({ where: { storeId_stockItemId: { storeId, stockItemId } } });
+    await applyRackTask(admin, {
+      rackId: rack.id,
+      stockItemId,
+      task: 'IN',
+      quantity: 10,
+      expectedStockVersion: 0,
+      expectedPendingVersion: pending.version,
+      idempotencyKey: unique('ready-parcel-rack-in'),
+    });
+
+    const started = await startReadyParcelBatch(admin, { storeId, idempotencyKey: unique('ready-parcel-start') });
+    const batch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: started.batchId } });
+    let entry = await prisma.readyParcelBatchOrder.findFirstOrThrow({ where: { batchId: batch.id } });
+    expect(entry.decision).toBe('UNPROCESSED');
+    expect(entry.suggestion).toMatchObject({ policyVersion: 'lowest-quantity-v1' });
+
+    await setReadyParcelDecision(admin, {
+      storeId,
+      batchId: batch.id,
+      expectedBatchVersion: batch.version,
+      entryId: entry.id,
+      expectedEntryVersion: entry.version,
+      decision: 'PACKAGED',
+      idempotencyKey: unique('ready-parcel-package'),
+    });
+    let currentBatch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: batch.id } });
+    entry = await prisma.readyParcelBatchOrder.findUniqueOrThrow({ where: { id: entry.id } });
+    expect(entry.savedAllocation).not.toBeNull();
+
+    // A frozen pick is retained when unchecked and only replaced by the explicit reset action.
+    await setReadyParcelDecision(admin, {
+      storeId,
+      batchId: batch.id,
+      expectedBatchVersion: currentBatch.version,
+      entryId: entry.id,
+      expectedEntryVersion: entry.version,
+      decision: 'UNPROCESSED',
+      idempotencyKey: unique('ready-parcel-uncheck'),
+    });
+    currentBatch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: batch.id } });
+    entry = await prisma.readyParcelBatchOrder.findUniqueOrThrow({ where: { id: entry.id } });
+    expect(entry.savedAllocation).not.toBeNull();
+    await resetReadyParcelAllocation(admin, {
+      storeId,
+      batchId: batch.id,
+      expectedBatchVersion: currentBatch.version,
+      entryId: entry.id,
+      expectedEntryVersion: entry.version,
+      idempotencyKey: unique('ready-parcel-reset-pick'),
+    });
+    currentBatch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: batch.id } });
+    entry = await prisma.readyParcelBatchOrder.findUniqueOrThrow({ where: { id: entry.id } });
+    expect(entry.savedAllocation).toBeNull();
+    expect(entry.suggestion).toMatchObject({ policyVersion: 'lowest-quantity-v1' });
+
+    await setReadyParcelDecision(admin, {
+      storeId,
+      batchId: batch.id,
+      expectedBatchVersion: currentBatch.version,
+      entryId: entry.id,
+      expectedEntryVersion: entry.version,
+      decision: 'PACKAGED',
+      idempotencyKey: unique('ready-parcel-package-again'),
+    });
+    currentBatch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: batch.id } });
+    const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId } });
+    const movementCountBeforePackaging = await prisma.inventoryMovement.count({ where: { orderLineId: line.id } });
+    const confirmation = await confirmReadyParcelBatch(admin, {
+      storeId,
+      batchId: batch.id,
+      expectedBatchVersion: currentBatch.version,
+      idempotencyKey: unique('ready-parcel-confirm'),
+    });
+    expect(confirmation).toMatchObject({ packagedCount: 1, skippedCount: 0 });
+
+    const packaged = await prisma.order.findUniqueOrThrow({ where: { id: orderId }, include: { lines: true } });
+    expect(packaged).toMatchObject({ status: 'PACKAGED', readyParcelRackOutBatchId: batch.id, packagedById: admin.id });
+    expect(packaged.lines[0]!.status).toBe('READY_TO_DISPATCH');
+    const movementCountAfterPackaging = await prisma.inventoryMovement.count({ where: { orderLineId: line.id } });
+    expect(movementCountAfterPackaging).toBe(movementCountBeforePackaging + 1);
+    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 0, outgoingTransit: 2 });
+    expect(await prisma.rackStock.findUniqueOrThrow({ where: { rackId_stockItemId: { rackId: rack.id, stockItemId } } })).toMatchObject({ quantity: 8 });
+
+    const labelSearch = await searchCourierInvoiceOrders(clerk, { query: packaged.code, storeId, page: 1 });
+    expect(labelSearch.rows.map((row) => row.id)).toContain(orderId);
+    expect((await loadCourierInvoicePrintRows([orderId], clerk, 'BMS'))[0]).toMatchObject({ id: orderId, status: 'PACKAGED' });
+    await withTransaction((tx) => setCourierStatusFromProvider(tx, orderId, 'CANCELLED', { note: 'Carrier cancelled', actorName: 'test' }));
+    expect((await searchCourierInvoiceOrders(clerk, { query: packaged.code, storeId, page: 1 })).rows).toHaveLength(0);
+    await expect(loadCourierInvoicePrintRows([orderId], clerk, 'BMS')).rejects.toMatchObject({ code: 'COURIER_LABEL_ORDERS_CHANGED' });
+    await withTransaction((tx) => setCourierStatusFromProvider(tx, orderId, 'BOOKED', { note: 'Replacement booking recorded', actorName: 'test' }));
+
+    await expect(cancelConsignment(clerk, { orderId, reason: 'Carrier changed pickup' }))
+      .rejects.toMatchObject({ code: 'PACKAGED_ORDER_LOCKED' });
+    await expect(recordLineStatusChanges(admin, {
+      orderId,
+      expectedVersion: packaged.version,
+      reason: 'Delivery before courier handoff',
+      changes: [{ lineId: line.id, quantity: line.quantity, targetStatus: 'DELIVERED' }],
+    })).rejects.toMatchObject({ code: 'ORDER_NOT_DISPATCHED' });
+    await expect(changeOrderStatus(admin, { orderId, status: 'CANCELLED', reason: 'Customer changed mind' })).rejects.toMatchObject({ code: 'PACKAGED_ORDER_LOCKED' });
+
+    const packagedDispatchPreview = await previewBulkStatus(clerk, { orderIds: [orderId], target: 'DISPATCHED' });
+    expect(packagedDispatchPreview.eligible.map((row) => row.orderId)).toEqual([orderId]);
+    expect(packagedDispatchPreview.unitsToDispatch).toBe(0);
+    expect(packagedDispatchPreview.unitsToRelease).toBe(0);
+    const packagedOverridePreview = await previewBulkStatus(admin, {
+      orderIds: [orderId],
+      target: 'CANCELLED',
+      override: true,
+    });
+    expect(packagedOverridePreview.eligible).toHaveLength(0);
+    expect(packagedOverridePreview.blocked[0]?.reason).toContain('only the courier dispatch handoff is allowed');
+    const packagedDispatch = await bulkChangeStatus(clerk, {
+      orderIds: [orderId],
+      target: 'DISPATCHED',
+      reason: 'Loaded on the pickup van',
+    });
+    expect(packagedDispatch.updated.map((row) => row.orderId)).toEqual([orderId]);
+    const dispatched = await prisma.order.findUniqueOrThrow({ where: { id: orderId }, include: { lines: true } });
+    expect(dispatched.status).toBe('DISPATCHED');
+    expect(dispatched.lines[0]!.status).toBe('DISPATCHED');
+    expect(await prisma.inventoryMovement.count({ where: { orderLineId: line.id } })).toBe(movementCountAfterPackaging);
+    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 0, outgoingTransit: 2 });
+  });
+
+  it('keeps fixed membership and skipped decisions through pause/resume with store-scoped permissions', async () => {
+    const firstOrder = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(clerk, { orderId: firstOrder.id, status: 'CONFIRMED' });
+    await bookOrder(firstOrder.id);
+
+    const started = await startReadyParcelBatch(admin, { storeId, idempotencyKey: unique('ready-parcel-persist-start') });
+    let batch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: started.batchId } });
+    let entry = await prisma.readyParcelBatchOrder.findFirstOrThrow({ where: { batchId: batch.id } });
+    expect(started.totalOrders).toBe(1);
+
+    const viewer = await createUserContext(prisma, {
+      permissions: ['inventory.ready_parcel.view'],
+      storeIds: [storeId],
+    });
+    const initialView = await getReadyParcelPageData(viewer, storeId, batch.id);
+    expect(initialView.workspace?.entries.map((row) => row.order.id)).toEqual([firstOrder.id]);
+    await expect(startReadyParcelBatch(viewer, { storeId, idempotencyKey: unique('ready-parcel-viewer-start') }))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(pauseReadyParcelBatch(viewer, {
+      storeId,
+      batchId: batch.id,
+      expectedBatchVersion: batch.version,
+      idempotencyKey: unique('ready-parcel-viewer-pause'),
+    })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(resumeReadyParcelBatch(admin, {
+      storeId,
+      batchId: batch.id,
+      expectedBatchVersion: batch.version,
+      idempotencyKey: unique('ready-parcel-active-resume'),
+    })).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    // New eligible orders do not alter the batch's persisted member snapshot.
+    const laterOrder = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(clerk, { orderId: laterOrder.id, status: 'CONFIRMED' });
+    await bookOrder(laterOrder.id);
+    const firstLine = await prisma.orderLine.findFirstOrThrow({ where: { orderId: firstOrder.id } });
+    const movementCountBeforeSkip = await prisma.inventoryMovement.count({ where: { orderLineId: firstLine.id } });
+
+    await skipReadyParcelOrder(admin, {
+      storeId,
+      batchId: batch.id,
+      expectedBatchVersion: batch.version,
+      entryId: entry.id,
+      expectedEntryVersion: entry.version,
+      expectedSequence: 1,
+      confirmation: 'SKIP',
+      idempotencyKey: unique('ready-parcel-skip'),
+    });
+    batch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: batch.id } });
+    entry = await prisma.readyParcelBatchOrder.findUniqueOrThrow({ where: { id: entry.id } });
+    expect(entry.decision).toBe('SKIPPED');
+    expect(await prisma.inventoryMovement.count({ where: { orderLineId: firstLine.id } })).toBe(movementCountBeforeSkip);
+
+    await pauseReadyParcelBatch(admin, {
+      storeId,
+      batchId: batch.id,
+      expectedBatchVersion: batch.version,
+      idempotencyKey: unique('ready-parcel-pause'),
+    });
+    batch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: batch.id } });
+    expect(batch.status).toBe('PAUSED');
+
+    const otherStore = await createStore(prisma);
+    const outsider = await createUserContext(prisma, {
+      permissions: ['inventory.ready_parcel.view'],
+      storeIds: [otherStore.id],
+    });
+    await expect(getReadyParcelPageData(outsider, storeId)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const pausedView = await getReadyParcelPageData(admin, storeId, batch.id);
+    expect(pausedView.eligibleOrderCount).toBe(2);
+    expect(pausedView.workspace?.batch.status).toBe('PAUSED');
+    expect(pausedView.workspace?.entries).toHaveLength(1);
+    expect(pausedView.workspace?.entries[0]).toMatchObject({ order: { id: firstOrder.id }, decision: 'SKIPPED' });
+
+    await resumeReadyParcelBatch(admin, {
+      storeId,
+      batchId: batch.id,
+      expectedBatchVersion: batch.version,
+      idempotencyKey: unique('ready-parcel-resume'),
+    });
+    batch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: batch.id } });
+    expect(batch).toMatchObject({ status: 'IN_PROGRESS', resumedById: admin.id });
+    await expect(startReadyParcelBatch(admin, { storeId, idempotencyKey: unique('ready-parcel-second-active') }))
+      .rejects.toMatchObject({ code: 'CONFLICT' });
+
+    const confirmation = await confirmReadyParcelBatch(admin, {
+      storeId,
+      batchId: batch.id,
+      expectedBatchVersion: batch.version,
+      idempotencyKey: unique('ready-parcel-skip-confirm'),
+    });
+    expect(confirmation).toMatchObject({ packagedCount: 0, skippedCount: 1 });
+    expect(await prisma.inventoryMovement.count({ where: { orderLineId: firstLine.id } })).toBe(movementCountBeforeSkip);
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 4, outgoingTransit: 0 });
+    expect(await prisma.order.findUniqueOrThrow({ where: { id: firstOrder.id } }))
+      .toMatchObject({ status: 'READY_TO_DISPATCH', readyParcelRackOutBatchId: null });
+    expect(await prisma.order.findUniqueOrThrow({ where: { id: laterOrder.id } }))
+      .toMatchObject({ status: 'READY_TO_DISPATCH', readyParcelRackOutBatchId: null });
+    const eventTypes = await prisma.readyParcelBatchEvent.findMany({
+      where: { batchId: batch.id },
+      select: { eventType: true },
+    });
+    expect(eventTypes.map((event) => event.eventType)).toEqual(expect.arrayContaining([
+      'BATCH_STARTED', 'PARCEL_SKIPPED', 'BATCH_PAUSED', 'BATCH_RESUMED', 'BATCH_CONFIRMED',
+    ]));
+  });
+});
+
 describe('assertOrderEditable (spec 7.7)', () => {
   it('allows preparation edits but requires after-dispatch permission once a courier parcel is booked', async () => {
     const { id } = await createOrder(clerk, baseOrder());
@@ -696,6 +950,10 @@ describe('listOrders', () => {
 describe('bulk order actions (spec 7.2)', () => {
   it('offers only statuses every selected order can reach', () => {
     expect(commonTargets(['PENDING', 'PENDING'])).toContain('CONFIRMED');
+    expect(commonTargets(['PACKAGED'])).toContain('DISPATCHED');
+    expect(commonTargets(['PACKAGED', 'READY_TO_DISPATCH'])).toContain('DISPATCHED');
+    expect(commonTargets(['READY_TO_DISPATCH', 'PACKAGED'])).toContain('DISPATCHED');
+    expect(commonTargets(['PACKAGED', 'CONFIRMED'])).not.toContain('DISPATCHED');
     expect(commonTargets(['PENDING', 'RETURN_PROCESSING'])).toHaveLength(0);
     expect(commonTargets([])).toHaveLength(0);
   });
@@ -739,7 +997,7 @@ describe('bulk order actions (spec 7.2)', () => {
     expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('PENDING');
   });
 
-  it('offers Dispatch in bulk only for Ready to dispatch rows with a live booking', async () => {
+  it('requires a live booking for bulk Dispatch and blocks other pre-dispatch states', async () => {
     const ready = await createOrder(clerk, baseOrder());
     await changeOrderStatus(clerk, { orderId: ready.id, status: 'CONFIRMED' });
     await bookOrder(ready.id);
@@ -759,7 +1017,7 @@ describe('bulk order actions (spec 7.2)', () => {
     const preview = await previewBulkStatus(admin, { orderIds: [ready.id, notBooked.id, cancelledBooking.id], target: 'DISPATCHED' });
     expect(preview.eligible.map((entry) => entry.orderId)).toEqual([ready.id]);
     expect(preview.blocked).toHaveLength(2);
-    expect(preview.blocked.find((entry) => entry.orderId === notBooked.id)?.reason).toContain('only a Ready to dispatch order can be dispatched');
+    expect(preview.blocked.find((entry) => entry.orderId === notBooked.id)?.reason).toContain('only a Ready to dispatch or Packaged order can be dispatched');
     expect(preview.blocked.find((entry) => entry.orderId === cancelledBooking.id)?.reason).toContain('courier booking was cancelled');
     expect(preview.unitsToDispatch).toBe(2);
     expect(preview.unitsToRelease).toBe(0);
@@ -1076,10 +1334,11 @@ describe('cancelling, reinstating and deleting', () => {
     expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 0 });
   });
 
-  it('deletes a cancelled order and leaves the customer record alone', async () => {
-    const order = await createOrder(clerk, { ...baseOrder(), saveCustomer: true });
+  it('deletes a cancelled order with no ledger history and leaves the customer record alone', async () => {
+    const order = await createOrder(clerk, { ...baseOrder(), initialStatus: 'ON_HOLD', saveCustomer: true });
     const detail = await getOrderDetail(order.id);
     expect(detail.customerId).not.toBeNull();
+    expect(await prisma.inventoryMovement.count({ where: { orderLine: { is: { orderId: order.id } } } })).toBe(0);
     await changeOrderStatus(admin, { orderId: order.id, status: 'CANCELLED', reason: 'Entered twice' });
 
     await deleteCancelledOrder(admin, { orderId: order.id, reason: 'Duplicate entry' });
@@ -1087,7 +1346,19 @@ describe('cancelling, reinstating and deleting', () => {
     expect(await prisma.customer.findUnique({ where: { id: detail.customerId! } })).not.toBeNull();
   });
 
-  it('refuses to delete a live order, one that has taken money, or one with a parcel', async () => {
+  it('preserves immutable inventory movements by refusing to delete an order that reserved stock', async () => {
+    const order = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(admin, { orderId: order.id, status: 'CANCELLED', reason: 'Customer changed their mind' });
+    const movementCount = await prisma.inventoryMovement.count({ where: { orderLine: { is: { orderId: order.id } } } });
+    expect(movementCount).toBeGreaterThan(0);
+
+    await expect(deleteCancelledOrder(admin, { orderId: order.id, reason: 'Duplicate entry' }))
+      .rejects.toMatchObject({ code: 'HAS_INVENTORY_HISTORY' });
+    expect(await prisma.inventoryMovement.count({ where: { orderLine: { is: { orderId: order.id } } } })).toBe(movementCount);
+    expect(await prisma.order.findUnique({ where: { id: order.id } })).not.toBeNull();
+  });
+
+  it('refuses to delete a live order or one that has taken money', async () => {
     const live = await createOrder(clerk, baseOrder());
     await expect(deleteCancelledOrder(admin, { orderId: live.id, reason: 'Mistake' })).rejects.toMatchObject({ code: 'NOT_CANCELLED' });
 
@@ -1096,6 +1367,18 @@ describe('cancelling, reinstating and deleting', () => {
     await changeOrderStatus(admin, { orderId: paid.id, status: 'CANCELLED', reason: 'No longer wanted' });
     await expect(deleteCancelledOrder(admin, { orderId: paid.id, reason: 'Tidy up' })).rejects.toMatchObject({ code: 'HAS_MONEY' });
     expect(await prisma.order.findUnique({ where: { id: paid.id } })).not.toBeNull();
+  });
+
+  it('retains a cancelled order that still has a courier parcel', async () => {
+    const order = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(clerk, { orderId: order.id, status: 'CONFIRMED' });
+    await bookOrder(order.id);
+    await changeOrderStatus(admin, { orderId: order.id, status: 'CANCELLED', reason: 'Customer changed mind' });
+
+    await expect(deleteCancelledOrder(admin, { orderId: order.id, reason: 'Remove duplicate' }))
+      .rejects.toMatchObject({ code: 'HAS_CONSIGNMENT' });
+    expect(await prisma.order.findUnique({ where: { id: order.id } })).toMatchObject({ status: 'CANCELLED' });
+    expect(await prisma.courierConsignment.findUnique({ where: { orderId: order.id } })).not.toBeNull();
   });
 });
 
@@ -1157,5 +1440,54 @@ describe('workflow boundary regressions', () => {
     const preview = await previewBulkStatus(admin, { orderIds: [id], target: 'PENDING' });
     expect(preview.eligible).toHaveLength(0);
     expect(preview.blocked[0]?.reason).toMatch(/mixed line quantity states/i);
+  });
+});
+
+describe('integration database reset regression', () => {
+  it('clears ledger and Ready Parcel references before orders and includes Ecommerce and role join tables', async () => {
+    const { id: orderId } = await createOrder(clerk, baseOrder());
+    const orderLine = await prisma.orderLine.findFirstOrThrow({ where: { orderId } });
+    expect(await prisma.inventoryMovement.count({ where: { orderLineId: orderLine.id } })).toBeGreaterThan(0);
+
+    const site = await prisma.ecommerceSite.create({
+      data: { name: unique('Reset Site'), slug: unique('reset-site') },
+    });
+    await prisma.ecommerceOrder.create({
+      data: { siteId: site.id, orderId, externalOrderId: unique('reset-external') },
+    });
+
+    const batch = await prisma.readyParcelBatch.create({
+      data: { storeId, createdById: admin.id, createdByName: admin.name },
+    });
+    await prisma.readyParcelBatchOrder.create({
+      data: {
+        batchId: batch.id,
+        orderId,
+        sequence: 1,
+        orderSnapshot: { id: orderId, status: 'READY_TO_DISPATCH' },
+        suggestion: { policyVersion: 'lowest-quantity-v1', allocations: [] },
+      },
+    });
+    await prisma.readyParcelBatchEvent.create({
+      data: { batchId: batch.id, eventType: 'STARTED', actorId: admin.id, actorName: admin.name },
+    });
+    // Exercise the restrictive order-to-batch FK as well as child membership.
+    await prisma.order.update({
+      where: { id: orderId },
+      data: { readyParcelRackOutBatchId: batch.id },
+    });
+    expect(await prisma.rolePermission.count()).toBeGreaterThan(0);
+
+    await resetDatabase(prisma);
+
+    expect(await prisma.inventoryMovement.count()).toBe(0);
+    expect(await prisma.orderLine.count()).toBe(0);
+    expect(await prisma.order.count()).toBe(0);
+    expect(await prisma.readyParcelBatchEvent.count()).toBe(0);
+    expect(await prisma.readyParcelBatchOrder.count()).toBe(0);
+    expect(await prisma.readyParcelBatch.count()).toBe(0);
+    expect(await prisma.ecommerceOrder.count()).toBe(0);
+    expect(await prisma.ecommerceSite.count()).toBe(0);
+    expect(await prisma.rolePermission.count()).toBe(0);
   });
 });

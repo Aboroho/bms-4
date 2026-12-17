@@ -40,10 +40,12 @@ import { getCachedOrderIdByCode, getOrderDetailAggregate, loadOrderActivityLogs 
 /**
  * Order lifecycle service (policy §7–§9).
  *
- * The header status is **derived** from the quantity in each line status and is
- * never written by hand: every workflow operation moves line quantities through
- * `applyLineTransitions`, then re-derives the header. Stock lives in the
- * business buckets and only the movement service writes it.
+ * The header status is normally **derived** from the quantity in each line
+ * status. Ready Parcel is the one system-owned order-only exception: it records
+ * `PACKAGED` after posting its rack-out and transit movement. Other order
+ * workflows move line quantities through `applyLineTransitions`, then re-derive
+ * the header. Stock lives in the business buckets and only the movement service
+ * writes it.
  */
 
 const ORDER_LIST_SELECT = {
@@ -848,6 +850,7 @@ type OrderForTransition = {
   storeId: string;
   status: OrderStatus;
   version: number;
+  readyParcelRackOutBatchId: string | null;
   isExchange: boolean;
   courierStatus: CourierStatus;
   consignment: { id: string; cancelledAt: Date | null } | null;
@@ -858,7 +861,7 @@ async function loadOrderForTransition(tx: Tx, orderId: string): Promise<OrderFor
   const order = await tx.order.findUnique({
     where: { id: orderId },
     select: {
-      id: true, code: true, storeId: true, status: true, version: true, isExchange: true, courierStatus: true,
+      id: true, code: true, storeId: true, status: true, version: true, readyParcelRackOutBatchId: true, isExchange: true, courierStatus: true,
       consignment: { select: { id: true, cancelledAt: true } },
       lines: { orderBy: { position: 'asc' }, select: { id: true, stockItemId: true, status: true, quantity: true, returnedQuantity: true, exchangedQuantity: true } },
     },
@@ -889,16 +892,21 @@ async function dispatchOrderTx(
   reason: string,
 ): Promise<{ from: OrderStatus; moved: number }> {
   /*
-   * §3.4: Dispatched is only reachable from Ready to dispatch, and only with a
-   * live courier booking (a cancelled consignment is not a booking). Both are
-   * checked here rather than trusted from the caller, so a stale screen cannot
-   * dispatch an unbooked parcel, and an override can never force it.
+   * §3.4: Dispatched is reachable from Ready to dispatch or Ready Parcel's
+   * Packaged state, and only with a live courier booking (a cancelled
+   * consignment is not a booking). Packaged stock already moved to Outgoing
+   * transit during confirmation, so that path records line/status history but
+   * must not post the same inventory movement again.
    */
-  if (order.status !== 'READY_TO_DISPATCH') {
+  if (order.status !== 'READY_TO_DISPATCH' && order.status !== 'PACKAGED') {
     throw new DomainError(
-      `Only a Ready to dispatch order can be dispatched (currently ${ORDER_STATUS_LABELS[order.status].toLowerCase()}).`,
+      `Only a Ready to dispatch or Packaged order can be dispatched (currently ${ORDER_STATUS_LABELS[order.status].toLowerCase()}).`,
       'ORDER_NOT_READY_TO_DISPATCH',
     );
+  }
+  const readyParcelAlreadyMovedStock = Boolean(order.readyParcelRackOutBatchId);
+  if ((order.status === 'PACKAGED') !== readyParcelAlreadyMovedStock) {
+    throw new DomainError('The packaged order inventory reference is inconsistent. Contact an administrator before dispatch.', 'PACKAGED_INVENTORY_MISMATCH');
   }
   if (order.courierStatus === 'NOT_BOOKED' || !order.consignment) {
     throw new DomainError('Book the courier before marking this order dispatched.', 'COURIER_NOT_BOOKED');
@@ -923,6 +931,7 @@ async function dispatchOrderTx(
     transitions,
     reason,
     orderLevelMove: true,
+    skipInventoryMovements: readyParcelAlreadyMovedStock,
   });
   const dispatchedAt = new Date();
   await tx.order.update({
@@ -1001,6 +1010,9 @@ export async function changeOrderStatus(
     const order = await loadOrderForTransition(tx, input.orderId);
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
     assertOrderNotCancelledExchange(order);
+    if (order.status === 'PACKAGED' && !dispatching) {
+      throw new DomainError('A Packaged order can only move through the courier dispatch and delivery workflow.', 'PACKAGED_ORDER_LOCKED');
+    }
     if (input.status === 'CANCELLED' && order.isExchange && !options.allowExchangeCancellation) {
       throw new DomainError('Exchange replacements must be cancelled through the linked exchange workflow.', 'EXCHANGE_MANAGED');
     }
@@ -1344,11 +1356,11 @@ export async function markLinesReadyToDispatch(
 /**
  * Staff confirm that the parcel physically left the store.
  *
- * Dispatch is an order-level action: it is only allowed from Ready to dispatch
- * and it moves *every* line with the order, so each line becomes `DISPATCHED`
- * (policy §3.3.5). The physical handover is one movement per line,
- * `Booked → Outgoing transit`, which is the bucket the reports count as "with
- * the courier".
+ * Dispatch is an order-level action from Ready to dispatch or Ready Parcel's
+ * Packaged state and moves each active line to `DISPATCHED` (policy §3.3.5).
+ * The ordinary path posts one movement per line, `Booked → Outgoing transit`;
+ * Packaged already posted that movement during confirmation, so handoff only
+ * records dispatch history and status.
  *
  * Lines that already settled (a partial delivery, a return in progress) keep
  * their own status; dispatch never invents a per-line outcome.
@@ -1914,6 +1926,19 @@ export async function deleteCancelledOrder(
     }
     if (order.consignment) {
       throw new DomainError('This order has a courier consignment, so it cannot be deleted. Keep it cancelled instead.', 'HAS_CONSIGNMENT');
+    }
+
+    // Inventory movements are an irreversible ledger. A hard delete would
+    // cascade the order lines they reference and either erase evidence or fail
+    // the typed-line FK, so only cancelled orders with no posted movements are
+    // eligible for permanent removal.
+    const orderLineIds = await tx.orderLine.findMany({ where: { orderId: order.id }, select: { id: true } });
+    const movementCount = await tx.inventoryMovement.count({ where: { orderLineId: { in: orderLineIds.map((line) => line.id) } } });
+    if (movementCount > 0) {
+      throw new DomainError(
+        'This order has immutable inventory ledger history, so it cannot be deleted. Keep it cancelled instead.',
+        'HAS_INVENTORY_HISTORY',
+      );
     }
 
     // Keep the cancellation link on the original order as audit history, but

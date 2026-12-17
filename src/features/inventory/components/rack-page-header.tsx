@@ -3,13 +3,13 @@ import { PageHeader } from '@/components/shared/page-header';
 import { cn } from '@/lib/utils';
 import { RackStoreSelector, type RackStoreChoice } from '@/features/inventory/components/rack-store-selector';
 
-export type RackSectionKey = 'list' | 'transfer' | 'pending' | 'suggestions';
+export type RackSectionKey = 'list' | 'transfer' | 'pending' | 'ready-parcel';
 
 const SECTIONS: Array<{ key: RackSectionKey; label: string; href: string }> = [
   { key: 'list', label: 'Rack list', href: '/inventory/racks' },
   { key: 'transfer', label: 'Rack transfer', href: '/inventory/racks/transfer' },
   { key: 'pending', label: 'Pending rack assign', href: '/inventory/racks/pending' },
-  { key: 'suggestions', label: 'Rack suggestion', href: '/inventory/racks/suggestions' },
+  { key: 'ready-parcel', label: 'Ready Parcel', href: '/inventory/racks/ready-parcel' },
 ];
 
 export function RackPageHeader({

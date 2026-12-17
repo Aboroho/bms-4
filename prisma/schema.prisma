@@ -32,6 +32,19 @@ enum StoreType {
   WAREHOUSE
 }
 
+enum ReadyParcelBatchStatus {
+  IN_PROGRESS
+  PAUSED
+  COMPLETED
+  DISCARDED
+}
+
+enum ReadyParcelDecision {
+  UNPROCESSED
+  PACKAGED
+  SKIPPED
+}
+
 enum ProductType {
   REGULAR
   VARIANT
@@ -50,6 +63,7 @@ enum OrderStatus {
   PRE_ORDER
   ON_HOLD
   READY_TO_DISPATCH
+  PACKAGED
   DISPATCHED
   DELIVERED
   RETURN_PROCESSING
@@ -361,6 +375,7 @@ model Store {
   notifications   Notification[]
   racks           InventoryRack[]
   rackPending     RackPending[]
+  readyParcelBatches ReadyParcelBatch[]
   ecommerceSiteStores EcommerceSiteStore[]
   ecommerceOrderForSites EcommerceSiteConfig[] @relation("EcommerceOrderStore")
 }
@@ -969,6 +984,84 @@ model RackPending {
   @@index([stockItemId])
 }
 
+/// Persistent parcel-preparation batch. Only one unfinished batch may exist per
+/// store (enforced by a partial PostgreSQL unique index in the migration).
+model ReadyParcelBatch {
+  id                  String                  @id @default(cuid())
+  storeId             String
+  store               Store                   @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  status              ReadyParcelBatchStatus  @default(IN_PROGRESS)
+  currentSequence     Int                     @default(1)
+  version             Int                     @default(0)
+  createdById         String
+  createdByName       String                  @db.VarChar(150)
+  resumedById         String?
+  resumedByName       String?                 @db.VarChar(150)
+  completedAt         DateTime?               @db.Timestamptz(3)
+  confirmedById       String?
+  confirmedByName     String?                 @db.VarChar(150)
+  pausedAt            DateTime?               @db.Timestamptz(3)
+  discardedAt         DateTime?               @db.Timestamptz(3)
+  discardedById       String?
+  discardedByName     String?                 @db.VarChar(150)
+  /// Immutable confirmation-time record for completed history; never rebuilt from live rows.
+  snapshot            Json?
+  entries             ReadyParcelBatchOrder[]
+  events              ReadyParcelBatchEvent[]
+  rackOutOrders       Order[]                 @relation("ReadyParcelRackOutBatch")
+  createdAt           DateTime                @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime                @updatedAt @db.Timestamptz(3)
+
+  @@index([storeId, status, createdAt])
+  @@index([status, completedAt])
+}
+
+/// One stable order membership per parcel batch. Saved allocations survive
+/// unchecking/skipping and are reused unless explicitly reset while unprocessed.
+model ReadyParcelBatchOrder {
+  id                 String                @id @default(cuid())
+  batchId            String
+  batch              ReadyParcelBatch      @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  orderId            String
+  order              Order                 @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  sequence           Int
+  decision           ReadyParcelDecision   @default(UNPROCESSED)
+  orderSnapshot      Json
+  savedAllocation    Json?
+  suggestion         Json
+  movementIds        Json?
+  rackMutations      Json?
+  decisionAt         DateTime?             @db.Timestamptz(3)
+  decisionById       String?
+  decisionByName     String?               @db.VarChar(150)
+  version            Int                   @default(0)
+  createdAt          DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime              @updatedAt @db.Timestamptz(3)
+
+  @@unique([batchId, sequence], map: "ready_parcel_batch_sequence")
+  @@unique([batchId, orderId], map: "ready_parcel_batch_order")
+  @@index([orderId, batchId])
+  @@index([batchId, decision])
+}
+
+/// Durable audit log for navigation, decisions, pause/resume, confirmation and discard.
+model ReadyParcelBatchEvent {
+  id             String           @id @default(cuid())
+  batchId        String
+  batch          ReadyParcelBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  eventType      String           @db.VarChar(40)
+  sequence       Int?
+  fromDecision   String?          @db.VarChar(20)
+  toDecision     String?          @db.VarChar(20)
+  actorId        String?
+  actorName      String           @db.VarChar(150)
+  detail         Json?
+  createdAt      DateTime         @default(now()) @db.Timestamptz(3)
+
+  @@index([batchId, createdAt])
+  @@index([eventType, createdAt])
+}
+
 /// Immutable, append-only history of every inventory quantity movement. Balances
 /// are only ever written together with one of these rows.
 model InventoryMovement {
@@ -1412,6 +1505,12 @@ model Order {
   isExchange         Boolean        @default(false)
 
   lines               OrderLine[]
+  readyParcelBatchEntries ReadyParcelBatchOrder[]
+  readyParcelRackOutBatchId String?
+  readyParcelRackOutBatch ReadyParcelBatch? @relation("ReadyParcelRackOutBatch", fields: [readyParcelRackOutBatchId], references: [id], onDelete: Restrict)
+  packagedAt          DateTime? @db.Timestamptz(3)
+  packagedById        String?
+  packagedByName      String?   @db.VarChar(150)
   statusHistory       OrderStatusHistory[]
   consignment         CourierConsignment?
   paymentAssociations OrderPaymentAssociation[]
@@ -1449,6 +1548,7 @@ model Order {
   @@index([createdAt])
   @@index([customerId])
   @@index([originalOrderId])
+  @@index([readyParcelRackOutBatchId])
 }
 
 model OrderLine {

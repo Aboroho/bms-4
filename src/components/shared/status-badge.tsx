@@ -20,6 +20,7 @@ const TONE_BY_STATUS: Record<string, StatusTone> = {
   ON_HOLD: 'warning',
   CONFIRMED: 'info',
   READY_TO_DISPATCH: 'info',
+  PACKAGED: 'info',
   DISPATCHED: 'info',
   DELIVERED: 'success',
   PARTIALLY_DELIVERED: 'warning',

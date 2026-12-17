@@ -108,11 +108,17 @@ function realisedValue(line: { quantity: number; lineTotal: Prisma.Decimal; stat
  * split unchanged. Restocked returns released their cost when they landed back
  * in Available; damaged, lost and in-flight units still carry it.
  */
-function carriedCost(line: { productCostSnapshot: Prisma.Decimal | null; quantity: number; status: string }): Prisma.Decimal {
+function carriedCost(
+  line: { productCostSnapshot: Prisma.Decimal | null; quantity: number; status: string },
+  orderStatus: string,
+): Prisma.Decimal {
   const perUnit = dec(line.productCostSnapshot);
   if (perUnit.isZero()) return perUnit;
   const costBearing = ['DISPATCHED', 'DELIVERED', 'EXCHANGE_PROCESSING', 'EXCHANGED', 'RETURN_PROCESSING', 'DAMAGED', 'LOST'];
-  return costBearing.includes(line.status) ? perUnit.times(line.quantity) : dec(0);
+  // Ready Parcel moves the package to OUTGOING_TRANSIT before the line-level
+  // status changes to DISPATCHED. Count it as carried cost by the order header.
+  const packagedInTransit = orderStatus === 'PACKAGED' && line.status === 'READY_TO_DISPATCH';
+  return costBearing.includes(line.status) || packagedInTransit ? perUnit.times(line.quantity) : dec(0);
 }
 
 function orderScope(filters: ReportFilters, range: ReportRange, extra: Prisma.OrderWhereInput = {}): Prisma.OrderWhereInput {
@@ -1474,19 +1480,22 @@ async function exchanges(filters: ReportFilters, range: ReportRange): Promise<Re
 // ---------------------------------------------------------------------------
 
 /**
- * Profit and loss, following the two rules in the spec exactly.
+ * Aggregate operating profit/loss uses carried inventory cost, not only the
+ * outcome-based cost shown in order-profit detail. It includes dispatched and
+ * Ready Parcel-Packaged stock already in transit; a restocked return releases
+ * its cost. This is an operational exposure view, not a financial statement.
  *
  * Online (courier) orders:
  *   collected (courier collected + any up-front payment)
- *   − delivered lines' cost
+ *   − carried product cost
  *   − customer delivery charge (what we billed for delivery)
  *   − courier deductions (what the courier actually took)
  *
  * In-store orders:
- *   collected − cost of the lines
+ *   collected − carried product cost
  *
- * Lost orders earn nothing but still carry their courier charge, which is why
- * they show up as a loss rather than disappearing.
+ * Lost orders earn nothing but still carry their product and courier costs,
+ * which is why they show up as a loss rather than disappearing.
  */
 async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: SessionUser): Promise<ReportResult> {
   const allowed = user.isAdministrator || user.permissions.has('reports.profit');
@@ -1547,9 +1556,9 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
     // Cancelled orders never happened: nothing collected, nothing spent.
     if (order.status === 'CANCELLED') continue;
     const deliveredLines = order.lines.filter((line) => line.status === 'DELIVERED' || line.status === 'EXCHANGED');
-    // Post-dispatch units still carry cost unless they have been restocked. A
-    // damaged return therefore remains a loss; sellable returns release cost.
-    const productCost = order.lines.reduce((sum, line) => sum.plus(carriedCost(line)), dec(0));
+    // Dispatched and Ready Parcel-packaged units carry cost while outside the
+    // store; a damaged return remains a loss and sellable returns release cost.
+    const productCost = order.lines.reduce((sum, line) => sum.plus(carriedCost(line, order.status)), dec(0));
 
     // Collected: the till for in-store, the courier's remittance plus any
     // up-front payment for online. A wholly returned parcel collected nothing.
@@ -1620,7 +1629,7 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
         { key: 'mode', label: 'Mode' },
         { key: 'status', label: 'Status' },
         { key: 'collected', label: 'Collected', numeric: true, money: true },
-        { key: 'productCost', label: 'Product cost', numeric: true, money: true },
+        { key: 'productCost', label: 'Carried product cost', numeric: true, money: true },
         { key: 'courierCharge', label: 'Courier charges', numeric: true, money: true },
         { key: 'deliveryCharge', label: 'Delivery charge', numeric: true, money: true },
         { key: 'refunds', label: 'Refunds', numeric: true, money: true },
@@ -1639,12 +1648,12 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
         refunds: toStr(totals.refunds),
         profit: toStr(totals.profit),
       },
-      note: 'Online: collected − delivered product cost − courier deductions − customer delivery charge − refunds. In store: collected − delivered product cost − refunds. Cancelled orders are excluded.',
+      note: 'Online: collected − carried product cost (including dispatched or Packaged transit exposure; restocked returns release cost) − courier deductions − customer delivery charge − refunds. In store: collected − carried product cost − refunds. Cancelled orders are excluded.',
     },
     headline: [
       { label: totals.profit.greaterThanOrEqualTo(0) ? 'Profit' : 'Loss', value: money(totals.profit.abs()).toFixed(2), tone: totals.profit.greaterThanOrEqualTo(0) ? 'success' : 'destructive' },
       { label: 'Collected', value: money(totals.collected).toFixed(2) },
-      { label: 'Product cost', value: money(totals.productCost).toFixed(2) },
+      { label: 'Carried product cost', value: money(totals.productCost).toFixed(2) },
       { label: 'Margin', value: `${pct(totals.profit, totals.collected)}%`, hint: 'Profit as a share of collected' },
     ],
     chart: {
@@ -1678,8 +1687,8 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
       by: ['stockItemId'],
       where: {
         // Booking is a line status now (§7): Pending, Confirmed and Ready to
-        // dispatch all hold their units in the Booked bucket.
-        order: storeFilter,
+        // dispatch hold Booked stock unless Ready Parcel has moved it to transit.
+        order: { ...storeFilter, status: { not: 'PACKAGED' } },
         status: { in: ['PENDING', 'CONFIRMED', 'READY_TO_DISPATCH'] },
       },
       _sum: { quantity: true },
@@ -1779,6 +1788,7 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
 }
 
 async function readyToDispatch(filters: ReportFilters): Promise<ReportResult> {
+  // This is a pack list: Packaged orders have left the rack and now belong in transit, not among units to pick.
   const lines = await prisma.orderLine.findMany({
     where: {
       order: {
@@ -1811,7 +1821,7 @@ async function readyToDispatch(filters: ReportFilters): Promise<ReportResult> {
       ],
       rows,
       totals: { sku: 'Total', product: null, variant: null, count: rows.reduce((sum, row) => sum + row.count, 0), orders: rows.reduce((sum, row) => sum + row.orders, 0) },
-      note: 'Everything confirmed and waiting for the courier. The Total count column is what the packers pick.',
+      note: 'Confirmed or ready orders not yet packaged and waiting for the courier. The Total count column is what the packers pick.',
     },
     headline: [
       { label: 'Units to pack', value: String(rows.reduce((sum, row) => sum + row.count, 0)) },

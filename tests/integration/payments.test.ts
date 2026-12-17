@@ -19,6 +19,7 @@ import {
 } from '@/features/payments/service';
 import { demoPaymentSnapshot, demoProvider } from '@/integrations/courier/demo';
 import type { CourierPaymentSnapshot } from '@/integrations/courier/types';
+import { encryptCourierSecret } from '@/lib/courier-credentials';
 import { withTransaction } from '@/lib/db-utils';
 
 let prisma: PrismaClient;
@@ -341,7 +342,13 @@ describe('manual matching eligibility', () => {
 describe('payment sync (spec 12.2)', () => {
   beforeEach(async () => {
     await prisma.courierAccount.create({
-      data: { provider: 'demo', apiKey: 'demo-key', secretKey: 'demo-secret', isActive: true, isDefault: true },
+      data: {
+        provider: 'demo',
+        apiKey: encryptCourierSecret('demo-key')!,
+        secretKey: encryptCourierSecret('demo-secret')!,
+        isActive: true,
+        isDefault: true,
+      },
     });
   });
 
@@ -502,7 +509,13 @@ describe('payment sync (spec 12.2)', () => {
 describe('manual add and verify (spec 12.3)', () => {
   beforeEach(async () => {
     await prisma.courierAccount.create({
-      data: { provider: 'demo', apiKey: 'demo-key', secretKey: 'demo-secret', isActive: true, isDefault: true },
+      data: {
+        provider: 'demo',
+        apiKey: encryptCourierSecret('demo-key')!,
+        secretKey: encryptCourierSecret('demo-secret')!,
+        isActive: true,
+        isDefault: true,
+      },
     });
   });
 

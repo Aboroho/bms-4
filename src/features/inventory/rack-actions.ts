@@ -118,6 +118,7 @@ export async function setRackStorePreferenceAction(rawInput: unknown): Promise<{
       'inventory.racks.in',
       'inventory.racks.out',
       'inventory.racks.transfer',
+      'inventory.ready_parcel.view',
     ].some((permission) => user.permissions.has(permission as never));
     if (!hasRackAccess) throw new ForbiddenError('You do not have permission to use rack operations.');
     const storeId = parsed.data.storeId;
@@ -143,5 +144,5 @@ function revalidateRackPages() {
   revalidatePath('/inventory/racks');
   revalidatePath('/inventory/racks/pending');
   revalidatePath('/inventory/racks/transfer');
-  revalidatePath('/inventory/racks/suggestions');
+  revalidatePath('/inventory/racks/ready-parcel');
 }

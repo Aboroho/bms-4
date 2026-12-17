@@ -75,11 +75,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const canPrintInvoice = user.isAdministrator || user.permissions.has('invoices.print');
   const courierLabelUnavailableReason = order.cancelledAt || order.status === 'CANCELLED'
     ? 'Cancelled orders cannot be printed as courier labels.'
-    : !['READY_TO_DISPATCH', 'DISPATCHED'].includes(order.status)
-      ? 'Courier labels are available only for Ready to dispatch or Dispatched orders.'
+    : !['READY_TO_DISPATCH', 'PACKAGED', 'DISPATCHED'].includes(order.status)
+      ? 'Courier labels are available only for Ready to dispatch, Packaged, or Dispatched orders.'
       : !order.consignment
         ? 'Book the courier and save a consignment ID before printing a label.'
-        : order.consignment.cancelledAt
+        : order.consignment.cancelledAt || order.courierStatus === 'CANCELLED'
           ? 'This courier consignment was cancelled; book an active consignment before printing.'
           : !order.consignment.consignmentId?.trim()
             ? 'This order has no saved consignment ID. Save one before printing a label.'
@@ -1208,6 +1208,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   { label: 'Placed', value: order.orderDate, icon: ShoppingBag },
                   { label: 'Created', value: order.createdAt, icon: Clock },
                   { label: 'Confirmed', value: order.confirmedAt, icon: BadgeCheck },
+                  { label: 'Packaged', value: order.packagedAt, icon: PackageCheck },
                   { label: 'Dispatched', value: order.dispatchedAt, icon: Truck },
                   { label: 'Delivered', value: order.deliveredAt, icon: PackageCheck },
                   { label: 'Cancelled', value: order.cancelledAt, icon: Ban },
@@ -1281,6 +1282,7 @@ const LATEST_STAGE: Partial<Record<OrderStatus, string>> = {
   ON_HOLD: 'Placed',
   CONFIRMED: 'Confirmed',
   READY_TO_DISPATCH: 'Confirmed',
+  PACKAGED: 'Packaged',
   DISPATCHED: 'Dispatched',
   DELIVERED: 'Delivered',
   PARTIALLY_DELIVERED: 'Delivered',

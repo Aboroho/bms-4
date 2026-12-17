@@ -35,8 +35,8 @@ export type RackPickPlan = {
 };
 
 /**
- * The one deterministic pick policy shared by Default out and rack suggestions.
- * Sort once by the smallest positive rack quantity, then rack number; consume
+ * The one deterministic rack-pick policy reused by the rack planner and Ready Parcel.
+ * Sort by the smallest positive rack quantity, then rack number; consume
  * that fixed order until the request is covered or physical rack stock runs out.
  */
 export function stageRackTransferMove(

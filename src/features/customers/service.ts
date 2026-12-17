@@ -490,7 +490,7 @@ export async function pendingOrdersForPhone(rawPhone: string, excludeOrderId?: s
   const orders = await prisma.order.findMany({
     where: {
       customerPhone: phone,
-      status: { in: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED'] },
+      status: { in: ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'PACKAGED', 'DISPATCHED'] },
       ...(excludeOrderId ? { id: { not: excludeOrderId } } : {}),
     },
     orderBy: { createdAt: 'desc' },

@@ -8,6 +8,11 @@ import {
   deriveOrderStatusFromLines,
   lineStatusHoldsReservation,
   settlementApplicable,
+  allowedOrderTransitions,
+  canTransitionOrder,
+  DERIVED_ONLY_ORDER_STATUSES,
+  DISPATCHED_ORDER_STATUSES,
+  POST_DISPATCH_ORDER_STATUSES,
 } from '@/features/orders/status';
 import { LINE_STATUS_FILTERS, RETURN_DELIVERY_TRANSITIONS, canTransitionReturnDelivery } from '@/features/orders/status-rules';
 
@@ -80,6 +85,17 @@ describe('line status matrix', () => {
     for (const status of ['DISPATCHED', 'DELIVERED', 'CANCELLED', 'RETURNED', 'DAMAGED', 'LOST'] as const) {
       expect(lineStatusHoldsReservation(status)).toBe(false);
     }
+  });
+});
+
+describe('Ready Parcel order status', () => {
+  it('keeps Packaged distinct from courier dispatch and allows only the dispatch handoff', () => {
+    expect(allowedOrderTransitions('PACKAGED')).toEqual(['DISPATCHED']);
+    expect(canTransitionOrder('PACKAGED', 'DISPATCHED')).toBe(true);
+    expect(DERIVED_ONLY_ORDER_STATUSES).toContain('PACKAGED');
+    expect(DISPATCHED_ORDER_STATUSES).not.toContain('PACKAGED');
+    expect(POST_DISPATCH_ORDER_STATUSES).not.toContain('PACKAGED');
+    expect(POST_DISPATCH_ORDER_STATUSES).toContain('DISPATCHED');
   });
 });
 
@@ -194,7 +210,7 @@ describe('settlement dimension', () => {
   });
 
   it('labels every status (no colour-only communication)', () => {
-    expect(Object.keys(INTERNAL_STATUS_LABELS)).toHaveLength(19);
+    expect(Object.keys(INTERNAL_STATUS_LABELS)).toHaveLength(20);
     for (const label of Object.values(INTERNAL_STATUS_LABELS)) expect(label.length).toBeGreaterThan(2);
     expect(Object.keys(LINE_STATUS_LABELS)).toHaveLength(14);
     for (const label of Object.values(LINE_STATUS_LABELS)) expect(label.length).toBeGreaterThan(2);

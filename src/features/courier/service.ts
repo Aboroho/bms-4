@@ -1082,7 +1082,12 @@ export async function cancelConsignment(user: SessionUser, input: { orderId: str
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
   assertOrderNotCancelledExchange(order);
   if (!order.consignment) throw new DomainError('This order has no consignment to cancel.', 'NO_CONSIGNMENT');
-  if (order.consignment.cancelledAt) throw new DomainError('This consignment was already cancelled.', 'ALREADY_CANCELLED');
+  if (order.status === 'PACKAGED') {
+    throw new DomainError('Ready Parcel has already moved inventory to Outgoing transit. Keep this booking for handoff; contact an administrator if the courier cannot accept it.', 'PACKAGED_ORDER_LOCKED');
+  }
+  if (order.consignment.cancelledAt || order.courierStatus === 'CANCELLED') {
+    throw new DomainError('This consignment was already cancelled.', 'ALREADY_CANCELLED');
+  }
   if (['DELIVERED', 'RETURNED', 'PARTIAL_DELIVERED'].includes(order.courierStatus)) {
     throw new DomainError('The courier already finished this parcel; it cannot be cancelled.', 'COURIER_FINISHED');
   }

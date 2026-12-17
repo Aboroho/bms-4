@@ -21,9 +21,9 @@ type ProfitOrder = {
 };
 
 export type OrderProfitSnapshot = {
-  /** True when every line outcome is delivered/returned/exchanged/damaged. */
+  /** True when every line outcome is delivered/returned/exchanged/damaged/lost. */
   resolved: boolean;
-  /** Total inventory cost of resolved line-item quantities (delivered/returned/exchanged/damaged). */
+  /** Total inventory cost of resolved line-item quantities (delivered/returned/exchanged/damaged/lost). */
   resolvedLineItemCost: Prisma.Decimal;
   /**
    * Profit/loss amount when resolved; null when unresolved.
@@ -38,7 +38,7 @@ export type OrderProfitSnapshot = {
   paidSoFar: Prisma.Decimal;
 };
 
-const RESOLVED_LINE_OUTCOMES = new Set(['DELIVERED', 'RETURNED', 'EXCHANGED', 'DAMAGED']);
+const RESOLVED_LINE_OUTCOMES = new Set(['DELIVERED', 'RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST']);
 
 /**
  * Computes the order-level profit/loss snapshot.
@@ -49,7 +49,8 @@ const RESOLVED_LINE_OUTCOMES = new Set(['DELIVERED', 'RETURNED', 'EXCHANGED', 'D
  * - Customer delivery charge: recognized only when an online order has delivered lines.
  * - Courier charges: delivery, COD, other, and return amounts reported for the order.
  * - Resolved Line-Item Cost: inventory cost of line-item quantities whose
- *   outcomes are delivered, returned, exchanged, or damaged.
+ *   outcomes are delivered, returned, exchanged, damaged, or lost. Lost stock
+ *   is a final outcome and remains a cost even though it earned no revenue.
  *
  * Money-in is split to avoid double-counting when collectedAmount already
  * includes an advance (amountPaid) in this system's storage model.

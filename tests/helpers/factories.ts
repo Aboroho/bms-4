@@ -11,27 +11,44 @@ export function unique(prefix: string): string {
 }
 
 export async function resetDatabase(prisma: PrismaClient): Promise<void> {
-  // Exchange orders and categories point back to parent rows, so their self-FKs
-  // must be cleared before the rows can go.
-  await prisma.$executeRawUnsafe('UPDATE "Order" SET "originalOrderId" = NULL');
-  await prisma.$executeRawUnsafe('UPDATE "Category" SET "parentId" = NULL');
-  // Child-first deletion keeps FK constraints satisfied.
+  // Child-first deletion keeps every FK satisfied. In particular, inventory
+  // movements are immutable references to order/purchase/receipt/adjustment/
+  // transfer lines and must be removed before those document lines. Ready
+  // Parcel membership also references orders, while packaged orders reference
+  // their batch, so its child rows and back-reference are cleared first below.
   const tables = [
-    'OrderPaymentAssociation', 'CourierPayment', 'CourierEvent', 'CourierStatusOverride', 'CourierConsignment', 'Notification',
-    'Refund', 'ExchangeLink', 'ReturnEntry', 'OrderDeliveryLog', 'OrderStatusHistory',
-    'OrderLine',
-    'Order', 'OrderCacheOutbox', 'PurchaseReceiptLine', 'PurchaseReceipt', 'PurchaseLine', 'Purchase', 'Supplier',
-    'TransferLine', 'Transfer', 'InventoryAdjustmentLine', 'InventoryAdjustment', 'InventoryMovement', 'InventoryBalance',
+    'EcommerceCustomerSession', 'EcommerceCart', 'EcommerceOrder',
+    'EcommerceTrackingLog', 'EcommerceTrackingEvent', 'EcommerceIdempotencyRecord',
+    'EcommerceSiteConfig', 'EcommerceTrackingConfig', 'EcommerceApiCredential', 'EcommerceCoupon',
+    'EcommerceSiteProduct', 'EcommerceSiteStore', 'EcommerceCustomerAccount', 'EcommerceSite',
+    'CourierPaymentUnmatched', 'OrderPaymentAssociation', 'CourierEvent', 'CourierStatusOverride',
+    'CourierConsignment', 'Notification', 'OrderStatusHistory', 'OrderDeliveryLog',
+    'ExchangeLink', 'Refund', 'ReturnEntry', 'InventoryMovement', 'OrderLine', 'Order', 'OrderCacheOutbox',
+    'PurchaseReceiptLine', 'PurchaseReceipt', 'PurchaseLine', 'Purchase', 'Supplier',
+    'TransferLine', 'Transfer', 'InventoryAdjustmentLine', 'InventoryAdjustment', 'InventoryBalance',
     'RackStock', 'RackPending', 'InventoryRack',
-    'ProductImage', 'ProductVariantAttribute', 'ProductAttributeValue',
-    'ProductAttribute', 'StockItem', 'ProductVariant', 'Product', 'AttributeValue', 'Attribute',
-    'Category', 'Brand', 'CustomerAddress', 'Customer', 'CourierAccount',
-    'IdempotencyKey', 'DocumentSequence', 'ActivityLog', 'AppSetting', 'Employee', 'UserStore',
-    'User', 'Role', 'Permission', 'Session', 'Account', 'Verification', 'Store',
+    'ProductAttributeValue', 'ProductVariantAttribute', 'ProductAttribute', 'ProductImage',
+    'StockItem', 'ProductVariant', 'Product', 'AttributeValue', 'Attribute', 'Category', 'Brand',
+    'CustomerAddress', 'Customer', 'CourierPayment', 'CourierAccount', 'Store',
+    'BarcodeSequence', 'IdempotencyKey', 'DocumentSequence', 'ReportExport', 'ActivityLog', 'AppSetting',
+    'Employee', 'UserStore', 'Session', 'Account', 'Verification', 'User', 'RolePermission', 'Permission', 'Role',
   ];
   // DELETE (not TRUNCATE) so the reset remains transactional and preserves
   // PostgreSQL identity/sequence state while respecting the explicit FK order.
-  await prisma.$transaction(tables.map((table) => prisma.$executeRawUnsafe(`DELETE FROM "${table}"`)));
+  await prisma.$transaction(async (tx) => {
+    // These rows form a cycle through Order.readyParcelRackOutBatchId:
+    // membership -> order, then order -> batch. Break the cycle deliberately
+    // before deleting the batch and finally the order.
+    await tx.$executeRawUnsafe('DELETE FROM "ReadyParcelBatchEvent"');
+    await tx.$executeRawUnsafe('DELETE FROM "ReadyParcelBatchOrder"');
+    await tx.$executeRawUnsafe('UPDATE "Order" SET "readyParcelRackOutBatchId" = NULL');
+    await tx.$executeRawUnsafe('DELETE FROM "ReadyParcelBatch"');
+    await tx.$executeRawUnsafe('UPDATE "Order" SET "originalOrderId" = NULL');
+    await tx.$executeRawUnsafe('UPDATE "Category" SET "parentId" = NULL');
+    for (const table of tables) {
+      await tx.$executeRawUnsafe(`DELETE FROM "${table}"`);
+    }
+  });
 }
 
 export async function createStore(prisma: PrismaClient, name = unique('Store')) {

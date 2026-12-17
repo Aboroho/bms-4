@@ -35,6 +35,10 @@ vi.mock('@/features/orders/actions', () => ({
   updateOrderAction: (...args: unknown[]) => updateOrderAction(...args),
 }));
 
+vi.mock('@/features/orders/picker-actions', () => ({
+  orderPickerAvailabilityAction: vi.fn(async () => ({ ok: true, data: {} })),
+}));
+
 vi.mock('@/features/customers/actions', () => ({
   pendingOrdersAction: async () => ({ ok: true, data: [] }),
   lookupCustomersAction: async () => ({ ok: true, data: [] }),

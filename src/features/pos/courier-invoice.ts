@@ -8,12 +8,14 @@ import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import type { CourierLabelItem } from '@/features/pos/courier-label-layout';
 
 const COURIER_LABEL_PAGE_SIZE = 20;
-const PRINTABLE_STATUSES = ['READY_TO_DISPATCH', 'DISPATCHED'] as const;
+const COURIER_LABEL_SELECTION_STATUSES = ['READY_TO_DISPATCH', 'PACKAGED'] as const;
+const PRINTABLE_STATUSES = ['READY_TO_DISPATCH', 'PACKAGED', 'DISPATCHED'] as const;
 
 const LABEL_ORDER_SELECT = {
   id: true,
   code: true,
   status: true,
+  courierStatus: true,
   storeId: true,
   store: { select: { name: true } },
   customerName: true,
@@ -84,7 +86,7 @@ function labelAddress(order: Pick<LabelOrder, 'deliveryAddress' | 'deliveryUpazi
 function toPrintRow(order: LabelOrder, brandName: string): CourierInvoicePrintRow {
   const consignment = order.consignment;
   const consignmentId = consignment?.consignmentId?.trim();
-  if (!consignment || !consignmentId || consignment.cancelledAt) {
+  if (!consignment || !consignmentId || consignment.cancelledAt || order.courierStatus === 'CANCELLED') {
     throw new DomainError('This order no longer has an active courier consignment ID to print.', 'COURIER_LABEL_UNAVAILABLE');
   }
   return {
@@ -114,6 +116,7 @@ function accessibleStoreWhere(user: SessionUser, storeId: string | null): Prisma
 
 function printableConsignmentWhere(): Prisma.OrderWhereInput {
   return {
+    courierStatus: { not: 'CANCELLED' },
     consignment: {
       is: {
         consignmentId: { not: null, notIn: [''] },
@@ -131,7 +134,7 @@ export async function searchCourierInvoiceOrders(
   const query = input.query.trim();
   const where: Prisma.OrderWhereInput = {
     AND: [
-      { status: 'READY_TO_DISPATCH' },
+      { status: { in: [...COURIER_LABEL_SELECTION_STATUSES] } },
       { cancelledAt: null },
       printableConsignmentWhere(),
       ...(storeCondition ? [storeCondition] : []),

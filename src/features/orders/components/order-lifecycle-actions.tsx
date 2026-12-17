@@ -21,8 +21,8 @@ type Mode = 'cancel' | 'restore' | 'delete';
  * reason, and they are kept apart from the normal status buttons so a cancel is
  * never one stray click away from "Confirm". Cancelling is only offered before
  * dispatch, because after that the parcel is physically gone and the honest
- * route is a return. Deleting is only offered for a cancelled order that never
- * handled money.
+ * route is a return. Permanent deletion is further restricted to cancelled
+ * orders with no money, courier parcel, linked return/exchange or ledger history.
  */
 export function OrderLifecycleActions({
   orderId,
@@ -100,7 +100,7 @@ export function OrderLifecycleActions({
     cancel: {
       title: `Cancel ${code}?`,
       description:
-        'The reservation on these units is released so they can be sold again. The order stays in the list as cancelled and can be reinstated or deleted later.',
+        'The reservation on these units is released so they can be sold again. The order stays in the list as cancelled and can be reinstated later. Permanent deletion is available only when no immutable inventory-ledger movement was posted.',
       confirm: 'Cancel order',
     },
     restore: booked
@@ -119,7 +119,7 @@ export function OrderLifecycleActions({
     delete: {
       title: `Delete ${code} permanently?`,
       description:
-        'This removes the order and its history for good. The customer profile and their other orders are not affected. This cannot be undone.',
+        'This removes the order and its history for good only when it has no payments, courier parcel, return or exchange records, or inventory-ledger movements. Orders with ledger history must remain cancelled so stock evidence is preserved. The customer profile and their other orders are not affected.',
       confirm: 'Delete permanently',
     },
   };

@@ -25,6 +25,11 @@ export type PermissionKey =
   | 'inventory.movements.view'
   | 'inventory.cost.view'
   | 'inventory.reconcile'
+  | 'inventory.ready_parcel.view'
+  | 'inventory.ready_parcel.start'
+  | 'inventory.ready_parcel.update'
+  | 'inventory.ready_parcel.confirm'
+  | 'inventory.ready_parcel.discard'
   | 'transfers.view'
   | 'transfers.create'
   | 'transfers.reverse'
@@ -113,7 +118,7 @@ export const PERMISSIONS: PermissionDefinition[] = [
 
   // Inventory
   { key: 'inventory.view', label: 'View inventory balances', group: 'Inventory', adminOnly: false },
-  { key: 'inventory.racks.view', label: 'View rack stock and rack suggestions', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.racks.view', label: 'View rack stock and pending rack work', group: 'Inventory', adminOnly: false },
   { key: 'inventory.racks.manage', label: 'Create, renumber and delete racks', group: 'Inventory', adminOnly: false },
   { key: 'inventory.racks.in', label: 'Move stock to racks (rack-in)', group: 'Inventory', adminOnly: false },
   { key: 'inventory.racks.out', label: 'Remove stock from racks (rack-out)', group: 'Inventory', adminOnly: false },
@@ -125,6 +130,11 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'inventory.movements.view', label: 'View inventory movements', group: 'Inventory', adminOnly: false },
   { key: 'inventory.cost.view', label: 'View inventory cost information', group: 'Inventory', adminOnly: false },
   { key: 'inventory.reconcile', label: 'Run inventory reconciliation', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.ready_parcel.view', label: 'View Ready Parcel batches and order details', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.ready_parcel.start', label: 'Start Ready Parcel batches', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.ready_parcel.update', label: 'Update and resume Ready Parcel batches', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.ready_parcel.confirm', label: 'Confirm Ready Parcel batches', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.ready_parcel.discard', label: 'Discard unfinished Ready Parcel batches', group: 'Inventory', adminOnly: false },
   { key: 'transfers.view', label: 'View transfers', group: 'Inventory', adminOnly: false },
   { key: 'transfers.create', label: 'Create & post transfers', group: 'Inventory', adminOnly: false },
   { key: 'transfers.reverse', label: 'Reverse posted transfers', group: 'Inventory', adminOnly: true },
