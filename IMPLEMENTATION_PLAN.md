@@ -78,16 +78,18 @@ Prisma 6 + PostgreSQL, with feature-first modules under `src/features`.
 
 ## Database and deployment
 
-- PostgreSQL is the only supported database. Runtime, seed, test, and Prisma CLI
-  connections use `PrismaPg` and require a PostgreSQL `DATABASE_URL`.
-- `prisma/migrations/20261213160000_postgresql_current_baseline` is a complete
-  bootstrap migration for a new database. It replaces the former MySQL/MariaDB
-  history; it does not transfer application data from another database.
-- `npm run db:migrate` applies that history with Prisma `migrate deploy`, then
-  verifies database-only inventory policy and reconciles legacy courier payments.
-- Optional Docker Compose runs PostgreSQL 17 and the application with persistent
-  database and upload volumes. Secrets and database settings remain environment
-  supplied; the app container does not run migrations implicitly on startup.
+- PostgreSQL is the only supported database. Runtime, seeds and Prisma CLI
+  schema operations use `PrismaPg` with Prisma's JavaScript Schema Engine; all
+  modes require a PostgreSQL `DATABASE_URL`.
+- `prisma/migrations/20261213160000_postgresql_current_baseline` creates the
+  complete application schema in a fresh, empty PostgreSQL database.
+- `npm run db:migrate` applies the checked-in baseline and verifies the
+  database-only inventory policy constraint. The application never migrates
+  the schema during startup. Development demo data and production administrator
+  bootstrap use separate seed commands.
+- Docker Compose includes a PostgreSQL-only file, a production app container,
+  and a separate development app container. The database and uploaded files use
+  persistent volumes; credentials remain environment supplied.
 
 ## Assumptions recorded
 

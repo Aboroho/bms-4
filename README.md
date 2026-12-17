@@ -13,65 +13,147 @@ administration — built as a lean modular monolith.
 
 ## Getting started
 
+The standard local development setup runs PostgreSQL in Docker and Next.js on
+the host. Start with a **new, empty PostgreSQL database**: the checked-in
+baseline creates the current schema from scratch; it is not a data-transfer or
+upgrade path for a database with an existing application schema or data.
+
 ```bash
-cp .env.example .env        # configure PostgreSQL DATABASE_URL and BETTER_AUTH_SECRET
-npm install                 # generates the Prisma client
-npm run db:migrate          # apply the checked-in PostgreSQL migration history
-npm run db:seed             # stores, roles/permissions, demo catalogue
+cp .env.example .env
+# Edit .env: set POSTGRES_PASSWORD, match DATABASE_URL to the POSTGRES_* values,
+# and set BETTER_AUTH_SECRET plus the encryption keys before using integrations.
+docker compose up -d db
+npm ci
+npm run db:migrate
+npm run db:seed:dev
 npm run dev                 # http://localhost:3000
 ```
 
-The application and Prisma tooling require a PostgreSQL `DATABASE_URL`
-(`postgresql://` or `postgres://`). The checked-in baseline creates a fresh
-PostgreSQL schema; it does **not** copy data from an existing MySQL/MariaDB
-installation. For an existing deployment, plan and verify a separate data
-export/import before cutover. Do not point this application at the old MySQL URL.
+Use a URL-safe PostgreSQL password (for example, generate one with
+`openssl rand -hex 32`). The host-side `DATABASE_URL` must point at the published
+PostgreSQL port and use the same database, user and password as `POSTGRES_DB`,
+`POSTGRES_USER` and `POSTGRES_PASSWORD`. Keep real credentials in the local
+`.env` or a secret manager; never commit them.
 
-### Optional Docker deployment
+### Run modes
 
-Docker Compose starts PostgreSQL 17 and the application, with named volumes for
-database files and uploaded images. In `.env`, set a URL-safe
-`POSTGRES_PASSWORD` (for example, `openssl rand -hex 32`), `BETTER_AUTH_SECRET`,
-and the production encryption keys described below, then run:
+| PostgreSQL | Next.js | Example use |
+| --- | --- | --- |
+| Docker Compose | Host process | Local development (quickstart above) |
+| Docker Compose | Docker development container | Local development with both services containerized (see below) |
+| Docker Compose | Docker production container | Production-style deployment (see below) |
+| Docker Compose only | Not started | Run or inspect PostgreSQL without the app |
+| Existing/local PostgreSQL | Host process | Run only Next.js against a database managed elsewhere |
+
+**PostgreSQL only.** Set `POSTGRES_PASSWORD` in `.env`, then run
+`docker compose -f compose.db.yaml up -d db`. This standalone Compose file starts
+PostgreSQL 17, publishes the configured `POSTGRES_PORT` on
+`POSTGRES_BIND_ADDRESS` (localhost by default), and does not require app secrets
+or build/start the app. Run `docker compose -f compose.db.yaml stop db` to stop
+it; the named `bms_postgres_data` volume persists. Do not use `down -v` unless
+you intend to delete the database volume and its data.
+
+**PostgreSQL and Next.js together in Docker, development.** Configure `.env` as
+above, then use the development override. The one-off command installs the
+locked dependencies, creates the schema and loads demo data before the app starts:
+
+```bash
+docker compose up -d db
+docker compose -f compose.yaml -f compose.dev.yaml run --rm app-dev \
+  sh -c 'npm ci && npm run db:migrate && npm run db:seed:dev'
+docker compose -f compose.yaml -f compose.dev.yaml up -d app-dev
+```
+
+The Next.js development server is available at `http://localhost:3000`; source
+changes are bind-mounted. This mode uses the same PostgreSQL service and named
+data volume as the production Compose file.
+
+**PostgreSQL and Next.js together in Docker, production.** Set `POSTGRES_PASSWORD`,
+`BETTER_AUTH_SECRET`, the required encryption keys, and the production bootstrap
+variables described under [Seeding](#seeding). Build and migrate before starting
+the app; migrations and seeds are explicit commands and never run on app startup:
 
 ```bash
 docker compose build app
 docker compose up -d db
 docker compose run --rm app npm run db:migrate
-docker compose run --rm app npm run db:seed
+docker compose run --rm app npm run db:seed:prod  # first bootstrap; safe to rerun for role sync
 docker compose up -d app
 ```
 
-The Compose app service constructs its internal `DATABASE_URL` using the
-`db` service name, so the host-local URL in `.env.example` is not used inside
-the container. Uploaded files persist in the `bms_uploads` volume; database files
-persist in `bms_postgres_data`.
+The container connects to PostgreSQL through the Compose service name `db`.
+`APP_DATABASE_URL` is an optional override for a database reachable from inside
+the app container; it must not use `localhost` to reach another container. The
+app publishes port 3000 and stores uploaded files in the persistent
+`bms_uploads` volume.
 
-Seeded logins:
+**Next.js only, development.** Use an already-running PostgreSQL server (local,
+managed, or started with `docker compose up -d db`), set `DATABASE_URL` to a URL
+reachable from the host, then run:
 
-| Role | Email | Password |
-| --- | --- | --- |
-| Administrator | `admin@bms.local` | `Admin@12345` |
-| Staff | `staff@bms.local` | `Staff@12345` |
+```bash
+npm ci
+npm run db:migrate
+npm run db:seed:dev       # only for a fresh development database
+npm run dev
+```
 
-The administrator is flagged `mustChangePassword` on the seed; both accounts are
-demo-only.
+**Next.js only, production without Docker.** Point `DATABASE_URL` at the
+production PostgreSQL service and supply `NODE_ENV=production`, `BETTER_AUTH_SECRET`,
+encryption keys, and the other runtime settings through the process manager or
+secret store. For a new deployment, also configure `SEED_ADMIN_EMAIL`,
+`SEED_ADMIN_NAME` and `SEED_ADMIN_PASSWORD` for the first administrator:
+
+```bash
+npm ci
+npm run db:migrate
+NODE_ENV=production npm run db:seed:prod  # first bootstrap
+npm run build
+npm run start
+```
+
+**No Docker, development.** Start PostgreSQL with your operating system's
+service manager, set `DATABASE_URL` to that local PostgreSQL instance, then run
+the same host commands shown above: `npm ci`, `npm run db:migrate`,
+`npm run db:seed:dev`, and `npm run dev`. For the production seed, an existing
+administrator password is never overwritten; the initial password must be at
+least 12 characters, and the new user is required to change it after login.
+
+### Seeding
+
+- **Development:** `npm run db:seed:dev` synchronizes the current permission
+  catalogue and roles, creates demo stores, sample catalogue and opening stock,
+  and creates demo accounts if they do not already exist. It is disabled when
+  `NODE_ENV=production`. Fresh demo accounts are
+  `admin@bms.local` / `Admin@12345` and `staff@bms.local` / `Staff@12345`;
+  these credentials are for development only. Re-running the seed does not
+  reset an existing user's password.
+- **Production:** `npm run db:seed:prod` synchronizes roles and permissions and
+  bootstraps a store plus the first administrator. Set `NODE_ENV=production` and
+  `SEED_ADMIN_EMAIL` for each run. On first creation only, also set
+  `SEED_ADMIN_NAME` and a strong `SEED_ADMIN_PASSWORD` (at least 12 characters).
+  `SEED_ADMIN_USERNAME`, `SEED_STORE_NAME` and `SEED_STORE_CODE` are optional.
+  The command does not create demo users, products or opening stock; rerunning
+  with the same administrator email only synchronizes roles and permissions and
+  never changes the administrator's password. The initial administrator must
+  change the password at sign-in.
 
 ### Scripts
 
 | Script | What it does |
 | --- | --- |
-| `npm run dev` / `build` / `start` | Next.js dev, production build, production server |
+| `npm run dev` / `build` / `start` | Next.js development, production build and production server |
 | `npm run lint` | ESLint (reports warnings without failing) |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm test` | Vitest (unit + integration) |
 | `npm run test:unit` | Unit tests only |
-| `npm run test:integration` | Prepares a test database without dropping it, then runs the integration suite; set `TEST_DB_RESET_CONFIRM` to the exact name to clear an existing test database |
+| `npm run test:integration` | Prepares a PostgreSQL test database without dropping it, then runs the integration suite; set `TEST_DB_RESET_CONFIRM` to the exact name to clear an existing test database |
 | `npm run test:e2e` | End-to-end smoke against a running server (`--base` to point elsewhere) |
-| `npm run db:migrate` | Applies checked-in PostgreSQL migrations, verifies database-only policy constraints, and reconciles legacy courier-payment rows |
-| `RESET_DATABASE_NAME=<name> npm run db:reset` | Clears application rows in the confirmed database, preserves schema and migration history, synchronizes the current schema, and runs the seed |
+| `npm run db:migrate` | Applies the fresh-schema PostgreSQL migration and verifies the database-only inventory policy constraint |
+| `RESET_DATABASE_NAME=<name> npm run db:reset` | Development-only destructive data reset; preserves schema and migration history, synchronizes schema and runs the development seed |
 | `npm run db:generate` | Generates the Prisma client |
-| `npm run db:seed` | Re-runnable current-policy seed |
+| `npm run db:seed:dev` | Re-runnable development/demo seed; refuses `NODE_ENV=production` |
+| `npm run db:seed:prod` | Production bootstrap seed for roles, store and first administrator |
 
 ## What is implemented
 
@@ -101,7 +183,7 @@ The admin playground proxies requests server-side. With a blank API-key field, i
 
 Machine-readable OpenAPI 3.1 is at `/api/ecommerce/v1/openapi.json`; the dashboard’s Ecommerce API docs describe routes and policy. The Meta Commerce CSV uses a separate `ec_feed_…` token whose SHA-256 hash is stored. Its full URL is shown once and supports a query token or `X-Ecommerce-Feed-Token` header; treat the URL as a password because feed crawlers can fetch it. Tracking settings store Meta, Google and TikTok provider credentials encrypted; event mappings are validated, Meta/TikTok email and phone values are normalized and SHA-256 hashed, and events are deduplicated by `(siteId, platform, eventName, eventId)`. Both tracking webhooks and provider events are retried by `POST /api/ecommerce/v1/cron/tracking`, protected by `ECOMMERCE_CRON_SECRET`. Webhook targets use DNS checks, reject non-public/mixed address sets, pin the validated address for TLS delivery, and do not follow redirects. Expiring database leases prevent overlapping cron runs from claiming the same active event; delivery remains at-least-once after crashes, so consumers should deduplicate stable event IDs. No long-running worker is required.
 
-Before deployment, configure `ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY` (32-byte hex/base64) and `ECOMMERCE_CRON_SECRET`, apply the current Prisma schema with `npm run db:migrate`, then seed permissions with `npm run db:seed`. For browser storefronts, add exact origins to `API_CORS_ORIGINS`; CORS is not authentication, and the site API key must not be embedded in public browser code. The Ecommerce encryption key is separate from the courier key; losing it makes stored webhook and tracking-provider secrets unrecoverable. Currency conversion and payment-provider capture/refund are not implemented. COD is the only supported payment method, and shipping uses configured Bangladesh district rates plus an optional free-shipping threshold.
+Before deployment, configure `ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY` (32-byte hex/base64) and `ECOMMERCE_CRON_SECRET`, apply the fresh PostgreSQL schema with `npm run db:migrate`, then use `npm run db:seed:dev` for demo development data or `npm run db:seed:prod` for the production administrator and permission bootstrap. For browser storefronts, add exact origins to `API_CORS_ORIGINS`; CORS is not authentication, and the site API key must not be embedded in public browser code. The Ecommerce encryption key is separate from the courier key; losing it makes stored webhook and tracking-provider secrets unrecoverable. Currency conversion and payment-provider capture/refund are not implemented. COD is the only supported payment method, and shipping uses configured Bangladesh district rates plus an optional free-shipping threshold.
 
 ### Physical rack locations
 
@@ -248,9 +330,9 @@ Exchange History contains only the direct previous order and direct replacement
 orders, in separate sections with linked quantities, statuses,
 receipt/disposition counts and links to open each order.
 
-**Current PostgreSQL baseline.** `prisma/migrations/20261213160000_postgresql_current_baseline/migration.sql` is the complete PostgreSQL bootstrap generated from the current `prisma/schema.prisma`. It includes all current enums and models (including Ecommerce), millisecond-precision `timestamptz`, indexes, foreign keys, and the typed movement-line CHECK. This replaces the former MySQL/MariaDB migration history and is intended for a new, empty PostgreSQL database. It is not a data-transfer migration and must not be applied over an existing schema. `npm run db:migrate` runs Prisma `migrate deploy`, verifies the database-only inventory invariant, and reconciles legacy courier-payment rows when present. Run `npm run db:seed` afterward to synchronize the permission catalogue and roles, including all five rack capabilities for Store Manager, and create demo opening stock through the canonical inventory ledger.
+**Current PostgreSQL baseline.** `prisma/migrations/20261213160000_postgresql_current_baseline/migration.sql` creates the complete schema from `prisma/schema.prisma`, including all current enums and models, millisecond-precision `timestamptz`, indexes, foreign keys, and the typed movement-line CHECK. It is a bootstrap for a new, empty PostgreSQL database, not a data-transfer migration or a migration to apply over an existing application schema. Run `npm run db:migrate` to create the schema and verify the database-only inventory invariant. Then run `npm run db:seed:dev` to create demo stores, accounts, sample catalogue and opening stock, or `npm run db:seed:prod` for the production roles, store and first administrator.
 
-`npm run db:reset` is a destructive data-only reset: it clears application tables but preserves the database, schema, and `_prisma_migrations` history, synchronizes the current Prisma schema, and runs the current seed. It requires `RESET_DATABASE_NAME` to exactly match the configured target. Non-local targets additionally require `ALLOW_REMOTE_DATABASE_RESET=YES`; test database names require `ALLOW_TEST_DATABASE_RESET=YES`. Never use it against production business data.
+`npm run db:reset` is a destructive development-only data reset: it clears application tables but preserves the database and migration history, synchronizes the current Prisma schema, and runs the development seed. It requires `RESET_DATABASE_NAME` to exactly match the configured target. Non-local targets additionally require `ALLOW_REMOTE_DATABASE_RESET=YES`; test database names require `ALLOW_TEST_DATABASE_RESET=YES`. It refuses to run when `NODE_ENV=production`; never use it against production business data.
 
 **Courier setup.** Settings → Courier lists the providers registered in
 `src/integrations/courier`; each adapter declares its credential fields and
@@ -263,15 +345,13 @@ provider is active. Steadfast can also be configured with server-only
 and are never sent to the browser.
 
 Stored courier API keys, webhook secrets, and provider-declared secret fields
-are encrypted with AES-256-GCM. Before configuring stored credentials or deploying,
+are encrypted with AES-256-GCM. Before entering stored credentials or deploying,
 set a stable `COURIER_CREDENTIALS_ENCRYPTION_KEY` (generate one with
 `openssl rand -hex 32`) and back it up outside the database. Losing the key
-makes stored credentials unrecoverable. After the updated schema is applied, run
-`npm run courier:encrypt-credentials` once against the target database to
-re-encrypt legacy plaintext credentials; the command is safe to rerun. Production
-refuses to use legacy plaintext credentials, so complete this step before
-cutting over. The encryption key is independent of the database and must not be
-committed or shared with the browser.
+makes stored credentials unrecoverable. Configure the key before saving
+credentials; the application rejects stored secret values that are not
+encrypted. The key is independent of the database and must not be committed or
+shared with the browser.
 
 **Permissions.** Explicit permission keys (`src/lib/permissions`) are enforced in
 server actions, services, page loads and route handlers. Administrator-only keys
@@ -279,11 +359,12 @@ cannot be granted to a normal role. Store access is separate from role permissio
 
 ## PostgreSQL tooling
 
-`prisma.config.ts` configures Prisma's JavaScript schema engine with the same
-`PrismaPg` adapter used by the application. `npm run db:migrate` explicitly
-applies the checked-in PostgreSQL migration history; the application does not
-change the schema during startup. `npm run db:reset` is deliberately separate
-and destructive, guarded by an exact database-name confirmation.
+`prisma.config.ts` uses Prisma's JavaScript Schema Engine with the PostgreSQL
+`PrismaPg` adapter for CLI schema operations; runtime queries use the same
+adapter. `npm run db:migrate` explicitly applies the fresh-database baseline and
+verifies the database-only inventory constraint. The application does not change
+the schema during startup. `npm run db:reset` is separate and destructive,
+guarded by an exact database-name confirmation and disabled in production.
 
 ## Testing
 

@@ -3,6 +3,9 @@ import { Client } from 'pg';
 import { loadEnv } from './env.mjs';
 
 loadEnv();
+if (process.env.NODE_ENV === 'production') {
+  throw new Error('Refusing to clear database rows in production.');
+}
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error('DATABASE_URL is required to clear database rows.');
 const url = new URL(databaseUrl);

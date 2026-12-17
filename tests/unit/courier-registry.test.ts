@@ -61,7 +61,7 @@ describe('courier provider registry and capabilities', () => {
     expect(hasCourierCapability(partialPaymentAdapter, 'payments')).toBe(false);
   });
 
-  it('decrypts persisted credentials server-side and rejects legacy plaintext in production', () => {
+  it('decrypts persisted credentials server-side and rejects unencrypted stored values', () => {
     environment.NODE_ENV = 'production';
     delete environment.STEADFAST_API_KEY;
     delete environment.STEADFAST_SECRET_KEY;
@@ -79,8 +79,8 @@ describe('courier provider registry and capabilities', () => {
       apiKey: 'stored-api-key',
       secretKey: 'stored-secret-key',
     });
-    expect(() => providerCredentials({ ...row, apiKey: 'legacy-plaintext' }, 'steadfast')).toThrowError(
-      expect.objectContaining({ code: 'COURIER_CREDENTIALS_MIGRATION_REQUIRED' }),
+    expect(() => providerCredentials({ ...row, apiKey: 'unencrypted-secret' }, 'steadfast')).toThrowError(
+      expect.objectContaining({ code: 'COURIER_CREDENTIALS_NOT_ENCRYPTED' }),
     );
   });
 

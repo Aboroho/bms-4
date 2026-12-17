@@ -1,7 +1,6 @@
 -- Complete PostgreSQL baseline generated from prisma/schema.prisma with Prisma 6.19.3.
--- This is a bootstrap migration for a new PostgreSQL database, not a conversion
--- migration for an existing MySQL/MariaDB database. The typed-line CHECK is a
--- database-only policy constraint and is included after the Prisma-generated DDL.
+-- Apply this bootstrap migration to a fresh PostgreSQL database. The typed-line
+-- CHECK is a database-only policy constraint included after the generated DDL.
 
 -- CreateSchema
 CREATE SCHEMA IF NOT EXISTS "public";

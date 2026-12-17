@@ -41,8 +41,8 @@ describe('courier credential encryption', () => {
     expect(() => decryptCourierSecret(encrypted)).toThrow(/Verify the encryption key/);
   });
 
-  it('reads legacy plaintext only for the explicit migration/transition path', () => {
-    expect(decryptCourierSecret('legacy-plaintext')).toBe('legacy-plaintext');
-    expect(isEncryptedCourierSecret('legacy-plaintext')).toBe(false);
+  it('rejects unencrypted values instead of treating them as credentials', () => {
+    expect(() => decryptCourierSecret('unencrypted-secret')).toThrow(/not encrypted/);
+    expect(isEncryptedCourierSecret('unencrypted-secret')).toBe(false);
   });
 });

@@ -2,8 +2,9 @@
  * Current-policy development seed: roles + permissions, administrator/staff,
  * stores, catalogue, and opening stock. Safe to re-run: natural-key records are
  * upserted and system-role grants are reconciled exactly to current permissions.
- * `npm run db:seed` supplies the React server condition so opening stock uses
- * the canonical inventory-ledger writer.
+ * Run only with `npm run db:seed:dev`; this demo fixture seed is intentionally
+ * disabled in production. The React server condition lets opening stock use the
+ * canonical inventory-ledger writer.
  */
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -15,8 +16,18 @@ import { PERMISSIONS } from '../src/lib/permissions';
 
 config({ path: '.env.local' });
 config({ path: '.env' });
+if (!process.argv.includes('--dev')) {
+  throw new Error('Demo seed requires the explicit --dev mode; use npm run db:seed:prod for production bootstrap.');
+}
+if (process.env.NODE_ENV === 'production') {
+  throw new Error('The demo seed is disabled in production.');
+}
 const url = process.env.DATABASE_URL;
-if (!url) throw new Error('DATABASE_URL is required to seed the current policy.');
+if (!url) throw new Error('DATABASE_URL is required to seed the development database.');
+const protocol = new URL(url).protocol;
+if (protocol !== 'postgres:' && protocol !== 'postgresql:') {
+  throw new Error('The development seed requires a PostgreSQL DATABASE_URL.');
+}
 const prisma = new PrismaClient({
   adapter: new PrismaPg({
     connectionString: url,
@@ -58,9 +69,6 @@ async function main() {
       update: { label: permission.label, group: permission.group, adminOnly: permission.adminOnly },
     });
   }
-  // Remove retired permission keys after the current catalogue has been upserted.
-  await prisma.permission.deleteMany({ where: { key: { in: ['orders.dispatch', 'orders.status_override'] } } });
-
   console.log('• roles');
   const adminRole = await prisma.role.upsert({
     where: { name: 'Administrator' },

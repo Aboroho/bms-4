@@ -8,6 +8,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - bms_postgres_data:/var/lib/postgresql/data
+    ports:
+      - "${POSTGRES_BIND_ADDRESS:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
@@ -23,11 +25,19 @@ services:
         condition: service_healthy
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgresql://${POSTGRES_USER:-bms}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-bms}?schema=public
+      DATABASE_URL: ${APP_DATABASE_URL:-postgresql://${POSTGRES_USER:-bms}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-bms}?schema=public}
       DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-10}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET in .env}
       BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
       NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Shoes & Bags BMS}
+      API_CORS_ORIGINS: ${API_CORS_ORIGINS:-}
+      BETTER_AUTH_TRUSTED_ORIGINS: ${BETTER_AUTH_TRUSTED_ORIGINS:-}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
+      SEED_ADMIN_NAME: ${SEED_ADMIN_NAME:-}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+      SEED_ADMIN_USERNAME: ${SEED_ADMIN_USERNAME:-}
+      SEED_STORE_NAME: ${SEED_STORE_NAME:-Main Store}
+      SEED_STORE_CODE: ${SEED_STORE_CODE:-MAIN}
       ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY: ${ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY:-}
       ECOMMERCE_CRON_SECRET: ${ECOMMERCE_CRON_SECRET:-}
       COURIER_CREDENTIALS_ENCRYPTION_KEY: ${COURIER_CREDENTIALS_ENCRYPTION_KEY:-}
@@ -37,7 +47,7 @@ services:
       STEADFAST_API_BASE_URL: ${STEADFAST_API_BASE_URL:-}
       UPLOAD_DIR: /app/storage/uploads
     ports:
-      - "3000:3000"
+      - "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT:-3000}:3000"
     volumes:
       - bms_uploads:/app/storage/uploads
 

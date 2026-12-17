@@ -1,5 +1,4 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
@@ -154,73 +153,6 @@ beforeEach(async () => {
   storeId = (await createStore(prisma)).id;
   stockItemId = await makeProduct(unique('Payment item'));
   await seedStockIn(prisma, { storeId, stockItemId, quantity: 20 });
-});
-
-describe('legacy courier payment reconciliation', () => {
-  it('backfills verified totals and keeps one deterministic active association', async () => {
-    const order = await deliveredOrder(1);
-    const olderPayment = await recordCourierPayment(admin, paymentInput('700.00'));
-    const newerPayment = await recordCourierPayment(admin, paymentInput('900.00'));
-    await prisma.courierPayment.update({ where: { id: olderPayment.id }, data: { isVerified: true } });
-
-    await prisma.orderPaymentAssociation.createMany({
-      data: [
-        {
-          id: unique('mig'),
-          orderId: order.id,
-          courierPaymentId: olderPayment.id,
-          activeOrderId: null,
-          amount: '700.00',
-          allocatedDelivery: '10.00',
-          allocatedDeduction: '5.00',
-          matchedBy: 'MANUAL',
-          isActive: true,
-          createdAt: new Date('2025-01-01T00:00:00.000Z'),
-        },
-        {
-          id: unique('mig'),
-          orderId: order.id,
-          courierPaymentId: newerPayment.id,
-          activeOrderId: null,
-          amount: '900.00',
-          allocatedOther: '20.00',
-          matchedBy: 'AUTOMATIC',
-          isActive: true,
-          createdAt: new Date('2025-01-02T00:00:00.000Z'),
-        },
-      ],
-    });
-
-    execFileSync(process.execPath, ['scripts/maintenance/reconcile-courier-payments.mjs'], { encoding: 'utf8' });
-
-    const associations = await prisma.orderPaymentAssociation.findMany({
-      where: { orderId: order.id },
-      orderBy: { createdAt: 'asc' },
-    });
-    expect(associations.filter((association) => association.isActive)).toHaveLength(1);
-    expect(associations.find((association) => association.isActive)).toMatchObject({
-      courierPaymentId: olderPayment.id,
-      matchedBy: 'MANUAL',
-      activeOrderId: order.id,
-    });
-    expect(associations.find((association) => !association.isActive)).toMatchObject({
-      courierPaymentId: newerPayment.id,
-      activeOrderId: null,
-      actorName: 'System',
-    });
-    expect(associations.find((association) => !association.isActive)?.replacedReason).toContain('migration');
-    const migratedOlderPayment = await prisma.courierPayment.findUniqueOrThrow({ where: { id: olderPayment.id } });
-    const migratedNewerPayment = await prisma.courierPayment.findUniqueOrThrow({ where: { id: newerPayment.id } });
-    expect(migratedOlderPayment.apiTotalReceived?.toFixed(2)).toBe('700.00');
-    expect(migratedOlderPayment.unallocatedAmount?.toFixed(2)).toBe('0.00');
-    expect(migratedOlderPayment.allocatedDeductions.toFixed(2)).toBe('15.00');
-    expect(migratedNewerPayment.unallocatedAmount?.toFixed(2)).toBe('900.00');
-    expect(migratedNewerPayment.allocatedDeductions.toFixed(2)).toBe('0.00');
-
-    // Re-running the migration script is a no-op for already-reconciled data.
-    execFileSync(process.execPath, ['scripts/maintenance/reconcile-courier-payments.mjs'], { encoding: 'utf8' });
-    expect(await prisma.orderPaymentAssociation.count({ where: { orderId: order.id, isActive: true } })).toBe(1);
-  });
 });
 
 describe('recordCourierPayment', () => {

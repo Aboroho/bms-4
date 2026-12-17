@@ -1,0 +1,36 @@
+services:
+  app-dev:
+    image: node:22-bookworm-slim
+    working_dir: /app
+    init: true
+    command: ["sh", "-c", "npm ci && npm run dev -- --hostname 0.0.0.0"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: ${APP_DATABASE_URL:-postgresql://${POSTGRES_USER:-bms}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-bms}?schema=public}
+      DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-10}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
+      NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Shoes & Bags BMS}
+      API_CORS_ORIGINS: ${API_CORS_ORIGINS:-}
+      BETTER_AUTH_TRUSTED_ORIGINS: ${BETTER_AUTH_TRUSTED_ORIGINS:-}
+      ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY: ${ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY:-}
+      ECOMMERCE_CRON_SECRET: ${ECOMMERCE_CRON_SECRET:-}
+      COURIER_CREDENTIALS_ENCRYPTION_KEY: ${COURIER_CREDENTIALS_ENCRYPTION_KEY:-}
+      STEADFAST_API_KEY: ${STEADFAST_API_KEY:-}
+      STEADFAST_SECRET_KEY: ${STEADFAST_SECRET_KEY:-}
+      STEADFAST_WEBHOOK_TOKEN: ${STEADFAST_WEBHOOK_TOKEN:-}
+      STEADFAST_API_BASE_URL: ${STEADFAST_API_BASE_URL:-}
+      UPLOAD_DIR: /app/storage/uploads
+      NEXT_TELEMETRY_DISABLED: "1"
+    ports:
+      - "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT:-3000}:3000"
+    volumes:
+      - .:/app
+      - bms_dev_node_modules:/app/node_modules
+      - bms_uploads:/app/storage/uploads
+
+volumes:
+  bms_dev_node_modules:

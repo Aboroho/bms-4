@@ -109,8 +109,8 @@ function readCredential(row: CourierAccountCredentials | null | undefined, key: 
   const stored = storedField(row, key);
   if (stored === null || stored === '') return null;
   const isSecret = secret === true || LEGACY_SECRET_FIELDS.has(key);
-  if (isSecret && process.env.NODE_ENV === 'production' && !isEncryptedCourierSecret(stored)) {
-    throw new DomainError('A courier credential is still stored in legacy plaintext. Set COURIER_CREDENTIALS_ENCRYPTION_KEY and run npm run courier:encrypt-credentials before production use.', 'COURIER_CREDENTIALS_MIGRATION_REQUIRED');
+  if (isSecret && !isEncryptedCourierSecret(stored)) {
+    throw new DomainError('Stored courier credentials must be encrypted. Set COURIER_CREDENTIALS_ENCRYPTION_KEY and save the credentials again in Settings.', 'COURIER_CREDENTIALS_NOT_ENCRYPTED');
   }
   return isSecret ? decryptCourierSecret(stored) : stored;
 }

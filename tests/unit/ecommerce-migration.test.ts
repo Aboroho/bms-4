@@ -6,13 +6,13 @@ const migration = readFileSync('prisma/migrations/20261213160000_postgresql_curr
 const migrationLock = readFileSync('prisma/migrations/migration_lock.toml', 'utf8');
 
 describe('PostgreSQL baseline migration', () => {
-  it('replaces the MySQL migration history with a PostgreSQL bootstrap snapshot', () => {
+  it('provides a complete PostgreSQL bootstrap migration for a fresh database', () => {
     expect(migrationLock).toContain('provider = "postgresql"');
     expect(schema).toContain('provider = "postgresql"');
     expect(migration).toContain('CREATE TYPE "OrderChannel" AS ENUM (\'FACEBOOK\', \'IN_STORE\', \'OTHER\', \'WEBSITE\')');
     expect(migration).toContain('"createdAt" TIMESTAMPTZ(3)');
     expect(migration).toContain('"content" BYTEA');
-    expect(migration).not.toMatch(/`|DATETIME|LONGBLOB|AUTO_INCREMENT|ENGINE=InnoDB|CHARACTER SET utf8mb4/i);
+    expect(migration).toContain('CREATE SCHEMA IF NOT EXISTS "public"');
     expect(migration).not.toMatch(/DROP TABLE|TRUNCATE|DELETE FROM/i);
   });
 

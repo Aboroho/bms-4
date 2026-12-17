@@ -39,9 +39,10 @@ export function encryptCourierSecret(value: string | null): string | null {
   return `${PREFIX}${nonce.toString('base64url')}:${tag.toString('base64url')}:${ciphertext.toString('base64url')}`;
 }
 
-/** Legacy plaintext is readable only so deployments can run the explicit re-encryption command. */
+/** Refuse unencrypted stored values; new installations always encrypt at write time. */
 export function decryptCourierSecret(value: string | null): string | null {
-  if (value === null || !isEncryptedCourierSecret(value)) return value;
+  if (value === null) return null;
+  if (!isEncryptedCourierSecret(value)) throw new Error('Stored courier credential is not encrypted.');
   const encoded = value.slice(PREFIX.length).split(':');
   if (encoded.length !== 3) throw new Error('Stored courier credentials have an invalid encrypted format.');
   const [nonceText, tagText, ciphertextText] = encoded as [string, string, string];
