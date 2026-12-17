@@ -24,6 +24,10 @@ export const invoiceSettingsSchema = z.object({
   thermalLineSpacing: z.coerce.number().min(1).max(2.5).default(1.3),
   thermalShowLogo: z.boolean().default(false),
 
+  // Compact courier shipping label settings (the printable page includes 2 mm internal margins).
+  courierLabelWidthMm: z.coerce.number().min(40).max(300).default(100),
+  courierLabelHeightMm: z.coerce.number().min(40).max(300).default(50),
+
   // Normal (A4/standard) printer settings
   normalPaperSize: z.enum(['A4', 'LETTER']).default('A4'),
   normalOrientation: z.enum(['portrait', 'landscape']).default('portrait'),

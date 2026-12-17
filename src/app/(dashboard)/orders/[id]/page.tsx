@@ -69,6 +69,17 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
   const canManageCourier = !isCancelledExchange && (user.isAdministrator || user.permissions.has('orders.courier'));
   const canPrintInvoice = user.isAdministrator || user.permissions.has('invoices.print');
+  const courierLabelUnavailableReason = order.cancelledAt || order.status === 'CANCELLED'
+    ? 'Cancelled orders cannot be printed as courier labels.'
+    : !['READY_TO_DISPATCH', 'DISPATCHED'].includes(order.status)
+      ? 'Courier labels are available only for Ready to dispatch or Dispatched orders.'
+      : !order.consignment
+        ? 'Book the courier and save a consignment ID before printing a label.'
+        : order.consignment.cancelledAt
+          ? 'This courier consignment was cancelled; book an active consignment before printing.'
+          : !order.consignment.consignmentId?.trim()
+            ? 'This order has no saved consignment ID. Save one before printing a label.'
+            : null;
   const can = (permission: string) => user.isAdministrator || user.permissions.has(permission as never);
   // Spec 7.7: orders.edit covers ordinary preparation. Once stock has left,
   // money is settled, or a courier parcel is live, details edits also need the
@@ -636,7 +647,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 booked={order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment)}
               />
             ) : null}
-            {canPrintInvoice ? <InvoicePrintButton orderId={order.id} /> : null}
+            {canPrintInvoice ? <InvoicePrintButton orderId={order.id} courierLabelUnavailableReason={courierLabelUnavailableReason} /> : null}
             {showFullOrderEdit ? (
               <Button asChild variant="outline" size="sm">
                 <Link href={`/orders/${order.id}/edit`}>

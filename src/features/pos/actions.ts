@@ -11,6 +11,8 @@ import { priceTagSettingsSchema, PRICE_TAG_SETTINGS_KEY } from '@/features/pos/p
 import { invoiceSettingsSchema, INVOICE_SETTINGS_KEY } from '@/features/pos/invoice-settings';
 import { isValidEan13 } from '@/lib/barcode';
 import { buildOrderInvoiceViewModel } from '@/features/pos/invoice';
+import { loadCourierInvoicePrintRows, searchCourierInvoiceOrders } from '@/features/pos/courier-invoice';
+import { getInvoiceSettings } from '@/features/pos/queries';
 
 export const savePriceTagSettingsAction = guardedAction(
   { permissions: ['pos.settings'], schema: priceTagSettingsSchema, module: 'settings', action: 'UPDATE_PRICE_TAG_SETTINGS', entityType: 'AppSetting' },
@@ -46,7 +48,13 @@ export const saveInvoiceSettingsAction = guardedAction(
       action: 'INVOICE_SETTINGS_UPDATED',
       entityType: 'AppSetting',
       entityRef: INVOICE_SETTINGS_KEY,
-      afterData: { businessName: input.businessName, thermalPaperWidthMm: input.thermalPaperWidthMm, normalPaperSize: input.normalPaperSize },
+      afterData: {
+        businessName: input.businessName,
+        thermalPaperWidthMm: input.thermalPaperWidthMm,
+        normalPaperSize: input.normalPaperSize,
+        courierLabelWidthMm: input.courierLabelWidthMm,
+        courierLabelHeightMm: input.courierLabelHeightMm,
+      },
     });
     revalidatePath('/settings/invoice');
     revalidatePath('/orders');
@@ -178,6 +186,29 @@ export const getOrderInvoiceAction = guardedAction(
     const vm = await buildOrderInvoiceViewModel(input.orderId);
     if (!vm) throw new NotFoundError('Order not found.');
     return vm;
+  },
+);
+
+const courierInvoiceSearchSchema = z.object({
+  query: z.string().trim().max(120).default(''),
+  storeId: z.string().trim().max(191).default(''),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+});
+
+export const searchCourierInvoiceOrdersAction = guardedAction(
+  { permissions: ['orders.view', 'invoices.print'], schema: courierInvoiceSearchSchema, module: 'orders', action: 'COURIER_INVOICE_SEARCH', entityType: 'Order' },
+  async ({ input, user }) => searchCourierInvoiceOrders(user, { ...input, storeId: input.storeId || null }),
+);
+
+const courierInvoicePrintBatchSchema = z.object({
+  orderIds: z.array(z.string().trim().min(1).max(191)).min(1).max(25),
+});
+
+export const loadCourierInvoicePrintBatchAction = guardedAction(
+  { permissions: ['orders.view', 'invoices.print'], schema: courierInvoicePrintBatchSchema, module: 'orders', action: 'COURIER_INVOICE_BULK_PRINT', entityType: 'Order' },
+  async ({ input, user }) => {
+    const settings = await getInvoiceSettings();
+    return loadCourierInvoicePrintRows(input.orderIds, user, settings.businessName);
   },
 );
 

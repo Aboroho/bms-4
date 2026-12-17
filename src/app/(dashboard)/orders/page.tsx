@@ -27,6 +27,8 @@ import { formatDate } from '@/lib/dates';
 import { formatPhone } from '@/lib/validation/phone';
 import { cn } from '@/lib/utils';
 import { hasOrderStatusOverride } from '@/lib/permissions';
+import { getInvoiceSettings } from '@/features/pos/queries';
+import { CourierInvoiceBulkPrintDialog } from '@/features/pos/components/courier-invoice-bulk-print-dialog';
 
 export const metadata: Metadata = { title: 'Orders' };
 
@@ -100,10 +102,12 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     storeId,
   };
 
-  const [{ rows, total }, counts, couriers] = await Promise.all([
+  const canPrintInvoices = user.isAdministrator || user.permissions.has('invoices.print');
+  const [{ rows, total }, counts, couriers, invoiceSettings] = await Promise.all([
     listOrders({ ...filters, page, pageSize: PAGE_SIZE }),
     orderStatusCountsFor(filters),
     courierConfigurationSummary().catch(() => []),
+    canPrintInvoices ? getInvoiceSettings() : Promise.resolve(null),
   ]);
 
   const canCreate = user.isAdministrator || user.permissions.has('orders.create');
@@ -382,15 +386,18 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         description="Internal, courier and settlement statuses move independently — a delivered consignment never silently settles an order."
         descriptionClassName="hidden md:block"
         breadcrumbs={[{ label: 'Orders' }]}
-        actions={
-          canCreate ? (
-            <Button asChild size="sm" className="hidden h-9 gap-1.5 px-3 md:inline-flex sm:h-10 sm:px-4">
-              <Link href="/orders/new">
-                <Plus className="size-4" /> Create Order
-              </Link>
-            </Button>
-          ) : undefined
-        }
+        actions={canCreate || (canPrintInvoices && invoiceSettings) ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {canPrintInvoices && invoiceSettings ? <CourierInvoiceBulkPrintDialog stores={context.stores} settings={invoiceSettings} /> : null}
+            {canCreate ? (
+              <Button asChild size="sm" className="hidden h-9 gap-1.5 px-3 md:inline-flex sm:h-10 sm:px-4">
+                <Link href="/orders/new">
+                  <Plus className="size-4" /> Create Order
+                </Link>
+              </Button>
+            ) : null}
+          </div>
+        ) : undefined}
       />
 
       <OrderFilters
