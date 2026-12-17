@@ -5,7 +5,7 @@ inventory, purchasing, orders, courier status, returns, settlement, reporting an
 administration — built as a lean modular monolith.
 
 - **Stack**: Next.js 15 (App Router, React 19), TypeScript strict, Tailwind v4 +
-  hand-written shadcn-style UI primitives, Prisma 6 on MySQL/MariaDB, better-auth,
+  hand-written shadcn-style UI primitives, Prisma 6 on PostgreSQL, better-auth,
   Zod, Vitest.
 - **Money**: `DECIMAL(14,2)` everywhere, all arithmetic in `src/lib/money.ts`
   (half-up rounding). Currency is BDT.
@@ -14,12 +14,38 @@ administration — built as a lean modular monolith.
 ## Getting started
 
 ```bash
-npm install                 # also tries to generate the Prisma client
-cp .env.example .env        # fill in DATABASE_URL and BETTER_AUTH_SECRET
-npm run db:migrate          # push the schema (uses the engine shim when offline)
+cp .env.example .env        # configure PostgreSQL DATABASE_URL and BETTER_AUTH_SECRET
+npm install                 # generates the Prisma client
+npm run db:migrate          # apply the checked-in PostgreSQL migration history
 npm run db:seed             # stores, roles/permissions, demo catalogue
 npm run dev                 # http://localhost:3000
 ```
+
+The application and Prisma tooling require a PostgreSQL `DATABASE_URL`
+(`postgresql://` or `postgres://`). The checked-in baseline creates a fresh
+PostgreSQL schema; it does **not** copy data from an existing MySQL/MariaDB
+installation. For an existing deployment, plan and verify a separate data
+export/import before cutover. Do not point this application at the old MySQL URL.
+
+### Optional Docker deployment
+
+Docker Compose starts PostgreSQL 17 and the application, with named volumes for
+database files and uploaded images. In `.env`, set a URL-safe
+`POSTGRES_PASSWORD` (for example, `openssl rand -hex 32`), `BETTER_AUTH_SECRET`,
+and the production encryption keys described below, then run:
+
+```bash
+docker compose build app
+docker compose up -d db
+docker compose run --rm app npm run db:migrate
+docker compose run --rm app npm run db:seed
+docker compose up -d app
+```
+
+The Compose app service constructs its internal `DATABASE_URL` using the
+`db` service name, so the host-local URL in `.env.example` is not used inside
+the container. Uploaded files persist in the `bms_uploads` volume; database files
+persist in `bms_postgres_data`.
 
 Seeded logins:
 
@@ -36,14 +62,14 @@ demo-only.
 | Script | What it does |
 | --- | --- |
 | `npm run dev` / `build` / `start` | Next.js dev, production build, production server |
-| `npm run lint` | ESLint (zero warnings allowed) |
+| `npm run lint` | ESLint (reports warnings without failing) |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm test` | Vitest (unit + integration) |
 | `npm run test:unit` | Unit tests only |
 | `npm run test:integration` | Prepares a test database without dropping it, then runs the integration suite; set `TEST_DB_RESET_CONFIRM` to the exact name to clear an existing test database |
 | `npm run test:e2e` | End-to-end smoke against a running server (`--base` to point elsewhere) |
-| `npm run db:migrate` | Pushes the current Prisma schema and verifies database-only policy constraints |
-| `RESET_DATABASE_NAME=<name> npm run db:reset` | Clears every row in the confirmed database, preserves its database/schema, then pushes the current schema and runs the seed |
+| `npm run db:migrate` | Applies checked-in PostgreSQL migrations, verifies database-only policy constraints, and reconciles legacy courier-payment rows |
+| `RESET_DATABASE_NAME=<name> npm run db:reset` | Clears application rows in the confirmed database, preserves schema and migration history, synchronizes the current schema, and runs the seed |
 | `npm run db:generate` | Generates the Prisma client |
 | `npm run db:seed` | Re-runnable current-policy seed |
 
@@ -222,9 +248,9 @@ Exchange History contains only the direct previous order and direct replacement
 orders, in separate sections with linked quantities, statuses,
 receipt/disposition counts and links to open each order.
 
-**Current database baseline.** `prisma/migrations/20261213160000_current_policy_baseline/migration.sql` is the complete initial DDL snapshot generated from the current `prisma/schema.prisma`, including the enums, document tables, physical racks, indexes, foreign keys, and typed movement-line CHECK. It is a bootstrap snapshot for a new empty database, not an incremental history; never apply it over existing tables. The supported `npm run db:migrate` path initializes or synchronizes the schema with Prisma `db push`, verifies the database-only inventory invariant, and reconciles legacy courier-payment rows when present. It does not replay the baseline file. Run `npm run db:seed` after schema setup to synchronize the current permission catalogue and roles, including all five rack capabilities for Store Manager, and create demo opening stock through the canonical inventory ledger.
+**Current PostgreSQL baseline.** `prisma/migrations/20261213160000_postgresql_current_baseline/migration.sql` is the complete PostgreSQL bootstrap generated from the current `prisma/schema.prisma`. It includes all current enums and models (including Ecommerce), millisecond-precision `timestamptz`, indexes, foreign keys, and the typed movement-line CHECK. This replaces the former MySQL/MariaDB migration history and is intended for a new, empty PostgreSQL database. It is not a data-transfer migration and must not be applied over an existing schema. `npm run db:migrate` runs Prisma `migrate deploy`, verifies the database-only inventory invariant, and reconciles legacy courier-payment rows when present. Run `npm run db:seed` afterward to synchronize the permission catalogue and roles, including all five rack capabilities for Store Manager, and create demo opening stock through the canonical inventory ledger.
 
-`npm run db:reset` is a data-only reset: it clears rows but preserves the database object and schema, synchronizes the current Prisma schema, and runs the current seed. It requires `RESET_DATABASE_NAME` to exactly match the configured target. Non-local targets additionally require `ALLOW_REMOTE_DATABASE_RESET=YES`; test database names require `ALLOW_TEST_DATABASE_RESET=YES`. This clears all application and migration-metadata rows and must never be used against production data.
+`npm run db:reset` is a destructive data-only reset: it clears application tables but preserves the database, schema, and `_prisma_migrations` history, synchronizes the current Prisma schema, and runs the current seed. It requires `RESET_DATABASE_NAME` to exactly match the configured target. Non-local targets additionally require `ALLOW_REMOTE_DATABASE_RESET=YES`; test database names require `ALLOW_TEST_DATABASE_RESET=YES`. Never use it against production business data.
 
 **Courier setup.** Settings → Courier lists the providers registered in
 `src/integrations/courier`; each adapter declares its credential fields and
@@ -251,31 +277,24 @@ committed or shared with the browser.
 server actions, services, page loads and route handlers. Administrator-only keys
 cannot be granted to a normal role. Store access is separate from role permissions.
 
-## Database tooling in restricted networks
+## PostgreSQL tooling
 
-Prisma normally downloads native engines from `binaries.prisma.sh`. Where that
-host is unreachable:
-
-- `scripts/setup-engines.mjs` copies the engines bundled inside the `prisma` npm
-  package and exports `PRISMA_SCHEMA_ENGINE_BINARY` /
-  `PRISMA_QUERY_ENGINE_LIBRARY`.
-- `scripts/prisma-engine-shim.mjs` implements the schema-engine JSON-RPC protocol
-  used by `prisma db push` / `migrate diff` (MySQL DDL generation, additive schema
-  application, safe `VARCHAR` widening, index reconciliation, FK ordering).
-- `scripts/with-engines.sh` wraps the repository's schema-push and schema-diff
-  commands with the shim. It is not a drop-in engine for Prisma's full
-  `migrate dev` / `migrate deploy` lifecycle.
+`prisma.config.ts` configures Prisma's JavaScript schema engine with the same
+`PrismaPg` adapter used by the application. `npm run db:migrate` explicitly
+applies the checked-in PostgreSQL migration history; the application does not
+change the schema during startup. `npm run db:reset` is deliberately separate
+and destructive, guarded by an exact database-name confirmation.
 
 ## Testing
 
 - `tests/unit` — money, dates, phone normalisation, permissions, order status
   matrix, pricing, courier adapters/capabilities, credential encryption, and the
   form-schema contract (cleared inputs arrive as null).
-- `tests/integration` — real MySQL, one test file per area: catalogue, inventory,
-  purchases, orders, transfers/adjustments, payments, administration, courier and
-  returns. `scripts/test-db.mjs` creates a missing test database or, after exact
-  `TEST_DB_RESET_CONFIRM` confirmation, clears rows from an existing test database
-  without dropping the database, then synchronizes the schema.
+- `tests/integration` — real PostgreSQL, one test file per area: catalogue,
+  inventory, purchases, orders, transfers/adjustments, payments, administration,
+  courier and returns. `scripts/test-db.mjs` creates a missing test database or,
+  after exact `TEST_DB_RESET_CONFIRM` confirmation, clears rows from an existing
+  test database without dropping it, then synchronizes the Prisma schema.
 
 Concurrency is covered by racing the same operation (concurrent sales, double
 dispatch, two simultaneous courier bookings, duplicate webhook deliveries) and

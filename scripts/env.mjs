@@ -2,10 +2,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export function loadEnv() {
+export function loadEnv(files = ['.env.local', '.env']) {
   // Match Next's local-first order while keeping explicitly exported variables
   // authoritative (dotenv-style, first file wins for keys not in process.env).
-  for (const file of ['.env.local', '.env']) {
+  for (const file of files) {
     const envPath = path.join(process.cwd(), file);
     if (!fs.existsSync(envPath)) continue;
     const content = fs.readFileSync(envPath, 'utf8');

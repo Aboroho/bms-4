@@ -13,8 +13,8 @@ export function unique(prefix: string): string {
 export async function resetDatabase(prisma: PrismaClient): Promise<void> {
   // Exchange orders and categories point back to parent rows, so their self-FKs
   // must be cleared before the rows can go.
-  await prisma.$executeRawUnsafe('UPDATE `Order` SET originalOrderId = NULL');
-  await prisma.$executeRawUnsafe('UPDATE `Category` SET parentId = NULL');
+  await prisma.$executeRawUnsafe('UPDATE "Order" SET "originalOrderId" = NULL');
+  await prisma.$executeRawUnsafe('UPDATE "Category" SET "parentId" = NULL');
   // Child-first deletion keeps FK constraints satisfied.
   const tables = [
     'OrderPaymentAssociation', 'CourierPayment', 'CourierEvent', 'CourierStatusOverride', 'CourierConsignment', 'Notification',
@@ -29,9 +29,9 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
     'IdempotencyKey', 'DocumentSequence', 'ActivityLog', 'AppSetting', 'Employee', 'UserStore',
     'User', 'Role', 'Permission', 'Session', 'Account', 'Verification', 'Store',
   ];
-  // DELETE (not TRUNCATE) so the whole reset can share one connection and run
-  // as a single transaction; TRUNCATE is DDL and implicitly commits.
-  await prisma.$transaction(tables.map((table) => prisma.$executeRawUnsafe(`DELETE FROM \`${table}\``)));
+  // DELETE (not TRUNCATE) so the reset remains transactional and preserves
+  // PostgreSQL identity/sequence state while respecting the explicit FK order.
+  await prisma.$transaction(tables.map((table) => prisma.$executeRawUnsafe(`DELETE FROM "${table}"`)));
 }
 
 export async function createStore(prisma: PrismaClient, name = unique('Store')) {

@@ -1,0 +1,46 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-bms}
+      POSTGRES_USER: ${POSTGRES_USER:-bms}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - bms_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-bms}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-bms}?schema=public
+      DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-10}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET in .env}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
+      NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Shoes & Bags BMS}
+      ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY: ${ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY:-}
+      ECOMMERCE_CRON_SECRET: ${ECOMMERCE_CRON_SECRET:-}
+      COURIER_CREDENTIALS_ENCRYPTION_KEY: ${COURIER_CREDENTIALS_ENCRYPTION_KEY:-}
+      STEADFAST_API_KEY: ${STEADFAST_API_KEY:-}
+      STEADFAST_SECRET_KEY: ${STEADFAST_SECRET_KEY:-}
+      STEADFAST_WEBHOOK_TOKEN: ${STEADFAST_WEBHOOK_TOKEN:-}
+      STEADFAST_API_BASE_URL: ${STEADFAST_API_BASE_URL:-}
+      UPLOAD_DIR: /app/storage/uploads
+    ports:
+      - "3000:3000"
+    volumes:
+      - bms_uploads:/app/storage/uploads
+
+volumes:
+  bms_postgres_data:
+  bms_uploads:

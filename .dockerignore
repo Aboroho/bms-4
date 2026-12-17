@@ -1,0 +1,14 @@
+.git
+.gitignore
+node_modules
+.next
+coverage
+build
+out
+*.log
+.env
+.env.*
+!.env.example
+storage
+.wasm-mysql
+.cache

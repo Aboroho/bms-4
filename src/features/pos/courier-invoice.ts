@@ -137,11 +137,11 @@ export async function searchCourierInvoiceOrders(
       ...(storeCondition ? [storeCondition] : []),
       ...(query ? [{
         OR: [
-          { code: { contains: query } },
-          { customerName: { contains: query } },
-          { customerPhone: { contains: query } },
-          { customerAltPhone: { contains: query } },
-          { consignment: { is: { consignmentId: { contains: query } } } },
+          { code: { contains: query, mode: 'insensitive' } },
+          { customerName: { contains: query, mode: 'insensitive' } },
+          { customerPhone: { contains: query, mode: 'insensitive' } },
+          { customerAltPhone: { contains: query, mode: 'insensitive' } },
+          { consignment: { is: { consignmentId: { contains: query, mode: 'insensitive' } } } },
         ],
       } satisfies Prisma.OrderWhereInput] : []),
     ],

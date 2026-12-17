@@ -37,10 +37,10 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
 
   const conditions: Prisma.ActivityLogWhereInput[] = [];
   if (activeModule) conditions.push({ module: activeModule });
-  if (overridesOnly) conditions.push({ OR: [{ action: { contains: 'OVERRIDE' } }, { reason: { not: null } }] });
+  if (overridesOnly) conditions.push({ OR: [{ action: { contains: 'OVERRIDE', mode: 'insensitive' } }, { reason: { not: null } }] });
   if (q) {
     conditions.push({
-      OR: [{ actorName: { contains: q } }, { entityRef: { contains: q } }, { action: { contains: q } }, { entityId: { contains: q } }],
+      OR: [{ actorName: { contains: q, mode: 'insensitive' } }, { entityRef: { contains: q, mode: 'insensitive' } }, { action: { contains: q, mode: 'insensitive' } }, { entityId: { contains: q, mode: 'insensitive' } }],
     });
   }
   const where: Prisma.ActivityLogWhereInput = conditions.length > 0 ? { AND: conditions } : {};

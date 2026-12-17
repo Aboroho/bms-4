@@ -647,10 +647,10 @@ function productWhereWithSearch(context: EcommerceApiContext, query?: string, pr
   }
   if (query) {
     where.OR = [
-      { title: { contains: query } },
-      { slug: { contains: query } },
-      { baseSku: { contains: query } },
-      { stockItems: { some: { isActive: true, sku: { contains: query } } } },
+      { title: { contains: query, mode: 'insensitive' } },
+      { slug: { contains: query, mode: 'insensitive' } },
+      { baseSku: { contains: query, mode: 'insensitive' } },
+      { stockItems: { some: { isActive: true, sku: { contains: query, mode: 'insensitive' } } } },
     ];
   }
   return where;

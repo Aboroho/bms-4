@@ -583,9 +583,9 @@ export async function listAdjustments(params: { storeId: string | null; q?: stri
   if (params.q) {
     conditions.push({
       OR: [
-        { code: { contains: params.q } },
-        { reason: { contains: params.q } },
-        { lines: { some: { stockItem: { is: { OR: [{ sku: { contains: params.q } }, { title: { contains: params.q } }] } } } } },
+        { code: { contains: params.q, mode: 'insensitive' } },
+        { reason: { contains: params.q, mode: 'insensitive' } },
+        { lines: { some: { stockItem: { is: { OR: [{ sku: { contains: params.q, mode: 'insensitive' } }, { title: { contains: params.q, mode: 'insensitive' } }] } } } } },
       ],
     });
   }

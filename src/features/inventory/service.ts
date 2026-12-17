@@ -107,9 +107,9 @@ function lineRefs(input: MovementInput): {
  * report a lock failure while the balance sat there unsued. Lookup by the
  * unique index finds the row whoever created it.
  *
- * `INSERT IGNORE` keeps this race-free without a read-then-write gap: a
- * concurrent transaction inserting the same key is ignored, and the following
- * `SELECT … FOR UPDATE` blocks on it until that transaction commits.
+ * `INSERT .. ON CONFLICT DO NOTHING` keeps this race-free without a
+ * read-then-write gap: a concurrent transaction inserting the same key is
+ * ignored, and the following `SELECT … FOR UPDATE` waits for that transaction.
  */
 async function lockBalances(
   tx: Tx,
@@ -121,24 +121,25 @@ async function lockBalances(
 
   for (const [, ref] of ordered) {
     await tx.$executeRaw`
-      INSERT IGNORE INTO InventoryBalance (id, stockItemId, storeId, bucket, quantity, version, updatedAt)
-      VALUES (${randomUUID().replace(/-/g, '')}, ${ref.stockItemId}, ${ref.storeId}, ${String(ref.bucket)}, 0, 0, NOW(3))
+      INSERT INTO "InventoryBalance" ("id", "stockItemId", "storeId", "bucket", "quantity", "version", "updatedAt")
+      VALUES (${randomUUID().replace(/-/g, '')}, ${ref.stockItemId}, ${ref.storeId}, ${String(ref.bucket)}, 0, 0, CURRENT_TIMESTAMP(3))
+      ON CONFLICT ("stockItemId", "bucket", "storeId") DO NOTHING
     `;
   }
 
   const result = new Map<string, { id: string; quantity: number }>();
   for (const [key, ref] of ordered) {
-    // `storeId` must be matched with `= NULL`-safe SQL: the business-wide buckets
-    // carry no store, and `WHERE storeId = NULL` matches nothing in MySQL.
+    // The business-wide buckets carry no store, so they need a dedicated
+    // IS NULL predicate (`= NULL` never matches a row in SQL).
     const rows = ref.storeId
       ? await tx.$queryRaw<Array<{ id: string; quantity: number }>>`
-          SELECT id, quantity FROM InventoryBalance
-          WHERE stockItemId = ${ref.stockItemId} AND bucket = ${String(ref.bucket)} AND storeId = ${ref.storeId}
+          SELECT "id", "quantity" FROM "InventoryBalance"
+          WHERE "stockItemId" = ${ref.stockItemId} AND "bucket" = ${String(ref.bucket)} AND "storeId" = ${ref.storeId}
           FOR UPDATE
         `
       : await tx.$queryRaw<Array<{ id: string; quantity: number }>>`
-          SELECT id, quantity FROM InventoryBalance
-          WHERE stockItemId = ${ref.stockItemId} AND bucket = ${String(ref.bucket)} AND storeId IS NULL
+          SELECT "id", "quantity" FROM "InventoryBalance"
+          WHERE "stockItemId" = ${ref.stockItemId} AND "bucket" = ${String(ref.bucket)} AND "storeId" IS NULL
           FOR UPDATE
         `;
     if (!rows[0]) throw new DomainError('An inventory balance row could not be locked. Please retry.', 'BALANCE_LOCK');
@@ -199,12 +200,13 @@ async function updateRackPending(tx: Tx, normalized: NormalizedMovement[]): Prom
 
   for (const delta of deltas) {
     await tx.$executeRaw`
-      INSERT IGNORE INTO RackPending (id, storeId, stockItemId, pendingIn, pendingOut, version, createdAt, updatedAt)
-      VALUES (${randomUUID().replace(/-/g, '')}, ${delta.storeId}, ${delta.stockItemId}, 0, 0, 0, NOW(3), NOW(3))
+      INSERT INTO "RackPending" ("id", "storeId", "stockItemId", "pendingIn", "pendingOut", "version", "createdAt", "updatedAt")
+      VALUES (${randomUUID().replace(/-/g, '')}, ${delta.storeId}, ${delta.stockItemId}, 0, 0, 0, CURRENT_TIMESTAMP(3), CURRENT_TIMESTAMP(3))
+      ON CONFLICT ("storeId", "stockItemId") DO NOTHING
     `;
     const rows = await tx.$queryRaw<Array<{ id: string; pendingIn: number; pendingOut: number; version: number }>>`
-      SELECT id, pendingIn, pendingOut, version FROM RackPending
-      WHERE storeId = ${delta.storeId} AND stockItemId = ${delta.stockItemId}
+      SELECT "id", "pendingIn", "pendingOut", "version" FROM "RackPending"
+      WHERE "storeId" = ${delta.storeId} AND "stockItemId" = ${delta.stockItemId}
       FOR UPDATE
     `;
     const pending = rows[0];

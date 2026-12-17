@@ -2,7 +2,7 @@
 
 A multi-store shoes & bags business management system built as a lean modular
 monolith: Next.js App Router + TypeScript (strict) + Tailwind/shadcn UI +
-Prisma + MySQL/MariaDB, with feature-first modules under `src/features`.
+Prisma 6 + PostgreSQL, with feature-first modules under `src/features`.
 
 ## Milestones
 
@@ -42,7 +42,7 @@ Prisma + MySQL/MariaDB, with feature-first modules under `src/features`.
   posted transfers and adjustments are corrected only by compensating movements
   that retain the original rows. There is no draft transfer or transfer shortfall
   recording.
-- **Money**: MySQL `DECIMAL(14,2)` + `Prisma.Decimal`; all arithmetic in
+- **Money**: PostgreSQL `NUMERIC(14,2)` + `Prisma.Decimal`; all arithmetic in
   `src/lib/money.ts` (half-up rounding, proportional allocation with remainder
   assigned to the retained line).
 - **Dates**: stored UTC, rendered and filtered in `Asia/Dhaka`
@@ -76,21 +76,18 @@ Prisma + MySQL/MariaDB, with feature-first modules under `src/features`.
   `requirePermission` / `requireStoreAccess`. Costs require `costs.view`; profit
   additionally requires `reports.profit`.
 
-## Database tooling in restricted networks
+## Database and deployment
 
-Prisma normally downloads native engines from `binaries.prisma.sh`. Where that
-host is unreachable:
-
-- `scripts/setup-engines.mjs` copies the engines bundled inside the `prisma`
-  npm package and exports `PRISMA_SCHEMA_ENGINE_BINARY` /
-  `PRISMA_QUERY_ENGINE_LIBRARY`.
-- `scripts/prisma-engine-shim.mjs` implements the schema-engine JSON-RPC
-  protocol used by `prisma db push` / `migrate diff` (MySQL DDL generation,
-  additive schema application, index reconciliation, FK ordering) and its
-  `--datasource` CLI pre-flight modes.
-- `scripts/with-engines.sh` wraps commands with those env vars; the npm scripts
-  (`db:migrate`, `db:reset`, `db:generate`) use it automatically and fall back
-  to the normal behaviour when the CDN is reachable.
+- PostgreSQL is the only supported database. Runtime, seed, test, and Prisma CLI
+  connections use `PrismaPg` and require a PostgreSQL `DATABASE_URL`.
+- `prisma/migrations/20261213160000_postgresql_current_baseline` is a complete
+  bootstrap migration for a new database. It replaces the former MySQL/MariaDB
+  history; it does not transfer application data from another database.
+- `npm run db:migrate` applies that history with Prisma `migrate deploy`, then
+  verifies database-only inventory policy and reconciles legacy courier payments.
+- Optional Docker Compose runs PostgreSQL 17 and the application with persistent
+  database and upload volumes. Secrets and database settings remain environment
+  supplied; the app container does not run migrations implicitly on startup.
 
 ## Assumptions recorded
 

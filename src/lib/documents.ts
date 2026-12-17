@@ -39,14 +39,14 @@ const PREFIX: Record<DocumentKind, string> = {
 export async function nextDocumentNumber(tx: Tx, kind: DocumentKind, width = 6): Promise<string> {
   const prefix = PREFIX[kind];
   await tx.$executeRaw`
-    INSERT INTO DocumentSequence (id, current) VALUES (${prefix}, 0)
-    ON DUPLICATE KEY UPDATE current = current
+    INSERT INTO "DocumentSequence" ("id", "current") VALUES (${prefix}, 0)
+    ON CONFLICT ("id") DO NOTHING
   `;
   const rows = await tx.$queryRaw<Array<{ current: number }>>`
-    SELECT current FROM DocumentSequence WHERE id = ${prefix} FOR UPDATE
+    SELECT "current" FROM "DocumentSequence" WHERE "id" = ${prefix} FOR UPDATE
   `;
   const next = (rows[0]?.current ?? 0) + 1;
-  await tx.$executeRaw`UPDATE DocumentSequence SET current = ${next} WHERE id = ${prefix}`;
+  await tx.$executeRaw`UPDATE "DocumentSequence" SET "current" = ${next} WHERE "id" = ${prefix}`;
   return `${prefix}-${String(next).padStart(width, '0')}`;
 }
 

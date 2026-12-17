@@ -126,13 +126,11 @@ async function drainQueue(): Promise<{ processed: number }> {
       const buffer = typeof bytes === 'string' ? Buffer.from(bytes, 'utf8') : Buffer.from(bytes);
       const fileName = reportFileName(result, { from: job.rangeFrom, to: job.rangeTo }, format);
       await prisma.$transaction(async (tx) => {
-        // The MariaDB adapter sends Bytes through the text-query API, where raw
-        // Buffer parameters are not binary-safe. Bind only base64 text and let
-        // the database decode it into the LongBlob column.
-        await tx.$executeRaw`UPDATE \`ReportExport\` SET \`content\` = FROM_BASE64(${buffer.toString('base64')}) WHERE \`id\` = ${job.id}`;
+        // The PostgreSQL bytea parameter is binary-safe through the pg adapter.
         await tx.reportExport.update({
           where: { id: job.id },
           data: {
+            content: buffer,
             status: 'READY',
             rowCount: result.table.rows.length,
             byteSize: buffer.byteLength,

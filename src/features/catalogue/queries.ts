@@ -38,9 +38,9 @@ export async function listProducts(filters: ProductListFilters): Promise<{ rows:
   const where: Prisma.ProductWhereInput = {};
   if (filters.q) {
     where.OR = [
-      { title: { contains: filters.q } },
-      { baseSku: { contains: filters.q } },
-      { variants: { some: { sku: { contains: filters.q } } } },
+      { title: { contains: filters.q, mode: 'insensitive' } },
+      { baseSku: { contains: filters.q, mode: 'insensitive' } },
+      { variants: { some: { sku: { contains: filters.q, mode: 'insensitive' } } } },
     ];
   }
   if (filters.status && filters.status !== 'ALL') where.status = filters.status;
@@ -148,11 +148,11 @@ export async function searchStockItems(query: string, storeId: string | null, li
       ...(query
         ? {
             OR: [
-              { sku: { contains: query } },
-              { title: { contains: query } },
-              { variantLabel: { contains: query } },
-              { product: { title: { contains: query } } },
-              { product: { baseSku: { contains: query } } },
+              { sku: { contains: query, mode: 'insensitive' } },
+              { title: { contains: query, mode: 'insensitive' } },
+              { variantLabel: { contains: query, mode: 'insensitive' } },
+              { product: { title: { contains: query, mode: 'insensitive' } } },
+              { product: { baseSku: { contains: query, mode: 'insensitive' } } },
             ],
           }
         : {}),

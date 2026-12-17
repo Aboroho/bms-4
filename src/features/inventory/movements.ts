@@ -121,10 +121,10 @@ export async function listMovements(filters: MovementFilters & { actorId?: strin
   if (filters.q) {
     conditions.push({
       OR: [
-        { referenceNumber: { contains: filters.q } },
-        { reason: { contains: filters.q } },
-        { stockItem: { is: { sku: { contains: filters.q } } } },
-        { stockItem: { is: { title: { contains: filters.q } } } },
+        { referenceNumber: { contains: filters.q, mode: 'insensitive' } },
+        { reason: { contains: filters.q, mode: 'insensitive' } },
+        { stockItem: { is: { sku: { contains: filters.q, mode: 'insensitive' } } } },
+        { stockItem: { is: { title: { contains: filters.q, mode: 'insensitive' } } } },
       ],
     });
   }

@@ -34,7 +34,7 @@ export async function findCustomersByPhone(rawPhone: string): Promise<CustomerMa
   if (!phone) return [];
   const customers = await prisma.customer.findMany({
     where: {
-      OR: [{ primaryPhone: { startsWith: phone } }, { altPhone: { startsWith: phone } }, { primaryPhone: { contains: phone } }],
+      OR: [{ primaryPhone: { startsWith: phone } }, { altPhone: { startsWith: phone } }, { primaryPhone: { contains: phone, mode: 'insensitive' } }],
       status: { not: 'ARCHIVED' },
     },
     take: 8,
@@ -302,17 +302,17 @@ export async function listCustomers(params: {
       params.q
         ? {
             OR: [
-              { name: { contains: params.q } },
-              { code: { contains: params.q } },
-              { primaryPhone: { contains: params.q } },
-              { altPhone: { contains: params.q } },
+              { name: { contains: params.q, mode: 'insensitive' } },
+              { code: { contains: params.q, mode: 'insensitive' } },
+              { primaryPhone: { contains: params.q, mode: 'insensitive' } },
+              { altPhone: { contains: params.q, mode: 'insensitive' } },
             ],
           }
         : {},
-      params.filterName ? { name: { contains: params.filterName } } : {},
+      params.filterName ? { name: { contains: params.filterName, mode: 'insensitive' } } : {},
       // Phone matches either the primary or the alternative number.
       params.filterPhone
-        ? { OR: [{ primaryPhone: { contains: params.filterPhone } }, { altPhone: { contains: params.filterPhone } }] }
+        ? { OR: [{ primaryPhone: { contains: params.filterPhone, mode: 'insensitive' } }, { altPhone: { contains: params.filterPhone, mode: 'insensitive' } }] }
         : {},
       params.status && params.status !== 'ALL' ? { status: params.status } : {},
       activityWhere,
@@ -421,14 +421,14 @@ export async function searchCustomers(rawQuery: string): Promise<CustomerMatch[]
   if (query.length < 2) return [];
   const digits = normalizePhone(query);
   const conditions: Prisma.CustomerWhereInput[] = [
-    { name: { contains: query } },
-    { code: { contains: query } },
-    { primaryPhone: { contains: query } },
-    { altPhone: { contains: query } },
+    { name: { contains: query, mode: 'insensitive' } },
+    { code: { contains: query, mode: 'insensitive' } },
+    { primaryPhone: { contains: query, mode: 'insensitive' } },
+    { altPhone: { contains: query, mode: 'insensitive' } },
   ];
   // A normalised phone lets "8801712…" and "01712…" find the same person.
   if (digits && digits !== query) {
-    conditions.push({ primaryPhone: { contains: digits } }, { altPhone: { contains: digits } });
+    conditions.push({ primaryPhone: { contains: digits, mode: 'insensitive' } }, { altPhone: { contains: digits, mode: 'insensitive' } });
   }
 
   const customers = await prisma.customer.findMany({

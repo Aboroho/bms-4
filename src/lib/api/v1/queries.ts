@@ -727,9 +727,9 @@ async function activityQuery(url: URL, user: SessionUser) {
   const conditions: Prisma.ActivityLogWhereInput[] = [];
   const activityModule = text(url, 'module');
   if (activityModule) conditions.push({ module: activityModule });
-  if (url.searchParams.get('overrides') === '1') conditions.push({ OR: [{ action: { contains: 'OVERRIDE' } }, { reason: { not: null } }] });
+  if (url.searchParams.get('overrides') === '1') conditions.push({ OR: [{ action: { contains: 'OVERRIDE', mode: 'insensitive' } }, { reason: { not: null } }] });
   const q = text(url, 'q');
-  if (q) conditions.push({ OR: [{ actorName: { contains: q } }, { entityRef: { contains: q } }, { action: { contains: q } }, { entityId: { contains: q } }] });
+  if (q) conditions.push({ OR: [{ actorName: { contains: q, mode: 'insensitive' } }, { entityRef: { contains: q, mode: 'insensitive' } }, { action: { contains: q, mode: 'insensitive' } }, { entityId: { contains: q, mode: 'insensitive' } }] });
   const where: Prisma.ActivityLogWhereInput = conditions.length ? { AND: conditions } : {};
   const [rows, total] = await Promise.all([
     prisma.activityLog.findMany({

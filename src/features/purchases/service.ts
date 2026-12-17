@@ -51,7 +51,7 @@ function canViewCosts(user: SessionUser): boolean {
 /** Serialize purchase stock actions before reading status, quantities or receipt history. */
 async function lockPurchaseRow(tx: Tx, purchaseId: string): Promise<void> {
   const rows = await tx.$queryRaw<Array<{ id: string }>>`
-    SELECT id FROM Purchase WHERE id = ${purchaseId} FOR UPDATE
+    SELECT "id" FROM "Purchase" WHERE "id" = ${purchaseId} FOR UPDATE
   `;
   if (rows.length === 0) throw new NotFoundError('Purchase');
 }
@@ -2039,7 +2039,7 @@ export async function listPurchases(params: {
     ...(params.vendorId ? { vendorId: params.vendorId } : {}),
     ...(params.status && params.status !== 'ALL' ? { status: params.status } : {}),
     ...(params.q
-      ? { OR: [{ code: { contains: params.q } }, { vendorName: { contains: params.q } }, { invoiceNo: { contains: params.q } }] }
+      ? { OR: [{ code: { contains: params.q, mode: 'insensitive' } }, { vendorName: { contains: params.q, mode: 'insensitive' } }, { invoiceNo: { contains: params.q, mode: 'insensitive' } }] }
       : {}),
   };
   const [rows, total] = await Promise.all([

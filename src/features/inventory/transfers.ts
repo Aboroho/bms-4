@@ -315,9 +315,9 @@ export async function listTransfers(params: {
   if (params.q) {
     conditions.push({
       OR: [
-        { code: { contains: params.q } },
-        { note: { contains: params.q } },
-        { lines: { some: { snapshotSku: { contains: params.q } } } },
+        { code: { contains: params.q, mode: 'insensitive' } },
+        { note: { contains: params.q, mode: 'insensitive' } },
+        { lines: { some: { snapshotSku: { contains: params.q, mode: 'insensitive' } } } },
       ],
     });
   }

@@ -1440,8 +1440,8 @@ async function processStoredCourierEvent(input: {
       // Different provider event IDs can arrive concurrently. Lock the parcel
       // and order before reading the saved timestamp/status so a stale event is
       // checked against the latest committed webhook, not a racing snapshot.
-      await tx.$queryRaw`SELECT id FROM CourierConsignment WHERE id = ${matchedConsignment.id} FOR UPDATE`;
-      await tx.$queryRaw`SELECT id FROM \`Order\` WHERE id = ${matchedConsignment.orderId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "CourierConsignment" WHERE "id" = ${matchedConsignment.id} FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${matchedConsignment.orderId} FOR UPDATE`;
       const consignment = await tx.courierConsignment.findUniqueOrThrow({
         where: { id: matchedConsignment.id },
         select: { id: true, orderId: true, status: true, metadata: true },

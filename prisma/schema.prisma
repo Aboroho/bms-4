@@ -3,7 +3,7 @@
 // All timestamps are stored in UTC and rendered in Asia/Dhaka.
 
 datasource db {
-  provider = "mysql"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
@@ -222,7 +222,7 @@ model User {
   isActive           Boolean     @default(true)
   mustChangePassword Boolean     @default(false)
   themePreference    String?     @db.VarChar(20)
-  lastLoginAt        DateTime?
+  lastLoginAt        DateTime? @db.Timestamptz(3)
   roleId             String
   role               Role        @relation(fields: [roleId], references: [id])
   primaryStoreId     String?
@@ -233,8 +233,8 @@ model User {
   employee           Employee?
   updatedInventoryRacks InventoryRack[] @relation("InventoryRackUpdatedBy")
   metadata           Json?
-  createdAt          DateTime    @default(now())
-  updatedAt          DateTime    @updatedAt
+  createdAt          DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime    @updatedAt @db.Timestamptz(3)
 
   @@index([roleId])
   @@index([isActive])
@@ -245,11 +245,11 @@ model Session {
   token     String   @unique @db.VarChar(191)
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  expiresAt DateTime
+  expiresAt DateTime @db.Timestamptz(3)
   ipAddress String?  @db.VarChar(60)
   userAgent String?  @db.VarChar(300)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
   @@index([userId])
 }
@@ -263,12 +263,12 @@ model Account {
   accessToken           String?   @db.Text
   refreshToken          String?   @db.Text
   idToken               String?   @db.Text
-  accessTokenExpiresAt  DateTime?
-  refreshTokenExpiresAt DateTime?
+  accessTokenExpiresAt  DateTime? @db.Timestamptz(3)
+  refreshTokenExpiresAt DateTime? @db.Timestamptz(3)
   scope                 String?   @db.VarChar(500)
   password              String?   @db.VarChar(255)
-  createdAt             DateTime  @default(now())
-  updatedAt             DateTime  @updatedAt
+  createdAt             DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime  @updatedAt @db.Timestamptz(3)
 
   @@index([userId])
 }
@@ -277,9 +277,9 @@ model Verification {
   id         String   @id @default(cuid())
   identifier String   @db.VarChar(191)
   value      String   @db.VarChar(191)
-  expiresAt  DateTime
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  expiresAt  DateTime @db.Timestamptz(3)
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
 
   @@index([identifier])
 }
@@ -294,8 +294,8 @@ model Role {
   rolePermissions RolePermission[]
   version         Int              @default(0)
   metadata        Json?
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
+  createdAt       DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime         @updatedAt @db.Timestamptz(3)
 }
 
 model Permission {
@@ -325,7 +325,7 @@ model UserStore {
   storeId   String
   store     Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
   isPrimary Boolean  @default(false)
-  createdAt DateTime @default(now())
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@unique([userId, storeId])
   @@index([storeId])
@@ -344,8 +344,8 @@ model Store {
   phone     String?   @db.VarChar(30)
   isActive  Boolean   @default(true)
   metadata  Json?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @db.Timestamptz(3)
 
   balances        InventoryBalance[]
   movementsOut    InventoryMovement[]   @relation("MovementSourceStore")
@@ -372,19 +372,19 @@ model Employee {
   email       String?   @db.VarChar(191)
   address     String?   @db.VarChar(500)
   designation String?   @db.VarChar(100)
-  joinDate    DateTime?
+  joinDate    DateTime? @db.Timestamptz(3)
   isActive    Boolean   @default(true)
   userId      String?   @unique
   user        User?     @relation(fields: [userId], references: [id])
   metadata    Json?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
 }
 
 model AppSetting {
   key       String   @id @db.VarChar(100)
   value     Json
-  updatedAt DateTime @updatedAt
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
 }
 
 /// Monotonic counters used for collision-resistant allocations (e.g. internal EAN-13 barcodes).
@@ -415,8 +415,8 @@ model EcommerceSite {
   carts              EcommerceCart[]
   coupons            EcommerceCoupon[]
   idempotencyRecords EcommerceIdempotencyRecord[]
-  createdAt          DateTime                     @default(now())
-  updatedAt          DateTime                     @updatedAt
+  createdAt          DateTime                     @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime                     @updatedAt @db.Timestamptz(3)
 
   @@index([isActive])
 }
@@ -443,8 +443,8 @@ model EcommerceSiteConfig {
   trackingWebhookSecret String?              @db.Text
   feedTokenHash         String?              @unique @db.Char(64)
   version               Int                  @default(0)
-  createdAt             DateTime             @default(now())
-  updatedAt             DateTime             @updatedAt
+  createdAt             DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime             @updatedAt @db.Timestamptz(3)
 
   @@index([orderStoreId])
 }
@@ -456,7 +456,7 @@ model EcommerceSiteStore {
   site      EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
   storeId   String
   store     Store         @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  createdAt DateTime      @default(now())
+  createdAt DateTime      @default(now()) @db.Timestamptz(3)
 
   @@id([siteId, storeId])
   @@index([storeId])
@@ -468,8 +468,8 @@ model EcommerceSiteProduct {
   productId   String
   product     Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
   isPublished Boolean       @default(true)
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
+  createdAt   DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime      @updatedAt @db.Timestamptz(3)
 
   @@id([siteId, productId])
   @@index([productId, isPublished])
@@ -489,10 +489,10 @@ model EcommerceApiCredential {
   isTest           Boolean       @default(false)
   createdById      String?       @db.VarChar(60)
   createdByName    String?       @db.VarChar(150)
-  expiresAt        DateTime?
-  revokedAt        DateTime?
-  lastUsedAt       DateTime?
-  createdAt        DateTime      @default(now())
+  expiresAt        DateTime? @db.Timestamptz(3)
+  revokedAt        DateTime? @db.Timestamptz(3)
+  lastUsedAt       DateTime? @db.Timestamptz(3)
+  createdAt        DateTime      @default(now()) @db.Timestamptz(3)
 
   @@index([siteId, revokedAt])
   @@index([siteId, isTest, createdById])
@@ -511,8 +511,8 @@ model EcommerceCustomerAccount {
   sessions     EcommerceCustomerSession[]
   orders       EcommerceOrder[]
   carts        EcommerceCart[]
-  createdAt    DateTime                   @default(now())
-  updatedAt    DateTime                   @updatedAt
+  createdAt    DateTime                   @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime                   @updatedAt @db.Timestamptz(3)
 
   @@unique([siteId, customerId])
   @@unique([siteId, email])
@@ -527,10 +527,10 @@ model EcommerceCustomerSession {
   accountId  String
   account    EcommerceCustomerAccount @relation(fields: [accountId, siteId], references: [id, siteId], onDelete: Cascade)
   tokenHash  String                   @unique @db.Char(64)
-  expiresAt  DateTime
-  revokedAt  DateTime?
-  lastUsedAt DateTime?
-  createdAt  DateTime                 @default(now())
+  expiresAt  DateTime @db.Timestamptz(3)
+  revokedAt  DateTime? @db.Timestamptz(3)
+  lastUsedAt DateTime? @db.Timestamptz(3)
+  createdAt  DateTime                 @default(now()) @db.Timestamptz(3)
 
   @@index([siteId, accountId, expiresAt])
 }
@@ -546,7 +546,7 @@ model EcommerceOrder {
   externalOrderId   String?                   @db.VarChar(120)
   requestHash       String?                   @db.Char(64)
   isTest            Boolean                   @default(false)
-  createdAt         DateTime                  @default(now())
+  createdAt         DateTime                  @default(now()) @db.Timestamptz(3)
 
   @@unique([siteId, externalOrderId])
   @@index([siteId, customerAccountId, createdAt])
@@ -560,8 +560,8 @@ model EcommerceIdempotencyRecord {
   requestHash String        @db.Char(64)
   orderId     String?       @unique
   order       Order?        @relation(fields: [orderId], references: [id], onDelete: SetNull)
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
+  createdAt   DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime      @updatedAt @db.Timestamptz(3)
 
   @@id([siteId, key])
   @@index([siteId, createdAt])
@@ -578,14 +578,14 @@ model EcommerceTrackingLog {
   payload        Json
   status         String        @default("PENDING") @db.VarChar(20)
   attempts       Int           @default(0)
-  nextAttemptAt  DateTime      @default(now())
+  nextAttemptAt  DateTime      @default(now()) @db.Timestamptz(3)
   leaseToken     String?       @db.VarChar(60)
-  leaseExpiresAt DateTime?
+  leaseExpiresAt DateTime? @db.Timestamptz(3)
   lastHttpStatus Int?
   lastError      String?       @db.VarChar(500)
-  deliveredAt    DateTime?
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
+  deliveredAt    DateTime? @db.Timestamptz(3)
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
 
   @@index([siteId, status, nextAttemptAt])
   @@index([status, leaseExpiresAt])
@@ -609,8 +609,8 @@ model EcommerceTrackingConfig {
   eventToggles               Json?
   dataMapping                Json?
   version                    Int           @default(0)
-  createdAt                  DateTime      @default(now())
-  updatedAt                  DateTime      @updatedAt
+  createdAt                  DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt                  DateTime      @updatedAt @db.Timestamptz(3)
 }
 
 /// Public and server-side event delivery records are deduplicated by the
@@ -627,14 +627,14 @@ model EcommerceTrackingEvent {
   payload        Json
   status         String        @default("PENDING") @db.VarChar(20)
   attempts       Int           @default(0)
-  nextAttemptAt  DateTime      @default(now())
+  nextAttemptAt  DateTime      @default(now()) @db.Timestamptz(3)
   leaseToken     String?       @db.VarChar(60)
-  leaseExpiresAt DateTime?
+  leaseExpiresAt DateTime? @db.Timestamptz(3)
   lastHttpStatus Int?
   lastError      String?       @db.VarChar(500)
-  deliveredAt    DateTime?
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
+  deliveredAt    DateTime? @db.Timestamptz(3)
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
 
   @@unique([siteId, platform, eventName, eventId])
   @@index([siteId, status, nextAttemptAt])
@@ -653,9 +653,9 @@ model EcommerceCart {
   tokenHash         String                    @unique @db.Char(64)
   items             Json
   couponCode        String?                   @db.VarChar(80)
-  expiresAt         DateTime
-  createdAt         DateTime                  @default(now())
-  updatedAt         DateTime                  @updatedAt
+  expiresAt         DateTime @db.Timestamptz(3)
+  createdAt         DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime                  @updatedAt @db.Timestamptz(3)
 
   @@index([siteId, customerAccountId, expiresAt])
 }
@@ -669,13 +669,13 @@ model EcommerceCoupon {
   discountType     String        @db.VarChar(10)
   discountValue    Decimal       @db.Decimal(14, 2)
   minSubtotal      Decimal       @default(0) @db.Decimal(14, 2)
-  startsAt         DateTime?
-  expiresAt        DateTime?
+  startsAt         DateTime? @db.Timestamptz(3)
+  expiresAt        DateTime? @db.Timestamptz(3)
   maxUses          Int?
   usageCount       Int           @default(0)
   isActive         Boolean       @default(true)
-  createdAt        DateTime      @default(now())
-  updatedAt        DateTime      @updatedAt
+  createdAt        DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime      @updatedAt @db.Timestamptz(3)
 
   @@unique([siteId, code])
   @@index([siteId, isActive, expiresAt])
@@ -694,8 +694,8 @@ model Category {
   children  Category[] @relation("CategoryTree")
   isActive  Boolean    @default(true)
   metadata  Json?
-  createdAt DateTime   @default(now())
-  updatedAt DateTime   @updatedAt
+  createdAt DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime   @updatedAt @db.Timestamptz(3)
   products  Product[]
 
   @@index([parentId])
@@ -707,8 +707,8 @@ model Brand {
   slug      String    @unique @db.VarChar(180)
   isActive  Boolean   @default(true)
   metadata  Json?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @db.Timestamptz(3)
   products  Product[]
 }
 
@@ -720,8 +720,8 @@ model Attribute {
   isActive          Boolean            @default(true)
   values            AttributeValue[]
   productAttributes ProductAttribute[]
-  createdAt         DateTime           @default(now())
-  updatedAt         DateTime           @updatedAt
+  createdAt         DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime           @updatedAt @db.Timestamptz(3)
 }
 
 model AttributeValue {
@@ -764,9 +764,9 @@ model Product {
   attributes        ProductAttribute[]
   metadata          Json?
   version           Int                @default(0)
-  createdAt         DateTime           @default(now())
-  updatedAt         DateTime           @updatedAt
-  archivedAt        DateTime?
+  createdAt         DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime           @updatedAt @db.Timestamptz(3)
+  archivedAt        DateTime? @db.Timestamptz(3)
   ecommerceSiteOverrides EcommerceSiteProduct[]
 
   @@index([categoryId])
@@ -832,8 +832,8 @@ model ProductVariant {
   stockItem     StockItem?
   metadata      Json?
   version       Int                       @default(0)
-  createdAt     DateTime                  @default(now())
-  updatedAt     DateTime                  @updatedAt
+  createdAt     DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime                  @updatedAt @db.Timestamptz(3)
 
   @@index([productId])
   @@index([isActive])
@@ -874,8 +874,8 @@ model StockItem {
   /// Current unit cost lives on the variant (policy §6); a purchase receipt records
   /// its own historical cost and never rewrites it.
   metadata          Json?
-  createdAt         DateTime        @default(now())
-  updatedAt         DateTime        @updatedAt
+  createdAt         DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime        @updatedAt @db.Timestamptz(3)
 
   balances        InventoryBalance[]
   movements       InventoryMovement[]
@@ -898,7 +898,7 @@ model StockItem {
 
 /// Current quantity of one variant in one bucket. Every named bucket except
 /// Null is store-scoped; Null is a black hole and has no balance row.
-/// Unique keys are split per scope because MySQL treats NULLs as distinct.
+/// PostgreSQL unique constraints permit multiple NULL values; actual balances are store-scoped, while the NULL bucket has no balance row.
 model InventoryBalance {
   id          String          @id @default(cuid())
   stockItemId String
@@ -908,7 +908,7 @@ model InventoryBalance {
   bucket      InventoryBucket
   quantity    Int             @default(0)
   version     Int             @default(0)
-  updatedAt   DateTime        @updatedAt
+  updatedAt   DateTime        @updatedAt @db.Timestamptz(3)
 
   @@unique([stockItemId, bucket, storeId], map: "balance_variant_bucket_store")
   @@index([bucket, storeId])
@@ -927,8 +927,8 @@ model InventoryRack {
   updatedBy     User?       @relation("InventoryRackUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
   updatedByName String?     @db.VarChar(150)
   version       Int         @default(0)
-  createdAt     DateTime    @default(now())
-  updatedAt     DateTime    @updatedAt
+  createdAt     DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime    @updatedAt @db.Timestamptz(3)
 
   @@unique([storeId, number], map: "inventory_rack_store_number")
   @@index([storeId])
@@ -944,8 +944,8 @@ model RackStock {
   stockItem   StockItem     @relation(fields: [stockItemId], references: [id], onDelete: Cascade)
   quantity    Int           @default(0)
   version     Int           @default(0)
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
+  createdAt   DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime      @updatedAt @db.Timestamptz(3)
 
   @@unique([rackId, stockItemId], map: "rack_stock_rack_item")
   @@index([stockItemId])
@@ -962,8 +962,8 @@ model RackPending {
   pendingIn   Int       @default(0)
   pendingOut  Int       @default(0)
   version     Int       @default(0)
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
 
   @@unique([storeId, stockItemId], map: "rack_pending_store_item")
   @@index([stockItemId])
@@ -995,10 +995,8 @@ model InventoryMovement {
    * Other reference types use one matching line column (database check, policy §2.2).
    */
   /**
-   * The typed line foreign keys deliberately have no referential actions: a
-   * MariaDB column with ON UPDATE CASCADE / ON DELETE SET NULL cannot also take
-   * part in a CHECK constraint. Restricting the delete is the correct rule here
-   * anyway — a document line holding movements is history and is never removed.
+   * Typed line references deliberately restrict deletes and updates: a document
+   * line holding movements is history and is never removed or detached.
    */
   orderLineId        String?
   orderLine          OrderLine?            @relation(fields: [orderLineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
@@ -1026,7 +1024,7 @@ model InventoryMovement {
   sourceAfter        Int?
   destinationAfter   Int?
   metadata           Json?
-  createdAt          DateTime              @default(now())
+  createdAt          DateTime              @default(now()) @db.Timestamptz(3)
 
   @@index([stockItemId, createdAt])
   @@index([movementType, createdAt])
@@ -1050,21 +1048,21 @@ model InventoryAdjustment {
   code                 String                    @unique @db.VarChar(30)
   storeId              String
   store                Store                     @relation(fields: [storeId], references: [id])
-  adjustmentDate       DateTime
+  adjustmentDate       DateTime @db.Timestamptz(3)
   reasonKind           AdjustmentReasonKind
   reason               String                    @db.VarChar(500)
   note                 String?                   @db.VarChar(500)
   status               InventoryAdjustmentStatus @default(DRAFT)
   /// Set when another adjustment's reversal created this replacement entry.
   reversesAdjustmentId String?                   @unique @db.VarChar(60)
-  postedAt             DateTime?
+  postedAt             DateTime? @db.Timestamptz(3)
   postedById           String?
   postedByName         String?                   @db.VarChar(150)
   /// Created by one person, posted (approved) by another where approval applies (§5.4).
-  approvedAt           DateTime?
+  approvedAt           DateTime? @db.Timestamptz(3)
   approvedById         String?
   approvedByName       String?                   @db.VarChar(150)
-  reversedAt           DateTime?
+  reversedAt           DateTime? @db.Timestamptz(3)
   reversedById         String?
   reversedByName       String?                   @db.VarChar(150)
   reversalReason       String?                   @db.VarChar(500)
@@ -1073,8 +1071,8 @@ model InventoryAdjustment {
   idempotencyKey       String?                   @unique @db.VarChar(80)
   version              Int                       @default(0)
   metadata             Json?
-  createdAt            DateTime                  @default(now())
-  updatedAt            DateTime                  @updatedAt
+  createdAt            DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime                  @updatedAt @db.Timestamptz(3)
 
   lines InventoryAdjustmentLine[]
 
@@ -1112,13 +1110,13 @@ model Transfer {
   fromStore      Store          @relation("TransferFromStore", fields: [fromStoreId], references: [id])
   toStoreId      String
   toStore        Store          @relation("TransferToStore", fields: [toStoreId], references: [id])
-  transferDate   DateTime
+  transferDate   DateTime @db.Timestamptz(3)
   status         TransferStatus @default(POSTED)
   note           String?        @db.VarChar(500)
-  postedAt       DateTime?
+  postedAt       DateTime? @db.Timestamptz(3)
   postedById     String?
   postedByName   String?        @db.VarChar(150)
-  reversedAt     DateTime?
+  reversedAt     DateTime? @db.Timestamptz(3)
   reversedById   String?
   reversedByName String?        @db.VarChar(150)
   reversalReason String?        @db.VarChar(500)
@@ -1127,8 +1125,8 @@ model Transfer {
   idempotencyKey String?        @unique @db.VarChar(80)
   version        Int            @default(0)
   metadata       Json?
-  createdAt      DateTime       @default(now())
-  updatedAt      DateTime       @updatedAt
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime       @updatedAt @db.Timestamptz(3)
 
   lines TransferLine[]
 
@@ -1171,8 +1169,8 @@ model Supplier {
   purchases     Purchase[]
   createdById   String?
   createdByName String?    @db.VarChar(150)
-  createdAt     DateTime   @default(now())
-  updatedAt     DateTime   @updatedAt
+  createdAt     DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime   @updatedAt @db.Timestamptz(3)
 
   @@unique([name])
   @@index([isActive])
@@ -1186,7 +1184,7 @@ model Purchase {
   /// can never change (policy §3.2).
   storeId             String
   store               Store             @relation(fields: [storeId], references: [id])
-  purchaseDate        DateTime
+  purchaseDate        DateTime @db.Timestamptz(3)
   vendorId            String?
   vendor              Supplier?         @relation(fields: [vendorId], references: [id])
   vendorName          String?           @db.VarChar(200)
@@ -1202,18 +1200,18 @@ model Purchase {
   receipts            PurchaseReceipt[]
   createdById         String?
   createdByName       String?           @db.VarChar(150)
-  completedAt         DateTime?
+  completedAt         DateTime? @db.Timestamptz(3)
   completedById       String?
   completedByName     String?           @db.VarChar(150)
-  cancelledAt         DateTime?
+  cancelledAt         DateTime? @db.Timestamptz(3)
   cancelledById       String?
   cancelledByName     String?           @db.VarChar(150)
   cancelReason        String?           @db.VarChar(500)
   idempotencyKey      String?           @unique @db.VarChar(80)
   version             Int               @default(0)
   metadata            Json?
-  createdAt           DateTime          @default(now())
-  updatedAt           DateTime          @updatedAt
+  createdAt           DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime          @updatedAt @db.Timestamptz(3)
 
   @@index([storeId, status])
   @@index([status])
@@ -1255,19 +1253,19 @@ model PurchaseReceipt {
   /// Always the purchase's store (policy §3.2); there is no per-receipt choice.
   storeId        String
   store          Store                 @relation(fields: [storeId], references: [id])
-  receivedAt     DateTime
+  receivedAt     DateTime @db.Timestamptz(3)
   note           String?               @db.VarChar(500)
   receivedById   String?
   receivedByName String?               @db.VarChar(150)
   lines          PurchaseReceiptLine[]
   idempotencyKey String?               @unique @db.VarChar(80)
   metadata       Json?
-  deletedAt      DateTime?
+  deletedAt      DateTime? @db.Timestamptz(3)
   deletedById    String?
   deletedByName  String?               @db.VarChar(150)
   deleteReason   String?               @db.VarChar(500)
-  createdAt      DateTime              @default(now())
-  updatedAt      DateTime              @default(now()) @updatedAt
+  createdAt      DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime              @default(now()) @updatedAt @db.Timestamptz(3)
 
   @@index([purchaseId, deletedAt])
   @@index([storeId, receivedAt])
@@ -1289,11 +1287,11 @@ model PurchaseReceiptLine {
   snapshotTitle  String          @db.VarChar(200)
   snapshotSku    String          @db.VarChar(80)
   metadata       Json?
-  deletedAt      DateTime?
+  deletedAt      DateTime? @db.Timestamptz(3)
   deletedById    String?
   deletedByName  String?         @db.VarChar(150)
   deleteReason   String?         @db.VarChar(500)
-  updatedAt      DateTime        @default(now()) @updatedAt
+  updatedAt      DateTime        @default(now()) @updatedAt @db.Timestamptz(3)
   inventoryMovements InventoryMovement[]
 
   @@unique([receiptId, purchaseLineId])
@@ -1316,9 +1314,9 @@ model Customer {
   addresses    CustomerAddress[]
   orders       Order[]
   metadata     Json?
-  createdAt    DateTime          @default(now())
-  updatedAt    DateTime          @updatedAt
-  archivedAt   DateTime?
+  createdAt    DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime          @updatedAt @db.Timestamptz(3)
+  archivedAt   DateTime? @db.Timestamptz(3)
   ecommerceAccounts EcommerceCustomerAccount[]
 
   @@index([primaryPhone])
@@ -1338,8 +1336,8 @@ model CustomerAddress {
   postCode    String?  @db.VarChar(20)
   isDefault   Boolean  @default(false)
   metadata    Json?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
 
   @@index([customerId])
 }
@@ -1354,7 +1352,7 @@ model Order {
   channel          OrderChannel     @default(FACEBOOK)
   storeId          String
   store            Store            @relation(fields: [storeId], references: [id])
-  orderDate        DateTime
+  orderDate        DateTime @db.Timestamptz(3)
   /// Derived from line-item quantities (policy §8.2). Never independently editable.
   status           OrderStatus      @default(PENDING)
   courierStatus    CourierStatus    @default(NOT_BOOKED)
@@ -1399,8 +1397,8 @@ model Order {
 
   /// Independent flag for courier delivery reports that conflict with recorded line outcomes.
   attentionNeeded             Boolean           @default(false)
-  attentionNeededAt           DateTime?
-  attentionNeededResolvedAt   DateTime?
+  attentionNeededAt           DateTime? @db.Timestamptz(3)
+  attentionNeededResolvedAt   DateTime? @db.Timestamptz(3)
   attentionNeededResolvedById String?           @db.VarChar(60)
   attentionNeededResolution   String?           @db.VarChar(500)
   courierSyncStatus           CourierSyncStatus @default(OK)
@@ -1430,16 +1428,16 @@ model Order {
 
   createdById    String?
   createdByName  String?   @db.VarChar(150)
-  confirmedAt    DateTime?
-  dispatchedAt   DateTime?
-  deliveredAt    DateTime?
-  cancelledAt    DateTime?
+  confirmedAt    DateTime? @db.Timestamptz(3)
+  dispatchedAt   DateTime? @db.Timestamptz(3)
+  deliveredAt    DateTime? @db.Timestamptz(3)
+  cancelledAt    DateTime? @db.Timestamptz(3)
   cancelReason   String?   @db.VarChar(500)
   idempotencyKey String?   @unique @db.VarChar(80)
   version        Int       @default(0)
   metadata       Json?
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
 
   @@index([storeId, status])
   @@index([status])
@@ -1481,7 +1479,7 @@ model OrderLine {
   /// One status per quantity line (policy §7). Partial transitions split this row.
   status              OrderLineStatus @default(PENDING)
   productCostSnapshot Decimal?        @db.Decimal(14, 2)
-  costSnapshotAt      DateTime?
+  costSnapshotAt      DateTime? @db.Timestamptz(3)
 
   /// Cumulative units of this line that entered return processing (drives the returnable balance).
   returnedQuantity  Int            @default(0)
@@ -1500,8 +1498,8 @@ model OrderLine {
   returnEntries     ReturnEntry[]
   refunds           Refund[]
   metadata          Json?
-  createdAt         DateTime       @default(now())
-  updatedAt         DateTime       @updatedAt
+  createdAt         DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime       @updatedAt @db.Timestamptz(3)
 
   @@index([orderId])
   @@index([stockItemId])
@@ -1523,7 +1521,7 @@ model OrderStatusHistory {
   actorId     String?
   actorName   String?  @db.VarChar(150)
   isSystem    Boolean  @default(false)
-  createdAt   DateTime @default(now())
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([orderId, createdAt])
   @@index([orderId, orderLineId, createdAt])
@@ -1538,7 +1536,7 @@ model OrderDeliveryLog {
   actorId   String?
   actorName String?  @db.VarChar(150)
   isSystem  Boolean  @default(false)
-  createdAt DateTime @default(now())
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([orderId])
 }
@@ -1566,8 +1564,8 @@ model ReturnEntry {
   actorId        String?
   actorName      String?          @db.VarChar(150)
   metadata       Json?
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @updatedAt
+  createdAt      DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime         @updatedAt @db.Timestamptz(3)
 
   @@index([orderId])
   @@index([orderLineId])
@@ -1585,15 +1583,15 @@ model ExchangeLink {
   /// PROCESSING → EXCHANGED (original received & accepted) or CANCELLED (replacement cancelled).
   status          String    @default("PROCESSING") @db.VarChar(20)
   transitStoreId  String?
-  acceptedAt      DateTime?
+  acceptedAt      DateTime? @db.Timestamptz(3)
   acceptedById    String?
   acceptedByName  String?   @db.VarChar(150)
   actorId         String?
   actorName       String?   @db.VarChar(150)
   reversalReason  String?   @db.VarChar(500)
   metadata        Json?
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+  createdAt       DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @db.Timestamptz(3)
 
   @@unique([originalLineId, exchangeOrderId])
   @@index([originalOrderId])
@@ -1608,7 +1606,7 @@ model Refund {
   orderLineId    String?
   orderLine      OrderLine?       @relation(fields: [orderLineId], references: [id])
   amount         Decimal          @db.Decimal(14, 2)
-  refundDate     DateTime
+  refundDate     DateTime @db.Timestamptz(3)
   method         RefundMethod
   reasonKind     RefundReasonKind
   note           String?          @db.VarChar(500)
@@ -1616,9 +1614,9 @@ model Refund {
   overrideReason String?          @db.VarChar(500)
   actorId        String?
   actorName      String?          @db.VarChar(150)
-  editedAt       DateTime?
+  editedAt       DateTime? @db.Timestamptz(3)
   metadata       Json?
-  createdAt      DateTime         @default(now())
+  createdAt      DateTime         @default(now()) @db.Timestamptz(3)
 
   @@index([orderId])
   @@index([refundDate])
@@ -1645,8 +1643,8 @@ model CourierAccount {
   /// means the adapter's default; null means the courier has no payment API.
   paymentApiPath  String?  @db.VarChar(1000)
   metadata        Json?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
 }
 
 model CourierConsignment {
@@ -1665,9 +1663,9 @@ model CourierConsignment {
   note             String?   @db.VarChar(500)
   requestPayload   Json?
   responsePayload  Json?
-  submittedAt      DateTime  @default(now())
+  submittedAt      DateTime  @default(now()) @db.Timestamptz(3)
   submittedById    String?
-  cancelledAt      DateTime?
+  cancelledAt      DateTime? @db.Timestamptz(3)
   metadata         Json?
 
   @@index([consignmentId])
@@ -1688,8 +1686,8 @@ model CourierEvent {
   processingResult String?   @db.VarChar(500)
   processed        Boolean   @default(false)
   signatureValid   Boolean   @default(true)
-  receivedAt       DateTime  @default(now())
-  processedAt      DateTime?
+  receivedAt       DateTime  @default(now()) @db.Timestamptz(3)
+  processedAt      DateTime? @db.Timestamptz(3)
 
   @@unique([provider, providerEventId])
   @@index([orderId])
@@ -1702,7 +1700,7 @@ model CourierStatusOverride {
   reason    String   @db.VarChar(500)
   actorId   String?
   actorName String?  @db.VarChar(150)
-  createdAt DateTime @default(now())
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
 }
 
 model CourierPayment {
@@ -1717,7 +1715,7 @@ model CourierPayment {
   paidBills           Int?
   /// Set when a manual entry could not be verified with the courier (spec 12.3).
   verificationError   String?                   @db.VarChar(500)
-  paidAt              DateTime?
+  paidAt              DateTime? @db.Timestamptz(3)
   /// Effective total received used by reconciliation; mirrors the latest API total or manual override.
   amount              Decimal                   @db.Decimal(14, 2)
   /// Original total collected reported by the courier (or derived only from its complete order rows).
@@ -1740,8 +1738,8 @@ model CourierPayment {
   isVerified          Boolean                   @default(false)
   rawPayload          Json?
   metadata            Json?
-  createdAt           DateTime                  @default(now())
-  updatedAt           DateTime                  @updatedAt
+  createdAt           DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime                  @updatedAt @db.Timestamptz(3)
   associations        OrderPaymentAssociation[]
   unmatchedRecords    CourierPaymentUnmatched[]
 
@@ -1769,10 +1767,10 @@ model CourierPaymentUnmatched {
   /// Original item-level statement row, with credential-like fields redacted.
   rawPayload        Json?
   /// Cleared once staff match the reference to an order.
-  resolvedAt        DateTime?
+  resolvedAt        DateTime? @db.Timestamptz(3)
   resolvedOrderId   String?
   resolvedActorName String?        @db.VarChar(150)
-  createdAt         DateTime       @default(now())
+  createdAt         DateTime       @default(now()) @db.Timestamptz(3)
 
   @@unique([courierPaymentId, reference])
   @@index([courierPaymentId])
@@ -1784,7 +1782,7 @@ model OrderPaymentAssociation {
   order              Order          @relation(fields: [orderId], references: [id])
   courierPaymentId   String
   courierPayment     CourierPayment @relation(fields: [courierPaymentId], references: [id])
-  /// Nullable uniqueness key: populated iff active, enforcing at most one live payment per order in MySQL.
+  /// Nullable uniqueness key: populated iff active, enforcing at most one live payment per order.
   activeOrderId      String?        @unique @db.VarChar(191)
   amount             Decimal        @db.Decimal(14, 2)
   /// Per-order courier delivery deduction; never the customer's Order.deliveryCharge.
@@ -1802,13 +1800,13 @@ model OrderPaymentAssociation {
   isActive           Boolean        @default(true)
   /// Explicit manual removals/replacements must not be recreated by the next API resync.
   suppressAutomaticMatch Boolean    @default(false)
-  replacedAt         DateTime?
+  replacedAt         DateTime? @db.Timestamptz(3)
   replacedReason     String?        @db.VarChar(500)
   actorId            String?
   actorName          String?        @db.VarChar(150)
   metadata           Json?
-  createdAt          DateTime       @default(now())
-  updatedAt          DateTime       @updatedAt
+  createdAt          DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime       @updatedAt @db.Timestamptz(3)
 
   @@index([orderId, isActive])
   @@index([courierPaymentId])
@@ -1834,7 +1832,7 @@ model ActivityLog {
   storeId    String?
   ipAddress  String?  @db.VarChar(60)
   metadata   Json?
-  createdAt  DateTime @default(now())
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([module, createdAt])
   @@index([entityType, entityId])
@@ -1858,11 +1856,11 @@ model Notification {
   entityType         String?              @db.VarChar(40)
   entityId           String?              @db.VarChar(60)
   isRead             Boolean              @default(false)
-  readAt             DateTime?
-  resolvedAt         DateTime?
+  readAt             DateTime? @db.Timestamptz(3)
+  resolvedAt         DateTime? @db.Timestamptz(3)
   isResolved         Boolean              @default(false)
   metadata           Json?
-  createdAt          DateTime             @default(now())
+  createdAt          DateTime             @default(now()) @db.Timestamptz(3)
 
   @@index([storeId, isRead])
   @@index([createdAt])
@@ -1874,7 +1872,7 @@ model IdempotencyKey {
   key       String   @unique @db.VarChar(120)
   scope     String   @db.VarChar(60)
   resultRef String?  @db.VarChar(60)
-  createdAt DateTime @default(now())
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([createdAt])
 }
@@ -1899,11 +1897,11 @@ model ReportExport {
   error         String?   @db.VarChar(500)
   fileName      String?   @db.VarChar(200)
   /// The finished file, kept only for a day.
-  content       Bytes?    @db.LongBlob
+  content       Bytes?
   downloadCount Int       @default(0)
-  completedAt   DateTime?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  completedAt   DateTime? @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime  @updatedAt @db.Timestamptz(3)
 
   @@index([userId, createdAt])
   @@index([status])

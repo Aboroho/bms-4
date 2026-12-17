@@ -6,7 +6,7 @@ let ecommercePrisma: typeof import('@/lib/db')['prisma'];
 
 beforeAll(async () => {
   const oldDatabaseUrl = process.env.DATABASE_URL;
-  process.env.DATABASE_URL ??= 'mysql://unit:unit@127.0.0.1:3306/bms_unit_test';
+  process.env.DATABASE_URL ??= 'postgresql://unit:unit@127.0.0.1:5432/bms_unit_test';
   process.env.ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY = '4d70a2c9f85b3e61d4c02a78ef9b51364a7c0d2e5f9183b6a4c07d9e2f5b8163';
   const api = await import('@/lib/ecommerce/api');
   cryptoHelpers = await import('@/features/ecommerce/credentials');

@@ -37,9 +37,9 @@ export async function listSuppliers(params: { q?: string; status?: 'ALL' | 'ACTI
       ...(q
         ? {
             OR: [
-              { name: { contains: q } },
-              { contactPerson: { contains: q } },
-              { phone: { contains: q } },
+              { name: { contains: q, mode: 'insensitive' } },
+              { contactPerson: { contains: q, mode: 'insensitive' } },
+              { phone: { contains: q, mode: 'insensitive' } },
             ],
           }
         : {}),

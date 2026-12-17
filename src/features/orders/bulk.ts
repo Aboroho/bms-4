@@ -397,9 +397,9 @@ export async function bulkBookAllConfirmed(
     const q = input.filters.q;
     conditions.push({
       OR: [
-        { code: { contains: q } },
-        { customerName: { contains: q } },
-        { customerPhone: { contains: q } },
+        { code: { contains: q, mode: 'insensitive' } },
+        { customerName: { contains: q, mode: 'insensitive' } },
+        { customerPhone: { contains: q, mode: 'insensitive' } },
       ],
     });
   }

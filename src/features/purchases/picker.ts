@@ -74,7 +74,7 @@ export async function listPurchasePickerProducts(params: {
     status: 'ACTIVE',
     ...HAS_STOCK_ITEM,
     ...(params.q
-      ? { OR: [{ title: { contains: params.q } }, { baseSku: { contains: params.q } }] }
+      ? { OR: [{ title: { contains: params.q, mode: 'insensitive' } }, { baseSku: { contains: params.q, mode: 'insensitive' } }] }
       : {}),
     ...(params.categoryId ? { categoryId: params.categoryId } : {}),
     ...(params.brandId ? { brandId: params.brandId } : {}),

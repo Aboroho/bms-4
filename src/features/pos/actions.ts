@@ -241,12 +241,12 @@ export const searchPriceTagVariantsAction = guardedAction(
       ...(q
         ? {
             OR: [
-              { sku: { contains: q } },
-              { barcode: { contains: q } },
-              { title: { contains: q } },
-              { variantLabel: { contains: q } },
-              { product: { is: { title: { contains: q } } } },
-              { product: { is: { baseSku: { contains: q } } } },
+              { sku: { contains: q, mode: 'insensitive' } },
+              { barcode: { contains: q, mode: 'insensitive' } },
+              { title: { contains: q, mode: 'insensitive' } },
+              { variantLabel: { contains: q, mode: 'insensitive' } },
+              { product: { is: { title: { contains: q, mode: 'insensitive' } } } },
+              { product: { is: { baseSku: { contains: q, mode: 'insensitive' } } } },
             ],
           }
         : {}),

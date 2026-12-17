@@ -199,7 +199,7 @@ export async function listOrderPickerProducts(params: {
     // A product is sellable when it has an active stock item either through a
     // variant (VARIANT products) or directly (REGULAR products).
     stockItems: { some: { isActive: true } },
-    ...(params.q ? { OR: [{ title: { contains: params.q } }, { baseSku: { contains: params.q } }] } : {}),
+    ...(params.q ? { OR: [{ title: { contains: params.q, mode: 'insensitive' } }, { baseSku: { contains: params.q, mode: 'insensitive' } }] } : {}),
     ...(params.categoryId ? { categoryId: params.categoryId } : {}),
     ...(params.brandId ? { brandId: params.brandId } : {}),
   };

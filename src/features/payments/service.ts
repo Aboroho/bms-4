@@ -267,11 +267,11 @@ export async function listCourierPayments(params: PaymentListFilters) {
   if (params.q) {
     conditions.push({
       OR: [
-        { paymentId: { contains: params.q } },
-        { provider: { contains: params.q } },
-        { associations: { some: { order: { code: { contains: params.q } } } } },
-        { associations: { some: { order: { consignment: { is: { consignmentId: { contains: params.q } } } } } } },
-        { unmatchedRecords: { some: { reference: { contains: params.q } } } },
+        { paymentId: { contains: params.q, mode: 'insensitive' } },
+        { provider: { contains: params.q, mode: 'insensitive' } },
+        { associations: { some: { order: { code: { contains: params.q, mode: 'insensitive' } } } } },
+        { associations: { some: { order: { consignment: { is: { consignmentId: { contains: params.q, mode: 'insensitive' } } } } } } },
+        { unmatchedRecords: { some: { reference: { contains: params.q, mode: 'insensitive' } } } },
       ],
     });
   }
@@ -427,11 +427,11 @@ export async function matchableOrders(q?: string, limit = 25, includeAssociated 
   if (q) {
     conditions.push({
       OR: [
-        { code: { contains: q } },
-        { customerName: { contains: q } },
-        { customerPhone: { contains: q } },
-        { consignment: { is: { consignmentId: { contains: q } } } },
-        { consignment: { is: { trackingCode: { contains: q } } } },
+        { code: { contains: q, mode: 'insensitive' } },
+        { customerName: { contains: q, mode: 'insensitive' } },
+        { customerPhone: { contains: q, mode: 'insensitive' } },
+        { consignment: { is: { consignmentId: { contains: q, mode: 'insensitive' } } } },
+        { consignment: { is: { trackingCode: { contains: q, mode: 'insensitive' } } } },
       ],
     });
   }

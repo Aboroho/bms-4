@@ -1589,8 +1589,8 @@ async function orderListConditions(params: OrderListFilters, includeStatus: bool
   if (params.courierStatus) conditions.push({ courierStatus: params.courierStatus as never });
   if (params.settlement) conditions.push({ settlementStatus: params.settlement as never });
   if (params.channel) conditions.push({ channel: params.channel as never });
-  if (params.customerName) conditions.push({ customerName: { contains: params.customerName } });
-  if (params.district) conditions.push({ deliveryDistrict: { contains: params.district } });
+  if (params.customerName) conditions.push({ customerName: { contains: params.customerName, mode: 'insensitive' } });
+  if (params.district) conditions.push({ deliveryDistrict: { contains: params.district, mode: 'insensitive' } });
   if (params.isExchange === 'yes') conditions.push({ isExchange: true });
   if (params.isExchange === 'no') conditions.push({ isExchange: false });
   if (params.courierProvider) conditions.push({ consignment: { provider: params.courierProvider } });
@@ -1601,7 +1601,7 @@ async function orderListConditions(params: OrderListFilters, includeStatus: bool
     conditions.push({
       lines: {
         some: {
-          OR: [{ productTitle: { contains: params.product } }, { sku: { contains: params.product } }, { variantLabel: { contains: params.product } }],
+          OR: [{ productTitle: { contains: params.product, mode: 'insensitive' } }, { sku: { contains: params.product, mode: 'insensitive' } }, { variantLabel: { contains: params.product, mode: 'insensitive' } }],
         },
       },
     });
@@ -1613,13 +1613,13 @@ async function orderListConditions(params: OrderListFilters, includeStatus: bool
     const digits = params.q.replace(/[^\d]/g, '');
     conditions.push({
       OR: [
-        { code: { contains: params.q } },
-        { customerName: { contains: params.q } },
-        { customerPhone: { contains: params.q } },
-        { customerAltPhone: { contains: params.q } },
-        { consignment: { trackingCode: { contains: params.q } } },
+        { code: { contains: params.q, mode: 'insensitive' } },
+        { customerName: { contains: params.q, mode: 'insensitive' } },
+        { customerPhone: { contains: params.q, mode: 'insensitive' } },
+        { customerAltPhone: { contains: params.q, mode: 'insensitive' } },
+        { consignment: { trackingCode: { contains: params.q, mode: 'insensitive' } } },
         ...(digits.length >= 3
-          ? [{ customerPhone: { contains: digits } }, { customerAltPhone: { contains: digits } }, { consignment: { trackingCode: { contains: digits } } }]
+          ? [{ customerPhone: { contains: digits, mode: 'insensitive' as const } }, { customerAltPhone: { contains: digits, mode: 'insensitive' as const } }, { consignment: { trackingCode: { contains: digits, mode: 'insensitive' as const } } }]
           : []),
       ],
     });

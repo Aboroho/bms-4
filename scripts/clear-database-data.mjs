@@ -1,61 +1,57 @@
 #!/usr/bin/env node
-import mariadb from 'mariadb';
+import { Client } from 'pg';
 import { loadEnv } from './env.mjs';
 
 loadEnv();
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error('DATABASE_URL is required to clear database rows.');
-
 const url = new URL(databaseUrl);
+if (url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') {
+  throw new Error('Database row clearing requires a PostgreSQL DATABASE_URL.');
+}
+
 const database = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
 if (!database) throw new Error('DATABASE_URL must include a database name.');
 if (process.env.RESET_DATABASE_NAME !== database) {
   throw new Error(`Refusing to clear database rows: set RESET_DATABASE_NAME=${database} to confirm the exact target.`);
 }
-if (['information_schema', 'mysql', 'performance_schema', 'sys'].includes(database.toLowerCase())) {
+if (['postgres', 'template0', 'template1'].includes(database.toLowerCase())) {
   throw new Error(`Refusing to clear system database ${database}.`);
 }
+const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
 const localHosts = new Set(['localhost', '127.0.0.1', '::1']);
-if (!localHosts.has(url.hostname.toLowerCase()) && process.env.ALLOW_REMOTE_DATABASE_RESET !== 'YES') {
+if (!localHosts.has(host) && process.env.ALLOW_REMOTE_DATABASE_RESET !== 'YES') {
   throw new Error('Refusing to clear a non-local database without ALLOW_REMOTE_DATABASE_RESET=YES.');
 }
 if (database.toLowerCase().startsWith('bms_test') && process.env.ALLOW_TEST_DATABASE_RESET !== 'YES') {
   throw new Error('Refusing to clear a test database without ALLOW_TEST_DATABASE_RESET=YES.');
 }
 
-const connection = await mariadb.createConnection({
-  host: url.hostname,
-  port: Number(url.port || 3306),
-  user: decodeURIComponent(url.username),
-  password: decodeURIComponent(url.password),
-  database,
-  connectTimeout: 10_000,
-});
-
-const quoteIdentifier = (name) => `\`${String(name).replace(/`/g, '``')}\``;
+const client = new Client({ connectionString: databaseUrl, connectionTimeoutMillis: 10_000, application_name: 'bms-clear-database' });
+const quoteIdentifier = (name) => `"${String(name).replace(/"/g, '""')}"`;
 try {
-  const tables = await connection.query(
-    `SELECT TABLE_NAME FROM information_schema.TABLES
-     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'
-     ORDER BY TABLE_NAME`,
+  await client.connect();
+  const tables = await client.query(
+    `SELECT table_name FROM information_schema.tables
+     WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+       AND table_name <> '_prisma_migrations'
+     ORDER BY table_name`,
   );
-  await connection.query('SET FOREIGN_KEY_CHECKS = 0');
-  await connection.beginTransaction();
-  let deletedRows = 0;
-  try {
-    for (const row of tables) {
-      const tableName = String(row.TABLE_NAME);
-      const result = await connection.query(`DELETE FROM ${quoteIdentifier(tableName)}`);
-      deletedRows += Number(result.affectedRows ?? 0);
+  if (tables.rowCount > 0) {
+    const names = tables.rows.map((row) => `public.${quoteIdentifier(row.table_name)}`);
+    await client.query('BEGIN');
+    try {
+      await client.query(`TRUNCATE TABLE ${names.join(', ')} RESTART IDENTITY CASCADE`);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
     }
-    await connection.commit();
-  } catch (error) {
-    await connection.rollback();
-    throw error;
-  } finally {
-    await connection.query('SET FOREIGN_KEY_CHECKS = 1');
   }
-  console.log(`Cleared ${deletedRows} row(s) from ${tables.length} table(s) in database ${database}; database and schema were preserved.`);
+  console.log(
+    `Cleared application rows from ${tables.rowCount} table(s) in PostgreSQL database ${database}; ` +
+      'the database, schema, and Prisma migration history were preserved.',
+  );
 } finally {
-  await connection.end();
+  await client.end();
 }

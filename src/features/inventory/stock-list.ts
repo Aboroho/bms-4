@@ -137,10 +137,10 @@ export async function getInventoryOverview(params: {
   if (params.q) {
     itemFilters.push({
       OR: [
-        { sku: { contains: params.q } },
-        { title: { contains: params.q } },
-        { product: { is: { title: { contains: params.q } } } },
-        { product: { is: { baseSku: { contains: params.q } } } },
+        { sku: { contains: params.q, mode: 'insensitive' } },
+        { title: { contains: params.q, mode: 'insensitive' } },
+        { product: { is: { title: { contains: params.q, mode: 'insensitive' } } } },
+        { product: { is: { baseSku: { contains: params.q, mode: 'insensitive' } } } },
       ],
     });
   }

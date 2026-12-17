@@ -10,18 +10,14 @@ import { prisma, type Tx } from '@/lib/db';
  * movement write path); this module only owns transaction retry semantics.
  */
 
-/**
- * MySQL error codes that are safe to retry: the transaction was rolled back by
- * the server and nothing was committed.
- *   1213 = deadlock, 1205 = lock wait timeout.
- */
-const RETRYABLE_TX_CODES = new Set(['1213', '1205', 'P2034']);
+/** PostgreSQL transaction failures that guarantee the transaction was rolled back. */
+const RETRYABLE_TX_CODES = new Set(['40P01', '40001', '55P03', 'P2034']);
 
 function isRetryableTransactionError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const candidate = error as { code?: unknown; message?: unknown };
   if (typeof candidate.code === 'string' && RETRYABLE_TX_CODES.has(candidate.code)) return true;
-  return typeof candidate.message === 'string' && /Deadlock found|Lock wait timeout/i.test(candidate.message);
+  return typeof candidate.message === 'string' && /deadlock detected|could not serialize access|lock not available/i.test(candidate.message);
 }
 
 /**

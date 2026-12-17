@@ -1200,7 +1200,7 @@ export async function listReturns(user: SessionUser, params: { status?: string; 
     conditions.push({ order: { is: { storeId: { in: user.storeIds.length ? user.storeIds : ['__none__'] } } } });
   }
   if (params.status && params.status !== 'ALL') conditions.push({ status: params.status });
-  if (params.q) conditions.push({ OR: [{ code: { contains: params.q } }, { order: { is: { code: { contains: params.q } } } }] });
+  if (params.q) conditions.push({ OR: [{ code: { contains: params.q, mode: 'insensitive' } }, { order: { is: { code: { contains: params.q, mode: 'insensitive' } } } }] });
   const where: Prisma.ReturnEntryWhereInput = conditions.length > 0 ? { AND: conditions } : {};
   return prisma.returnEntry.findMany({
     where,

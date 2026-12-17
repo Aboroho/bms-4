@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 /**
  * Money helpers.
  *
- * Every monetary value in the system is a MySQL DECIMAL(14,2) mapped to
+ * Every monetary value in the system is a PostgreSQL NUMERIC(14,2) mapped to
  * Prisma.Decimal. We never do financial arithmetic with JavaScript floats.
  *
  * Rounding policy: half-up to two decimal places. Line amounts are computed
@@ -30,7 +30,7 @@ export function decOrNull(value: DecimalValue | null | undefined): Decimal | nul
   return new D(value);
 }
 
-/** Round to 2 dp, half-up (the behaviour MySQL DECIMAL uses on assignment). */
+/** Round to 2 dp, half-up (the rounding semantics of PostgreSQL NUMERIC). */
 export function money(value: DecimalValue): Decimal {
   return new D(value).toDecimalPlaces(2, D.ROUND_HALF_UP);
 }

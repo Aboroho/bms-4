@@ -1,186 +1,179 @@
-import { config } from 'dotenv';
-import mariadb from 'mariadb';
+#!/usr/bin/env node
+import { Client } from 'pg';
+import { loadEnv } from '../env.mjs';
 
-config({ path: '.env.local' });
-config({ path: '.env' });
+loadEnv();
 
 /**
  * Reconciles legacy courier-payment records against the current one-active-order
  * policy. This is an optional operational repair tool, not part of fresh setup.
- * It is safe to rerun after the current Prisma schema has been pushed.
+ * It is safe to rerun after the current PostgreSQL schema has been migrated.
  */
-const databaseUrl = process.env.DATABASE_URL;
-if (!databaseUrl) throw new Error('DATABASE_URL is required to reconcile courier payments.');
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) throw new Error('DATABASE_URL is required to reconcile courier payments.');
+const protocol = new URL(connectionString).protocol;
+if (protocol !== 'postgres:' && protocol !== 'postgresql:') {
+  throw new Error('Courier payment reconciliation requires a PostgreSQL DATABASE_URL.');
+}
 
-const url = new URL(databaseUrl);
-const connection = await mariadb.createConnection({
-  host: url.hostname,
-  port: Number(url.port || 3306),
-  user: decodeURIComponent(url.username),
-  password: decodeURIComponent(url.password),
-  database: decodeURIComponent(url.pathname.replace(/^\/+/, '')),
-  connectTimeout: 10_000,
-});
+const client = new Client({ connectionString, connectionTimeoutMillis: 10_000, application_name: 'bms-courier-payment-reconcile' });
+let transactionOpen = false;
 
 async function requireSchema() {
-  const tables = await connection.query(
-    `SELECT TABLE_NAME FROM information_schema.TABLES
-     WHERE TABLE_SCHEMA = DATABASE()
-       AND TABLE_NAME IN ('CourierPayment', 'CourierPaymentUnmatched', 'OrderPaymentAssociation')`,
+  const tables = await client.query(
+    `SELECT table_name FROM information_schema.tables
+     WHERE table_schema = 'public' AND table_name = ANY($1::text[])`,
+    [['CourierPayment', 'CourierPaymentUnmatched', 'OrderPaymentAssociation']],
   );
-  const existingTables = new Set(tables.map((row) => String(row.TABLE_NAME)));
+  const existingTables = new Set(tables.rows.map((row) => String(row.table_name)));
   const requiredTables = ['CourierPayment', 'CourierPaymentUnmatched', 'OrderPaymentAssociation'];
   if (!requiredTables.every((table) => existingTables.has(table))) {
-    throw new Error('Courier payment tables are missing; run Prisma db push before reconciling courier payments.');
+    throw new Error('Courier payment tables are missing; run Prisma db:migrate before reconciling courier payments.');
   }
 
-  const columns = await connection.query(
-    `SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS
-     WHERE TABLE_SCHEMA = DATABASE()
-       AND ((TABLE_NAME = 'CourierPayment' AND COLUMN_NAME IN ('amount', 'isVerified', 'apiTotalReceived', 'allocatedDeductions', 'unallocatedAmount'))
-         OR (TABLE_NAME = 'CourierPaymentUnmatched' AND COLUMN_NAME IN ('consignmentId', 'unmatchedReason'))
-         OR (TABLE_NAME = 'OrderPaymentAssociation' AND COLUMN_NAME IN ('orderId', 'activeOrderId', 'isActive', 'matchedBy', 'createdAt', 'replacedAt', 'replacedReason', 'actorName', 'amount', 'allocatedDeduction', 'allocatedDelivery', 'allocatedCod', 'allocatedOther', 'allocatedReturn')))`,
+  const requiredColumnsByTable = {
+    CourierPayment: ['amount', 'isVerified', 'apiTotalReceived', 'allocatedDeductions', 'unallocatedAmount'],
+    CourierPaymentUnmatched: ['consignmentId', 'unmatchedReason'],
+    OrderPaymentAssociation: [
+      'orderId', 'activeOrderId', 'isActive', 'matchedBy', 'createdAt', 'replacedAt', 'replacedReason',
+      'actorName', 'amount', 'allocatedDeduction', 'allocatedDelivery', 'allocatedCod', 'allocatedOther', 'allocatedReturn',
+    ],
+  };
+  const columns = await client.query(
+    `SELECT table_name, column_name FROM information_schema.columns
+     WHERE table_schema = 'public' AND (
+       (table_name = 'CourierPayment' AND column_name = ANY($1::text[])) OR
+       (table_name = 'CourierPaymentUnmatched' AND column_name = ANY($2::text[])) OR
+       (table_name = 'OrderPaymentAssociation' AND column_name = ANY($3::text[]))
+     )`,
+    [
+      requiredColumnsByTable.CourierPayment,
+      requiredColumnsByTable.CourierPaymentUnmatched,
+      requiredColumnsByTable.OrderPaymentAssociation,
+    ],
   );
-  const existingColumns = new Set(columns.map((row) => `${row.TABLE_NAME}.${row.COLUMN_NAME}`));
-  const requiredColumns = [
-    'CourierPayment.amount',
-    'CourierPayment.isVerified',
-    'CourierPayment.apiTotalReceived',
-    'CourierPayment.allocatedDeductions',
-    'CourierPayment.unallocatedAmount',
-    'CourierPaymentUnmatched.consignmentId',
-    'CourierPaymentUnmatched.unmatchedReason',
-    'OrderPaymentAssociation.orderId',
-    'OrderPaymentAssociation.activeOrderId',
-    'OrderPaymentAssociation.isActive',
-    'OrderPaymentAssociation.matchedBy',
-    'OrderPaymentAssociation.createdAt',
-    'OrderPaymentAssociation.replacedAt',
-    'OrderPaymentAssociation.replacedReason',
-    'OrderPaymentAssociation.actorName',
-    'OrderPaymentAssociation.amount',
-    'OrderPaymentAssociation.allocatedDeduction',
-    'OrderPaymentAssociation.allocatedDelivery',
-    'OrderPaymentAssociation.allocatedCod',
-    'OrderPaymentAssociation.allocatedOther',
-    'OrderPaymentAssociation.allocatedReturn',
-  ];
+  const existingColumns = new Set(columns.rows.map((row) => `${row.table_name}.${row.column_name}`));
+  const requiredColumns = Object.entries(requiredColumnsByTable).flatMap(([table, names]) => names.map((name) => `${table}.${name}`));
   if (!requiredColumns.every((column) => existingColumns.has(column))) {
-    throw new Error('Courier reconciliation columns are missing; run Prisma db push before reconciling courier payments.');
+    throw new Error('Courier reconciliation columns are missing; run Prisma db:migrate before reconciling courier payments.');
   }
 
-  const indexes = await connection.query(
-    `SELECT INDEX_NAME FROM information_schema.STATISTICS
-     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'OrderPaymentAssociation'
-       AND COLUMN_NAME = 'activeOrderId' AND NON_UNIQUE = 0`,
+  const indexes = await client.query(
+    `SELECT 1
+     FROM pg_index AS index_
+     JOIN pg_class AS table_ ON table_.oid = index_.indrelid
+     JOIN pg_namespace AS schema_ ON schema_.oid = table_.relnamespace
+     JOIN pg_attribute AS column_ ON column_.attrelid = table_.oid AND column_.attname = 'activeOrderId'
+       AND column_.attnum = ANY(index_.indkey)
+     WHERE schema_.nspname = 'public' AND table_.relname = 'OrderPaymentAssociation'
+       AND index_.indisunique AND index_.indisvalid AND index_.indnatts = 1
+     LIMIT 1`,
   );
-  if (indexes.length === 0) {
-    throw new Error('The active-association unique index is missing; run Prisma db push before reconciling courier payments.');
+  if (indexes.rowCount === 0) {
+    throw new Error('The active-association unique index is missing; run Prisma db:migrate before reconciling courier payments.');
   }
 }
 
 try {
+  await client.connect();
   await requireSchema();
-  await connection.beginTransaction();
+  await client.query('BEGIN');
+  transactionOpen = true;
 
-  const verifiedTotals = await connection.query(
-    `UPDATE CourierPayment
-     SET apiTotalReceived = amount
-     WHERE isVerified = 1 AND apiTotalReceived IS NULL`,
+  const verifiedTotals = await client.query(
+    `UPDATE "CourierPayment"
+     SET "apiTotalReceived" = "amount"
+     WHERE "isVerified" IS TRUE AND "apiTotalReceived" IS NULL`,
   );
 
   // Keep one active link per order, preferring a manual reconciliation and then
   // the newest row. The id tie-break makes the result deterministic.
-  const duplicateAssociations = await connection.query(
-    `UPDATE OrderPaymentAssociation AS older
-     JOIN OrderPaymentAssociation AS newer
-       ON newer.orderId = older.orderId
-       AND newer.isActive = 1
-       AND older.isActive = 1
-       AND (
-         (newer.matchedBy = 'MANUAL' AND older.matchedBy <> 'MANUAL')
-         OR (
-           newer.matchedBy = 'MANUAL'
-           AND older.matchedBy = 'MANUAL'
-           AND (
-             newer.createdAt > older.createdAt
-             OR (newer.createdAt = older.createdAt AND newer.id > older.id)
-           )
-         )
-         OR (
-           newer.matchedBy <> 'MANUAL'
-           AND older.matchedBy <> 'MANUAL'
-           AND (
-             newer.createdAt > older.createdAt
-             OR (newer.createdAt = older.createdAt AND newer.id > older.id)
-           )
-         )
-       )
-     SET older.isActive = 0,
-         older.replacedAt = COALESCE(older.replacedAt, UTC_TIMESTAMP(3)),
-         older.replacedReason = COALESCE(
-           older.replacedReason,
+  const duplicateAssociations = await client.query(
+    `WITH ranked AS (
+       SELECT "id", row_number() OVER (
+         PARTITION BY "orderId"
+         ORDER BY ("matchedBy" = 'MANUAL') DESC, "createdAt" DESC, "id" DESC
+       ) AS rank
+       FROM "OrderPaymentAssociation"
+       WHERE "isActive" IS TRUE
+     )
+     UPDATE "OrderPaymentAssociation" AS older
+     SET "isActive" = FALSE,
+         "replacedAt" = COALESCE(older."replacedAt", CURRENT_TIMESTAMP(3)),
+         "replacedReason" = COALESCE(
+           older."replacedReason",
            'Duplicate active association deactivated during courier-payment reconciliation migration.'
          ),
-         older.actorName = COALESCE(older.actorName, 'System')`,
+         "actorName" = COALESCE(older."actorName", 'System')
+     FROM ranked
+     WHERE older."id" = ranked."id" AND ranked.rank > 1`,
   );
 
-  const paymentTotals = await connection.query(
-    `UPDATE CourierPayment AS payment
-     LEFT JOIN (
-       SELECT courierPaymentId,
-              SUM(amount) AS matchedAmount,
+  const paymentTotals = await client.query(
+    `WITH active AS (
+       SELECT "courierPaymentId",
+              SUM("amount") AS "matchedAmount",
               SUM(
-                allocatedDeduction
-                + COALESCE(allocatedDelivery, 0)
-                + COALESCE(allocatedCod, 0)
-                + COALESCE(allocatedOther, 0)
-                + COALESCE(allocatedReturn, 0)
-              ) AS allocatedDeductions
-       FROM OrderPaymentAssociation
-       WHERE isActive = 1
-       GROUP BY courierPaymentId
-     ) AS active ON active.courierPaymentId = payment.id
-     SET payment.unallocatedAmount = GREATEST(ROUND(payment.amount - COALESCE(active.matchedAmount, 0), 2), 0),
-         payment.allocatedDeductions = COALESCE(active.allocatedDeductions, 0)`,
+                "allocatedDeduction"
+                + COALESCE("allocatedDelivery", 0)
+                + COALESCE("allocatedCod", 0)
+                + COALESCE("allocatedOther", 0)
+                + COALESCE("allocatedReturn", 0)
+              ) AS "allocatedDeductions"
+       FROM "OrderPaymentAssociation"
+       WHERE "isActive" IS TRUE
+       GROUP BY "courierPaymentId"
+     ), totals AS (
+       SELECT payment."id",
+              GREATEST(ROUND(payment."amount" - COALESCE(active."matchedAmount", 0), 2), 0) AS "unallocatedAmount",
+              COALESCE(active."allocatedDeductions", 0) AS "allocatedDeductions"
+       FROM "CourierPayment" AS payment
+       LEFT JOIN active ON active."courierPaymentId" = payment."id"
+     )
+     UPDATE "CourierPayment" AS payment
+     SET "unallocatedAmount" = totals."unallocatedAmount",
+         "allocatedDeductions" = totals."allocatedDeductions"
+     FROM totals
+     WHERE payment."id" = totals."id"`,
   );
 
-  const associationKeys = await connection.query(
-    `UPDATE OrderPaymentAssociation
-     SET activeOrderId = CASE WHEN isActive = 1 THEN orderId ELSE NULL END
-     WHERE (isActive = 1 AND (activeOrderId IS NULL OR activeOrderId <> orderId))
-        OR (isActive = 0 AND activeOrderId IS NOT NULL)`,
+  const associationKeys = await client.query(
+    `UPDATE "OrderPaymentAssociation"
+     SET "activeOrderId" = CASE WHEN "isActive" IS TRUE THEN "orderId" ELSE NULL END
+     WHERE ("isActive" IS TRUE AND ("activeOrderId" IS NULL OR "activeOrderId" <> "orderId"))
+        OR ("isActive" IS FALSE AND "activeOrderId" IS NOT NULL)`,
   );
 
-  const duplicates = await connection.query(
-    `SELECT COUNT(*) AS total
+  const duplicates = await client.query(
+    `SELECT COUNT(*)::bigint AS total
      FROM (
-       SELECT orderId FROM OrderPaymentAssociation
-       WHERE isActive = 1
-       GROUP BY orderId HAVING COUNT(*) > 1
-     ) AS activeDuplicates`,
+       SELECT "orderId" FROM "OrderPaymentAssociation"
+       WHERE "isActive" IS TRUE
+       GROUP BY "orderId" HAVING COUNT(*) > 1
+     ) AS active_duplicates`,
   );
-  const invalidKeys = await connection.query(
-    `SELECT COUNT(*) AS total FROM OrderPaymentAssociation
-     WHERE (isActive = 1 AND (activeOrderId IS NULL OR activeOrderId <> orderId))
-        OR (isActive = 0 AND activeOrderId IS NOT NULL)`,
+  const invalidKeys = await client.query(
+    `SELECT COUNT(*)::bigint AS total FROM "OrderPaymentAssociation"
+     WHERE ("isActive" IS TRUE AND ("activeOrderId" IS NULL OR "activeOrderId" <> "orderId"))
+        OR ("isActive" IS FALSE AND "activeOrderId" IS NOT NULL)`,
   );
-  const duplicateCount = Number(duplicates[0]?.total ?? 0);
-  const invalidKeyCount = Number(invalidKeys[0]?.total ?? 0);
+  const duplicateCount = Number(duplicates.rows[0]?.total ?? 0);
+  const invalidKeyCount = Number(invalidKeys.rows[0]?.total ?? 0);
   if (duplicateCount > 0 || invalidKeyCount > 0) {
     throw new Error(`${duplicateCount} duplicate active order(s) and ${invalidKeyCount} invalid active-order key(s) remain; transaction rolled back.`);
   }
 
-  await connection.commit();
+  await client.query('COMMIT');
+  transactionOpen = false;
   console.log(
-    `Courier payment reconciliation is up to date (${Number(verifiedTotals.affectedRows ?? 0)} received total(s) backfilled, ` +
-      `${Number(duplicateAssociations.affectedRows ?? 0)} duplicate association(s) deactivated, ` +
-      `${Number(paymentTotals.affectedRows ?? 0)} payment total(s) recalculated, ` +
-      `${Number(associationKeys.affectedRows ?? 0)} active-order key(s) populated).`,
+    `Courier payment reconciliation is up to date (${verifiedTotals.rowCount ?? 0} received total(s) backfilled, ` +
+      `${duplicateAssociations.rowCount ?? 0} duplicate association(s) deactivated, ` +
+      `${paymentTotals.rowCount ?? 0} payment total(s) recalculated, ` +
+      `${associationKeys.rowCount ?? 0} active-order key(s) populated).`,
   );
 } catch (error) {
-  await connection.rollback().catch(() => undefined);
+  if (transactionOpen) await client.query('ROLLBACK').catch(() => undefined);
   throw error;
 } finally {
-  await connection.end();
+  await client.end();
 }

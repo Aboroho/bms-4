@@ -61,7 +61,7 @@ async function finishMutation(tx: Tx, key: string, resultRef: string): Promise<v
 
 async function lockStore(tx: Tx, storeId: string, user: SessionUser): Promise<void> {
   const rows = await tx.$queryRaw<Array<{ id: string; isActive: boolean }>>`
-    SELECT id, isActive FROM Store WHERE id = ${storeId} FOR UPDATE
+    SELECT "id", "isActive" FROM "Store" WHERE "id" = ${storeId} FOR UPDATE
   `;
   const store = rows[0];
   if (!store) throw new NotFoundError('Store');
@@ -75,7 +75,7 @@ async function lockRack(tx: Tx, rackId: string, user: SessionUser): Promise<Lock
   if (!reference) throw new NotFoundError('Rack');
   await lockStore(tx, reference.storeId, user);
   const rows = await tx.$queryRaw<LockedRack[]>`
-    SELECT id, storeId, number, version FROM InventoryRack WHERE id = ${rackId} FOR UPDATE
+    SELECT "id", "storeId", "number", "version" FROM "InventoryRack" WHERE "id" = ${rackId} FOR UPDATE
   `;
   const rack = rows[0];
   if (!rack) throw new NotFoundError('Rack');
@@ -84,12 +84,13 @@ async function lockRack(tx: Tx, rackId: string, user: SessionUser): Promise<Lock
 
 async function lockRackStock(tx: Tx, rackId: string, stockItemId: string): Promise<LockedRackStock> {
   await tx.$executeRaw`
-    INSERT IGNORE INTO RackStock (id, rackId, stockItemId, quantity, version, createdAt, updatedAt)
-    VALUES (${randomUUID().replace(/-/g, '')}, ${rackId}, ${stockItemId}, 0, 0, NOW(3), NOW(3))
+    INSERT INTO "RackStock" ("id", "rackId", "stockItemId", "quantity", "version", "createdAt", "updatedAt")
+    VALUES (${randomUUID().replace(/-/g, '')}, ${rackId}, ${stockItemId}, 0, 0, CURRENT_TIMESTAMP(3), CURRENT_TIMESTAMP(3))
+    ON CONFLICT ("rackId", "stockItemId") DO NOTHING
   `;
   const rows = await tx.$queryRaw<LockedRackStock[]>`
-    SELECT id, quantity, version FROM RackStock
-    WHERE rackId = ${rackId} AND stockItemId = ${stockItemId}
+    SELECT "id", "quantity", "version" FROM "RackStock"
+    WHERE "rackId" = ${rackId} AND "stockItemId" = ${stockItemId}
     FOR UPDATE
   `;
   if (!rows[0]) throw new DomainError('The rack stock row could not be locked. Please retry.', 'RACK_STOCK_LOCK');
@@ -98,12 +99,13 @@ async function lockRackStock(tx: Tx, rackId: string, stockItemId: string): Promi
 
 async function lockRackPending(tx: Tx, storeId: string, stockItemId: string): Promise<LockedRackPending> {
   await tx.$executeRaw`
-    INSERT IGNORE INTO RackPending (id, storeId, stockItemId, pendingIn, pendingOut, version, createdAt, updatedAt)
-    VALUES (${randomUUID().replace(/-/g, '')}, ${storeId}, ${stockItemId}, 0, 0, 0, NOW(3), NOW(3))
+    INSERT INTO "RackPending" ("id", "storeId", "stockItemId", "pendingIn", "pendingOut", "version", "createdAt", "updatedAt")
+    VALUES (${randomUUID().replace(/-/g, '')}, ${storeId}, ${stockItemId}, 0, 0, 0, CURRENT_TIMESTAMP(3), CURRENT_TIMESTAMP(3))
+    ON CONFLICT ("storeId", "stockItemId") DO NOTHING
   `;
   const rows = await tx.$queryRaw<LockedRackPending[]>`
-    SELECT id, pendingIn, pendingOut, version FROM RackPending
-    WHERE storeId = ${storeId} AND stockItemId = ${stockItemId}
+    SELECT "id", "pendingIn", "pendingOut", "version" FROM "RackPending"
+    WHERE "storeId" = ${storeId} AND "stockItemId" = ${stockItemId}
     FOR UPDATE
   `;
   if (!rows[0]) throw new DomainError('The pending rack task could not be locked. Please retry.', 'RACK_PENDING_LOCK');
@@ -184,7 +186,7 @@ export async function renumberRack(
     const rack = await lockRack(tx, input.rackId, user);
     if (rack.version !== input.expectedVersion) throw new VersionConflictError('rack');
     const stockRows = await tx.$queryRaw<Array<{ quantity: number }>>`
-      SELECT quantity FROM RackStock WHERE rackId = ${rack.id} AND quantity > 0 ORDER BY stockItemId FOR UPDATE
+      SELECT "quantity" FROM "RackStock" WHERE "rackId" = ${rack.id} AND "quantity" > 0 ORDER BY "stockItemId" FOR UPDATE
     `;
     if (stockRows.length > 0) throw new ConflictError('Only empty racks can be renumbered. Remove or relocate every item first.');
 
@@ -240,7 +242,7 @@ export async function deleteRack(
     if (rack.version !== input.expectedVersion) throw new VersionConflictError('rack');
 
     const rows = await tx.$queryRaw<Array<{ quantity: number }>>`
-      SELECT quantity FROM RackStock WHERE rackId = ${rack.id} ORDER BY stockItemId FOR UPDATE
+      SELECT "quantity" FROM "RackStock" WHERE "rackId" = ${rack.id} ORDER BY "stockItemId" FOR UPDATE
     `;
     if (rows.some((row) => row.quantity !== 0)) {
       throw new ConflictError('This rack still contains stock. Remove or relocate every item before deleting it.');
@@ -389,9 +391,9 @@ export async function applyRackOutPlan(
       throw new ConflictError('Pending rack-out quantity changed after this plan was generated. Refresh and generate a new plan.');
     }
     const lockedRacks = await tx.$queryRaw<LockedRack[]>`
-      SELECT id, storeId, number, version FROM InventoryRack
-      WHERE storeId = ${input.storeId} AND id IN (${Prisma.join(rackIds)})
-      ORDER BY id FOR UPDATE
+      SELECT "id", "storeId", "number", "version" FROM "InventoryRack"
+      WHERE "storeId" = ${input.storeId} AND "id" IN (${Prisma.join(rackIds)})
+      ORDER BY "id" FOR UPDATE
     `;
     if (lockedRacks.length !== rackIds.length) {
       throw new ConflictError('A rack in this pick plan is no longer in the selected store. Refresh and generate a new plan.');
@@ -486,9 +488,9 @@ export async function transferRackStock(
     await lockStore(tx, input.storeId, user);
     const rackIds = [input.rackAId, input.rackBId].sort();
     const racks = await tx.$queryRaw<LockedRack[]>`
-      SELECT id, storeId, number, version FROM InventoryRack
-      WHERE storeId = ${input.storeId} AND id IN (${Prisma.join(rackIds)})
-      ORDER BY id FOR UPDATE
+      SELECT "id", "storeId", "number", "version" FROM "InventoryRack"
+      WHERE "storeId" = ${input.storeId} AND "id" IN (${Prisma.join(rackIds)})
+      ORDER BY "id" FOR UPDATE
     `;
     if (racks.length !== 2) throw new ConflictError('Both racks must belong to the selected store. Refresh the page and try again.');
 

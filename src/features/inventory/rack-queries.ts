@@ -83,24 +83,24 @@ export type RackSummaryRow = {
 export async function listRackPage(user: SessionUser, input: PageInput): Promise<{ rows: RackSummaryRow[]; total: number }> {
   await requireStorePermission(user, input.storeId, RACK_LIST_PERMISSIONS);
   const q = input.q?.trim() ?? '';
-  const filter = q ? Prisma.sql`AND CAST(ir.number AS CHAR) LIKE ${`%${q}%`}` : Prisma.empty;
+  const filter = q ? Prisma.sql`AND CAST(ir."number" AS TEXT) ILIKE ${`%${q}%`}` : Prisma.empty;
   const offset = pageOffset(input.page, input.pageSize);
   const take = Math.min(100, Math.max(1, Math.floor(input.pageSize)));
   const [rawRows, rawTotal] = await Promise.all([
     prisma.$queryRaw<Array<{ id: string; number: number; version: number; totalItems: RawCount; totalVariants: RawCount }>>`
-      SELECT ir.id, ir.number, ir.version,
-        CAST(COALESCE(SUM(rs.quantity), 0) AS SIGNED) AS totalItems,
-        CAST(COUNT(DISTINCT rs.stockItemId) AS SIGNED) AS totalVariants
-      FROM InventoryRack ir
-      LEFT JOIN RackStock rs ON rs.rackId = ir.id AND rs.quantity > 0
-      WHERE ir.storeId = ${input.storeId} ${filter}
-      GROUP BY ir.id, ir.number, ir.version
-      ORDER BY ir.number ASC, ir.id ASC
+      SELECT ir."id", ir."number", ir."version",
+        COALESCE(SUM(rs."quantity"), 0) AS "totalItems",
+        COUNT(DISTINCT rs."stockItemId") AS "totalVariants"
+      FROM "InventoryRack" ir
+      LEFT JOIN "RackStock" rs ON rs."rackId" = ir."id" AND rs."quantity" > 0
+      WHERE ir."storeId" = ${input.storeId} ${filter}
+      GROUP BY ir."id", ir."number", ir."version"
+      ORDER BY ir."number" ASC, ir."id" ASC
       LIMIT ${take} OFFSET ${offset}
     `,
     prisma.$queryRaw<Array<{ total: RawCount }>>`
-      SELECT COUNT(*) AS total FROM InventoryRack ir
-      WHERE ir.storeId = ${input.storeId} ${filter}
+      SELECT COUNT(*) AS total FROM "InventoryRack" ir
+      WHERE ir."storeId" = ${input.storeId} ${filter}
     `,
   ]);
   const canViewStock = user.isAdministrator || user.permissions.has('inventory.racks.view');
@@ -171,7 +171,7 @@ export async function listRackVariantPage(user: SessionUser, input: PageInput): 
   await requireStorePermission(user, input.storeId, ['inventory.racks.view']);
   const q = input.q?.trim() ?? '';
   const filter = q
-    ? Prisma.sql`AND (si.sku LIKE ${`%${q}%`} OR si.title LIKE ${`%${q}%`} OR COALESCE(si.variantLabel, '') LIKE ${`%${q}%`})`
+    ? Prisma.sql`AND (si."sku" ILIKE ${`%${q}%`} OR si."title" ILIKE ${`%${q}%`} OR COALESCE(si."variantLabel", '') ILIKE ${`%${q}%`})`
     : Prisma.empty;
   const offset = pageOffset(input.page, input.pageSize);
   const take = Math.min(100, Math.max(1, Math.floor(input.pageSize)));
@@ -188,53 +188,53 @@ export async function listRackVariantPage(user: SessionUser, input: PageInput): 
       pendingIn: RawCount;
       pendingOut: RawCount;
     }>>`
-      SELECT si.id, si.sku, si.title, si.variantLabel, si.productId,
-        COALESCE(si.imageUrl, pv.imageUrl, p.primaryImage) AS imageUrl,
-        COALESCE(b.onHand, 0) AS onHand,
-        COALESCE(r.rackCount, 0) AS rackCount,
-        COALESCE(rp.pendingIn, 0) AS pendingIn,
-        COALESCE(rp.pendingOut, 0) AS pendingOut
-      FROM StockItem si
-      INNER JOIN Product p ON p.id = si.productId
-      LEFT JOIN ProductVariant pv ON pv.id = si.variantId
+      SELECT si."id", si."sku", si."title", si."variantLabel", si."productId",
+        COALESCE(si."imageUrl", pv."imageUrl", p."primaryImage") AS "imageUrl",
+        COALESCE(b."onHand", 0) AS "onHand",
+        COALESCE(r."rackCount", 0) AS "rackCount",
+        COALESCE(rp."pendingIn", 0) AS "pendingIn",
+        COALESCE(rp."pendingOut", 0) AS "pendingOut"
+      FROM "StockItem" si
+      INNER JOIN "Product" p ON p."id" = si."productId"
+      LEFT JOIN "ProductVariant" pv ON pv."id" = si."variantId"
       LEFT JOIN (
-        SELECT stockItemId, SUM(quantity) AS onHand
-        FROM InventoryBalance
-        WHERE storeId = ${input.storeId} AND bucket IN ('AVAILABLE', 'BOOKED')
-        GROUP BY stockItemId
-      ) b ON b.stockItemId = si.id
+        SELECT "stockItemId", SUM("quantity") AS "onHand"
+        FROM "InventoryBalance"
+        WHERE "storeId" = ${input.storeId} AND "bucket" IN ('AVAILABLE', 'BOOKED')
+        GROUP BY "stockItemId"
+      ) b ON b."stockItemId" = si."id"
       LEFT JOIN (
-        SELECT rs.stockItemId, COUNT(*) AS rackCount, SUM(rs.quantity) AS rackQuantity
-        FROM RackStock rs
-        INNER JOIN InventoryRack ir ON ir.id = rs.rackId
-        WHERE ir.storeId = ${input.storeId} AND rs.quantity > 0
-        GROUP BY rs.stockItemId
-      ) r ON r.stockItemId = si.id
-      LEFT JOIN RackPending rp ON rp.storeId = ${input.storeId} AND rp.stockItemId = si.id
-      WHERE (COALESCE(b.onHand, 0) > 0 OR COALESCE(r.rackQuantity, 0) > 0 OR COALESCE(rp.pendingIn, 0) > 0 OR COALESCE(rp.pendingOut, 0) > 0)
+        SELECT rs."stockItemId", COUNT(*) AS "rackCount", SUM(rs."quantity") AS "rackQuantity"
+        FROM "RackStock" rs
+        INNER JOIN "InventoryRack" ir ON ir."id" = rs."rackId"
+        WHERE ir."storeId" = ${input.storeId} AND rs."quantity" > 0
+        GROUP BY rs."stockItemId"
+      ) r ON r."stockItemId" = si."id"
+      LEFT JOIN "RackPending" rp ON rp."storeId" = ${input.storeId} AND rp."stockItemId" = si."id"
+      WHERE (COALESCE(b."onHand", 0) > 0 OR COALESCE(r."rackQuantity", 0) > 0 OR COALESCE(rp."pendingIn", 0) > 0 OR COALESCE(rp."pendingOut", 0) > 0)
         ${filter}
-      ORDER BY si.title ASC, si.variantLabel ASC, si.sku ASC
+      ORDER BY si."title" ASC, si."variantLabel" ASC, si."sku" ASC
       LIMIT ${take} OFFSET ${offset}
     `,
     prisma.$queryRaw<Array<{ total: RawCount }>>`
       SELECT COUNT(*) AS total FROM (
-        SELECT si.id
-        FROM StockItem si
+        SELECT si."id"
+        FROM "StockItem" si
         LEFT JOIN (
-          SELECT stockItemId, SUM(quantity) AS onHand
-          FROM InventoryBalance
-          WHERE storeId = ${input.storeId} AND bucket IN ('AVAILABLE', 'BOOKED')
-          GROUP BY stockItemId
-        ) b ON b.stockItemId = si.id
+          SELECT "stockItemId", SUM("quantity") AS "onHand"
+          FROM "InventoryBalance"
+          WHERE "storeId" = ${input.storeId} AND "bucket" IN ('AVAILABLE', 'BOOKED')
+          GROUP BY "stockItemId"
+        ) b ON b."stockItemId" = si."id"
         LEFT JOIN (
-          SELECT rs.stockItemId, SUM(rs.quantity) AS rackQuantity
-          FROM RackStock rs
-          INNER JOIN InventoryRack ir ON ir.id = rs.rackId
-          WHERE ir.storeId = ${input.storeId} AND rs.quantity > 0
-          GROUP BY rs.stockItemId
-        ) r ON r.stockItemId = si.id
-        LEFT JOIN RackPending rp ON rp.storeId = ${input.storeId} AND rp.stockItemId = si.id
-        WHERE (COALESCE(b.onHand, 0) > 0 OR COALESCE(r.rackQuantity, 0) > 0 OR COALESCE(rp.pendingIn, 0) > 0 OR COALESCE(rp.pendingOut, 0) > 0)
+          SELECT rs."stockItemId", SUM(rs."quantity") AS "rackQuantity"
+          FROM "RackStock" rs
+          INNER JOIN "InventoryRack" ir ON ir."id" = rs."rackId"
+          WHERE ir."storeId" = ${input.storeId} AND rs."quantity" > 0
+          GROUP BY rs."stockItemId"
+        ) r ON r."stockItemId" = si."id"
+        LEFT JOIN "RackPending" rp ON rp."storeId" = ${input.storeId} AND rp."stockItemId" = si."id"
+        WHERE (COALESCE(b."onHand", 0) > 0 OR COALESCE(r."rackQuantity", 0) > 0 OR COALESCE(rp."pendingIn", 0) > 0 OR COALESCE(rp."pendingOut", 0) > 0)
           ${filter}
       ) variants
     `,
@@ -297,9 +297,9 @@ export async function listPendingRackPage(
     ...(q ? {
       stockItem: {
         OR: [
-          { sku: { contains: q } },
-          { title: { contains: q } },
-          { variantLabel: { contains: q } },
+          { sku: { contains: q, mode: 'insensitive' } },
+          { title: { contains: q, mode: 'insensitive' } },
+          { variantLabel: { contains: q, mode: 'insensitive' } },
         ],
       },
     } : {}),
@@ -411,18 +411,18 @@ export async function listRackSuggestionPage(user: SessionUser, input: PageInput
   await requireStorePermission(user, input.storeId, ['inventory.racks.view']);
   const q = input.q?.trim() ?? '';
   const filter = q
-    ? Prisma.sql`AND (si.sku LIKE ${`%${q}%`} OR si.title LIKE ${`%${q}%`} OR COALESCE(si.variantLabel, '') LIKE ${`%${q}%`})`
+    ? Prisma.sql`AND (si."sku" ILIKE ${`%${q}%`} OR si."title" ILIKE ${`%${q}%`} OR COALESCE(si."variantLabel", '') ILIKE ${`%${q}%`})`
     : Prisma.empty;
   const offset = pageOffset(input.page, input.pageSize);
   const take = Math.min(100, Math.max(1, Math.floor(input.pageSize)));
   const demandSql = Prisma.sql`
-    SELECT ol.stockItemId, SUM(ol.quantity) AS quantity
-    FROM OrderLine ol
-    INNER JOIN \`Order\` o ON o.id = ol.orderId
-    WHERE o.storeId = ${input.storeId}
-      AND o.status = 'READY_TO_DISPATCH'
-      AND ol.status = 'READY_TO_DISPATCH'
-    GROUP BY ol.stockItemId
+    SELECT ol."stockItemId", SUM(ol."quantity") AS "quantity"
+    FROM "OrderLine" ol
+    INNER JOIN "Order" o ON o."id" = ol."orderId"
+    WHERE o."storeId" = ${input.storeId}
+      AND o."status" = 'READY_TO_DISPATCH'
+      AND ol."status" = 'READY_TO_DISPATCH'
+    GROUP BY ol."stockItemId"
   `;
   const [rawRows, rawTotal] = await Promise.all([
     prisma.$queryRaw<Array<{
@@ -436,23 +436,23 @@ export async function listRackSuggestionPage(user: SessionUser, input: PageInput
       pendingIn: RawCount;
       pendingOut: RawCount;
     }>>`
-      SELECT si.id, si.sku, si.title, si.variantLabel, si.productId,
-        COALESCE(si.imageUrl, pv.imageUrl, p.primaryImage) AS imageUrl,
-        demand.quantity, COALESCE(rp.pendingIn, 0) AS pendingIn, COALESCE(rp.pendingOut, 0) AS pendingOut
-      FROM (${demandSql}) demand
-      INNER JOIN StockItem si ON si.id = demand.stockItemId
-      INNER JOIN Product p ON p.id = si.productId
-      LEFT JOIN ProductVariant pv ON pv.id = si.variantId
-      LEFT JOIN RackPending rp ON rp.storeId = ${input.storeId} AND rp.stockItemId = si.id
+      SELECT si."id", si."sku", si."title", si."variantLabel", si."productId",
+        COALESCE(si."imageUrl", pv."imageUrl", p."primaryImage") AS "imageUrl",
+        demand."quantity", COALESCE(rp."pendingIn", 0) AS "pendingIn", COALESCE(rp."pendingOut", 0) AS "pendingOut"
+      FROM (${demandSql}) AS demand
+      INNER JOIN "StockItem" si ON si."id" = demand."stockItemId"
+      INNER JOIN "Product" p ON p."id" = si."productId"
+      LEFT JOIN "ProductVariant" pv ON pv."id" = si."variantId"
+      LEFT JOIN "RackPending" rp ON rp."storeId" = ${input.storeId} AND rp."stockItemId" = si."id"
       WHERE 1 = 1 ${filter}
-      ORDER BY si.title ASC, si.variantLabel ASC, si.sku ASC
+      ORDER BY si."title" ASC, si."variantLabel" ASC, si."sku" ASC
       LIMIT ${take} OFFSET ${offset}
     `,
     prisma.$queryRaw<Array<{ total: RawCount }>>`
       SELECT COUNT(*) AS total FROM (
-        SELECT demand.stockItemId
-        FROM (${demandSql}) demand
-        INNER JOIN StockItem si ON si.id = demand.stockItemId
+        SELECT demand."stockItemId"
+        FROM (${demandSql}) AS demand
+        INNER JOIN "StockItem" si ON si."id" = demand."stockItemId"
         WHERE 1 = 1 ${filter}
       ) matches
     `,
@@ -519,7 +519,7 @@ export async function listRackTransferItems(
   if (racks.length !== 2) throw new ConflictError('Both racks must belong to the selected store.');
   const q = input.q?.trim() ?? '';
   const filter = q
-    ? Prisma.sql`AND (si.sku LIKE ${`%${q}%`} OR si.title LIKE ${`%${q}%`} OR COALESCE(si.variantLabel, '') LIKE ${`%${q}%`})`
+    ? Prisma.sql`AND (si."sku" ILIKE ${`%${q}%`} OR si."title" ILIKE ${`%${q}%`} OR COALESCE(si."variantLabel", '') ILIKE ${`%${q}%`})`
     : Prisma.empty;
   const offset = pageOffset(input.page, input.pageSize);
   const take = Math.min(100, Math.max(1, Math.floor(input.pageSize)));
@@ -535,29 +535,29 @@ export async function listRackTransferItems(
       versionA: RawCount;
       versionB: RawCount;
     }>>`
-      SELECT si.id AS stockItemId, si.sku, si.title, si.variantLabel,
-        COALESCE(si.imageUrl, pv.imageUrl, p.primaryImage) AS imageUrl,
-        CAST(SUM(CASE WHEN rs.rackId = ${input.rackAId} THEN rs.quantity ELSE 0 END) AS SIGNED) AS quantityA,
-        CAST(SUM(CASE WHEN rs.rackId = ${input.rackBId} THEN rs.quantity ELSE 0 END) AS SIGNED) AS quantityB,
-        CAST(COALESCE(MAX(CASE WHEN rs.rackId = ${input.rackAId} THEN rs.version END), 0) AS SIGNED) AS versionA,
-        CAST(COALESCE(MAX(CASE WHEN rs.rackId = ${input.rackBId} THEN rs.version END), 0) AS SIGNED) AS versionB
-      FROM RackStock rs
-      INNER JOIN StockItem si ON si.id = rs.stockItemId
-      INNER JOIN Product p ON p.id = si.productId
-      LEFT JOIN ProductVariant pv ON pv.id = si.variantId
-      WHERE rs.rackId IN (${input.rackAId}, ${input.rackBId}) ${filter}
-      GROUP BY si.id, si.sku, si.title, si.variantLabel, si.imageUrl, pv.imageUrl, p.primaryImage
-      HAVING SUM(rs.quantity) > 0
-      ORDER BY si.title ASC, si.variantLabel ASC, si.sku ASC
+      SELECT si."id" AS "stockItemId", si."sku", si."title", si."variantLabel",
+        COALESCE(si."imageUrl", pv."imageUrl", p."primaryImage") AS "imageUrl",
+        SUM(CASE WHEN rs."rackId" = ${input.rackAId} THEN rs."quantity" ELSE 0 END) AS "quantityA",
+        SUM(CASE WHEN rs."rackId" = ${input.rackBId} THEN rs."quantity" ELSE 0 END) AS "quantityB",
+        COALESCE(MAX(CASE WHEN rs."rackId" = ${input.rackAId} THEN rs."version" END), 0) AS "versionA",
+        COALESCE(MAX(CASE WHEN rs."rackId" = ${input.rackBId} THEN rs."version" END), 0) AS "versionB"
+      FROM "RackStock" rs
+      INNER JOIN "StockItem" si ON si."id" = rs."stockItemId"
+      INNER JOIN "Product" p ON p."id" = si."productId"
+      LEFT JOIN "ProductVariant" pv ON pv."id" = si."variantId"
+      WHERE rs."rackId" IN (${input.rackAId}, ${input.rackBId}) ${filter}
+      GROUP BY si."id", si."sku", si."title", si."variantLabel", si."imageUrl", pv."imageUrl", p."primaryImage"
+      HAVING SUM(rs."quantity") > 0
+      ORDER BY si."title" ASC, si."variantLabel" ASC, si."sku" ASC
       LIMIT ${take} OFFSET ${offset}
     `,
     prisma.$queryRaw<Array<{ total: RawCount }>>`
       SELECT COUNT(*) AS total FROM (
-        SELECT rs.stockItemId
-        FROM RackStock rs
-        INNER JOIN StockItem si ON si.id = rs.stockItemId
-        WHERE rs.rackId IN (${input.rackAId}, ${input.rackBId}) AND rs.quantity > 0 ${filter}
-        GROUP BY rs.stockItemId
+        SELECT rs."stockItemId"
+        FROM "RackStock" rs
+        INNER JOIN "StockItem" si ON si."id" = rs."stockItemId"
+        WHERE rs."rackId" IN (${input.rackAId}, ${input.rackBId}) AND rs."quantity" > 0 ${filter}
+        GROUP BY rs."stockItemId"
       ) variants
     `,
   ]);

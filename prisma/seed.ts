@@ -7,7 +7,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 
-import { PrismaMariaDb } from '@prisma/adapter-mariadb';
+import { PrismaPg } from '@prisma/adapter-pg';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { hashPassword } from 'better-auth/crypto';
 import { config } from 'dotenv';
@@ -17,15 +17,12 @@ config({ path: '.env.local' });
 config({ path: '.env' });
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error('DATABASE_URL is required to seed the current policy.');
-const parsed = new URL(url);
 const prisma = new PrismaClient({
-  adapter: new PrismaMariaDb({
-    host: parsed.hostname,
-    port: parsed.port ? Number(parsed.port) : 3306,
-    user: decodeURIComponent(parsed.username),
-    password: decodeURIComponent(parsed.password),
-    database: parsed.pathname.replace(/^\//, ''),
-    connectionLimit: 5,
+  adapter: new PrismaPg({
+    connectionString: url,
+    max: 5,
+    connectionTimeoutMillis: 10_000,
+    idleTimeoutMillis: 30_000,
   }),
 });
 
