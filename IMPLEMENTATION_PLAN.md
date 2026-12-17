@@ -98,13 +98,14 @@ Prisma 6 + PostgreSQL, with feature-first modules under `src/features`.
   default) and `REDIS_URL`. The pilot caches site-scoped public config (60-second
   base TTL), product catalogue fields/counts and safe exact product-lookup
   pointers (30-second base TTL), and category and brand lists (five-minute base
-  TTL with a 60-second stale-while-revalidate window). Entries are Zod-validated,
-  size-bounded, jittered, and invalidated by generation only after committed
-  writes. Conditional ETags use private
-  revalidation. Product availability, in-stock filtering, and free-form search
-  still read PostgreSQL on every request. Orders, inventory decisions/ledger,
-  carts, sessions, credentials, idempotency, customer data, and feed downloads
-  are not cached.
+  TTL with a 60-second stale-while-revalidate window). The order-detail read
+  model is also cached for 30 days with generation-fenced, trigger/outbox
+  invalidation. Entries are size-bounded; catalogue values are Zod-validated,
+  jittered, and invalidated by generation only after committed writes. Conditional
+  ETags use private revalidation. Product availability, inventory ledgers,
+  financial reconciliation, workflow/authorization checks, carts, sessions,
+  credentials, idempotency, customer master data, and feed downloads remain
+  PostgreSQL-only.
 - `DATABASE_QUERY_PROFILING=true` opt-in records Prisma query durations and
   Ecommerce API runtime aggregates without query parameters. No speculative
   index migration is included: representative query profiles, `EXPLAIN (ANALYZE,
@@ -119,11 +120,57 @@ Prisma 6 + PostgreSQL, with feature-first modules under `src/features`.
 | Public site configuration | Cached, site-scoped; excludes webhook secrets and feed tokens | Config generation advances after site or store-binding commits; 60-second TTL plus 30-second stale window |
 | Public catalogue fields, categories, brands | Cached; product availability remains separate and live | Catalogue generation advances after product, category, brand, site-mode, or publication commits; bounded TTL if Redis invalidation fails |
 | Exact product-lookup pointers | Cache validated slug/CUID-style identifiers only; phone-like or credential-shaped inputs go directly to PostgreSQL | Same catalogue generation, 30-second TTL, hashed Redis keys; pointer stores only product ID or null |
-| Orders and transaction decisions | PostgreSQL only | No Redis reads/writes; preserve database transactions and invariants |
+| Order-detail presentation aggregate | Cached by order ID; includes bounded line/history/return/refund/exchange/payment/courier/Ecommerce projections and minimal customer/store fields | 30-day TTL; only a successful DB refresh resets TTL; generation equality with PostgreSQL is checked before a hit; trigger-maintained transactional outbox revalidates indexes and payloads |
+| Order mutation and transaction decisions | PostgreSQL only | Cache is not read for authorization, editability, inventory reservation/balances, pricing, payment/settlement/reconciliation, or any workflow decision |
 | Inventory availability, ledger, racks | PostgreSQL only | Availability stays live; ledgers/rack state are excluded |
-| API credentials / API-key authentication | PostgreSQL lookup on each request | Revocation remains immediate; no token, secret, or phone-number cache keys |
+| API credentials / API-key authentication | PostgreSQL lookup on each request | Revocation remains immediate; no token, secret, password hash, or raw phone in Redis keys |
 | Meta feed downloads | PostgreSQL-built, `no-store` response | Not cached or ETagged because feed tokens may be query credentials and stock must remain live |
-| Carts, sessions, idempotency, customer data | PostgreSQL only | Explicitly excluded from this cache pilot |
+| Carts, sessions, idempotency, customer master data | PostgreSQL only | Only the order snapshot plus a small customer projection are present in the order-detail payload; addresses, email, notes, accounts, and credentials are excluded |
+
+### Order-detail cache contract
+
+- Keys share the `CACHE_PREFIX:{order-detail-v1}:` namespace. The canonical
+  payload is `data:<orderId>`; direct ID and code pointers use
+  `lookup:id:<HMAC>` and `lookup:code:<HMAC>`; phone and provider/consignment
+  memberships are Redis Sets at `lookup:phone:<HMAC>` and
+  `lookup:consignment:<HMAC>`. A per-order `fence:<orderId>` generation prevents
+  stale in-flight refreshes from resurrecting data after a newer write/delete.
+  Phone keys use `normalizePhone` and an HMAC derived from
+  `BETTER_AUTH_SECRET`; raw phone numbers and consignment values are not key
+  material exposed in Redis keys.
+- Payload includes the order/line snapshots, minimal customer and store
+  projections, consignment fields needed by the detail view, bounded status and
+  delivery history (250 each), return/refund/exchange history (250 each), active
+  payment associations, and bounded courier/Ecommerce tracking summaries (100
+  each). Large generic ActivityLog before/after snapshots remain live PostgreSQL
+  reads and are capped at 250. Courier request/response bodies, webhook/Ecommerce
+  payloads, payment raw payloads, tracking errors/leases, credential material,
+  password hashes, customer addresses/email/notes, and inventory balances are
+  never serialized. Cache entries are capped by `ORDER_CACHE_MAX_ENTRY_BYTES`.
+- A read checks the durable PostgreSQL generation before using Redis; an ordinary
+  hit does not refresh the 30-day canonical or index TTL. Only a DB-backed cache
+  refresh sets the TTL. Phone and consignment indexes are Sets (shared phone
+  numbers remain multi-order), and index lookup helpers return candidate IDs
+  only; callers reload and verify PostgreSQL records. Existing phone/code order
+  search remains PostgreSQL-backed.
+- PostgreSQL triggers increment a per-order generation in the auxiliary
+  `OrderCacheOutbox` table in the same transaction as order/line/history,
+  consignment/courier, return/refund/exchange, payment association/settlement,
+  customer/store, and Ecommerce-order/tracking changes. Exchange triggers enqueue
+  both linked orders; a courier-payment change enqueues every associated order.
+  The outbox has no FK to Order so deletion tombstones and hashed index refs
+  survive deletion. Its worker uses leases/`SKIP LOCKED`, idempotent Lua scripts,
+  generation compare-and-set, and bounded exponential retry. `withTransaction`
+  drains after commit best-effort; a server worker polls and detail reads drain
+  pending rows. A duplicate event is safe; a failed Redis invalidation remains
+  pending for retry.
+- Redis outages, disabled cache, invalid entries, and oversize payloads fail
+  open to PostgreSQL. A hit is eligible only when its cached generation equals
+  the current PostgreSQL generation, so a pending/failed Redis invalidation does
+  not make stale detail authoritative. Financial, inventory, workflow, and
+  authorization decisions continue to read/validate PostgreSQL directly. Redis
+  remains internal/authenticated in Compose and uses the existing passworded
+  `REDIS_URL` adapter.
 
 Caching remains opt-in and off by default. Expand beyond the pilot only after
 cache-on/off equivalence, post-commit invalidation, failure, concurrency, privacy,

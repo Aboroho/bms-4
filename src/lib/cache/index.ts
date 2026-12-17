@@ -146,6 +146,12 @@ async function backend(): Promise<CacheBackend | null> {
     set: (key, value, ttlSeconds) => run(() => connectedClient.set(key, value, 'EX', ttlSeconds)),
     del: (key) => run(() => connectedClient.del(key)),
     incr: (key) => run(() => connectedClient.incr(key)),
+    eval: (script, numberOfKeys, ...keysAndArgs) => run(() => connectedClient.eval(script, numberOfKeys, ...keysAndArgs)),
+    smembers: (key) => run(() => connectedClient.smembers(key)),
+    sscan: async (key, cursor, count) => {
+      const [nextCursor, members] = await run(() => connectedClient.sscan(key, cursor, 'COUNT', count));
+      return [nextCursor, members];
+    },
   };
 }
 
@@ -177,6 +183,35 @@ export async function cacheAside<T>(
   options: CacheOptions,
 ): Promise<T> {
   return service.getOrLoad(key, schema, loader, options);
+}
+
+/** Access the shared Redis connection for dedicated cache adapters. */
+export async function withCacheBackend<T>(
+  operation: (backend: CacheBackend, safePrefix: string) => Promise<T> | T,
+): Promise<{ available: true; value: T } | { available: false }> {
+  if (!enabled()) return { available: false };
+  let connected: CacheBackend | null;
+  try {
+    connected = await backend();
+  } catch {
+    service.recordBackendError();
+    return { available: false };
+  }
+  if (!connected) return { available: false };
+  try {
+    return { available: true, value: await operation(connected, prefix()) };
+  } catch {
+    service.recordBackendError();
+    return { available: false };
+  }
+}
+
+export function recordCacheBackendError(): void {
+  service.recordBackendError();
+}
+
+export function recordOrderCacheMetric(name: 'orderHits' | 'orderMisses' | 'orderWrites' | 'orderInvalidations' | 'orderInvalidationErrors'): void {
+  service.recordOrderMetric(name);
 }
 
 /**

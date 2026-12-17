@@ -45,8 +45,9 @@ database.
 | PostgreSQL | Next.js | Example use |
 | --- | --- | --- |
 | Docker Compose | Host process | Local development (quickstart above) |
-| Docker Compose | Docker development container | Local development with both services containerized (see below) |
-| Docker Compose | Docker production container | Production-style deployment (see below) |
+| Docker Compose (`db`) plus standalone Docker Redis | Host process | Local Next.js with Dockerized PostgreSQL and Redis (see Redis setup below) |
+| Docker Compose | Docker development container | Local development with PostgreSQL, Next.js, and optional Redis containerized (see below) |
+| Docker Compose | Docker production container | Production-style deployment with optional Redis (see below) |
 | Docker Compose only | Not started | Run or inspect PostgreSQL without the app |
 | Existing/local PostgreSQL | Host process | Run only Next.js against a database managed elsewhere |
 
@@ -132,46 +133,176 @@ public Ecommerce product, category, and brand lists, plus public site config.
 Product lists and safe exact product-lookup pointers use a 30-second base TTL;
 site config uses 60 seconds plus a 30-second stale window; category and brand
 lists use five minutes plus a 60-second stale window while one background
-refresh runs. Phone-like identifiers and free-form search bypass Redis, and
-search responses remain no-store. Product availability, in-stock filters, orders,
-carts, sessions, API-key
-authentication, idempotency, inventory ledgers, and transactional decisions
-remain PostgreSQL-backed. Conditional ETags are available on read-only site,
-config, and catalogue GET responses, with private revalidation so site-specific
-content is not stored by shared caches. Cache errors fail open to PostgreSQL;
-after Redis failures, reconnect attempts are suppressed for
-`CACHE_FAILURE_COOLDOWN_MS` (5 seconds by default). Catalogue and config writes
-advance their generations only after commit; TTLs bound staleness if
-invalidation is unavailable.
+refresh runs. Phone-like identifiers and free-form search bypass the catalogue
+cache, and search responses remain no-store. Product availability, in-stock
+filters, carts, sessions, API-key authentication, idempotency, inventory ledgers,
+and all mutation/transaction decisions remain PostgreSQL-backed. The order
+*detail presentation aggregate* also has an optional 30-day Redis cache, described
+below; PostgreSQL remains authoritative for all decisions. Conditional ETags are
+available on read-only site, config, and catalogue GET responses, with private
+revalidation so site-specific content is not stored by shared caches. Cache
+errors fail open to PostgreSQL; after Redis failures, reconnect attempts are
+suppressed for `CACHE_FAILURE_COOLDOWN_MS` (5 seconds by default). Catalogue and
+config writes advance their generations only after commit; the order cache uses a
+transactional PostgreSQL outbox plus generation checks for revalidation.
 
-For a Docker deployment, set a URL-safe password in `.env` (for example,
-`openssl rand -hex 32`), enable the cache, and start the opt-in profile:
+#### Order-detail cache contract
+
+The cached canonical object is the detail-page read model, not a source of truth
+for operations. Its keys are namespaced by `CACHE_PREFIX` and versioned:
+
+```text
+<CACHE_PREFIX>:{order-detail-v1}:data:<orderId>
+<CACHE_PREFIX>:{order-detail-v1}:lookup:id:<HMAC(orderId)>
+<CACHE_PREFIX>:{order-detail-v1}:lookup:code:<HMAC(normalizedCode)>
+<CACHE_PREFIX>:{order-detail-v1}:lookup:phone:<HMAC(normalizedPhone)>          # Redis Set of order IDs
+<CACHE_PREFIX>:{order-detail-v1}:lookup:consignment:<HMAC(provider + ID)>     # Redis Set of order IDs
+<CACHE_PREFIX>:{order-detail-v1}:fence:<orderId>
+```
+
+Phone input is normalized with the existing Bangladesh-phone normalizer;
+provider names are lower-cased and consignment IDs trimmed. HMAC keys are
+space-separated by lookup type and derived from `BETTER_AUTH_SECRET`, so raw
+phone/consignment values are not present in Redis keys. Order-code and ID indexes
+are pointers; phone and consignment indexes are Sets and do not assume phone
+uniqueness. The phone and consignment APIs return **candidate IDs only**. A caller
+must reload and validate them from PostgreSQL; existing order search still queries
+PostgreSQL for complete, scoped results.
+
+The payload includes order and line snapshots, the minimal current customer and
+store projection, consignment details, status/delivery history (up to 250 rows
+each), returns/refunds/exchange links (up to 250 each), active payment
+associations, and courier/Ecommerce tracking summaries (up to 100 each). Generic
+audit `beforeData`/`afterData` remains a bounded live PostgreSQL read (up to 250)
+so sensitive audit snapshots are not copied to Redis. Courier request/response
+bodies, webhook/Ecommerce/payment payloads, raw tracking errors and leases,
+credentials/secrets, password hashes, customer master addresses/email/notes, and
+inventory balances are excluded. `ORDER_CACHE_MAX_ENTRY_BYTES` bounds the cached
+object size (2 MiB default).
+
+A successful PostgreSQL-backed cache refresh writes the canonical object and all
+related indexes atomically with a 30-day TTL. An ordinary hit does **not** extend
+the TTL; expiry causes a PostgreSQL reload and a new TTL only after a successful
+cache write. The detail read checks the durable PostgreSQL order-cache generation
+before accepting a hit. That small generation lookup prevents a pending Redis
+invalidation from serving an older aggregate, while avoiding the full joined
+history read on a hit. No cached value is used for authorization, editability,
+inventory/reservation, price, refund, settlement, payment reconciliation, or
+other workflow/financial decisions.
+
+A new auxiliary PostgreSQL `OrderCacheOutbox` table has no foreign key to Order,
+so deletion tombstones and hashed reverse-index references survive. Database
+triggers enqueue/increment generations in the same transaction for order/line
+writes, status and delivery history, courier bookings/webhooks, returns/refunds,
+exchange links on both sides, payment associations and all orders attached to a
+reconciled courier payment, included customer/store changes, and Ecommerce order
+and tracking rows. The outbox consumer claims rows with leases and
+`FOR UPDATE SKIP LOCKED`, then uses idempotent Redis Lua scripts to update/remove
+related keys atomically. Generations fence stale concurrent refreshes; duplicate
+outbox delivery is safe. `withTransaction` attempts a post-commit drain, a
+background worker polls every `ORDER_CACHE_OUTBOX_INTERVAL_MS` (5 seconds by
+default), and order-detail reads also drain a small batch. Failed Redis writes
+leave the outbox pending with bounded exponential retry; Redis-disabled,
+misconfigured, or unavailable requests continue from PostgreSQL without failing
+the business transaction. Re-enabling Redis resumes pending invalidations.
+
+#### Run Next.js, PostgreSQL, and Redis together in Docker Compose
+
+The main `compose.yaml` defines Redis from the official `redis:7-alpine` image
+under the opt-in `cache` profile. This keeps the default stack lightweight;
+start the profile when you want the app container to use the cache. First create
+a URL-safe Redis password (hex is safe to place in a Redis URL):
+
+```bash
+openssl rand -hex 32
+```
+
+Put the same generated value in the local, untracked `.env` file and enable the
+cache. Leave `COMPOSE_REDIS_URL` blank to use Docker's internal service DNS:
 
 ```dotenv
 CACHE_ENABLED="true"
 REDIS_PASSWORD="<generated-hex-secret>"
+COMPOSE_REDIS_URL=""
+REDIS_MAXMEMORY="256mb"
 CACHE_METRICS_LOGGING="true"
 ```
 
+For a **production container** deployment, build and migrate before bringing up
+the app. Redis, PostgreSQL, and Next.js share the Compose network; the app uses
+`redis` as the Redis hostname and `db` as the PostgreSQL hostname:
+
 ```bash
-docker compose --profile cache up -d
+docker compose --profile cache build app
+docker compose --profile cache up -d db redis
+docker compose --profile cache run --rm app npm run db:migrate
+docker compose --profile cache run --rm app npm run db:seed:prod  # first bootstrap only
+docker compose --profile cache up -d db redis app
 ```
 
-For the containerized development override, opt in explicitly as well:
+For **containerized development**, run the one-time schema/demo bootstrap and
+start all three services with the development override:
 
 ```bash
+docker compose --profile cache -f compose.yaml -f compose.dev.yaml run --rm app-dev \
+  sh -c 'npm ci && npm run db:migrate && npm run db:seed:dev'
 docker compose --profile cache -f compose.yaml -f compose.dev.yaml up -d db redis app-dev
 ```
 
-The Redis 7 service has no published host port or data volume, runs on an
-internal app/cache network, requires the configured password, has a 256 MB
-`allkeys-lru` limit by default, and disables RDB/AOF persistence. It has a
-healthcheck, but the app deliberately does **not** depend on Redis health or
-startup. If Redis is stopped or misconfigured, reads continue against
+The Redis service requires `REDIS_PASSWORD`, has a healthcheck, uses a 256 MB
+`allkeys-lru` limit by default, and disables RDB/AOF persistence. It has no
+published host port or data volume and is reachable only on the internal
+app/cache network. The app deliberately does **not** depend on Redis health or
+startup: if Redis is stopped or misconfigured, cache operations fail open to
 PostgreSQL. To disable caching, set `CACHE_ENABLED="false"` and restart the app.
-A host-run Next.js process cannot reach the Compose-only Redis service because
-Redis is not published; use a reachable Redis URL in `REDIS_URL` or leave the
-cache disabled.
+
+`REDIS_URL` is for a Next.js process running on the **host**. The containerized
+app instead gets `REDIS_URL` from `COMPOSE_REDIS_URL`, which defaults to
+`redis://:<password>@redis:6379/0`; do not point a container at `localhost` to
+reach Redis in another container. Set `COMPOSE_REDIS_URL` only when the app
+container needs a different reachable Redis endpoint.
+
+#### Run Redis in Docker separately (host-run Next.js)
+
+You can also run only Redis in Docker while running Next.js on the host. The
+standalone `compose.redis.yaml` publishes Redis on loopback only, so the host
+app can reach it at `127.0.0.1` without exposing it to the network. Set the
+password to the same URL-safe generated value used by Redis, and configure the
+host-side URL explicitly in `.env`:
+
+```dotenv
+CACHE_ENABLED="true"
+REDIS_PASSWORD="<generated-hex-secret>"
+REDIS_URL="redis://:<generated-hex-secret>@127.0.0.1:6379/0"
+REDIS_BIND_ADDRESS="127.0.0.1"
+REDIS_PORT="6379"
+```
+
+Start Redis and PostgreSQL, then start Next.js on the host as usual:
+
+```bash
+docker compose -f compose.redis.yaml up -d redis
+docker compose -f compose.db.yaml up -d db
+npm ci
+npm run db:migrate
+npm run db:seed:dev
+npm run dev
+```
+
+The standalone Redis container requires the password, uses the same bounded
+memory/LRU settings, and has no persistence or data volume because Redis holds
+only disposable cache entries. `REDIS_BIND_ADDRESS` and `REDIS_PORT` change the
+host-side bind address and port if needed; keep the bind on loopback unless you
+have a deliberate, secured remote-access design. Check it with
+`docker compose -f compose.redis.yaml ps` or
+`docker compose -f compose.redis.yaml logs -f redis`, and stop it with
+`docker compose -f compose.redis.yaml stop redis`. Use the combined Compose
+profile above instead when Next.js is also containerized, so all containers use
+the private service network.
+
+For either Docker mode, Redis is optional and PostgreSQL remains authoritative.
+Without Redis, or with `CACHE_ENABLED="false"`, the app continues with direct
+PostgreSQL reads.
 
 To measure the current baseline, first run with `CACHE_ENABLED="false"`, enable
 Prisma query/runtime profiling, then exercise representative pages and API

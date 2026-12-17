@@ -57,6 +57,10 @@ export interface CacheBackend {
   set(key: string, value: string, ttlSeconds: number): Promise<unknown>;
   del(key: string): Promise<unknown>;
   incr(key: string): Promise<number>;
+  /** Optional operations used by the order cache's atomic Lua/index adapter. */
+  eval?(script: string, numberOfKeys: number, ...keysAndArgs: string[]): Promise<unknown>;
+  smembers?(key: string): Promise<string[]>;
+  sscan?(key: string, cursor: string, count: number): Promise<[string, string[]]>;
 }
 
 export type CacheMetrics = {
@@ -73,6 +77,11 @@ export type CacheMetrics = {
   invalidations: number;
   invalidationErrors: number;
   singleFlightJoins: number;
+  orderHits: number;
+  orderMisses: number;
+  orderWrites: number;
+  orderInvalidations: number;
+  orderInvalidationErrors: number;
 };
 
 export type CacheOptions = {
@@ -119,6 +128,11 @@ const EMPTY_METRICS = (): CacheMetrics => ({
   invalidations: 0,
   invalidationErrors: 0,
   singleFlightJoins: 0,
+  orderHits: 0,
+  orderMisses: 0,
+  orderWrites: 0,
+  orderInvalidations: 0,
+  orderInvalidationErrors: 0,
 });
 
 function stableJson(value: unknown): string {
@@ -393,9 +407,17 @@ export function createCacheService(dependencies: CacheServiceDependencies) {
     return { ...metrics };
   }
 
+  function recordBackendError(): void {
+    metrics.backendErrors += 1;
+  }
+
+  function recordOrderMetric(name: 'orderHits' | 'orderMisses' | 'orderWrites' | 'orderInvalidations' | 'orderInvalidationErrors'): void {
+    metrics[name] += 1;
+  }
+
   function resetMetrics(): void {
     Object.assign(metrics, EMPTY_METRICS());
   }
 
-  return { getOrLoad, invalidateDomains, getMetrics, resetMetrics };
+  return { getOrLoad, invalidateDomains, getMetrics, recordBackendError, recordOrderMetric, resetMetrics };
 }

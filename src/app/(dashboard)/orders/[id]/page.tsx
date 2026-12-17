@@ -3,7 +3,7 @@ import type { OrderLineStatus } from '@prisma/client';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { AlertTriangle, ArrowRight, BadgeCheck, Ban, Clock, MapPin, PackageCheck, PackageSearch, Pencil, Phone, ShoppingBag, Truck } from 'lucide-react';
-import { requirePermission } from '@/lib/auth/session';
+import { canAccessStore, requirePermission } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
@@ -50,6 +50,10 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 export default async function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('orders.view');
   const { id } = await params;
+  // Store access is checked from PostgreSQL before the cache-backed projection,
+  // so a cached order can never become an authorization source.
+  const access = await prisma.order.findUnique({ where: { id }, select: { storeId: true } });
+  if (!access || !canAccessStore(user, access.storeId)) notFound();
   // Fetch first, then translate "missing" into a 404 outside the catch: calling
   // notFound() from inside .catch() renders the 404 UI but leaves the response a 200.
   let order: Awaited<ReturnType<typeof getOrderDetail>>;

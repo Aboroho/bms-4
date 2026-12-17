@@ -271,8 +271,12 @@ async function ordersQuery(url: URL, user: SessionUser) {
   };
   const id = text(url, 'id');
   if (id) {
+    // Authorize against the live relational store assignment, never a cached
+    // order-detail projection.
+    const access = await prisma.order.findUnique({ where: { id }, select: { storeId: true } });
+    if (!access) throw new NotFoundError('Order');
+    await requireStoreAccess(access.storeId, user);
     const order = await getOrderDetail(id);
-    await requireStoreAccess(order.storeId, user);
     if (canViewCosts(user)) return order;
     return {
       ...order,

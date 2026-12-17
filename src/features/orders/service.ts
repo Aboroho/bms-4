@@ -35,6 +35,7 @@ import { hasOrderStatusOverride } from '@/lib/permissions';
 import type { CreateOrderInput, UpdateOrderInput } from '@/features/orders/schemas';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas';
 import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/tracking';
+import { getCachedOrderIdByCode, getOrderDetailAggregate, loadOrderActivityLogs } from '@/features/orders/order-cache';
 
 /**
  * Order lifecycle service (policy §7–§9).
@@ -1372,143 +1373,33 @@ export async function markOrderDispatched(
 /* -------------------------------------------------------------------------- */
 
 export async function getOrderDetail(id: string) {
-  const order = await prisma.order.findUnique({
-    where: { id },
-    select: {
-      id: true,
-      code: true,
-      channel: true,
-      orderDate: true,
-      createdAt: true,
-      confirmedAt: true,
-      dispatchedAt: true,
-      deliveredAt: true,
-      cancelledAt: true,
-      status: true,
-      courierStatus: true,
-      settlementStatus: true,
-      storeId: true,
-      customerId: true,
-      customerName: true,
-      customerPhone: true,
-      customerAltPhone: true,
-      deliveryAddress: true,
-      deliveryDistrict: true,
-      deliveryUpazila: true,
-      deliveryNote: true,
-      internalNote: true,
-      courierNote: true,
-      grossAmount: true,
-      lineDiscountTotal: true,
-      orderDiscountType: true,
-      orderDiscountValue: true,
-      orderDiscountAmount: true,
-      deliveryCharge: true,
-      customerCollectable: true,
-      amountPaid: true,
-      collectedAmount: true,
-      refundedAmount: true,
-      courierDeductionDelivery: true,
-      courierDeductionCod: true,
-      courierDeductionOther: true,
-      courierDeductionReturn: true,
-      profitLossAmount: true,
-      profitLossResolved: true,
-      resolvedLineItemCost: true,
-      isPriceOverridden: true,
-      attentionNeeded: true,
-      attentionNeededAt: true,
-      attentionNeededResolvedAt: true,
-      attentionNeededResolvedById: true,
-      attentionNeededResolution: true,
-      courierSyncStatus: true,
-      version: true,
-      isExchange: true,
-      originalOrderId: true,
-      cancelReason: true,
-      store: { select: { id: true, name: true } },
-      lines: {
-        orderBy: { position: 'asc' },
-        select: {
-          id: true,
-          stockItemId: true,
-          productTitle: true,
-          variantLabel: true,
-          sku: true,
-          imageUrl: true,
-          productType: true,
-          listPrice: true,
-          quantity: true,
-          unitPrice: true,
-          productCostSnapshot: true,
-          isPriceOverridden: true,
-          discountType: true,
-          discountValue: true,
-          lineDiscount: true,
-          lineTotal: true,
-          status: true,
-          returnedQuantity: true,
-          exchangedQuantity: true,
-          transitStoreId: true,
-          sourceOrderLineId: true,
-          splitFromPosition: true,
-          createdAt: true,
-          attributesSnapshot: true,
-        },
-      },
-      statusHistory: { orderBy: { createdAt: 'desc' }, select: { id: true, fromStatus: true, toStatus: true, scope: true, orderLineId: true, quantity: true, reason: true, note: true, actorName: true, createdAt: true, isSystem: true } },
-      deliveries: { orderBy: { createdAt: 'desc' }, select: { id: true, event: true, detail: true, actorName: true, createdAt: true, isSystem: true } },
-      consignment: {
-        select: {
-          id: true,
-          provider: true,
-          consignmentId: true,
-          trackingCode: true,
-          trackingUrl: true,
-          status: true,
-          codAmount: true,
-          note: true,
-          submittedAt: true,
-          cancelledAt: true,
-        },
-      },
-      refunds: { orderBy: { createdAt: 'desc' }, select: { id: true, code: true, amount: true, method: true, reasonKind: true, refundDate: true, actorName: true, note: true } },
-      returnEntries: { orderBy: { createdAt: 'desc' }, select: { id: true, code: true, quantity: true, reasonKind: true, status: true, note: true, createdAt: true } },
-      exchangeLinks: { select: { id: true, quantity: true, status: true, exchangeOrderId: true, originalLineId: true, acceptedAt: true, acceptedByName: true } },
-      exchangeLinksAsNew: { select: { id: true, quantity: true, status: true, acceptedAt: true } },
-      paymentAssociations: {
-        where: { isActive: true },
-        select: { id: true, amount: true, allocatedDeduction: true, matchedBy: true, createdAt: true, courierPayment: { select: { id: true, paymentId: true, paidAt: true, amount: true, status: true } } },
-      },
-      originalOrder: { select: { id: true, code: true } },
-      exchangeOrders: { select: { id: true, code: true, status: true, customerCollectable: true, lines: { orderBy: { position: 'asc' }, select: { id: true, sku: true, quantity: true, status: true } } } },
-    },
-  });
+  const order = await getOrderDetailAggregate(id);
   if (!order) throw new NotFoundError('Order');
-  const activityLogs = await prisma.activityLog.findMany({
-    where: {
-      OR: [
-        { entityType: 'Order', entityId: order.id },
-        { entityType: 'Order', entityRef: order.code },
-        { entityType: 'Refund', entityId: { in: order.refunds.map((refund) => refund.id) } },
-      ],
-    },
-    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    select: {
-      id: true,
-      module: true,
-      action: true,
-      entityType: true,
-      entityRef: true,
-      reason: true,
-      beforeData: true,
-      afterData: true,
-      actorName: true,
-      isSystem: true,
-      createdAt: true,
-    },
-  });
+  // Generic audit snapshots may contain sensitive before/after data, so they
+  // stay a bounded, live PostgreSQL read rather than entering the Redis payload.
+  const activityLogs = await loadOrderActivityLogs({ id: order.id, code: order.code, refunds: order.refunds });
   return { ...order, activityLogs };
+}
+
+/** Cache indexes are hints only; verify the order code from the PG-backed detail. */
+export async function getOrderDetailByCode(code: string) {
+  const normalizedCode = code.trim().toUpperCase();
+  if (!normalizedCode) throw new NotFoundError('Order');
+  const indexedId = await getCachedOrderIdByCode(normalizedCode);
+  if (indexedId) {
+    try {
+      const indexedOrder = await getOrderDetail(indexedId);
+      if (indexedOrder.code.toUpperCase() === normalizedCode) return indexedOrder;
+    } catch (error) {
+      if (!(error instanceof NotFoundError)) throw error;
+    }
+  }
+  const match = await prisma.order.findFirst({
+    where: { code: { equals: normalizedCode, mode: 'insensitive' } },
+    select: { id: true },
+  });
+  if (!match) throw new NotFoundError('Order');
+  return getOrderDetail(match.id);
 }
 
 export type OrderListFilters = {

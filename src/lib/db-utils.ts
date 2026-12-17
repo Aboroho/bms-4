@@ -31,11 +31,24 @@ export async function withTransaction<T>(fn: (tx: Tx) => Promise<T>, attempts = 
   let lastError: unknown;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      return await prisma.$transaction(fn, {
+      const result = await prisma.$transaction(fn, {
         maxWait: 10_000,
         timeout: 30_000,
         isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
       });
+      // PostgreSQL triggers enqueue every order-detail invalidation in the
+      // committed transaction. Draining here makes the usual service paths
+      // promptly consistent; failures never turn a committed business write
+      // into an apparent failure, and the durable outbox is retried on reads.
+      if (process.env.CACHE_ENABLED?.trim().toLowerCase() === 'true') {
+        try {
+          const { processOrderCacheOutbox } = await import('@/features/orders/order-cache');
+          await processOrderCacheOutbox(100);
+        } catch {
+          // The outbox remains pending for the worker/request retry path.
+        }
+      }
+      return result;
     } catch (error) {
       lastError = error;
       if (attempt === attempts || !isRetryableTransactionError(error)) throw error;

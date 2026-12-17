@@ -20,7 +20,7 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
     'OrderPaymentAssociation', 'CourierPayment', 'CourierEvent', 'CourierStatusOverride', 'CourierConsignment', 'Notification',
     'Refund', 'ExchangeLink', 'ReturnEntry', 'OrderDeliveryLog', 'OrderStatusHistory',
     'OrderLine',
-    'Order', 'PurchaseReceiptLine', 'PurchaseReceipt', 'PurchaseLine', 'Purchase', 'Supplier',
+    'Order', 'OrderCacheOutbox', 'PurchaseReceiptLine', 'PurchaseReceipt', 'PurchaseLine', 'Purchase', 'Supplier',
     'TransferLine', 'Transfer', 'InventoryAdjustmentLine', 'InventoryAdjustment', 'InventoryMovement', 'InventoryBalance',
     'RackStock', 'RackPending', 'InventoryRack',
     'ProductImage', 'ProductVariantAttribute', 'ProductAttributeValue',

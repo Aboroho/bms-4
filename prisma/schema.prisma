@@ -1812,6 +1812,28 @@ model OrderPaymentAssociation {
   @@index([courierPaymentId])
 }
 
+/// Transactional invalidation queue for the optional Redis order-detail cache.
+/// Deliberately has no relation/FK to Order so DELETE events and their index
+/// references survive order deletion. Trigger-owned generations are monotonic.
+model OrderCacheOutbox {
+  orderId            String   @id @db.Text
+  generation         BigInt   @default(0)
+  processedGeneration BigInt  @default(0)
+  isPending          Boolean  @default(false)
+  isDeleted          Boolean  @default(false)
+  leaseToken         String?  @db.VarChar(60)
+  leaseUntil         DateTime? @db.Timestamptz(3)
+  attempts           Int      @default(0)
+  lastError          String?  @db.VarChar(500)
+  /// Hashed Redis index keys needed to remove memberships, including after TTL expiry.
+  indexRefs          Json?
+  createdAt          DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([isPending, updatedAt])
+  @@index([leaseUntil])
+}
+
 // ---------------------------------------------------------------------------
 // Activity, notifications, idempotency
 // ---------------------------------------------------------------------------
