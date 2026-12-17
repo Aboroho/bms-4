@@ -33,7 +33,12 @@ Use a URL-safe PostgreSQL password (for example, generate one with
 `openssl rand -hex 32`). The host-side `DATABASE_URL` must point at the published
 PostgreSQL port and use the same database, user and password as `POSTGRES_DB`,
 `POSTGRES_USER` and `POSTGRES_PASSWORD`. Keep real credentials in the local
-`.env` or a secret manager; never commit them.
+`.env` or a secret manager; never commit them. `npm run db:migrate` creates the
+named PostgreSQL database when it is missing, then applies the fresh schema. The
+`DATABASE_URL` role must have `CREATEDB` and access to the PostgreSQL maintenance
+database for this first step; on managed hosts, create the database through the
+provider if the role cannot create databases. The command never drops an existing
+database.
 
 ### Run modes
 
@@ -149,7 +154,7 @@ least 12 characters, and the new user is required to change it after login.
 | `npm run test:unit` | Unit tests only |
 | `npm run test:integration` | Prepares a PostgreSQL test database without dropping it, then runs the integration suite; set `TEST_DB_RESET_CONFIRM` to the exact name to clear an existing test database |
 | `npm run test:e2e` | End-to-end smoke against a running server (`--base` to point elsewhere) |
-| `npm run db:migrate` | Applies the fresh-schema PostgreSQL migration and verifies the database-only inventory policy constraint |
+| `npm run db:migrate` | Creates the missing PostgreSQL database if needed (role needs `CREATEDB`), applies the fresh-schema migration and verifies the inventory policy constraint |
 | `RESET_DATABASE_NAME=<name> npm run db:reset` | Development-only destructive data reset; preserves schema and migration history, synchronizes schema and runs the development seed |
 | `npm run db:generate` | Generates the Prisma client |
 | `npm run db:seed:dev` | Re-runnable development/demo seed; refuses `NODE_ENV=production` |
@@ -361,10 +366,12 @@ cannot be granted to a normal role. Store access is separate from role permissio
 
 `prisma.config.ts` uses Prisma's JavaScript Schema Engine with the PostgreSQL
 `PrismaPg` adapter for CLI schema operations; runtime queries use the same
-adapter. `npm run db:migrate` explicitly applies the fresh-database baseline and
-verifies the database-only inventory constraint. The application does not change
-the schema during startup. `npm run db:reset` is separate and destructive,
-guarded by an exact database-name confirmation and disabled in production.
+adapter. `npm run db:migrate` explicitly ensures the target database exists,
+applies the fresh-database baseline, and verifies the database-only inventory
+constraint.
+The application does not change the schema during startup. `npm run db:reset` is
+separate and destructive, guarded by an exact database-name confirmation and
+disabled in production.
 
 ## Testing
 

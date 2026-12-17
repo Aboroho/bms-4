@@ -83,8 +83,9 @@ Prisma 6 + PostgreSQL, with feature-first modules under `src/features`.
   modes require a PostgreSQL `DATABASE_URL`.
 - `prisma/migrations/20261213160000_postgresql_current_baseline` creates the
   complete application schema in a fresh, empty PostgreSQL database.
-- `npm run db:migrate` applies the checked-in baseline and verifies the
-  database-only inventory policy constraint. The application never migrates
+- `npm run db:migrate` creates the target database if missing (when the
+  connection role has `CREATEDB`), applies the checked-in baseline, and verifies
+  the database-only inventory policy constraint. The application never migrates
   the schema during startup. Development demo data and production administrator
   bootstrap use separate seed commands.
 - Docker Compose includes a PostgreSQL-only file, a production app container,
