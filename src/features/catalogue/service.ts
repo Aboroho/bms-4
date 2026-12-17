@@ -2,6 +2,7 @@ import 'server-only';
 
 import { Prisma } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
+import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 import { PRODUCT_ATTRIBUTE_IMAGE_SELECT, resolveVariantImage } from '@/features/catalogue/image-inheritance';
 import { slugifyProductTitle } from '@/features/catalogue/slug';
 import { withTransaction, isUniqueConstraintError } from '@/lib/db-utils';
@@ -315,6 +316,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
       }
       throw lastBarcodeError;
     })();
+    await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
     return result;
   } catch (error) {
     throw translateProductError(error, input.baseSku);
@@ -563,6 +565,7 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
       }
       throw lastBarcodeError;
     })();
+    await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
     return { id: input.productId };
   } catch (error) {
     throw translateProductError(error, input.baseSku);
@@ -857,6 +860,7 @@ export async function archiveProduct(user: SessionUser, productId: string, reaso
       reason,
     });
   });
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
 }
 
 export async function restoreProduct(user: SessionUser, productId: string): Promise<void> {
@@ -874,6 +878,7 @@ export async function restoreProduct(user: SessionUser, productId: string): Prom
       entityRef: product.title,
     });
   });
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
 }
 
 export { recordIdempotencyResult };

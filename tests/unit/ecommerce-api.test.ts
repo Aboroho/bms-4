@@ -46,6 +46,77 @@ describe('Ecommerce API authentication and credentials', () => {
     expect(payload.error.code).toBe('UNAUTHENTICATED');
   });
 
+  it('returns ETags for catalogue reads and responds with 304 on a matching validator', async () => {
+    const previousCacheEnabled = process.env.CACHE_ENABLED;
+    process.env.CACHE_ENABLED = 'false';
+    try {
+      const secret = cryptoHelpers.createApiCredentialSecret('live');
+      const now = new Date();
+      const boundSite = {
+        id: 'etag-site', name: 'ETag shop', slug: 'etag-shop', publicBaseUrl: null, isActive: true,
+        createdAt: now, updatedAt: now,
+        configuration: {
+          siteId: 'etag-site', orderStoreId: null, allowLowStockOrders: true, currency: 'BDT', codEnabled: true,
+          guestCheckoutEnabled: true, defaultDeliveryCharge: '0.00', freeShippingThreshold: null,
+          shippingRules: { districtCharges: {} }, catalogMode: 'ALL_ACTIVE', metaFeedEnabled: false,
+          metaFeedTitle: null, metaFeedDescription: null, trackingWebhookUrl: null,
+          trackingWebhookSecret: 'encrypted-webhook-secret', feedTokenHash: 'hash-only-feed-token',
+          version: 0, createdAt: now, updatedAt: now,
+        },
+        stores: [],
+      };
+      vi.spyOn(ecommercePrisma.ecommerceApiCredential, 'findUnique').mockResolvedValue({
+        id: 'etag-credential', siteId: boundSite.id, label: 'ETag test', keyPrefix: secret.slice(0, 16),
+        secretHash: cryptoHelpers.sha256(secret), secretCiphertext: null, scopes: ['read'], isTest: false,
+        createdById: null, createdByName: null, expiresAt: null, revokedAt: null, lastUsedAt: null,
+        createdAt: now, site: boundSite,
+      } as never);
+      vi.spyOn(ecommercePrisma.ecommerceApiCredential, 'updateMany').mockResolvedValue({ count: 1 });
+      const categories = vi.spyOn(ecommercePrisma.category, 'findMany').mockResolvedValue([{
+        id: 'category-1', name: 'Shoes', slug: 'shoes', parentId: null, _count: { products: 2 },
+      }] as never);
+      const headers = { authorization: `Bearer ${secret}` };
+
+      const config = await handleEcommerceApiRequest(new Request('https://example.test/api/ecommerce/v1/config', { headers }), ['config']);
+      expect(config.status).toBe(200);
+      expect(config.headers.get('etag')).toMatch(/^"[a-f0-9]{64}"$/);
+      const configBody = await config.text();
+      expect(configBody).not.toContain('encrypted-webhook-secret');
+      expect(configBody).not.toContain('hash-only-feed-token');
+      expect(JSON.parse(configBody)).toMatchObject({
+        ok: true,
+        data: { site: { name: 'ETag shop' }, currency: 'BDT', orderStoreConfigured: false },
+      });
+
+      const first = await handleEcommerceApiRequest(new Request('https://example.test/api/ecommerce/v1/catalog/categories', { headers }), ['catalog', 'categories']);
+      const etag = first.headers.get('etag');
+      expect(first.status).toBe(200);
+      expect(etag).toMatch(/^"[a-f0-9]{64}"$/);
+      expect(first.headers.get('cache-control')).toBe('private, no-cache, must-revalidate');
+      expect(first.headers.get('vary')).toContain('Authorization');
+      await expect(first.json()).resolves.toMatchObject({ ok: true, data: [{ id: 'category-1' }] });
+
+      const second = await handleEcommerceApiRequest(new Request('https://example.test/api/ecommerce/v1/catalog/categories', {
+        headers: { ...headers, 'if-none-match': `W/${etag}` },
+      }), ['catalog', 'categories']);
+      expect(second.status).toBe(304);
+      expect(await second.text()).toBe('');
+      expect(second.headers.get('etag')).toBe(etag);
+      expect(categories).toHaveBeenCalledTimes(2);
+
+      vi.spyOn(ecommercePrisma.product, 'findMany').mockResolvedValue([]);
+      vi.spyOn(ecommercePrisma.product, 'count').mockResolvedValue(0);
+      const search = await handleEcommerceApiRequest(new Request(
+        'https://example.test/api/ecommerce/v1/catalog/products?q=01712345678', { headers },
+      ), ['catalog', 'products']);
+      expect(search.headers.get('etag')).toBeNull();
+      expect(search.headers.get('cache-control')).toBe('no-store');
+    } finally {
+      if (previousCacheEnabled === undefined) delete process.env.CACHE_ENABLED;
+      else process.env.CACHE_ENABLED = previousCacheEnabled;
+    }
+  });
+
   it('requires a dedicated feed token and never falls back to a site API key', async () => {
     const secret = cryptoHelpers.createApiCredentialSecret('live');
     const response = await handleEcommerceApiRequest(new Request('https://example.test/api/ecommerce/v1/feeds/meta', {

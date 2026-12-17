@@ -124,6 +124,79 @@ the same host commands shown above: `npm ci`, `npm run db:migrate`,
 administrator password is never overwritten; the initial password must be at
 least 12 characters, and the new user is required to change it after login.
 
+### Optional Redis cache and query profiling
+
+Redis is optional and `CACHE_ENABLED` defaults to `false`; the app starts and
+serves directly from PostgreSQL without Redis. The first cache pilot covers
+public Ecommerce product, category, and brand lists, plus public site config.
+Product lists and safe exact product-lookup pointers use a 30-second base TTL;
+site config uses 60 seconds plus a 30-second stale window; category and brand
+lists use five minutes plus a 60-second stale window while one background
+refresh runs. Phone-like identifiers and free-form search bypass Redis, and
+search responses remain no-store. Product availability, in-stock filters, orders,
+carts, sessions, API-key
+authentication, idempotency, inventory ledgers, and transactional decisions
+remain PostgreSQL-backed. Conditional ETags are available on read-only site,
+config, and catalogue GET responses, with private revalidation so site-specific
+content is not stored by shared caches. Cache errors fail open to PostgreSQL;
+after Redis failures, reconnect attempts are suppressed for
+`CACHE_FAILURE_COOLDOWN_MS` (5 seconds by default). Catalogue and config writes
+advance their generations only after commit; TTLs bound staleness if
+invalidation is unavailable.
+
+For a Docker deployment, set a URL-safe password in `.env` (for example,
+`openssl rand -hex 32`), enable the cache, and start the opt-in profile:
+
+```dotenv
+CACHE_ENABLED="true"
+REDIS_PASSWORD="<generated-hex-secret>"
+CACHE_METRICS_LOGGING="true"
+```
+
+```bash
+docker compose --profile cache up -d
+```
+
+For the containerized development override, opt in explicitly as well:
+
+```bash
+docker compose --profile cache -f compose.yaml -f compose.dev.yaml up -d db redis app-dev
+```
+
+The Redis 7 service has no published host port or data volume, runs on an
+internal app/cache network, requires the configured password, has a 256 MB
+`allkeys-lru` limit by default, and disables RDB/AOF persistence. It has a
+healthcheck, but the app deliberately does **not** depend on Redis health or
+startup. If Redis is stopped or misconfigured, reads continue against
+PostgreSQL. To disable caching, set `CACHE_ENABLED="false"` and restart the app.
+A host-run Next.js process cannot reach the Compose-only Redis service because
+Redis is not published; use a reachable Redis URL in `REDIS_URL` or leave the
+cache disabled.
+
+To measure the current baseline, first run with `CACHE_ENABLED="false"`, enable
+Prisma query/runtime profiling, then exercise representative pages and API
+routes with realistic data:
+
+```dotenv
+DATABASE_QUERY_PROFILING="true"
+DATABASE_SLOW_QUERY_MS="100"
+DATABASE_QUERY_PROFILE_INTERVAL_MS="60000"
+```
+
+The server emits `[db-slow-query]` for queries over the threshold and periodic
+`[db-query-profile]` summaries ranked by total query time, with call count,
+average, p95 and max durations plus low-cardinality Ecommerce API runtime
+aggregates. SQL literals and bound parameters are redacted; raw query parameters,
+phone numbers, tokens and request URLs are never logged. Set
+`CACHE_METRICS_LOGGING="true"` to emit interval hit/miss/stale-serve,
+background-refresh, bypass, backend-error, write and invalidation counters.
+Compare the same workload with caching enabled before expanding cache coverage.
+Use the normalized SQL shape to locate the query in source, then inspect its plan
+on a representative PostgreSQL database with `EXPLAIN (ANALYZE, BUFFERS)`. No
+index migration is included until those read plans and corresponding write-cost
+measurements justify one; this sandbox has no running PostgreSQL service, so
+measurement-led index selection remains a deployment-side step.
+
 ### Seeding
 
 - **Development:** `npm run db:seed:dev` synchronizes the current permission
@@ -154,9 +227,9 @@ least 12 characters, and the new user is required to change it after login.
 | `npm run test:unit` | Unit tests only |
 | `npm run test:integration` | Prepares a PostgreSQL test database without dropping it, then runs the integration suite; set `TEST_DB_RESET_CONFIRM` to the exact name to clear an existing test database |
 | `npm run test:e2e` | End-to-end smoke against a running server (`--base` to point elsewhere) |
-| `npm run db:migrate` | Creates the missing PostgreSQL database if needed (role needs `CREATEDB`), applies the fresh-schema migration and verifies the inventory policy constraint |
+| `npm run db:migrate` | Creates the missing PostgreSQL database if needed (role needs `CREATEDB`), applies the checked-in migrations and verifies the inventory policy constraint |
 | `RESET_DATABASE_NAME=<name> npm run db:reset` | Development-only destructive data reset; preserves schema and migration history, synchronizes schema and runs the development seed |
-| `npm run db:generate` | Generates the Prisma client |
+| `npm run db:generate` | Generates the Prisma client without connecting to a database; uses a local PostgreSQL placeholder when `DATABASE_URL` is unset |
 | `npm run db:seed:dev` | Re-runnable development/demo seed; refuses `NODE_ENV=production` |
 | `npm run db:seed:prod` | Production bootstrap seed for roles, store and first administrator |
 

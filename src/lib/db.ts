@@ -1,7 +1,8 @@
 import 'server-only';
 
 import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
+import { recordPrismaQuery, startDbQueryProfiler } from '@/lib/db-query-profiler';
 
 /**
  * Single Prisma client backed by node-postgres through Prisma's driver adapter.
@@ -29,10 +30,21 @@ function createPrismaClient() {
     application_name: 'shoes-bags-bms',
   });
 
-  return new PrismaClient({
-    adapter,
-    log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
-  });
+  const profilingEnabled = process.env.DATABASE_QUERY_PROFILING?.trim().toLowerCase() === 'true';
+  const logOptions: Array<Prisma.LogLevel | Prisma.LogDefinition> = [
+    ...(process.env.NODE_ENV === 'development' ? ['warn', 'error'] as const : ['error'] as const),
+    ...(profilingEnabled ? [{ emit: 'event', level: 'query' } as const] : []),
+  ];
+  const client = new PrismaClient({ adapter, log: logOptions });
+
+  if (profilingEnabled) {
+    const slowQueryMs = Number(process.env.DATABASE_SLOW_QUERY_MS ?? 100);
+    const intervalMs = Number(process.env.DATABASE_QUERY_PROFILE_INTERVAL_MS ?? 60_000);
+    client.$on('query', (event) => recordPrismaQuery(event.query, event.duration));
+    startDbQueryProfiler({ slowQueryMs, intervalMs });
+  }
+
+  return client;
 }
 
 const globalForPrisma = globalThis as unknown as { prisma?: ReturnType<typeof createPrismaClient> };

@@ -19,6 +19,7 @@ Prisma 6 + PostgreSQL, with feature-first modules under `src/features`.
 | 8 | Courier payments, matching, settlement | ✅ |
 | 9 | Dashboard, alerts, reports, exports, P&L | ✅ |
 | 10 | Hardening: concurrency tests, responsive & theme pass, docs | ✅ |
+| 11 | Performance foundation: optional Redis cache pilot, query profiling, and measurement-led database tuning | 🟡 |
 
 ## Key architecture decisions
 
@@ -84,13 +85,51 @@ Prisma 6 + PostgreSQL, with feature-first modules under `src/features`.
 - `prisma/migrations/20261213160000_postgresql_current_baseline` creates the
   complete application schema in a fresh, empty PostgreSQL database.
 - `npm run db:migrate` creates the target database if missing (when the
-  connection role has `CREATEDB`), applies the checked-in baseline, and verifies
-  the database-only inventory policy constraint. The application never migrates
+  connection role has `CREATEDB`), applies checked-in migrations starting from
+  the baseline, and verifies the database-only inventory policy constraint. The application never migrates
   the schema during startup. Development demo data and production administrator
   bootstrap use separate seed commands.
 - Docker Compose includes a PostgreSQL-only file, a production app container,
   and a separate development app container. The database and uploaded files use
-  persistent volumes; credentials remain environment supplied.
+  persistent volumes; credentials remain environment supplied. Redis 7 is an
+  opt-in `cache` profile on an internal, unexposed network with authentication,
+  no persistence, and a memory/LRU limit. App startup does not depend on Redis.
+- Redis is cache-aside and fail-open, controlled by `CACHE_ENABLED` (false by
+  default) and `REDIS_URL`. The pilot caches site-scoped public config (60-second
+  base TTL), product catalogue fields/counts and safe exact product-lookup
+  pointers (30-second base TTL), and category and brand lists (five-minute base
+  TTL with a 60-second stale-while-revalidate window). Entries are Zod-validated,
+  size-bounded, jittered, and invalidated by generation only after committed
+  writes. Conditional ETags use private
+  revalidation. Product availability, in-stock filtering, and free-form search
+  still read PostgreSQL on every request. Orders, inventory decisions/ledger,
+  carts, sessions, credentials, idempotency, customer data, and feed downloads
+  are not cached.
+- `DATABASE_QUERY_PROFILING=true` opt-in records Prisma query durations and
+  Ecommerce API runtime aggregates without query parameters. No speculative
+  index migration is included: representative query profiles, `EXPLAIN (ANALYZE,
+  BUFFERS)`, and write-cost measurements are required before choosing indexes.
+  The coding sandbox has no running PostgreSQL instance, so that database-tuning
+  step remains open.
+
+## Cache rollout matrix and gates
+
+| Data class | Current policy | Invalidation / freshness rule |
+|---|---|---|
+| Public site configuration | Cached, site-scoped; excludes webhook secrets and feed tokens | Config generation advances after site or store-binding commits; 60-second TTL plus 30-second stale window |
+| Public catalogue fields, categories, brands | Cached; product availability remains separate and live | Catalogue generation advances after product, category, brand, site-mode, or publication commits; bounded TTL if Redis invalidation fails |
+| Exact product-lookup pointers | Cache validated slug/CUID-style identifiers only; phone-like or credential-shaped inputs go directly to PostgreSQL | Same catalogue generation, 30-second TTL, hashed Redis keys; pointer stores only product ID or null |
+| Orders and transaction decisions | PostgreSQL only | No Redis reads/writes; preserve database transactions and invariants |
+| Inventory availability, ledger, racks | PostgreSQL only | Availability stays live; ledgers/rack state are excluded |
+| API credentials / API-key authentication | PostgreSQL lookup on each request | Revocation remains immediate; no token, secret, or phone-number cache keys |
+| Meta feed downloads | PostgreSQL-built, `no-store` response | Not cached or ETagged because feed tokens may be query credentials and stock must remain live |
+| Carts, sessions, idempotency, customer data | PostgreSQL only | Explicitly excluded from this cache pilot |
+
+Caching remains opt-in and off by default. Expand beyond the pilot only after
+cache-on/off equivalence, post-commit invalidation, failure, concurrency, privacy,
+and order/inventory invariant tests pass for each new row. Enable profiling on a
+representative workload before adding an index; compare plans and write costs,
+then roll out changes incrementally.
 
 ## Assumptions recorded
 

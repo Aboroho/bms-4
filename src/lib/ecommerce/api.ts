@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { DomainError } from '@/lib/errors';
 import { ApiRequestError, apiFailure, apiSuccess, statusForApiCode } from '@/lib/api/http';
@@ -69,8 +70,32 @@ import {
   validatePublicEcommerceCoupon,
 } from '@/features/ecommerce/service';
 import { storeEcommerceTrackingEvent, storeEcommerceTrackingEvents } from '@/features/ecommerce/event-tracking';
+import { recordRuntimeOperation } from '@/lib/db-query-profiler';
 
 const MAX_JSON_BYTES = 1_048_576;
+const PROFILED_API_SECTIONS = new Set([
+  'health', 'site', 'config', 'locations', 'catalog', 'inventory', 'carts', 'customers',
+  'orders', 'checkout', 'coupons', 'tracking', 'feeds', 'openapi', 'other',
+]);
+const PROFILED_HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD']);
+
+async function apiEtagSuccess(request: Request, data: unknown): Promise<Response> {
+  const response = apiSuccess(data);
+  const body = await response.text();
+  const etag = `"${createHash('sha256').update(body).digest('hex')}"`;
+  const headers = new Headers(response.headers);
+  headers.set('etag', etag);
+  headers.set('cache-control', 'private, no-cache, must-revalidate');
+  headers.append('vary', 'Authorization');
+
+  const ifNoneMatch = request.headers.get('if-none-match');
+  const matches = ifNoneMatch?.trim() === '*' || Boolean(ifNoneMatch?.split(',').some((value) => {
+    const validator = value.trim();
+    return validator === etag || validator === `W/${etag}`;
+  }));
+  if (matches) return new Response(null, { status: 304, headers });
+  return new Response(body, { status: response.status, headers });
+}
 
 async function readJson(request: Request): Promise<unknown> {
   if (!request.body) return {};
@@ -161,7 +186,7 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
 
   if (path.length === 1 && (path[0] === 'site' || path[0] === 'config') && method === 'GET') {
     requireRead(context);
-    return apiSuccess(getPublicEcommerceConfig(context));
+    return apiEtagSuccess(request, await getPublicEcommerceConfig(context));
   }
 
   if (path.length === 1 && path[0] === 'locations' && method === 'GET') {
@@ -177,8 +202,8 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
 
   if (path[0] === 'catalog' && path.length >= 2) {
     requireRead(context);
-    if (path[1] === 'categories' && path.length === 2 && method === 'GET') return apiSuccess(await listPublicEcommerceCategories(context));
-    if (path[1] === 'brands' && path.length === 2 && method === 'GET') return apiSuccess(await listPublicEcommerceBrands(context));
+    if (path[1] === 'categories' && path.length === 2 && method === 'GET') return apiEtagSuccess(request, await listPublicEcommerceCategories(context));
+    if (path[1] === 'brands' && path.length === 2 && method === 'GET') return apiEtagSuccess(request, await listPublicEcommerceBrands(context));
     if (path[1] === 'search' && path[2] === 'suggestions' && path.length === 3 && method === 'GET') {
       const q = queryString(url.searchParams.get('q'), 100) ?? '';
       return apiSuccess(await getPublicEcommerceSearchSuggestions(context, q));
@@ -189,7 +214,7 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
       const pageSize = intParam(url.searchParams.get('pageSize'), 20, 1, 100);
       const sort = queryString(url.searchParams.get('sort'), 20);
       if (sort && !['title', 'newest', 'price_asc', 'price_desc'].includes(sort)) throw new ApiRequestError(422, 'VALIDATION', 'Unsupported product sort.');
-      return apiSuccess(await listPublicEcommerceProducts(context, {
+      const products = await listPublicEcommerceProducts(context, {
         q, page, pageSize,
         category: queryString(url.searchParams.get('category'), 180),
         brand: queryString(url.searchParams.get('brand'), 180),
@@ -198,17 +223,20 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
         featured: queryBoolean(url.searchParams.get('featured')),
         inStockOnly: queryBoolean(url.searchParams.get('inStock')),
         sort: sort as 'title' | 'newest' | 'price_asc' | 'price_desc' | undefined,
-      }));
+      });
+      // Do not cache free-form search requests at either Redis or HTTP level:
+      // a caller may use a phone number or other personal data as the query.
+      return q ? apiSuccess(products) : apiEtagSuccess(request, products);
     }
     if (path[1] === 'products' && path.length === 4 && path[3] === 'related' && method === 'GET') {
       const identifier = ecommercePathIdSchema.parse(path[2]);
       const limit = intParam(url.searchParams.get('limit'), 8, 1, 20);
-      return apiSuccess(await getPublicEcommerceRelatedProducts(context, identifier, limit));
+      return apiEtagSuccess(request, await getPublicEcommerceRelatedProducts(context, identifier, limit));
     }
     if (path[1] === 'products' && path.length === 3 && method === 'GET') {
       const identifier = ecommercePathIdSchema.parse(path[2]);
       const product = await getPublicEcommerceProduct(context, identifier);
-      return product ? apiSuccess(product) : apiFailure('NOT_FOUND', 'Product is not published for this storefront.', 404);
+      return product ? apiEtagSuccess(request, product) : apiFailure('NOT_FOUND', 'Product is not published for this storefront.', 404);
     }
   }
 
@@ -292,13 +320,13 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
 
   if (path.length === 2 && path[0] === 'payments' && path[1] === 'methods' && method === 'GET') {
     requireRead(context);
-    const config = getPublicEcommerceConfig(context);
+    const config = await getPublicEcommerceConfig(context);
     return apiSuccess({ methods: config.codEnabled ? [{ id: 'COD', name: 'Cash on delivery', enabled: true }] : [] });
   }
 
   if (path.length === 2 && path[0] === 'shipping' && path[1] === 'methods' && method === 'GET') {
     requireRead(context);
-    const config = getPublicEcommerceConfig(context);
+    const config = await getPublicEcommerceConfig(context);
     return apiSuccess({ currency: config.currency, defaultDeliveryCharge: config.defaultDeliveryCharge, freeShippingThreshold: config.freeShippingThreshold, rules: config.shippingRules });
   }
 
@@ -443,16 +471,28 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
 }
 
 export async function handleEcommerceApiRequest(request: Request, path: string[]): Promise<Response> {
-  if (path.length === 1 && path[0] === 'openapi.json' && request.method === 'GET') {
-    return new Response(JSON.stringify(ECOMMERCE_OPENAPI), { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=300' } });
-  }
+  const startedAt = performance.now();
+  const profilingEnabled = process.env.DATABASE_QUERY_PROFILING?.trim().toLowerCase() === 'true';
   try {
-    const isMetaFeed = path.length === 2 && path[0] === 'feeds' && path[1] === 'meta' && request.method.toUpperCase() === 'GET';
-    const context = isMetaFeed
-      ? await authenticateEcommerceFeedRequest(request)
-      : await authenticateEcommerceRequest(request);
-    return await dispatch(context, request, path);
-  } catch (error) {
-    return domainErrorResponse(error);
+    if (path.length === 1 && path[0] === 'openapi.json' && request.method === 'GET') {
+      return new Response(JSON.stringify(ECOMMERCE_OPENAPI), { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=300' } });
+    }
+    try {
+      const isMetaFeed = path.length === 2 && path[0] === 'feeds' && path[1] === 'meta' && request.method.toUpperCase() === 'GET';
+      const context = isMetaFeed
+        ? await authenticateEcommerceFeedRequest(request)
+        : await authenticateEcommerceRequest(request);
+      return await dispatch(context, request, path);
+    } catch (error) {
+      return domainErrorResponse(error);
+    }
+  } finally {
+    if (profilingEnabled) {
+      const rawMethod = request.method.toUpperCase();
+      const method = PROFILED_HTTP_METHODS.has(rawMethod) ? rawMethod : 'OTHER';
+      const candidateSection = path[0]?.toLowerCase() ?? 'other';
+      const section = PROFILED_API_SECTIONS.has(candidateSection) ? candidateSection : 'other';
+      recordRuntimeOperation(`ecommerce-api ${method} ${section}`, performance.now() - startedAt);
+    }
   }
 }

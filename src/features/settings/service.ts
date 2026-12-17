@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { prisma } from '@/lib/db';
+import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { saveSettings, type SettingsMap } from '@/lib/settings';
@@ -52,6 +53,7 @@ export async function createCategory(user: SessionUser, input: { name: string; p
     data: { name: input.name, slug, parentId: input.parentId, isActive: input.isActive },
     select: { id: true, name: true },
   });
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
   await recordActivity(prisma, user, {
     module: 'settings',
     action: 'CATEGORY_CREATED',
@@ -67,6 +69,7 @@ export async function updateCategory(user: SessionUser, input: { id: string; isA
   const current = await prisma.category.findUnique({ where: { id: input.id }, select: { id: true, name: true, isActive: true } });
   if (!current) throw new NotFoundError('Category');
   await prisma.category.update({ where: { id: input.id }, data: { isActive: input.isActive } });
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
   await recordActivity(prisma, user, {
     module: 'settings',
     action: input.isActive ? 'CATEGORY_ACTIVATED' : 'CATEGORY_DEACTIVATED',
@@ -85,6 +88,7 @@ export async function createBrand(user: SessionUser, input: { name: string }) {
     throw new ConflictError('A brand with that name already exists.', { name: 'Duplicate' });
   }
   const brand = await prisma.brand.create({ data: { name: input.name, slug }, select: { id: true, name: true } });
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
   await recordActivity(prisma, user, {
     module: 'settings',
     action: 'BRAND_CREATED',
@@ -99,6 +103,7 @@ export async function updateBrand(user: SessionUser, input: { id: string; isActi
   const current = await prisma.brand.findUnique({ where: { id: input.id }, select: { id: true, name: true, isActive: true } });
   if (!current) throw new NotFoundError('Brand');
   await prisma.brand.update({ where: { id: input.id }, data: { isActive: input.isActive } });
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
   await recordActivity(prisma, user, {
     module: 'settings',
     action: input.isActive ? 'BRAND_ACTIVATED' : 'BRAND_DEACTIVATED',
