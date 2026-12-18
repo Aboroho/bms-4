@@ -11,119 +11,146 @@ administration — built as a lean modular monolith.
   (half-up rounding). Currency is BDT.
 - **Time**: stored UTC, rendered and filtered in `Asia/Dhaka`.
 
-## Getting started
+## Component flow
 
-The standard local development setup runs PostgreSQL in Docker and Next.js on
-the host. Start with a **new, empty PostgreSQL database**: the checked-in
-baseline creates the current schema from scratch; it is not a data-transfer or
-upgrade path for a database with an existing application schema or data.
+This is a server-side modular monolith. The browser never connects directly to
+PostgreSQL, Redis, or a courier/payment provider:
+
+```text
+Browser
+  └─ HTTP(S) → Next.js App Router
+       ├─ Server Components load pages; Server Actions and Route Handlers accept writes/API calls
+       ├─ authentication, input validation, permission/store checks
+       ├─ feature services own business rules and transaction boundaries
+       ├─ Prisma Client + PrismaPg adapter → PostgreSQL (authoritative business state)
+       ├─ optional cache-aside reads / outbox invalidation → Redis (disposable cache only)
+       └─ server-side integrations → couriers, bKash, and tracking providers
+```
+
+PostgreSQL owns users and permissions, catalogue, inventory ledger, orders,
+purchases, payments, returns, migration history, and durable cache-invalidation
+state. Redis is optional, fail-open, and never decides whether a business action
+is allowed; the order-detail outbox and generations are committed in PostgreSQL.
+The app does not run migrations or seeds on startup. Operators invoke them
+explicitly before starting a new or updated deployment.
+
+## Development
+
+### First start
+
+The application consumes connection URLs supplied by its runtime environment. It
+does not install, start, stop, or configure PostgreSQL or Redis. For a host-run
+Next.js process, set `DATABASE_URL` in the local, untracked `.env`; Redis remains
+optional and uses `REDIS_URL` only when `CACHE_ENABLED=true`.
+
+The checked-in baseline was regenerated from `prisma/schema.prisma` for a fresh,
+empty development database. It is not a data conversion or upgrade path for an
+existing business database. The previous migration history has been consolidated,
+so a database with old `_prisma_migrations` records is not compatible with this
+baseline. Do not reset a database whose data must be kept; arrange a separately
+reviewed, data-preserving migration instead.
 
 ```bash
 cp .env.example .env
-# Edit .env: set POSTGRES_PASSWORD, match DATABASE_URL to the POSTGRES_* values,
-# and set BETTER_AUTH_SECRET plus the encryption keys before using integrations.
-docker compose up -d db
+# Set DATABASE_URL to a dedicated, empty development database.
+# Add BETTER_AUTH_SECRET and integration encryption keys before enabling those features.
 npm ci
-npm run db:migrate
+npm run db:migrate:dev -- --name initial_schema
 npm run db:seed:dev
-npm run dev                 # http://localhost:3000
-```
-
-Use a URL-safe PostgreSQL password (for example, generate one with
-`openssl rand -hex 32`). The host-side `DATABASE_URL` must point at the published
-PostgreSQL port and use the same database, user and password as `POSTGRES_DB`,
-`POSTGRES_USER` and `POSTGRES_PASSWORD`. Keep real credentials in the local
-`.env` or a secret manager; never commit them. `npm run db:migrate` creates the
-named PostgreSQL database when it is missing, then applies the fresh schema. The
-`DATABASE_URL` role must have `CREATEDB` and access to the PostgreSQL maintenance
-database for this first step; on managed hosts, create the database through the
-provider if the role cannot create databases. The command never drops an existing
-database.
-
-### Run modes
-
-| PostgreSQL | Next.js | Example use |
-| --- | --- | --- |
-| Docker Compose | Host process | Local development (quickstart above) |
-| Docker Compose (`db`) plus standalone Docker Redis | Host process | Local Next.js with Dockerized PostgreSQL and Redis (see Redis setup below) |
-| Docker Compose | Docker development container | Local development with PostgreSQL, Next.js, and optional Redis containerized (see below) |
-| Docker Compose | Docker production container | Production-style deployment with optional Redis (see below) |
-| Docker Compose only | Not started | Run or inspect PostgreSQL without the app |
-| Existing/local PostgreSQL | Host process | Run only Next.js against a database managed elsewhere |
-
-**PostgreSQL only.** Set `POSTGRES_PASSWORD` in `.env`, then run
-`docker compose -f compose.db.yaml up -d db`. This standalone Compose file starts
-PostgreSQL 17, publishes the configured `POSTGRES_PORT` on
-`POSTGRES_BIND_ADDRESS` (localhost by default), and does not require app secrets
-or build/start the app. Run `docker compose -f compose.db.yaml stop db` to stop
-it; the named `bms_postgres_data` volume persists. Do not use `down -v` unless
-you intend to delete the database volume and its data.
-
-**PostgreSQL and Next.js together in Docker, development.** Configure `.env` as
-above, then use the development override. The one-off command installs the
-locked dependencies, creates the schema and loads demo data before the app starts:
-
-```bash
-docker compose up -d db
-docker compose -f compose.yaml -f compose.dev.yaml run --rm app-dev \
-  sh -c 'npm ci && npm run db:migrate && npm run db:seed:dev'
-docker compose -f compose.yaml -f compose.dev.yaml up -d app-dev
-```
-
-The Next.js development server is available at `http://localhost:3000`; source
-changes are bind-mounted. This mode uses the same PostgreSQL service and named
-data volume as the production Compose file.
-
-**PostgreSQL and Next.js together in Docker, production.** Set `POSTGRES_PASSWORD`,
-`BETTER_AUTH_SECRET`, the required encryption keys, and the production bootstrap
-variables described under [Seeding](#seeding). Build and migrate before starting
-the app; migrations and seeds are explicit commands and never run on app startup:
-
-```bash
-docker compose build app
-docker compose up -d db
-docker compose run --rm app npm run db:migrate
-docker compose run --rm app npm run db:seed:prod  # first bootstrap; safe to rerun for role sync
-docker compose up -d app
-```
-
-The container connects to PostgreSQL through the Compose service name `db`.
-`APP_DATABASE_URL` is an optional override for a database reachable from inside
-the app container; it must not use `localhost` to reach another container. The
-app publishes port 3000 and stores uploaded files in the persistent
-`bms_uploads` volume.
-
-**Next.js only, development.** Use an already-running PostgreSQL server (local,
-managed, or started with `docker compose up -d db`), set `DATABASE_URL` to a URL
-reachable from the host, then run:
-
-```bash
-npm ci
-npm run db:migrate
-npm run db:seed:dev       # only for a fresh development database
 npm run dev
 ```
 
-**Next.js only, production without Docker.** Point `DATABASE_URL` at the
-production PostgreSQL service and supply `NODE_ENV=production`, `BETTER_AUTH_SECRET`,
-encryption keys, and the other runtime settings through the process manager or
-secret store. For a new deployment, also configure `SEED_ADMIN_EMAIL`,
-`SEED_ADMIN_NAME` and `SEED_ADMIN_PASSWORD` for the first administrator:
+`npm ci` installs the lockfile versions and generates Prisma Client; it does not
+apply schema changes. `npm run db:migrate:dev` runs Prisma's development workflow
+to apply pending migrations and generate a migration when the schema changes. It
+may request a reset if the configured database has drift; do not approve that
+for a database with data to keep. The development seed runs only after schema
+setup, creates demo records, refuses `NODE_ENV=production`, and does not reset
+existing user passwords.
+
+### Changing the Prisma schema
+
+For an ordinary schema change, edit `prisma/schema.prisma`, then ask Prisma to
+generate and apply a migration against the **development** database:
+
+```bash
+npm run db:migrate:dev -- --name add_order_delivery_field
+```
+
+The command runs `prisma migrate dev`, creates the dated migration directory
+under `prisma/migrations`, applies it locally, refreshes Prisma Client, and
+rechecks the database-only inventory constraint. It uses a shadow database, so
+the development role needs `CREATEDB` (or equivalent privileges). Non-loopback
+hosts (including a container service hostname such as `postgres`) require the explicit
+`ALLOW_REMOTE_DEV_MIGRATIONS=YES` opt-in; use it only for an approved development
+database. Production-named databases and `NODE_ENV=production` are refused.
+Review and commit the Prisma schema and generated SQL together. Production uses
+only the reviewed, checked-in migration history via `npm run db:migrate`.
+
+A few intentionally database-only policies cannot be represented in Prisma's
+schema language: the inventory typed-line `CHECK`, Ready Parcel partial unique
+index, and order-cache trigger functions. Those reviewed SQL additions are kept
+in the baseline migration; keep them when rebasing or editing migration SQL.
+Normal model, field, enum, foreign-key, and ordinary-index changes should be
+generated by Prisma, not hand-authored.
+
+### Containerized development
+
+The root `compose.yaml` and `compose.dev.yaml` describe the application only.
+Provide `APP_DATABASE_URL`, `APP_BACKEND_NETWORK`, and any optional
+`APP_REDIS_URL` through the app's own environment; the endpoints must be
+reachable from the app container. No database/cache service is started or
+managed by these files. When the guarded dev-migration script targets a private
+container hostname, set `ALLOW_REMOTE_DEV_MIGRATIONS=YES` only after verifying
+the URL points to the disposable development database.
+
+```bash
+docker compose -f compose.yaml -f compose.dev.yaml run --rm app-dev \
+  sh -c 'npm ci && npm run db:migrate:dev -- --name initial_schema && npm run db:seed:dev'
+docker compose -f compose.yaml -f compose.dev.yaml up -d app-dev
+```
+
+For local development without a container, use `DATABASE_URL` and `npm run dev`.
+The app's connection settings are independent of how its services are deployed.
+
+## Production build and deployment
+
+Provision an application database separately, then provide its endpoint and
+credentials to the app runtime. The checked-in baseline is only for a fresh,
+empty database, not an upgrade path for an existing production database or any
+database whose records must be preserved. Apply reviewed migrations before
+starting a release, and run the production seed only for first bootstrap:
 
 ```bash
 npm ci
-npm run db:migrate
-NODE_ENV=production npm run db:seed:prod  # first bootstrap
 npm run build
-npm run start
+NODE_ENV=production npm run db:migrate
+NODE_ENV=production npm run db:seed:prod  # first bootstrap only
+NODE_ENV=production npm run start
 ```
 
-**No Docker, development.** Start PostgreSQL with your operating system's
-service manager, set `DATABASE_URL` to that local PostgreSQL instance, then run
-the same host commands shown above: `npm ci`, `npm run db:migrate`,
-`npm run db:seed:dev`, and `npm run dev`. For the production seed, an existing
-administrator password is never overwritten; the initial password must be at
-least 12 characters, and the new user is required to change it after login.
+Set `BETTER_AUTH_SECRET`, both credential-encryption keys, the cron secret and
+other required runtime settings before serving traffic. For the first production
+seed, also set `SEED_ADMIN_EMAIL`, `SEED_ADMIN_NAME`, and a strong
+`SEED_ADMIN_PASSWORD` (at least 12 characters). `db:seed:prod` does not create
+demo users/products/opening stock; rerunning it for an existing administrator
+only synchronizes roles and permissions and never overwrites the password. The
+initial administrator must change the password at sign-in.
+
+For a containerized app release, the root Compose file contains only the app.
+Provide `APP_DATABASE_URL`, `APP_BACKEND_NETWORK`, and the other app runtime
+settings; it has no database/cache service dependency. Build and run app schema
+steps explicitly before starting the web service:
+
+```bash
+docker compose build app
+docker compose run --rm app npm run db:migrate
+docker compose run --rm app npm run db:seed:prod  # first bootstrap only
+docker compose up -d app
+```
+
+Container startup does not change the schema. Use development migration
+generation only against a development database.
 
 ### Optional Redis cache and query profiling
 
@@ -206,103 +233,16 @@ leave the outbox pending with bounded exponential retry; Redis-disabled,
 misconfigured, or unavailable requests continue from PostgreSQL without failing
 the business transaction. Re-enabling Redis resumes pending invalidations.
 
-#### Run Next.js, PostgreSQL, and Redis together in Docker Compose
+#### Configure the app-side cache connection
 
-The main `compose.yaml` defines Redis from the official `redis:7-alpine` image
-under the opt-in `cache` profile. This keeps the default stack lightweight;
-start the profile when you want the app container to use the cache. First create
-a URL-safe Redis password (hex is safe to place in a Redis URL):
-
-```bash
-openssl rand -hex 32
-```
-
-Put the same generated value in the local, untracked `.env` file and enable the
-cache. Leave `COMPOSE_REDIS_URL` blank to use Docker's internal service DNS:
-
-```dotenv
-CACHE_ENABLED="true"
-REDIS_PASSWORD="<generated-hex-secret>"
-COMPOSE_REDIS_URL=""
-REDIS_MAXMEMORY="256mb"
-CACHE_METRICS_LOGGING="true"
-```
-
-For a **production container** deployment, build and migrate before bringing up
-the app. Redis, PostgreSQL, and Next.js share the Compose network; the app uses
-`redis` as the Redis hostname and `db` as the PostgreSQL hostname:
-
-```bash
-docker compose --profile cache build app
-docker compose --profile cache up -d db redis
-docker compose --profile cache run --rm app npm run db:migrate
-docker compose --profile cache run --rm app npm run db:seed:prod  # first bootstrap only
-docker compose --profile cache up -d db redis app
-```
-
-For **containerized development**, run the one-time schema/demo bootstrap and
-start all three services with the development override:
-
-```bash
-docker compose --profile cache -f compose.yaml -f compose.dev.yaml run --rm app-dev \
-  sh -c 'npm ci && npm run db:migrate && npm run db:seed:dev'
-docker compose --profile cache -f compose.yaml -f compose.dev.yaml up -d db redis app-dev
-```
-
-The Redis service requires `REDIS_PASSWORD`, has a healthcheck, uses a 256 MB
-`allkeys-lru` limit by default, and disables RDB/AOF persistence. It has no
-published host port or data volume and is reachable only on the internal
-app/cache network. The app deliberately does **not** depend on Redis health or
-startup: if Redis is stopped or misconfigured, cache operations fail open to
-PostgreSQL. To disable caching, set `CACHE_ENABLED="false"` and restart the app.
-
-`REDIS_URL` is for a Next.js process running on the **host**. The containerized
-app instead gets `REDIS_URL` from `COMPOSE_REDIS_URL`, which defaults to
-`redis://:<password>@redis:6379/0`; do not point a container at `localhost` to
-reach Redis in another container. Set `COMPOSE_REDIS_URL` only when the app
-container needs a different reachable Redis endpoint.
-
-#### Run Redis in Docker separately (host-run Next.js)
-
-You can also run only Redis in Docker while running Next.js on the host. The
-standalone `compose.redis.yaml` publishes Redis on loopback only, so the host
-app can reach it at `127.0.0.1` without exposing it to the network. Set the
-password to the same URL-safe generated value used by Redis, and configure the
-host-side URL explicitly in `.env`:
-
-```dotenv
-CACHE_ENABLED="true"
-REDIS_PASSWORD="<generated-hex-secret>"
-REDIS_URL="redis://:<generated-hex-secret>@127.0.0.1:6379/0"
-REDIS_BIND_ADDRESS="127.0.0.1"
-REDIS_PORT="6379"
-```
-
-Start Redis and PostgreSQL, then start Next.js on the host as usual:
-
-```bash
-docker compose -f compose.redis.yaml up -d redis
-docker compose -f compose.db.yaml up -d db
-npm ci
-npm run db:migrate
-npm run db:seed:dev
-npm run dev
-```
-
-The standalone Redis container requires the password, uses the same bounded
-memory/LRU settings, and has no persistence or data volume because Redis holds
-only disposable cache entries. `REDIS_BIND_ADDRESS` and `REDIS_PORT` change the
-host-side bind address and port if needed; keep the bind on loopback unless you
-have a deliberate, secured remote-access design. Check it with
-`docker compose -f compose.redis.yaml ps` or
-`docker compose -f compose.redis.yaml logs -f redis`, and stop it with
-`docker compose -f compose.redis.yaml stop redis`. Use the combined Compose
-profile above instead when Next.js is also containerized, so all containers use
-the private service network.
-
-For either Docker mode, Redis is optional and PostgreSQL remains authoritative.
-Without Redis, or with `CACHE_ENABLED="false"`, the app continues with direct
-PostgreSQL reads.
+The application does not provision or manage Redis. To opt in, set
+`CACHE_ENABLED="true"` and provide the app's Redis connection URL as `REDIS_URL`
+for a host process or `APP_REDIS_URL` for a container. The URL contains the
+credentials and endpoint the app needs; do not make the app read service
+configuration files. Redis remains disposable and optional: with caching off,
+or when Redis is unavailable, reads continue through PostgreSQL and business
+operations fail open. Set `CACHE_ENABLED="false"` and restart the app to bypass
+the cache.
 
 To measure the current baseline, first run with `CACHE_ENABLED="false"`, enable
 Prisma query/runtime profiling, then exercise representative pages and API
@@ -330,39 +270,54 @@ measurement-led index selection remains a deployment-side step.
 
 ### Seeding
 
-- **Development:** `npm run db:seed:dev` synchronizes the current permission
-  catalogue and roles, creates demo stores, sample catalogue and opening stock,
-  and creates demo accounts if they do not already exist. It is disabled when
-  `NODE_ENV=production`. Fresh demo accounts are
-  `admin@bms.local` / `Admin@12345` and `staff@bms.local` / `Staff@12345`;
-  these credentials are for development only. Re-running the seed does not
-  reset an existing user's password.
-- **Production:** `npm run db:seed:prod` synchronizes roles and permissions and
-  bootstraps a store plus the first administrator. Set `NODE_ENV=production` and
-  `SEED_ADMIN_EMAIL` for each run. On first creation only, also set
-  `SEED_ADMIN_NAME` and a strong `SEED_ADMIN_PASSWORD` (at least 12 characters).
-  `SEED_ADMIN_USERNAME`, `SEED_STORE_NAME` and `SEED_STORE_CODE` are optional.
-  The command does not create demo users, products or opening stock; rerunning
-  with the same administrator email only synchronizes roles and permissions and
-  never changes the administrator's password. The initial administrator must
-  change the password at sign-in.
+- **Development:** `npm run db:seed:dev` synchronizes permissions and roles,
+  creates demo stores/catalogue/opening stock and creates demo accounts if absent.
+  It is disabled when `NODE_ENV=production`. Fresh accounts are
+  `admin@bms.local` / `Admin@12345` and `staff@bms.local` / `Staff@12345`; use
+  them only in a disposable development database. The seed is repeatable and
+  does not reset an existing user's password.
+- **Production:** `npm run db:seed:prod` synchronizes roles/permissions and
+  bootstraps one store and the first administrator. It requires
+  `NODE_ENV=production` and `SEED_ADMIN_EMAIL`; on first creation it also
+  requires `SEED_ADMIN_NAME` and `SEED_ADMIN_PASSWORD` (at least 12 characters).
+  `SEED_ADMIN_USERNAME`, `SEED_STORE_NAME`, and `SEED_STORE_CODE` are optional.
+  It never creates demo accounts, products or opening stock, and never overwrites
+  an existing administrator's password. The initial administrator must change
+  the password at sign-in.
 
-### Scripts
+### Command reference
 
-| Script | What it does |
+| Command | What it does |
 | --- | --- |
-| `npm run dev` / `build` / `start` | Next.js development, production build and production server |
-| `npm run lint` | ESLint (reports warnings without failing) |
-| `npm run typecheck` | `tsc --noEmit` |
-| `npm test` | Vitest (unit + integration) |
-| `npm run test:unit` | Unit tests only |
-| `npm run test:integration` | Prepares a PostgreSQL test database without dropping the database; an existing test database's `public` schema is reset and migrated only when `TEST_DB_RESET_CONFIRM` exactly matches its name. Obtain explicit operator/user authorization for the exact target and reset scope first; the variable is only a script guard. |
-| `npm run test:e2e` | End-to-end smoke against a running server (`--base` to point elsewhere) |
-| `npm run db:migrate` | Creates the missing PostgreSQL database if needed (role needs `CREATEDB`), applies the checked-in migrations and verifies the inventory policy constraint |
-| `RESET_DATABASE_NAME=<name> npm run db:reset` | Development-only destructive data reset; preserves schema and migration history, synchronizes schema and runs the development seed |
-| `npm run db:generate` | Generates the Prisma client without connecting to a database; uses a local PostgreSQL placeholder when `DATABASE_URL` is unset |
-| `npm run db:seed:dev` | Re-runnable development/demo seed; refuses `NODE_ENV=production` |
-| `npm run db:seed:prod` | Production bootstrap seed for roles, store and first administrator |
+| `npm ci` | Installs exactly the lockfile versions. The `postinstall` hook then runs Prisma Client generation; no database connection or migration is needed for that generation step. |
+| `npm run dev` | Starts the Next.js development server with hot reload. |
+| `npm run build` | Creates the Next.js production build. |
+| `npm run start` | Serves the existing production build; run `npm run build` first. |
+| `npm run lint` | Runs ESLint. Warnings are reported but do not fail the command. |
+| `npm run typecheck` | Runs `tsc --noEmit` without writing build output. |
+| `npm test` | Runs the database-free unit suite and jsdom UI suite. It deliberately does not run PostgreSQL integration tests. |
+| `npm run test:unit` | Runs the Ecommerce policy hash guard, then `tests/unit`. |
+| `npm run test:ui` | Runs the React component suite in jsdom; its setup uses a deliberately unreachable test URL and does not connect to a database. |
+| `npm run test:integration` | Prepares the dedicated PostgreSQL test database, then runs `tests/integration`. A missing database may be created; an existing test database's `public` schema is dropped/recreated only when `TEST_DB_RESET_CONFIRM` exactly equals its name. Non-loopback hosts additionally require `ALLOW_REMOTE_TEST_DATABASE=YES`. Use only an explicitly approved disposable target; the environment variables are guards, not authorization. |
+| `npm run db:test:setup` | Performs only the same guarded integration-database preparation/reset as the first step of `test:integration`. |
+| `npm run test:e2e` | Runs the HTTP smoke test against an already-running seeded server. Use `npm run test:e2e -- --base https://host` or `E2E_BASE` to select another base URL. |
+| `npm run db:generate` | Generates Prisma Client from `prisma/schema.prisma`; it does not migrate or connect to PostgreSQL. If `DATABASE_URL` is absent, the wrapper uses a local placeholder URL. |
+| `npm run db:migrate:dev -- --name <migration_name>` | Runs Prisma `migrate dev`: generates a migration from the Prisma schema, applies it to the configured development database, refreshes the client, and verifies the inventory CHECK. Requires a development database and shadow-database privileges; non-loopback hosts require `ALLOW_REMOTE_DEV_MIGRATIONS=YES`. Refuses `NODE_ENV=production` and production-named databases. |
+| `npm run db:migrate` | Deployment path: ensures the PostgreSQL database exists if the role can create it, applies committed migrations with `migrate deploy`, then verifies the database-only inventory CHECK. It does not reset data or generate migrations. |
+| `npm run db:seed:dev` | Runs the repeatable demo seed after migrations. It does not create tables and refuses `NODE_ENV=production`. |
+| `npm run db:seed:prod` | Runs the explicit production roles/store/first-admin bootstrap. Requires `NODE_ENV=production` and the seed variables described above. |
+| `npm run verify:ecommerce-policy` | Checks that the core order/pricing/inventory modules still match their reviewed policy hashes. `npm test` runs this guard through `test:unit`. |
+
+For schema-only checks, `npx prisma validate` validates the schema without applying
+it, and `npx prisma format` formats `prisma/schema.prisma`. `npx prisma migrate
+status` reads the configured database's migration state. `npx prisma studio` opens
+a database browser that can change data; point it only at a database you are
+approved to inspect or modify.
+
+To run the HTTP E2E smoke test, start a seeded server in one terminal and run
+`npm run test:e2e` in another. For example, after `npm run build` and a separate
+`npm run start`, the smoke test signs in with the development seed accounts. Do
+not run it against production credentials/data.
 
 ## What is implemented
 
@@ -472,7 +427,7 @@ src/
   features/            feature modules (catalogue, inventory, orders, payments, …)
   lib/                 db, money, dates, errors, auth, permissions, activity, settings
 prisma/                schema + re-runnable seed
-scripts/               DB tooling, engine shim, test database setup
+scripts/               Prisma generation/migration, reset, seed, test and policy tooling
 tests/                 unit and integration suites
 ```
 
@@ -567,9 +522,7 @@ Exchange History contains only the direct previous order and direct replacement
 orders, in separate sections with linked quantities, statuses,
 receipt/disposition counts and links to open each order.
 
-**Current PostgreSQL baseline.** `prisma/migrations/20261213160000_postgresql_current_baseline/migration.sql` creates the complete schema from `prisma/schema.prisma`, including all current enums and models, millisecond-precision `timestamptz`, indexes, foreign keys, and the typed movement-line CHECK. It is a bootstrap for a new, empty PostgreSQL database, not a data-transfer migration or a migration to apply over an existing application schema. Run `npm run db:migrate` to create the schema and verify the database-only inventory invariant. Then run `npm run db:seed:dev` to create demo stores, accounts, sample catalogue and opening stock, or `npm run db:seed:prod` for the production roles, store and first administrator.
-
-`npm run db:reset` is a destructive development-only data reset: it clears application tables but preserves the database and migration history, synchronizes the current Prisma schema, and runs the development seed. It requires `RESET_DATABASE_NAME` to exactly match the configured target. Non-local targets additionally require `ALLOW_REMOTE_DATABASE_RESET=YES`; test database names require `ALLOW_TEST_DATABASE_RESET=YES`. It refuses to run when `NODE_ENV=production`; never use it against production business data.
+**Current PostgreSQL baseline.** `prisma/migrations/20261213160000_postgresql_current_baseline/migration.sql` was generated from `prisma/schema.prisma` by Prisma 6.19.3. It contains the current enums, tables, indexes, foreign keys and timestamp precision, plus the reviewed database-only typed-line `CHECK`, Ready Parcel partial unique index, and order-cache trigger functions. The prior incremental migrations were consolidated into this initial-development baseline. This rewrites migration history: it is for a new, empty database, not a data-transfer migration or an upgrade for a database that has the previous migration records or business data. `npm run db:migrate` applies the checked-in migration history and verifies the inventory invariant; run the development or production seed only after it succeeds.
 
 **Courier setup.** Settings → Courier lists the providers registered in
 `src/integrations/courier`; each adapter declares its credential fields and
@@ -594,18 +547,19 @@ shared with the browser.
 server actions, services, page loads and route handlers. Administrator-only keys
 cannot be granted to a normal role. Store access is separate from role permissions.
 
-## PostgreSQL tooling
+## Database schema lifecycle
 
-`prisma.config.ts` uses Prisma's JavaScript Schema Engine with the PostgreSQL
-`PrismaPg` adapter for CLI schema operations; runtime queries use the same
-adapter. `npm run db:migrate` explicitly ensures the target database exists,
-applies the fresh-database baseline, and verifies the database-only inventory
-constraint.
-The application does not change the schema during startup. `npm run db:reset` is
-separate and destructive, guarded by an exact database-name confirmation and
-disabled in production.
+The Prisma schema and checked-in baseline belong to the application. Use the
+development migration workflow while iterating on the schema; releases can apply
+reviewed, committed migrations later. The app never migrates or seeds during
+startup.
 
 ## Testing
+
+`npm test` runs the database-free unit and UI suites. PostgreSQL integration
+coverage is deliberately opt-in via `npm run test:integration`; that command
+prepares a dedicated test database and may reset its `public` schema only after
+the exact-name script guard is set for an existing target.
 
 - `tests/unit` — money, dates, phone normalisation, permissions, order status
   matrix, pricing, courier adapters/capabilities, credential encryption, and the
@@ -629,14 +583,24 @@ run it only against an explicitly authorized disposable target; exact-name
 confirmation alone is not approval. Never point it at a shared or business DB.
 
 `scripts/e2e.mjs` drives a running server over HTTP with real sign-in cookies:
-every rail page renders, the list filters work, the stage-navigated forms serve
-their rails, exports are permission-checked per role, and a missing record shows
-the not-found screen. Run it against a production build:
+every rail page renders, list filters work, exports are permission-checked per
+role, and a missing record shows the not-found screen. It is an HTTP smoke test,
+not a browser automation suite, and uses the development demo accounts. With a
+migrated and seeded development database, use two terminals:
 
 ```bash
-npm run build && npm start &
+# Terminal 1
+npm run build
+npm run start
+```
+
+```bash
+# Terminal 2
 npm run test:e2e
 ```
+
+The test defaults to `http://127.0.0.1:3000`; pass `npm run test:e2e -- --base
+http://host:port` or set `E2E_BASE` to use another development server.
 
 ## Business rules worth knowing
 
@@ -647,6 +611,17 @@ npm run test:e2e
   costs or order profit.
 - Purchase cost is manual only; receiving never rewrites catalogue costs. Order
   lines snapshot the cost at sale time so reports never change retroactively.
+- Refunds can never exceed the amount collected for the order.
+- Deactivating catalogue vocabulary, staff or employees never deletes history.
+
+## Known limitations
+
+- The Steadfast adapter is written against Steadfast's documented API but has not
+  been exercised against a live account. The demo courier covers the whole flow
+  locally; add real credentials in Settings → Courier to go live.
+- Only Steadfast is implemented as a live courier. Other couriers can be used
+  today by recording their tracking code manually on the order.
+ports never change retroactively.
 - Refunds can never exceed the amount collected for the order.
 - Deactivating catalogue vocabulary, staff or employees never deletes history.
 

@@ -471,6 +471,9 @@ async function main() {
 
 main()
   .catch((error) => {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2021') {
+      console.error('The PostgreSQL schema is missing. Run `npm run db:migrate` first, then rerun `npm run db:seed:dev`.');
+    }
     console.error(error);
     process.exitCode = 1;
   })

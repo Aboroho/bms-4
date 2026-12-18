@@ -70,7 +70,11 @@ if (exists) {
 
 execSync('npx prisma migrate deploy', {
   stdio: 'inherit',
-  env: { ...process.env, DATABASE_URL: testDatabaseUrl },
+  env: {
+    ...process.env,
+    DATABASE_URL: testDatabaseUrl,
+    PRISMA_CLI_QUERY_ENGINE_TYPE: process.env.PRISMA_CLI_QUERY_ENGINE_TYPE ?? 'client',
+  },
 });
 execSync('node scripts/ensure-inventory-line-constraint.mjs', {
   stdio: 'inherit',

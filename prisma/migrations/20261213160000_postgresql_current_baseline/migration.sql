@@ -1,6 +1,5 @@
--- Complete PostgreSQL baseline generated from prisma/schema.prisma with Prisma 6.19.3.
--- Apply this bootstrap migration to a fresh PostgreSQL database. The typed-line
--- CHECK is a database-only policy constraint included after the generated DDL.
+-- Generated from prisma/schema.prisma with Prisma 6.19.3 using prisma migrate diff --from-empty.
+-- Bootstrap for an empty PostgreSQL database. Custom database-only policies and triggers follow.
 
 -- CreateSchema
 CREATE SCHEMA IF NOT EXISTS "public";
@@ -12,7 +11,25 @@ CREATE TYPE "RecordStatus" AS ENUM ('ACTIVE', 'INACTIVE', 'ARCHIVED');
 CREATE TYPE "EcommerceCatalogMode" AS ENUM ('ALL_ACTIVE', 'SELECTED');
 
 -- CreateEnum
+CREATE TYPE "EcommercePaymentMethod" AS ENUM ('COD', 'BKASH');
+
+-- CreateEnum
+CREATE TYPE "EcommercePaymentEnvironment" AS ENUM ('SANDBOX', 'PRODUCTION');
+
+-- CreateEnum
+CREATE TYPE "EcommercePaymentStatus" AS ENUM ('UNPAID', 'INITIATING', 'PENDING', 'VERIFYING', 'PAID', 'FAILED', 'CANCELLED', 'EXPIRED', 'REVIEW');
+
+-- CreateEnum
+CREATE TYPE "EcommercePaymentProvider" AS ENUM ('BKASH');
+
+-- CreateEnum
 CREATE TYPE "StoreType" AS ENUM ('STORE', 'WAREHOUSE');
+
+-- CreateEnum
+CREATE TYPE "ReadyParcelBatchStatus" AS ENUM ('IN_PROGRESS', 'PAUSED', 'COMPLETED', 'DISCARDED');
+
+-- CreateEnum
+CREATE TYPE "ReadyParcelDecision" AS ENUM ('UNPROCESSED', 'PACKAGED', 'SKIPPED');
 
 -- CreateEnum
 CREATE TYPE "ProductType" AS ENUM ('REGULAR', 'VARIANT');
@@ -21,7 +38,7 @@ CREATE TYPE "ProductType" AS ENUM ('REGULAR', 'VARIANT');
 CREATE TYPE "OrderChannel" AS ENUM ('FACEBOOK', 'IN_STORE', 'OTHER', 'WEBSITE');
 
 -- CreateEnum
-CREATE TYPE "OrderStatus" AS ENUM ('PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'EXCHANGE_PROCESSING', 'RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST', 'CANCELLED', 'PD_PROCESSING', 'PX_PROCESSING', 'PARTIALLY_EXCHANGED', 'PARTIALLY_DELIVERED', 'MIXED');
+CREATE TYPE "OrderStatus" AS ENUM ('PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'PACKAGED', 'DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'EXCHANGE_PROCESSING', 'RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST', 'CANCELLED', 'PD_PROCESSING', 'PX_PROCESSING', 'PARTIALLY_EXCHANGED', 'PARTIALLY_DELIVERED', 'MIXED');
 
 -- CreateEnum
 CREATE TYPE "OrderLineStatus" AS ENUM ('PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'EXCHANGE_PROCESSING', 'RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST', 'CANCELLED');
@@ -348,6 +365,8 @@ CREATE TABLE "EcommerceOrder" (
     "externalOrderId" VARCHAR(120),
     "requestHash" CHAR(64),
     "isTest" BOOLEAN NOT NULL DEFAULT false,
+    "paymentMethod" "EcommercePaymentMethod" NOT NULL DEFAULT 'COD',
+    "paymentStatus" "EcommercePaymentStatus" NOT NULL DEFAULT 'UNPAID',
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "EcommerceOrder_pkey" PRIMARY KEY ("id")
@@ -463,6 +482,90 @@ CREATE TABLE "EcommerceCoupon" (
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
 
     CONSTRAINT "EcommerceCoupon_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "EcommercePaymentConfig" (
+    "siteId" TEXT NOT NULL,
+    "bkashEnabled" BOOLEAN NOT NULL DEFAULT false,
+    "bkashEnvironment" "EcommercePaymentEnvironment" NOT NULL DEFAULT 'SANDBOX',
+    "bkashAppKeyEncrypted" TEXT,
+    "bkashAppSecretEncrypted" TEXT,
+    "bkashUsernameEncrypted" TEXT,
+    "bkashPasswordEncrypted" TEXT,
+    "bkashAccessTokenEncrypted" TEXT,
+    "bkashRefreshTokenEncrypted" TEXT,
+    "bkashAccessTokenExpiresAt" TIMESTAMPTZ(3),
+    "bkashRefreshTokenExpiresAt" TIMESTAMPTZ(3),
+    "bkashTokenLeaseToken" VARCHAR(60),
+    "bkashTokenLeaseExpiresAt" TIMESTAMPTZ(3),
+    "version" INTEGER NOT NULL DEFAULT 0,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "EcommercePaymentConfig_pkey" PRIMARY KEY ("siteId")
+);
+
+-- CreateTable
+CREATE TABLE "EcommerceBkashTokenBudget" (
+    "applicationKeyHash" CHAR(64) NOT NULL,
+    "environment" "EcommercePaymentEnvironment" NOT NULL,
+    "windowStartedAt" TIMESTAMPTZ(3) NOT NULL,
+    "callsInWindow" INTEGER NOT NULL DEFAULT 0,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "EcommerceBkashTokenBudget_pkey" PRIMARY KEY ("applicationKeyHash","environment")
+);
+
+-- CreateTable
+CREATE TABLE "EcommercePayment" (
+    "id" TEXT NOT NULL,
+    "siteId" TEXT NOT NULL,
+    "orderId" TEXT NOT NULL,
+    "provider" "EcommercePaymentProvider" NOT NULL DEFAULT 'BKASH',
+    "status" "EcommercePaymentStatus" NOT NULL DEFAULT 'INITIATING',
+    "amount" DECIMAL(14,2) NOT NULL,
+    "currency" CHAR(3) NOT NULL DEFAULT 'BDT',
+    "merchantInvoiceNumber" VARCHAR(120) NOT NULL,
+    "providerPaymentId" VARCHAR(120),
+    "providerTransactionId" VARCHAR(80),
+    "callbackSignatureHash" CHAR(64),
+    "callbackStateHash" CHAR(64) NOT NULL,
+    "statusTokenHash" CHAR(64) NOT NULL,
+    "redirectUrlEncrypted" TEXT,
+    "returnOrigin" VARCHAR(500) NOT NULL,
+    "returnPath" VARCHAR(500) NOT NULL,
+    "expiresAt" TIMESTAMPTZ(3) NOT NULL,
+    "verifiedAt" TIMESTAMPTZ(3),
+    "lastError" VARCHAR(500),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "EcommercePayment_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "EcommerceAnalyticsConfig" (
+    "siteId" TEXT NOT NULL,
+    "publicTokenHash" CHAR(64),
+    "version" INTEGER NOT NULL DEFAULT 0,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "EcommerceAnalyticsConfig_pkey" PRIMARY KEY ("siteId")
+);
+
+-- CreateTable
+CREATE TABLE "EcommerceVisitorSession" (
+    "id" TEXT NOT NULL,
+    "siteId" TEXT NOT NULL,
+    "visitorHash" CHAR(64) NOT NULL,
+    "sessionHash" CHAR(64) NOT NULL,
+    "firstSeenAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "lastSeenAt" TIMESTAMPTZ(3) NOT NULL,
+    "expiresAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "EcommerceVisitorSession_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -679,6 +782,69 @@ CREATE TABLE "RackPending" (
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
 
     CONSTRAINT "RackPending_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ReadyParcelBatch" (
+    "id" TEXT NOT NULL,
+    "storeId" TEXT NOT NULL,
+    "status" "ReadyParcelBatchStatus" NOT NULL DEFAULT 'IN_PROGRESS',
+    "currentSequence" INTEGER NOT NULL DEFAULT 1,
+    "version" INTEGER NOT NULL DEFAULT 0,
+    "createdById" TEXT NOT NULL,
+    "createdByName" VARCHAR(150) NOT NULL,
+    "resumedById" TEXT,
+    "resumedByName" VARCHAR(150),
+    "completedAt" TIMESTAMPTZ(3),
+    "confirmedById" TEXT,
+    "confirmedByName" VARCHAR(150),
+    "pausedAt" TIMESTAMPTZ(3),
+    "discardedAt" TIMESTAMPTZ(3),
+    "discardedById" TEXT,
+    "discardedByName" VARCHAR(150),
+    "snapshot" JSONB,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "ReadyParcelBatch_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ReadyParcelBatchOrder" (
+    "id" TEXT NOT NULL,
+    "batchId" TEXT NOT NULL,
+    "orderId" TEXT NOT NULL,
+    "sequence" INTEGER NOT NULL,
+    "decision" "ReadyParcelDecision" NOT NULL DEFAULT 'UNPROCESSED',
+    "orderSnapshot" JSONB NOT NULL,
+    "savedAllocation" JSONB,
+    "suggestion" JSONB NOT NULL,
+    "movementIds" JSONB,
+    "rackMutations" JSONB,
+    "decisionAt" TIMESTAMPTZ(3),
+    "decisionById" TEXT,
+    "decisionByName" VARCHAR(150),
+    "version" INTEGER NOT NULL DEFAULT 0,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "ReadyParcelBatchOrder_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ReadyParcelBatchEvent" (
+    "id" TEXT NOT NULL,
+    "batchId" TEXT NOT NULL,
+    "eventType" VARCHAR(40) NOT NULL,
+    "sequence" INTEGER,
+    "fromDecision" VARCHAR(20),
+    "toDecision" VARCHAR(20),
+    "actorId" TEXT,
+    "actorName" VARCHAR(150) NOT NULL,
+    "detail" JSONB,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "ReadyParcelBatchEvent_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -1004,6 +1170,10 @@ CREATE TABLE "Order" (
     "hasIncompleteCost" BOOLEAN NOT NULL DEFAULT false,
     "originalOrderId" TEXT,
     "isExchange" BOOLEAN NOT NULL DEFAULT false,
+    "readyParcelRackOutBatchId" TEXT,
+    "packagedAt" TIMESTAMPTZ(3),
+    "packagedById" TEXT,
+    "packagedByName" VARCHAR(150),
     "createdById" TEXT,
     "createdByName" VARCHAR(150),
     "confirmedAt" TIMESTAMPTZ(3),
@@ -1311,6 +1481,24 @@ CREATE TABLE "OrderPaymentAssociation" (
 );
 
 -- CreateTable
+CREATE TABLE "OrderCacheOutbox" (
+    "orderId" TEXT NOT NULL,
+    "generation" BIGINT NOT NULL DEFAULT 0,
+    "processedGeneration" BIGINT NOT NULL DEFAULT 0,
+    "isPending" BOOLEAN NOT NULL DEFAULT false,
+    "isDeleted" BOOLEAN NOT NULL DEFAULT false,
+    "leaseToken" VARCHAR(60),
+    "leaseUntil" TIMESTAMPTZ(3),
+    "attempts" INTEGER NOT NULL DEFAULT 0,
+    "lastError" VARCHAR(500),
+    "indexRefs" JSONB,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "OrderCacheOutbox_pkey" PRIMARY KEY ("orderId")
+);
+
+-- CreateTable
 CREATE TABLE "ActivityLog" (
     "id" TEXT NOT NULL,
     "actorId" TEXT,
@@ -1509,7 +1697,13 @@ CREATE INDEX "EcommerceOrder_siteId_customerAccountId_createdAt_idx" ON "Ecommer
 CREATE INDEX "EcommerceOrder_siteId_isTest_createdAt_idx" ON "EcommerceOrder"("siteId", "isTest", "createdAt");
 
 -- CreateIndex
+CREATE INDEX "EcommerceOrder_siteId_paymentStatus_createdAt_idx" ON "EcommerceOrder"("siteId", "paymentStatus", "createdAt");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "EcommerceOrder_siteId_externalOrderId_key" ON "EcommerceOrder"("siteId", "externalOrderId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "EcommerceOrder_orderId_siteId_key" ON "EcommerceOrder"("orderId", "siteId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "EcommerceIdempotencyRecord_orderId_key" ON "EcommerceIdempotencyRecord"("orderId");
@@ -1552,6 +1746,42 @@ CREATE INDEX "EcommerceCoupon_siteId_isActive_expiresAt_idx" ON "EcommerceCoupon
 
 -- CreateIndex
 CREATE UNIQUE INDEX "EcommerceCoupon_siteId_code_key" ON "EcommerceCoupon"("siteId", "code");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "EcommercePayment_merchantInvoiceNumber_key" ON "EcommercePayment"("merchantInvoiceNumber");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "EcommercePayment_providerPaymentId_key" ON "EcommercePayment"("providerPaymentId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "EcommercePayment_providerTransactionId_key" ON "EcommercePayment"("providerTransactionId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "EcommercePayment_callbackStateHash_key" ON "EcommercePayment"("callbackStateHash");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "EcommercePayment_statusTokenHash_key" ON "EcommercePayment"("statusTokenHash");
+
+-- CreateIndex
+CREATE INDEX "EcommercePayment_siteId_status_expiresAt_idx" ON "EcommercePayment"("siteId", "status", "expiresAt");
+
+-- CreateIndex
+CREATE INDEX "EcommercePayment_orderId_createdAt_idx" ON "EcommercePayment"("orderId", "createdAt");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "EcommercePayment_siteId_orderId_key" ON "EcommercePayment"("siteId", "orderId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "EcommerceAnalyticsConfig_publicTokenHash_key" ON "EcommerceAnalyticsConfig"("publicTokenHash");
+
+-- CreateIndex
+CREATE INDEX "EcommerceVisitorSession_siteId_expiresAt_idx" ON "EcommerceVisitorSession"("siteId", "expiresAt");
+
+-- CreateIndex
+CREATE INDEX "EcommerceVisitorSession_siteId_firstSeenAt_idx" ON "EcommerceVisitorSession"("siteId", "firstSeenAt");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "EcommerceVisitorSession_siteId_sessionHash_key" ON "EcommerceVisitorSession"("siteId", "sessionHash");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "Category_slug_key" ON "Category"("slug");
@@ -1663,6 +1893,30 @@ CREATE INDEX "RackPending_stockItemId_idx" ON "RackPending"("stockItemId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "rack_pending_store_item" ON "RackPending"("storeId", "stockItemId");
+
+-- CreateIndex
+CREATE INDEX "ReadyParcelBatch_storeId_status_createdAt_idx" ON "ReadyParcelBatch"("storeId", "status", "createdAt");
+
+-- CreateIndex
+CREATE INDEX "ReadyParcelBatch_status_completedAt_idx" ON "ReadyParcelBatch"("status", "completedAt");
+
+-- CreateIndex
+CREATE INDEX "ReadyParcelBatchOrder_orderId_batchId_idx" ON "ReadyParcelBatchOrder"("orderId", "batchId");
+
+-- CreateIndex
+CREATE INDEX "ReadyParcelBatchOrder_batchId_decision_idx" ON "ReadyParcelBatchOrder"("batchId", "decision");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "ready_parcel_batch_sequence" ON "ReadyParcelBatchOrder"("batchId", "sequence");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "ready_parcel_batch_order" ON "ReadyParcelBatchOrder"("batchId", "orderId");
+
+-- CreateIndex
+CREATE INDEX "ReadyParcelBatchEvent_batchId_createdAt_idx" ON "ReadyParcelBatchEvent"("batchId", "createdAt");
+
+-- CreateIndex
+CREATE INDEX "ReadyParcelBatchEvent_eventType_createdAt_idx" ON "ReadyParcelBatchEvent"("eventType", "createdAt");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "InventoryMovement_idempotencyKey_key" ON "InventoryMovement"("idempotencyKey");
@@ -1857,6 +2111,9 @@ CREATE INDEX "Order_customerId_idx" ON "Order"("customerId");
 CREATE INDEX "Order_originalOrderId_idx" ON "Order"("originalOrderId");
 
 -- CreateIndex
+CREATE INDEX "Order_readyParcelRackOutBatchId_idx" ON "Order"("readyParcelRackOutBatchId");
+
+-- CreateIndex
 CREATE INDEX "OrderLine_orderId_idx" ON "OrderLine"("orderId");
 
 -- CreateIndex
@@ -1945,6 +2202,12 @@ CREATE INDEX "OrderPaymentAssociation_orderId_isActive_idx" ON "OrderPaymentAsso
 
 -- CreateIndex
 CREATE INDEX "OrderPaymentAssociation_courierPaymentId_idx" ON "OrderPaymentAssociation"("courierPaymentId");
+
+-- CreateIndex
+CREATE INDEX "OrderCacheOutbox_isPending_updatedAt_idx" ON "OrderCacheOutbox"("isPending", "updatedAt");
+
+-- CreateIndex
+CREATE INDEX "OrderCacheOutbox_leaseUntil_idx" ON "OrderCacheOutbox"("leaseUntil");
 
 -- CreateIndex
 CREATE INDEX "ActivityLog_module_createdAt_idx" ON "ActivityLog"("module", "createdAt");
@@ -2082,6 +2345,18 @@ ALTER TABLE "EcommerceCart" ADD CONSTRAINT "EcommerceCart_customerAccountId_fkey
 ALTER TABLE "EcommerceCoupon" ADD CONSTRAINT "EcommerceCoupon_siteId_fkey" FOREIGN KEY ("siteId") REFERENCES "EcommerceSite"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
+ALTER TABLE "EcommercePaymentConfig" ADD CONSTRAINT "EcommercePaymentConfig_siteId_fkey" FOREIGN KEY ("siteId") REFERENCES "EcommerceSite"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "EcommercePayment" ADD CONSTRAINT "EcommercePayment_orderId_siteId_fkey" FOREIGN KEY ("orderId", "siteId") REFERENCES "EcommerceOrder"("orderId", "siteId") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "EcommerceAnalyticsConfig" ADD CONSTRAINT "EcommerceAnalyticsConfig_siteId_fkey" FOREIGN KEY ("siteId") REFERENCES "EcommerceSite"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "EcommerceVisitorSession" ADD CONSTRAINT "EcommerceVisitorSession_siteId_fkey" FOREIGN KEY ("siteId") REFERENCES "EcommerceSite"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
 ALTER TABLE "Category" ADD CONSTRAINT "Category_parentId_fkey" FOREIGN KEY ("parentId") REFERENCES "Category"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
@@ -2146,6 +2421,18 @@ ALTER TABLE "RackPending" ADD CONSTRAINT "RackPending_storeId_fkey" FOREIGN KEY 
 
 -- AddForeignKey
 ALTER TABLE "RackPending" ADD CONSTRAINT "RackPending_stockItemId_fkey" FOREIGN KEY ("stockItemId") REFERENCES "StockItem"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ReadyParcelBatch" ADD CONSTRAINT "ReadyParcelBatch_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "Store"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ReadyParcelBatchOrder" ADD CONSTRAINT "ReadyParcelBatchOrder_batchId_fkey" FOREIGN KEY ("batchId") REFERENCES "ReadyParcelBatch"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ReadyParcelBatchOrder" ADD CONSTRAINT "ReadyParcelBatchOrder_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ReadyParcelBatchEvent" ADD CONSTRAINT "ReadyParcelBatchEvent_batchId_fkey" FOREIGN KEY ("batchId") REFERENCES "ReadyParcelBatch"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "InventoryMovement" ADD CONSTRAINT "InventoryMovement_stockItemId_fkey" FOREIGN KEY ("stockItemId") REFERENCES "StockItem"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
@@ -2235,6 +2522,9 @@ ALTER TABLE "Order" ADD CONSTRAINT "Order_customerId_fkey" FOREIGN KEY ("custome
 ALTER TABLE "Order" ADD CONSTRAINT "Order_originalOrderId_fkey" FOREIGN KEY ("originalOrderId") REFERENCES "Order"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
+ALTER TABLE "Order" ADD CONSTRAINT "Order_readyParcelRackOutBatchId_fkey" FOREIGN KEY ("readyParcelRackOutBatchId") REFERENCES "ReadyParcelBatch"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
 ALTER TABLE "OrderLine" ADD CONSTRAINT "OrderLine_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
@@ -2291,6 +2581,8 @@ ALTER TABLE "Notification" ADD CONSTRAINT "Notification_storeId_fkey" FOREIGN KE
 -- AddForeignKey
 ALTER TABLE "Notification" ADD CONSTRAINT "Notification_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
+
+-- Database-only inventory movement type/line invariant (not expressible in Prisma).
 -- Database-only policy: each inventory movement must reference exactly the
 -- document line(s) allowed by its reference type.
 ALTER TABLE "InventoryMovement" ADD CONSTRAINT "InventoryMovement_exact_typed_line_ref" CHECK (
@@ -2299,3 +2591,237 @@ ALTER TABLE "InventoryMovement" ADD CONSTRAINT "InventoryMovement_exact_typed_li
   OR ("referenceType" = 'ADJUSTMENT' AND "orderLineId" IS NULL AND "purchaseLineId" IS NULL AND "receiptLineId" IS NULL AND "adjustmentLineId" IS NOT NULL AND "transferLineId" IS NULL)
   OR ("referenceType" = 'TRANSFER' AND "orderLineId" IS NULL AND "purchaseLineId" IS NULL AND "receiptLineId" IS NULL AND "adjustmentLineId" IS NULL AND "transferLineId" IS NOT NULL)
 );
+
+-- Database-only partial uniqueness policy for unfinished Ready Parcel batches.
+-- Paused and in-progress are both unfinished. A batch must be completed or
+-- explicitly discarded before another one can be started for the same store.
+CREATE UNIQUE INDEX "ReadyParcelBatch_one_unfinished_per_store"
+    ON "ReadyParcelBatch"("storeId")
+    WHERE "status" IN ('IN_PROGRESS', 'PAUSED');
+
+-- Database-only transactional invalidation triggers for the optional order-detail cache.
+CREATE OR REPLACE FUNCTION bms_enqueue_order_cache_invalidation(p_order_id TEXT)
+RETURNS VOID
+LANGUAGE plpgsql
+AS E'
+DECLARE
+    v_deleted BOOLEAN\073
+BEGIN
+    IF p_order_id IS NULL OR p_order_id = '''' THEN
+        RETURN\073
+    END IF\073
+
+    -- This also preserves the deleted marker for child-row cascade triggers.
+    SELECT NOT EXISTS (SELECT 1 FROM "Order" WHERE "id" = p_order_id) INTO v_deleted\073
+
+    INSERT INTO "OrderCacheOutbox" (
+        "orderId", "generation", "processedGeneration", "isPending", "isDeleted", "createdAt", "updatedAt"
+    ) VALUES (
+        p_order_id, 1, 0, true, v_deleted, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+    )
+    ON CONFLICT ("orderId") DO UPDATE SET
+        "generation" = "OrderCacheOutbox"."generation" + 1,
+        "isPending" = true,
+        "isDeleted" = EXCLUDED."isDeleted",
+        "leaseToken" = NULL,
+        "leaseUntil" = NULL,
+        "lastError" = NULL,
+        "updatedAt" = CURRENT_TIMESTAMP\073
+END\073
+';
+
+CREATE OR REPLACE FUNCTION bms_order_cache_row_trigger()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS E'
+DECLARE
+    v_new JSONB\073
+    v_old JSONB\073
+    v_id TEXT\073
+    v_order_id TEXT\073
+BEGIN
+    IF TG_OP <> ''DELETE'' THEN
+        v_new := to_jsonb(NEW)\073
+    END IF\073
+    IF TG_OP <> ''INSERT'' THEN
+        v_old := to_jsonb(OLD)\073
+    END IF\073
+
+    IF TG_TABLE_NAME = ''Order'' THEN
+        -- The order read model also contains a child-order summary and, for an
+        -- exchange child, its original order''s code. Enqueue the row itself,
+        -- both old/new parents, and every child that embeds this row. Sorting
+        -- the affected IDs gives concurrent multi-order writes a stable lock
+        -- order on OrderCacheOutbox rows.
+        FOR v_order_id IN
+            SELECT DISTINCT affected."orderId"
+            FROM (
+                SELECT NULLIF(v_old ->> ''id'', '''') AS "orderId"
+                UNION ALL
+                SELECT NULLIF(v_new ->> ''id'', '''')
+                UNION ALL
+                SELECT NULLIF(v_old ->> ''originalOrderId'', '''')
+                UNION ALL
+                SELECT NULLIF(v_new ->> ''originalOrderId'', '''')
+                UNION ALL
+                SELECT child."id"
+                FROM "Order" AS child
+                WHERE child."originalOrderId" IN (v_old ->> ''id'', v_new ->> ''id'')
+            ) AS affected
+            WHERE affected."orderId" IS NOT NULL
+            ORDER BY affected."orderId"
+        LOOP
+            PERFORM bms_enqueue_order_cache_invalidation(v_order_id)\073
+        END LOOP\073
+    ELSIF TG_TABLE_NAME = ''ExchangeLink'' THEN
+        -- Both the original order''s link list and the replacement order''s
+        -- inbound-link list are included in the cached detail projection.
+        FOR v_order_id IN
+            SELECT DISTINCT affected."orderId"
+            FROM (
+                SELECT NULLIF(v_old ->> ''originalOrderId'', '''') AS "orderId"
+                UNION ALL
+                SELECT NULLIF(v_new ->> ''originalOrderId'', '''')
+                UNION ALL
+                SELECT NULLIF(v_old ->> ''exchangeOrderId'', '''')
+                UNION ALL
+                SELECT NULLIF(v_new ->> ''exchangeOrderId'', '''')
+            ) AS affected
+            WHERE affected."orderId" IS NOT NULL
+            ORDER BY affected."orderId"
+        LOOP
+            PERFORM bms_enqueue_order_cache_invalidation(v_order_id)\073
+        END LOOP\073
+    ELSIF TG_TABLE_NAME = ''Customer'' THEN
+        v_id := COALESCE(v_new ->> ''id'', v_old ->> ''id'')\073
+        FOR v_order_id IN SELECT "id" FROM "Order" WHERE "customerId" = v_id ORDER BY "id" LOOP
+            PERFORM bms_enqueue_order_cache_invalidation(v_order_id)\073
+        END LOOP\073
+    ELSIF TG_TABLE_NAME = ''Store'' THEN
+        v_id := COALESCE(v_new ->> ''id'', v_old ->> ''id'')\073
+        FOR v_order_id IN SELECT "id" FROM "Order" WHERE "storeId" = v_id ORDER BY "id" LOOP
+            PERFORM bms_enqueue_order_cache_invalidation(v_order_id)\073
+        END LOOP\073
+    ELSIF TG_TABLE_NAME = ''CourierPayment'' THEN
+        FOR v_order_id IN
+            SELECT DISTINCT association."orderId"
+            FROM "OrderPaymentAssociation" AS association
+            WHERE association."courierPaymentId" IN (
+                COALESCE(v_new ->> ''id'', v_old ->> ''id''),
+                CASE WHEN v_new ->> ''id'' IS DISTINCT FROM v_old ->> ''id'' THEN v_old ->> ''id'' ELSE NULL END
+            )
+            ORDER BY association."orderId"
+        LOOP
+            PERFORM bms_enqueue_order_cache_invalidation(v_order_id)\073
+        END LOOP\073
+    ELSIF TG_TABLE_NAME = ''EcommerceSite'' THEN
+        -- ecommerceOrder.site.name/slug are part of the cached projection.
+        v_id := COALESCE(v_new ->> ''id'', v_old ->> ''id'')\073
+        FOR v_order_id IN
+            SELECT DISTINCT ecommerce."orderId"
+            FROM "EcommerceOrder" AS ecommerce
+            WHERE ecommerce."siteId" = v_id
+            ORDER BY ecommerce."orderId"
+        LOOP
+            PERFORM bms_enqueue_order_cache_invalidation(v_order_id)\073
+        END LOOP\073
+    ELSIF TG_TABLE_NAME = ''OrderLine'' THEN
+        -- Exchange summaries embed the replacement order''s line SKU, quantity,
+        -- and status, so line changes also invalidate its original order.
+        FOR v_order_id IN
+            WITH touched_orders AS (
+                SELECT NULLIF(v_old ->> ''orderId'', '''') AS "orderId"
+                UNION
+                SELECT NULLIF(v_new ->> ''orderId'', '''')
+            ), affected AS (
+                SELECT "orderId" FROM touched_orders
+                UNION
+                SELECT parent."originalOrderId"
+                FROM "Order" AS parent
+                JOIN touched_orders ON touched_orders."orderId" = parent."id"
+                WHERE parent."originalOrderId" IS NOT NULL
+            )
+            SELECT DISTINCT affected."orderId"
+            FROM affected
+            WHERE affected."orderId" IS NOT NULL
+            ORDER BY affected."orderId"
+        LOOP
+            PERFORM bms_enqueue_order_cache_invalidation(v_order_id)\073
+        END LOOP\073
+    ELSE
+        -- All other included child records expose their owning orderId directly.
+        FOR v_order_id IN
+            SELECT DISTINCT affected."orderId"
+            FROM (
+                SELECT NULLIF(v_old ->> ''orderId'', '''') AS "orderId"
+                UNION ALL
+                SELECT NULLIF(v_new ->> ''orderId'', '''')
+            ) AS affected
+            WHERE affected."orderId" IS NOT NULL
+            ORDER BY affected."orderId"
+        LOOP
+            PERFORM bms_enqueue_order_cache_invalidation(v_order_id)\073
+        END LOOP\073
+    END IF\073
+
+    IF TG_OP = ''DELETE'' THEN
+        RETURN OLD\073
+    END IF\073
+    RETURN NEW\073
+END\073
+';
+
+CREATE TRIGGER bms_order_cache_order
+    AFTER INSERT OR UPDATE OR DELETE ON "Order"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+CREATE TRIGGER bms_order_cache_customer
+    AFTER UPDATE OR DELETE ON "Customer"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+CREATE TRIGGER bms_order_cache_store
+    AFTER UPDATE OR DELETE ON "Store"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+CREATE TRIGGER bms_order_cache_order_line
+    AFTER INSERT OR UPDATE OR DELETE ON "OrderLine"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+CREATE TRIGGER bms_order_cache_status_history
+    AFTER INSERT OR UPDATE OR DELETE ON "OrderStatusHistory"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+CREATE TRIGGER bms_order_cache_delivery_log
+    AFTER INSERT OR UPDATE OR DELETE ON "OrderDeliveryLog"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+CREATE TRIGGER bms_order_cache_consignment
+    AFTER INSERT OR UPDATE OR DELETE ON "CourierConsignment"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+CREATE TRIGGER bms_order_cache_courier_event
+    AFTER INSERT OR UPDATE OR DELETE ON "CourierEvent"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+CREATE TRIGGER bms_order_cache_courier_status_override
+    AFTER INSERT OR UPDATE OR DELETE ON "CourierStatusOverride"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+CREATE TRIGGER bms_order_cache_return_entry
+    AFTER INSERT OR UPDATE OR DELETE ON "ReturnEntry"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+CREATE TRIGGER bms_order_cache_exchange_link
+    AFTER INSERT OR UPDATE OR DELETE ON "ExchangeLink"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+CREATE TRIGGER bms_order_cache_refund
+    AFTER INSERT OR UPDATE OR DELETE ON "Refund"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+CREATE TRIGGER bms_order_cache_payment_association
+    AFTER INSERT OR UPDATE OR DELETE ON "OrderPaymentAssociation"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+CREATE TRIGGER bms_order_cache_courier_payment
+    AFTER INSERT OR UPDATE OR DELETE ON "CourierPayment"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+CREATE TRIGGER bms_order_cache_ecommerce_order
+    AFTER INSERT OR UPDATE OR DELETE ON "EcommerceOrder"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+CREATE TRIGGER bms_order_cache_ecommerce_tracking_log
+    AFTER INSERT OR UPDATE OR DELETE ON "EcommerceTrackingLog"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+CREATE TRIGGER bms_order_cache_ecommerce_tracking_event
+    AFTER INSERT OR UPDATE OR DELETE ON "EcommerceTrackingEvent"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+CREATE TRIGGER bms_order_cache_ecommerce_site
+    AFTER UPDATE OR DELETE ON "EcommerceSite"
+    FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();

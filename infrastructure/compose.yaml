@@ -1,0 +1,51 @@
+services:
+  postgres:
+    image: postgres:19.0-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in infrastructure/env.dev or env.prod}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in infrastructure/env.dev or env.prod}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in infrastructure/env.dev or env.prod}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready --username=\"$${POSTGRES_USER}\" --dbname=\"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - backend
+
+  redis:
+    image: redis:8.12.2-trixie
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in infrastructure/env.dev or env.prod}
+      REDIS_MAXMEMORY: ${REDIS_MAXMEMORY:-256mb}
+    command:
+      - sh
+      - -ec
+      - |
+        exec redis-server \
+          --save "" \
+          --appendonly no \
+          --requirepass "$$REDIS_PASSWORD" \
+          --maxmemory "$$REDIS_MAXMEMORY" \
+          --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks:
+      - backend
+
+volumes:
+  postgres_data:
+
+networks:
+  backend:
+    name: ${BACKEND_NETWORK_NAME:-bms_backend}
+    driver: bridge

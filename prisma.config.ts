@@ -7,9 +7,9 @@ loadEnv();
 
 /**
  * Prisma's JavaScript schema engine uses the same PostgreSQL driver adapter as
- * the application. Migrations still run only when an operator invokes
- * `prisma migrate deploy`; the application startup path never applies schema
- * changes.
+ * the application. Migrations run only when an operator invokes `prisma migrate dev`
+ * during development or `prisma migrate deploy` for release; application startup
+ * never applies schema changes.
  */
 export default defineConfig({
   schema: 'prisma/schema.prisma',

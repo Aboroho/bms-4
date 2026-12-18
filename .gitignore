@@ -19,6 +19,8 @@ next-env.d.ts
 .env
 .env.local
 .env.*.local
+/infrastructure/env.dev
+/infrastructure/env.prod
 
 # uploads
 /storage

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const migrationPath = join(process.cwd(), 'prisma/migrations/20261213180000_order_detail_cache_outbox/migration.sql');
+const migrationPath = join(process.cwd(), 'prisma/migrations/20261213160000_postgresql_current_baseline/migration.sql');
 const migration = readFileSync(migrationPath, 'utf8');
 const normalizedMigration = migration.replaceAll("''", "'");
 

@@ -24,7 +24,7 @@ if (configuredDatabaseUrl) {
 
 const prismaCli = fileURLToPath(new URL('../node_modules/prisma/build/index.js', import.meta.url));
 const result = spawnSync(process.execPath, [prismaCli, 'generate'], {
-  env: process.env,
+  env: { ...process.env, PRISMA_CLI_QUERY_ENGINE_TYPE: process.env.PRISMA_CLI_QUERY_ENGINE_TYPE ?? 'client' },
   stdio: 'inherit',
 });
 

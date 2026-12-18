@@ -4,15 +4,13 @@ services:
     working_dir: /app
     init: true
     command: ["sh", "-c", "npm ci && npm run dev -- --hostname 0.0.0.0"]
-    depends_on:
-      db:
-        condition: service_healthy
     environment:
       NODE_ENV: development
-      DATABASE_URL: ${APP_DATABASE_URL:-postgresql://${POSTGRES_USER:-bms}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-bms}?schema=public}
+      DATABASE_URL: ${APP_DATABASE_URL:?Set APP_DATABASE_URL in the application environment}
+      ALLOW_REMOTE_DEV_MIGRATIONS: ${ALLOW_REMOTE_DEV_MIGRATIONS:-}
       DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-10}
       CACHE_ENABLED: ${CACHE_ENABLED:-false}
-      REDIS_URL: ${COMPOSE_REDIS_URL:-redis://:${REDIS_PASSWORD:-}@redis:6379/0}
+      REDIS_URL: ${APP_REDIS_URL:-}
       CACHE_PREFIX: ${CACHE_PREFIX:-bms}
       CACHE_CONNECT_TIMEOUT_MS: ${CACHE_CONNECT_TIMEOUT_MS:-500}
       CACHE_COMMAND_TIMEOUT_MS: ${CACHE_COMMAND_TIMEOUT_MS:-500}
@@ -23,7 +21,7 @@ services:
       DATABASE_QUERY_PROFILING: ${DATABASE_QUERY_PROFILING:-false}
       DATABASE_SLOW_QUERY_MS: ${DATABASE_SLOW_QUERY_MS:-100}
       DATABASE_QUERY_PROFILE_INTERVAL_MS: ${DATABASE_QUERY_PROFILE_INTERVAL_MS:-60000}
-      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET in the application environment}
       BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
       NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Shoes & Bags BMS}
       API_CORS_ORIGINS: ${API_CORS_ORIGINS:-}
@@ -40,12 +38,28 @@ services:
     ports:
       - "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT:-3000}:3000"
     volumes:
-      - .:/app
+      - ./src:/app/src
+      - ./prisma:/app/prisma
+      - ./scripts:/app/scripts
+      - ./package.json:/app/package.json
+      - ./package-lock.json:/app/package-lock.json
+      - ./next.config.ts:/app/next.config.ts
+      - ./prisma.config.ts:/app/prisma.config.ts
+      - ./tsconfig.json:/app/tsconfig.json
+      - ./postcss.config.mjs:/app/postcss.config.mjs
+      - ./eslint.config.mjs:/app/eslint.config.mjs
+      - ./components.json:/app/components.json
       - bms_dev_node_modules:/app/node_modules
+      - bms_dev_next:/app/.next
       - bms_uploads:/app/storage/uploads
     networks:
-      - default
-      - cache-internal
+      - backend
 
 volumes:
   bms_dev_node_modules:
+  bms_dev_next:
+
+networks:
+  backend:
+    external: true
+    name: ${APP_BACKEND_NETWORK:-bms_backend_dev}
