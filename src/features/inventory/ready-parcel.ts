@@ -775,9 +775,10 @@ export async function skipReadyParcelOrder(
       },
     });
     if (updated.count !== 1) throw new VersionConflictError('Ready Parcel parcel');
+    const nextSequence = Math.min(entry.sequence + 1, entries.length + 1);
     const batchUpdated = await tx.readyParcelBatch.updateMany({
       where: { id: input.batchId, version: input.expectedBatchVersion, status: 'IN_PROGRESS' },
-      data: { version: { increment: 1 } },
+      data: { currentSequence: nextSequence, version: { increment: 1 } },
     });
     if (batchUpdated.count !== 1) throw new VersionConflictError('Ready Parcel batch');
     await createEvent(tx, {
@@ -787,7 +788,7 @@ export async function skipReadyParcelOrder(
       sequence: entry.sequence,
       fromDecision: entry.decision,
       toDecision: 'SKIPPED',
-      detail: { orderId: entry.orderId, inventoryMovement: false },
+      detail: { orderId: entry.orderId, inventoryMovement: false, advancedToSequence: nextSequence, openedOverview: nextSequence > entries.length },
     });
     const changedEntries = entries.map((row) => row.id === entry.id ? { ...row, decision: 'SKIPPED' as const, version: row.version + 1 } : row);
     await refreshUnfrozenSuggestions(tx, input.storeId, changedEntries);
@@ -945,7 +946,7 @@ export async function navigateReadyParcelBatch(
     const batch = await lockBatch(tx, input);
     if (batch.status !== 'IN_PROGRESS') throw new ConflictError('Resume the batch before navigating.');
     const lastSequence = await tx.readyParcelBatchOrder.count({ where: { batchId: input.batchId } });
-    if (input.sequence < 1 || input.sequence > lastSequence) throw new ValidationError('Choose an order number in this batch.');
+    if (input.sequence < 1 || input.sequence > lastSequence + 1) throw new ValidationError('Choose a parcel number or the final batch overview.');
     const updated = await tx.readyParcelBatch.updateMany({
       where: { id: input.batchId, version: input.expectedBatchVersion, status: 'IN_PROGRESS' },
       data: { currentSequence: input.sequence, version: { increment: 1 } },
@@ -956,7 +957,7 @@ export async function navigateReadyParcelBatch(
       eventType: 'NAVIGATED',
       user,
       sequence: input.sequence,
-      detail: { fromSequence: batch.currentSequence },
+      detail: { fromSequence: batch.currentSequence, toSequence: input.sequence, openedOverview: input.sequence === lastSequence + 1 },
     });
   });
 }

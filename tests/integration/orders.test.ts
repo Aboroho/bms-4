@@ -8,6 +8,7 @@ import { applyRackTask, createRack } from '@/features/inventory/racks';
 import {
   confirmReadyParcelBatch,
   getReadyParcelPageData,
+  navigateReadyParcelBatch,
   pauseReadyParcelBatch,
   resetReadyParcelAllocation,
   resumeReadyParcelBatch,
@@ -695,7 +696,27 @@ describe('Ready Parcel dispatch handoff', () => {
     batch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: batch.id } });
     entry = await prisma.readyParcelBatchOrder.findUniqueOrThrow({ where: { id: entry.id } });
     expect(entry.decision).toBe('SKIPPED');
+    expect(batch.currentSequence).toBe(2); // one-past-last is the persisted final overview step
     expect(await prisma.inventoryMovement.count({ where: { orderLineId: firstLine.id } })).toBe(movementCountBeforeSkip);
+
+    await navigateReadyParcelBatch(admin, {
+      storeId,
+      batchId: batch.id,
+      expectedBatchVersion: batch.version,
+      sequence: 2,
+      idempotencyKey: unique('ready-parcel-open-overview'),
+    });
+    batch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: batch.id } });
+    expect(batch.currentSequence).toBe(2);
+    await navigateReadyParcelBatch(admin, {
+      storeId,
+      batchId: batch.id,
+      expectedBatchVersion: batch.version,
+      sequence: 1,
+      idempotencyKey: unique('ready-parcel-review-after-skip'),
+    });
+    batch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: batch.id } });
+    expect(batch.currentSequence).toBe(1);
 
     await pauseReadyParcelBatch(admin, {
       storeId,

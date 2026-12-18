@@ -38,7 +38,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
-import { Separator } from '@/components/ui/separator';
 import { formatDateTime } from '@/lib/dates';
 import { generateIdempotencyKey } from '@/lib/utils';
 import type { ActionResult } from '@/lib/errors';
@@ -94,7 +93,7 @@ export function ReadyParcelWorkspace({
     setWorkspaceOpen(hasWorkspace);
   }, [workspaceId, hasWorkspace]);
   const entries = workspace?.entries ?? [];
-  const currentEntry = batch ? entries.find((entry) => entry.sequence === batch.currentSequence) ?? entries[0] : undefined;
+  const currentEntry = batch ? entries.find((entry) => entry.sequence === batch.currentSequence) : undefined;
   const isActive = batch?.status === 'IN_PROGRESS';
   const isPaused = batch?.status === 'PAUSED';
   const isReadOnly = Boolean(batch && (batch.status === 'COMPLETED' || batch.status === 'DISCARDED'));
@@ -325,7 +324,7 @@ export function ReadyParcelWorkspace({
           <AlertDialogHeader>
             <AlertDialogTitle>Skip this order?</AlertDialogTitle>
             <AlertDialogDescription>
-              {skipTarget ? `${skipTarget.order.code} will have no physical rack-out or inventory-ledger movement and will remain Ready to dispatch. This decision is saved in the batch.` : 'This order will remain Ready to dispatch.'}
+              {skipTarget ? `${skipTarget.order.code} will have no physical rack-out or inventory-ledger movement and will remain Ready to dispatch. This decision is saved, then the wizard advances to the next parcel or final overview.` : 'This order will remain Ready to dispatch.'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -433,8 +432,14 @@ function BatchWorkspace({
   const { batch } = workspace;
   const isCompleted = batch.status === 'COMPLETED';
   const isDiscarded = batch.status === 'DISCARDED';
-  const sequence = currentEntry?.sequence ?? 1;
-  const orderSummary = (decision: ReadyParcelEntryView['decision']) => entries.filter((entry) => entry.decision === decision);
+  const isOverview = isReadOnly || !currentEntry;
+  const sequence = currentEntry?.sequence ?? batch.currentSequence;
+  const packageConflicts = packageConflictsForEntries(entries);
+  const canTogglePackage = Boolean(
+    currentEntry
+      && canMutateCurrent
+      && (currentEntry.decision === 'PACKAGED' || (currentEntry.decision === 'UNPROCESSED' && currentEntry.conflicts.length === 0)),
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -446,14 +451,26 @@ function BatchWorkspace({
           <DialogHeader className="flex shrink-0 flex-row items-start justify-between gap-3 border-b px-4 py-3 pr-4 pt-[max(0.75rem,env(safe-area-inset-top))] text-left sm:px-6 sm:py-4">
             <div className="min-w-0 space-y-1">
               <DialogTitle className="text-base sm:text-lg">
-                Ready Parcel · {currentEntry ? `Parcel ${sequence} of ${entries.length}` : `Batch ${batch.id.slice(-8)}`}
+                {isOverview ? 'Ready Parcel · Batch overview' : 'Ready Parcel'}
               </DialogTitle>
               <DialogDescription className="truncate text-xs">
-                {batch.storeName}{currentEntry ? ` · ${currentEntry.order.code} · ${currentEntry.order.customerName}` : ''}
+                {isOverview
+                  ? `${batch.storeName} · ${entries.length} parcel${entries.length === 1 ? '' : 's'} · ${batch.id.slice(-8)}`
+                  : `Parcel ${sequence} of ${entries.length} · ${currentEntry.order.code} · ${currentEntry.order.customerName}`}
               </DialogDescription>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5">
               <BatchStatus status={batch.status} />
+              {isActive && canUpdate ? (
+                <Button type="button" variant="ghost" className="min-h-10 px-2" aria-label="Pause batch" onClick={pauseBatch} disabled={pending}>
+                  <Clock3 className="size-4" /> <span className="hidden sm:inline">Pause</span>
+                </Button>
+              ) : null}
+              {isPaused && canUpdate ? (
+                <Button type="button" variant="outline" className="min-h-10 px-2" aria-label="Resume batch" onClick={resumeBatch} disabled={pending}>
+                  <Clock3 className="size-4" /> <span className="hidden sm:inline">Resume</span>
+                </Button>
+              ) : null}
               <DialogClose asChild>
                 <Button type="button" variant="ghost" size="icon" aria-label="Close Ready Parcel workspace" className="size-10 shrink-0">
                   <X className="size-4" aria-hidden="true" />
@@ -462,145 +479,298 @@ function BatchWorkspace({
             </div>
           </DialogHeader>
 
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 sm:px-6 sm:py-5">
-            <div className="space-y-4 pb-2">
-              <Card>
-                <CardHeader className="gap-3">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <CardTitle>Batch {batch.id.slice(-8)}</CardTitle>
-                      <BatchStatus status={batch.status} />
-                    </div>
-                    <CardDescription>
-                      {batch.storeName} · Started by {batch.creatorName} on {formatDateTime(batch.createdAt)} · {batch.totalOrders} fixed member{batch.totalOrders === 1 ? '' : 's'}
-                      {isCompleted && batch.completedAt ? ` · Confirmed ${formatDateTime(batch.completedAt)}` : ''}
-                    </CardDescription>
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  {isPaused ? <Alert><Clock3 className="size-4" /><AlertTitle>Batch paused</AlertTitle><AlertDescription>Membership, order sequence, saved decisions, and rack suggestions are retained. Resume to continue.</AlertDescription></Alert> : null}
-                  {isCompleted ? <Alert><CheckCircle2 className="size-4" /><AlertTitle>Completed historical snapshot</AlertTitle><AlertDescription>This record is read-only and comes from the confirmation-time snapshot, not the current order, product, customer, or rack records. Courier dispatch remains separate.</AlertDescription></Alert> : null}
-                  {isDiscarded ? <Alert variant="destructive"><XCircle className="size-4" /><AlertTitle>Discarded by {batch.discardedByName ?? 'an authorized user'}</AlertTitle><AlertDescription>No rack or inventory ledger movements were applied. This history is read-only.</AlertDescription></Alert> : null}
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    <CountCard label="Parcels" value={batch.totalOrders} />
-                    <CountCard label="Packaged" value={batch.packagedCount} tone="success" />
-                    <CountCard label="Skipped" value={batch.skippedCount} tone="warning" />
-                    <CountCard label="Unprocessed" value={batch.unprocessedCount} tone={hasUnprocessed ? 'danger' : 'muted'} />
-                  </div>
-                  {packageConflictsForEntries(entries).length > 0 && !isReadOnly ? (
-                    <Alert variant="destructive">
-                      <AlertTriangle className="size-4" />
-                      <AlertTitle>Frozen rack allocation conflict</AlertTitle>
-                      <AlertDescription>{packageConflictsForEntries(entries).length} packaged parcel(s) no longer validate against live rack stock or pending work. Nothing can be confirmed until the affected decision is unchecked or the batch is discarded.</AlertDescription>
-                    </Alert>
-                  ) : null}
-                </CardContent>
-              </Card>
-
-              {currentEntry ? (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-sm font-medium">Parcel {sequence} of {entries.length}</div>
-                    <div className="flex gap-2">
-                      <Button variant="outline" className="min-h-11" onClick={() => navigate(sequence - 1)} disabled={!isActive || !canUpdate || pending || sequence <= 1}><ArrowLeft className="size-4" /> Previous</Button>
-                      <Button variant="outline" className="min-h-11" onClick={() => navigate(sequence + 1)} disabled={!isActive || !canUpdate || pending || sequence >= entries.length}>Next <ArrowRight className="size-4" /></Button>
-                    </div>
-                  </div>
-                  <nav aria-label="Direct parcel navigation" className="flex max-w-full gap-1 overflow-x-auto rounded-xl border bg-card p-2">
-                    {entries.map((entry) => (
-                      <button
-                        key={entry.id}
-                        type="button"
-                        aria-current={entry.sequence === sequence ? 'step' : undefined}
-                        aria-label={`Open parcel ${entry.sequence}, ${entry.order.code}, ${decisionLabel(entry.decision)}`}
-                        onClick={() => navigate(entry.sequence)}
-                        disabled={!isActive || !canUpdate || pending}
-                        className={`min-h-10 min-w-10 rounded-lg border px-3 text-sm font-semibold tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${entry.sequence === sequence ? 'border-primary bg-primary text-primary-foreground' : entry.decision === 'PACKAGED' ? 'border-success/50 bg-success/10 text-success' : entry.decision === 'SKIPPED' ? 'border-warning/50 bg-warning/10 text-warning-foreground' : 'bg-background hover:bg-accent'}`}
-                      >{entry.sequence}</button>
-                    ))}
-                  </nav>
-
-                  <ParcelCard
-                    entry={currentEntry}
-                    readOnly={isReadOnly || isPaused}
-                    canUpdate={canUpdate}
-                    canMutate={canMutateCurrent}
-                    pending={pending}
-                    saveDecision={saveDecision}
-                    requestSkip={requestSkip}
-                    refreshSuggestion={refreshSuggestion}
-                    resetAllocation={resetAllocation}
-                  />
-                </>
-              ) : <Card><CardContent className="p-6 text-sm text-muted-foreground">This batch has no parcel entries to display.</CardContent></Card>}
-
-              <OverviewList
-                title="Packaged orders"
-                description="These parcels are physically out of their racks. Inventory remains Booked until each parcel is dispatched to the courier."
-                entries={orderSummary('PACKAGED')}
-                tone="success"
-                isActive={isActive && canUpdate}
-                pending={pending}
-                navigate={navigate}
-              />
-              <OverviewList
-                title="Skipped orders"
-                description="Skipped orders receive no physical rack-out and remain Ready to dispatch."
-                entries={orderSummary('SKIPPED')}
-                tone="warning"
-                isActive={isActive && canUpdate}
-                pending={pending}
-                navigate={navigate}
-              />
-              <OverviewList
-                title="Unprocessed orders"
-                description="Every order must be packaged or skipped before batch confirmation is available."
-                entries={orderSummary('UNPROCESSED')}
-                tone="danger"
-                isActive={isActive && canUpdate}
-                pending={pending}
-                navigate={navigate}
-              />
-
-              {isReadOnly && isCompleted && batch.snapshot ? <CompletedSnapshot snapshot={batch.snapshot} /> : null}
-            </div>
-          </div>
+          <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 sm:px-6 sm:py-5">
+            {isOverview ? (
+              <div className="mx-auto max-w-5xl space-y-4 pb-2">
+                <BatchOverview
+                  batch={batch}
+                  entries={entries}
+                  isActive={isActive}
+                  isPaused={isPaused}
+                  isReadOnly={isReadOnly}
+                  isCompleted={isCompleted}
+                  isDiscarded={isDiscarded}
+                  canUpdate={canUpdate}
+                  pending={pending}
+                  navigate={navigate}
+                />
+                {isCompleted && batch.snapshot ? <CompletedSnapshot snapshot={batch.snapshot} /> : null}
+              </div>
+            ) : currentEntry ? (
+              <div className="mx-auto max-w-4xl space-y-4 pb-2">
+                {isPaused ? (
+                  <Alert>
+                    <Clock3 className="size-4" />
+                    <AlertTitle>Batch paused</AlertTitle>
+                    <AlertDescription>Saved decisions and rack suggestions are retained. Resume the batch to continue.</AlertDescription>
+                  </Alert>
+                ) : null}
+                <ParcelCard
+                  entry={currentEntry}
+                  readOnly={isPaused || isReadOnly}
+                  canUpdate={canUpdate}
+                  canMutate={canMutateCurrent}
+                  pending={pending}
+                  refreshSuggestion={refreshSuggestion}
+                  resetAllocation={resetAllocation}
+                />
+              </div>
+            ) : null}
+          </main>
 
           <div className="shrink-0 border-t bg-card px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-3">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0">
-                <p className="text-sm font-semibold">
-                  {isReadOnly
-                    ? isCompleted ? 'Completed snapshot' : 'Discarded batch'
-                    : isPaused ? 'Batch is paused.'
-                      : hasUnprocessed ? `${batch.unprocessedCount} unprocessed parcel(s) remain.`
-                        : packageConflictsForEntries(entries).length > 0 ? 'Resolve frozen-allocation conflicts before confirming.'
-                          : 'All parcel decisions are saved.'}
-                </p>
-                <p className="mt-0.5 text-[11px] text-muted-foreground">
-                  {isActive
-                    ? 'Confirming changes physical rack quantities only; ledger stock stays Booked until courier dispatch.'
-                    : isReadOnly ? 'Courier dispatch remains a separate action.' : 'Resume the batch to continue packaging; no rack-out has been applied yet.'}
-                </p>
+            {isOverview ? (
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">
+                    {isReadOnly
+                      ? isCompleted ? 'Completed snapshot' : 'Discarded batch'
+                      : isPaused ? 'Batch is paused.'
+                        : hasUnprocessed ? `${batch.unprocessedCount} unprocessed parcel(s) remain.`
+                          : packageConflicts.length > 0 ? 'Resolve frozen-allocation conflicts before confirming.'
+                            : 'All parcel decisions are saved.'}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    {isActive
+                      ? 'Confirming changes physical rack quantities only; ledger stock stays Booked until courier dispatch.'
+                      : isReadOnly ? 'Courier dispatch remains a separate action.' : 'Resume the batch to continue; no rack-out has been applied yet.'}
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0">
+                  {!isReadOnly ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="min-h-11"
+                      onClick={() => navigate(entries.length)}
+                      disabled={!isActive || !canUpdate || pending || entries.length === 0}
+                    >
+                      <ArrowLeft className="size-4" /> Review parcels
+                    </Button>
+                  ) : null}
+                  {!isReadOnly && canDiscard ? (
+                    <Button type="button" variant="destructive" className="min-h-11" onClick={openDiscard} disabled={pending}>
+                      <XCircle className="size-4" /> Cancel batch
+                    </Button>
+                  ) : null}
+                  {!isReadOnly ? (
+                    <DialogClose asChild>
+                      <Button type="button" variant="ghost" className="min-h-11" disabled={pending}>Cancel</Button>
+                    </DialogClose>
+                  ) : null}
+                  {!isReadOnly ? (
+                    <Button type="button" className="min-h-11" onClick={openConfirm} disabled={!canConfirm || !canConfirmNow || pending || !isActive}>
+                      {pending ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />}
+                      Confirm physical rack-out
+                    </Button>
+                  ) : (
+                    <DialogClose asChild><Button type="button" variant="outline" className="col-span-2 min-h-11 sm:col-span-1">Close</Button></DialogClose>
+                  )}
+                </div>
               </div>
-              <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0">
-                {isPaused && canUpdate ? <Button type="button" variant="outline" className="min-h-11" onClick={resumeBatch} disabled={pending}><Clock3 className="size-4" /> Resume</Button> : null}
-                {isActive && canUpdate ? <Button type="button" variant="outline" className="min-h-11" onClick={pauseBatch} disabled={pending}><Clock3 className="size-4" /> Pause</Button> : null}
-                {!isReadOnly && canDiscard ? <Button type="button" variant="destructive" className="min-h-11" onClick={openDiscard} disabled={pending}><XCircle className="size-4" /> Discard</Button> : null}
-                {!isReadOnly ? (
-                  <Button type="button" className="col-span-2 min-h-11 sm:col-span-1" onClick={openConfirm} disabled={!canConfirm || !canConfirmNow || pending || !isActive}>
-                    {pending ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />}
-                    Confirm physical rack-out
-                  </Button>
-                ) : (
-                  <DialogClose asChild><Button type="button" variant="outline" className="col-span-2 min-h-11 sm:col-span-1">Close</Button></DialogClose>
-                )}
-              </div>
-            </div>
+            ) : currentEntry ? (
+              <>
+                <ParcelStepNavigation
+                  entries={entries}
+                  currentSequence={sequence}
+                  pending={pending}
+                  disabled={!isActive || !canUpdate}
+                  navigate={navigate}
+                />
+                <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <label className={`flex min-h-12 min-w-0 items-center gap-3 rounded-lg border px-3 py-2 ${currentEntry.decision === 'PACKAGED' ? 'border-success/50 bg-success/5' : 'bg-background'} ${canTogglePackage ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'}`}>
+                    <Checkbox
+                      checked={currentEntry.decision === 'PACKAGED'}
+                      onCheckedChange={(checked) => saveDecision(currentEntry, checked ? 'PACKAGED' : 'UNPROCESSED')}
+                      disabled={!canTogglePackage || pending}
+                      aria-label="I have completed packaging this parcel."
+                    />
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-semibold">I have completed packaging this parcel.</span>
+                      <span className="block truncate text-xs text-muted-foreground">
+                        {currentEntry.decision === 'PACKAGED'
+                          ? 'Saved · rack allocation reserved'
+                          : currentEntry.decision === 'SKIPPED'
+                            ? 'Skipped · undo skip to change this parcel'
+                            : canUpdate ? 'Saves the rack decision for this parcel' : 'View-only access'}
+                      </span>
+                    </span>
+                  </label>
+                  <div className="grid grid-cols-3 gap-2 sm:flex sm:shrink-0">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="min-h-11 px-2 sm:px-3"
+                      onClick={() => navigate(sequence - 1)}
+                      disabled={!isActive || !canUpdate || pending || sequence <= 1}
+                    >
+                      <ArrowLeft className="size-4" /> Previous
+                    </Button>
+                    {currentEntry.decision === 'SKIPPED' ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="min-h-11 px-2 sm:px-3"
+                        onClick={() => saveDecision(currentEntry, 'UNPROCESSED')}
+                        disabled={!canMutateCurrent || pending}
+                      >Undo skip</Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="min-h-11 px-2 sm:px-3"
+                        onClick={() => requestSkip(currentEntry)}
+                        disabled={!canMutateCurrent || pending}
+                      ><SkipForward className="size-4" /> Skip</Button>
+                    )}
+                    <Button
+                      type="button"
+                      className="min-h-11 px-2 sm:px-3"
+                      onClick={() => navigate(sequence + 1)}
+                      disabled={!isActive || !canUpdate || pending || sequence > entries.length}
+                    >
+                      {sequence === entries.length ? 'Review batch' : 'Next'} <ArrowRight className="size-4" />
+                    </Button>
+                  </div>
+                </div>
+                {!canUpdate ? <p className="mt-2 text-xs text-muted-foreground">You can view this batch but do not have permission to update or resume decisions.</p> : null}
+              </>
+            ) : null}
           </div>
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function ParcelStepNavigation({
+  entries,
+  currentSequence,
+  pending,
+  disabled,
+  navigate,
+}: {
+  entries: ReadyParcelEntryView[];
+  currentSequence: number;
+  pending: boolean;
+  disabled: boolean;
+  navigate: (sequence: number) => void;
+}) {
+  return (
+    <nav aria-label="Parcel step navigation" className="flex max-w-full gap-1 overflow-x-auto rounded-lg border bg-muted/20 p-1.5">
+      {entries.map((entry) => (
+        <button
+          key={entry.id}
+          type="button"
+          aria-current={entry.sequence === currentSequence ? 'step' : undefined}
+          aria-label={`Open parcel ${entry.sequence}, ${decisionLabel(entry.decision)}`}
+          onClick={() => navigate(entry.sequence)}
+          disabled={disabled || pending || entry.sequence === currentSequence}
+          className={`min-h-9 min-w-9 rounded-md border px-2.5 text-sm font-semibold tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${entry.sequence === currentSequence ? 'border-primary bg-primary text-primary-foreground' : entry.decision === 'PACKAGED' ? 'border-success/50 bg-success/10 text-success' : entry.decision === 'SKIPPED' ? 'border-warning/50 bg-warning/10 text-warning-foreground' : 'bg-background hover:bg-accent'}`}
+        >{entry.sequence}</button>
+      ))}
+    </nav>
+  );
+}
+
+function BatchOverview({
+  batch,
+  entries,
+  isActive,
+  isPaused,
+  isReadOnly,
+  isCompleted,
+  isDiscarded,
+  canUpdate,
+  pending,
+  navigate,
+}: {
+  batch: ReadyParcelWorkflowView['batch'];
+  entries: ReadyParcelEntryView[];
+  isActive: boolean;
+  isPaused: boolean;
+  isReadOnly: boolean;
+  isCompleted: boolean;
+  isDiscarded: boolean;
+  canUpdate: boolean;
+  pending: boolean;
+  navigate: (sequence: number) => void;
+}) {
+  const packagedConflicts = packageConflictsForEntries(entries);
+  return (
+    <>
+      <div className="space-y-1">
+        <p className="text-xs font-semibold uppercase tracking-wide text-primary">Final batch overview</p>
+        <h2 className="text-xl font-semibold">Review decisions before rack-out</h2>
+        <p className="text-sm text-muted-foreground">
+          {batch.storeName} · Started by {batch.creatorName} on {formatDateTime(batch.createdAt)} · {batch.totalOrders} fixed member{batch.totalOrders === 1 ? '' : 's'}
+          {isCompleted && batch.completedAt ? ` · Confirmed ${formatDateTime(batch.completedAt)}` : ''}
+        </p>
+      </div>
+      {isPaused ? (
+        <Alert><Clock3 className="size-4" /><AlertTitle>Batch paused</AlertTitle><AlertDescription>Saved decisions and rack suggestions are retained. Resume before changing the batch.</AlertDescription></Alert>
+      ) : null}
+      {isCompleted ? (
+        <Alert><CheckCircle2 className="size-4" /><AlertTitle>Completed historical snapshot</AlertTitle><AlertDescription>This record is read-only and comes from the confirmation-time snapshot, not the current order, product, customer, or rack records. Courier dispatch remains separate.</AlertDescription></Alert>
+      ) : null}
+      {isDiscarded ? (
+        <Alert variant="destructive"><XCircle className="size-4" /><AlertTitle>Discarded by {batch.discardedByName ?? 'an authorized user'}</AlertTitle><AlertDescription>No rack or inventory ledger movements were applied. This history is read-only.</AlertDescription></Alert>
+      ) : null}
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <CountCard label="Parcels" value={batch.totalOrders} />
+        <CountCard label="Packaged" value={batch.packagedCount} tone="success" />
+        <CountCard label="Skipped" value={batch.skippedCount} tone="warning" />
+        <CountCard label="Unprocessed" value={batch.unprocessedCount} tone={batch.unprocessedCount > 0 ? 'danger' : 'muted'} />
+      </div>
+      {packagedConflicts.length > 0 && !isReadOnly ? (
+        <Alert variant="destructive">
+          <AlertTriangle className="size-4" />
+          <AlertTitle>Frozen rack allocation conflict</AlertTitle>
+          <AlertDescription>{packagedConflicts.length} packaged parcel(s) no longer validate against live rack stock or pending work. Review the affected parcels to uncheck or reset an allocation before confirming.</AlertDescription>
+        </Alert>
+      ) : null}
+      {batch.unprocessedCount > 0 && !isReadOnly ? (
+        <Alert>
+          <Clock3 className="size-4" />
+          <AlertTitle>Some parcels still need a decision</AlertTitle>
+          <AlertDescription>Review each unprocessed parcel and either mark it packaged or skip it before confirming the batch.</AlertDescription>
+        </Alert>
+      ) : null}
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base">Parcels in this batch</CardTitle>
+          <CardDescription>Choose a parcel to review its order, rack suggestion, and saved packaging decision.</CardDescription>
+        </CardHeader>
+        <CardContent className="p-0">
+          {entries.length === 0 ? <p className="px-4 pb-4 text-sm text-muted-foreground">This batch has no parcel entries.</p> : (
+            <ul className="divide-y">
+              {entries.map((entry) => (
+                <li key={entry.id} className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <p className="truncate font-medium"><span className="mr-2 font-mono text-xs text-muted-foreground">#{entry.sequence}</span>{entry.order.code}</p>
+                    <p className="truncate text-xs text-muted-foreground">{entry.order.customerName} · {entry.order.lines.length} line(s) · {entry.order.lines.reduce((sum, line) => sum + line.quantity, 0)} unit(s)</p>
+                    {entry.decision === 'PACKAGED' && entry.conflicts.length > 0 ? <p className="mt-1 text-xs text-destructive">Rack allocation needs attention</p> : null}
+                  </div>
+                  <div className="flex shrink-0 items-center justify-between gap-2 sm:justify-end">
+                    <DecisionBadge decision={entry.decision} />
+                    {!isReadOnly ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="min-h-10"
+                        onClick={() => navigate(entry.sequence)}
+                        disabled={!isActive || !canUpdate || pending}
+                      >Review parcel {entry.sequence}</Button>
+                    ) : null}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+      {isActive && !canUpdate ? <p className="text-sm text-muted-foreground">You can review this batch but do not have permission to change parcel decisions.</p> : null}
+    </>
   );
 }
 
@@ -610,8 +780,6 @@ function ParcelCard({
   canUpdate,
   canMutate,
   pending,
-  saveDecision,
-  requestSkip,
   refreshSuggestion,
   resetAllocation,
 }: {
@@ -620,15 +788,11 @@ function ParcelCard({
   canUpdate: boolean;
   canMutate: boolean;
   pending: boolean;
-  saveDecision: (entry: ReadyParcelEntryView, decision: 'PACKAGED' | 'UNPROCESSED') => void;
-  requestSkip: (entry: ReadyParcelEntryView) => void;
   refreshSuggestion: (entry: ReadyParcelEntryView) => void;
   resetAllocation: (entry: ReadyParcelEntryView) => void;
 }) {
   const order = entry.order;
   const allocation = entry.savedAllocation ?? entry.suggestion;
-  const complete = entry.conflicts.length === 0;
-  const canTogglePackage = canMutate && (entry.decision === 'PACKAGED' || (entry.decision === 'UNPROCESSED' && complete));
   return (
     <Card className="overflow-hidden">
       <CardHeader className="bg-muted/20">
@@ -721,28 +885,6 @@ function ParcelCard({
           </div>
         ) : null}
 
-        {!readOnly ? (
-          <>
-            <Separator />
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <label className={`flex min-h-12 items-center gap-3 rounded-lg border px-3 py-2 ${entry.decision === 'PACKAGED' ? 'border-success/50 bg-success/5' : 'bg-background'} ${canTogglePackage ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'}`}>
-                <Checkbox
-                  checked={entry.decision === 'PACKAGED'}
-                  onCheckedChange={(checked) => saveDecision(entry, checked ? 'PACKAGED' : 'UNPROCESSED')}
-                  disabled={!canTogglePackage || pending}
-                  aria-label="I have completed packaging this parcel."
-                />
-                <span><span className="block text-sm font-semibold">I have completed packaging this parcel.</span><span className="block text-xs text-muted-foreground">Saved on the server; this parcel’s rack allocation is reserved against other suggestions.</span></span>
-              </label>
-              {entry.decision === 'SKIPPED' ? (
-                <Button type="button" variant="outline" className="min-h-11" onClick={() => saveDecision(entry, 'UNPROCESSED')} disabled={!canMutate || pending}>Undo skip</Button>
-              ) : (
-                <Button type="button" variant="outline" className="min-h-11" onClick={() => requestSkip(entry)} disabled={!canMutate || pending}><SkipForward className="size-4" /> Skip order</Button>
-              )}
-            </div>
-            {!canUpdate ? <p className="text-sm text-muted-foreground">You can view this batch but do not have permission to update or resume decisions.</p> : null}
-          </>
-        ) : null}
       </CardContent>
     </Card>
   );
@@ -752,46 +894,6 @@ function ProductImage({ src }: { src: string | null }) {
   return src
     ? <img src={src} alt="" className="size-16 shrink-0 rounded-lg border object-cover" loading="lazy" />
     : <span className="flex size-16 shrink-0 items-center justify-center rounded-lg border bg-muted"><PackageOpen className="size-6 text-muted-foreground" aria-hidden /></span>;
-}
-
-function OverviewList({
-  title,
-  description,
-  entries,
-  tone,
-  isActive,
-  pending,
-  navigate,
-}: {
-  title: string;
-  description: string;
-  entries: ReadyParcelEntryView[];
-  tone: 'success' | 'warning' | 'danger';
-  isActive: boolean;
-  pending: boolean;
-  navigate: (sequence: number) => void;
-}) {
-  const Icon = tone === 'success' ? CheckCircle2 : tone === 'warning' ? AlertTriangle : Clock3;
-  return (
-    <Card>
-      <CardHeader className="pb-3">
-        <CardTitle className="flex items-center gap-2 text-base"><Icon className="size-4" /> {title} <Badge variant={tone === 'success' ? 'success' : tone === 'warning' ? 'warning' : 'destructive'}>{entries.length}</Badge></CardTitle>
-        <CardDescription>{description}</CardDescription>
-      </CardHeader>
-      <CardContent>
-        {entries.length === 0 ? <p className="text-sm text-muted-foreground">None.</p> : (
-          <ul className="divide-y rounded-lg border">
-            {entries.map((entry) => (
-              <li key={entry.id} className="flex min-h-12 items-center justify-between gap-3 px-3 py-2">
-                <span className="min-w-0"><span className="mr-2 font-mono text-xs text-muted-foreground">#{entry.sequence}</span><span className="font-medium">{entry.order.code}</span><span className="ml-2 truncate text-xs text-muted-foreground">{entry.order.customerName}</span></span>
-                {isActive ? <Button type="button" variant="ghost" className="min-h-10 shrink-0" onClick={() => navigate(entry.sequence)} disabled={pending}>Open</Button> : null}
-              </li>
-            ))}
-          </ul>
-        )}
-      </CardContent>
-    </Card>
-  );
 }
 
 function BatchHistory({ storeId, rows, currentId }: { storeId: string; rows: ReadyParcelBatchSummary[]; currentId: string | null }) {

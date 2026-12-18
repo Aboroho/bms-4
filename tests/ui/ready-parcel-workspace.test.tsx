@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const mocks = vi.hoisted(() => ({
   router: { replace: vi.fn(), refresh: vi.fn() },
@@ -108,11 +108,14 @@ function entry(sequence: number, decision: ReadyParcelEntryView['decision'], cod
   };
 }
 
-function pageData(): ReadyParcelPageData {
+function pageData(
+  currentSequence = 1,
+  decisions: ReadyParcelEntryView['decision'][] = ['PACKAGED', 'SKIPPED', 'UNPROCESSED'],
+): ReadyParcelPageData {
   const entries = [
-    entry(1, 'PACKAGED', 'ORD-PACKAGED'),
-    entry(2, 'SKIPPED', 'ORD-SKIPPED'),
-    entry(3, 'UNPROCESSED', 'ORD-UNPROCESSED'),
+    entry(1, decisions[0] ?? 'UNPROCESSED', 'ORD-PACKAGED'),
+    entry(2, decisions[1] ?? 'UNPROCESSED', 'ORD-SKIPPED'),
+    entry(3, decisions[2] ?? 'UNPROCESSED', 'ORD-UNPROCESSED'),
   ];
   const batch = {
     id: 'batch-ready-12345678',
@@ -123,11 +126,11 @@ function pageData(): ReadyParcelPageData {
     discardedByName: null,
     createdAt: '2026-12-13T10:00:00.000Z',
     completedAt: null,
-    currentSequence: 3,
-    totalOrders: 3,
-    packagedCount: 1,
-    skippedCount: 1,
-    unprocessedCount: 1,
+    currentSequence,
+    totalOrders: entries.length,
+    packagedCount: entries.filter((row) => row.decision === 'PACKAGED').length,
+    skippedCount: entries.filter((row) => row.decision === 'SKIPPED').length,
+    unprocessedCount: entries.filter((row) => row.decision === 'UNPROCESSED').length,
     version: 1,
   };
   return {
@@ -145,30 +148,120 @@ function pageData(): ReadyParcelPageData {
   };
 }
 
+function renderWorkspace(data = pageData()) {
+  return render(
+    <ReadyParcelWorkspace
+      storeId="store-1"
+      data={data}
+      canStart
+      canUpdate
+      canConfirm
+      canDiscard
+    />,
+  );
+}
+
 describe('Ready Parcel workspace', () => {
-  it('uses the full-screen mobile/modal shell, fixed bottom action bar, exact packaging checkbox, and all three decision lists', () => {
-    render(
+  it('opens one saved parcel in a full-screen modal with fixed controls and compact numbered navigation', () => {
+    renderWorkspace();
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveClass('h-[100dvh]', 'w-screen', 'sm:h-[min(92dvh,900px)]');
+    expect(dialog.querySelector('main.overflow-y-auto')).toBeInTheDocument();
+    expect(dialog.querySelector('.shrink-0.border-t')).toBeInTheDocument();
+    expect(screen.getByText('Parcel 1 of 3', { exact: false })).toBeInTheDocument();
+    expect(screen.getByText('ORD-PACKAGED')).toBeInTheDocument();
+    expect(screen.queryByText('ORD-SKIPPED')).not.toBeInTheDocument();
+    expect(screen.queryByText('ORD-UNPROCESSED')).not.toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'I have completed packaging this parcel.' })).toBeChecked();
+    expect(screen.getByRole('navigation', { name: 'Parcel step navigation' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open parcel 2, skipped' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Confirm physical rack-out' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Packaged orders')).not.toBeInTheDocument();
+  });
+
+  it('saves the package decision before navigating and replaces the current parcel after refresh', async () => {
+    mocks.actions.setDecision.mockResolvedValue({ ok: true, data: { saved: true } });
+    mocks.actions.navigate.mockResolvedValue({ ok: true, data: { saved: true } });
+    const view = renderWorkspace(pageData(1, ['UNPROCESSED', 'SKIPPED', 'UNPROCESSED']));
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'I have completed packaging this parcel.' }));
+    await waitFor(() => expect(mocks.actions.setDecision).toHaveBeenCalledWith(expect.objectContaining({
+      entryId: 'entry-1',
+      decision: 'PACKAGED',
+    })));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => expect(mocks.actions.navigate).toHaveBeenCalledWith(expect.objectContaining({ sequence: 2 })));
+
+    view.rerender(
       <ReadyParcelWorkspace
         storeId="store-1"
-        data={pageData()}
+        data={pageData(2, ['PACKAGED', 'SKIPPED', 'UNPROCESSED'])}
         canStart
         canUpdate
         canConfirm
         canDiscard
       />,
     );
+    expect(screen.getByText('ORD-SKIPPED')).toBeInTheDocument();
+    expect(screen.queryByText('ORD-PACKAGED')).not.toBeInTheDocument();
+    expect(screen.queryByText('ORD-UNPROCESSED')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeEnabled();
+  });
 
-    const dialog = screen.getByRole('dialog');
-    expect(dialog).toHaveClass('h-[100dvh]', 'w-screen', 'sm:h-[min(92dvh,900px)]');
-    expect(screen.getByRole('checkbox', { name: 'I have completed packaging this parcel.' })).toBeInTheDocument();
-    expect(screen.getByText('Packaged orders')).toBeInTheDocument();
-    expect(screen.getByText('Skipped orders')).toBeInTheDocument();
-    expect(screen.getByText('Unprocessed orders')).toBeInTheDocument();
+  it('moves backward, jumps by parcel number, and opens the final overview after the last parcel', async () => {
+    mocks.actions.navigate.mockResolvedValue({ ok: true, data: { saved: true } });
+    const view = renderWorkspace(pageData(2));
 
-    const confirm = screen.getByRole('button', { name: 'Confirm physical rack-out' });
-    expect(confirm).toBeDisabled();
-    expect(confirm.parentElement).toHaveClass('grid', 'sm:flex');
-    expect(confirm.closest('.shrink-0.border-t')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+    await waitFor(() => expect(mocks.actions.navigate).toHaveBeenLastCalledWith(expect.objectContaining({ sequence: 1 })));
+    view.rerender(
+      <ReadyParcelWorkspace storeId="store-1" data={pageData(2)} canStart canUpdate canConfirm canDiscard />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Open parcel 3, unprocessed' }));
+    await waitFor(() => expect(mocks.actions.navigate).toHaveBeenLastCalledWith(expect.objectContaining({ sequence: 3 })));
+
+    view.rerender(
+      <ReadyParcelWorkspace storeId="store-1" data={pageData(3)} canStart canUpdate canConfirm canDiscard />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Review batch' }));
+    await waitFor(() => expect(mocks.actions.navigate).toHaveBeenLastCalledWith(expect.objectContaining({ sequence: 4 })));
+  });
+
+  it('shows a separate final overview with parcel review, confirmation, and cancel actions', () => {
+    renderWorkspace(pageData(4, ['PACKAGED', 'SKIPPED', 'PACKAGED']));
+
+    expect(screen.getByText('Final batch overview')).toBeInTheDocument();
+    expect(screen.getByText('Review decisions before rack-out')).toBeInTheDocument();
+    expect(screen.getByText('ORD-PACKAGED')).toBeInTheDocument();
+    expect(screen.getByText('ORD-SKIPPED')).toBeInTheDocument();
+    expect(screen.getByText('ORD-UNPROCESSED')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Products in this parcel')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Review parcel 1' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Review parcels' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirm physical rack-out' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel batch' })).toBeInTheDocument();
+  });
+
+  it('requires skip confirmation and invokes the save-and-advance action for the current parcel', async () => {
+    mocks.actions.skip.mockResolvedValue({ ok: true, data: { saved: true } });
+    renderWorkspace(pageData(2, ['PACKAGED', 'UNPROCESSED', 'UNPROCESSED']));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(screen.getByText(/ORD-SKIPPED will have no physical rack-out/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm skip' }));
+
+    await waitFor(() => expect(mocks.actions.skip).toHaveBeenCalledWith(expect.objectContaining({
+      entryId: 'entry-2',
+      expectedSequence: 2,
+      confirmation: 'SKIP',
+    })));
   });
 
   it('recognizes Packaged lines as dispatchable and distinguishes direct rack-out warnings in order rows', () => {
