@@ -256,7 +256,7 @@ describe('responsive layout', () => {
 
     const list = read('src/app/(dashboard)/orders/page.tsx');
     expect(list).toContain("rows.filter((row) => !(row.isExchange && row.status === 'CANCELLED'))");
-    expect(read('src/features/orders/components/order-grid-card.tsx'))
+    expect(read('src/features/orders/components/order-list-card-data.ts'))
       .toContain("const canSelectRow = canSelect && !(row.isExchange && row.status === 'CANCELLED');");
     expect(read('src/features/orders/components/order-list-card.tsx'))
       .toContain("const canSelectRow = canSelect && !(row.isExchange && row.status === 'CANCELLED');");
@@ -267,40 +267,59 @@ describe('responsive layout', () => {
     expect(read('src/features/orders/components/order-form.tsx')).toContain('Reason for restricted edit');
   });
 
-  it('shows separate order and customer cards in the shared order disclosure', () => {
+  it('keeps the expanded order snapshot visually distinct and state controlled by the card grid', () => {
     const page = read('src/app/(dashboard)/orders/page.tsx');
     const grid = read('src/features/orders/components/order-card-grid.tsx');
+    const mobileUi = read('src/features/orders/components/order-list-card-mobile-ui.tsx');
+    const desktopUi = read('src/features/orders/components/order-list-card-desktop-ui.tsx');
     const expanded = read('src/features/orders/components/order-expanded-row.tsx');
     expect(page).toContain('<OrderCardGrid label={`Orders, ${rows.length} displayed`} items={orderCards} />');
     expect(page).not.toContain('OrderExpandedRowMobile');
     expect(page).not.toContain('<DataTable');
-    expect(grid).toContain('data-order-card-disclosure');
-    expect(grid).toContain('aria-expanded={expanded}');
+    expect(grid).toContain('expandedId');
+    expect(grid).toContain('window.matchMedia');
+    expect(mobileUi).toContain('data-order-card-disclosure');
+    expect(desktopUi).toContain('data-order-card-disclosure');
+    expect(mobileUi).toContain('aria-expanded={expanded}');
+    expect(desktopUi).toContain('aria-expanded={expanded}');
+    expect(mobileUi).toContain('Expanded order details');
+    expect(desktopUi).toContain('Expanded order details');
+    expect(mobileUi).toContain('border-t-2 border-dashed');
+    expect(desktopUi).toContain('border-t-2 border-dashed');
     expect(expanded).toContain('Order Details');
     expect(expanded).toContain('Order and Customer');
     expect(expanded).toContain('lg:grid-cols-2');
     expect(expanded).toContain('order.createdByName');
     expect(read('src/features/orders/service.ts')).toContain('createdByName: true');
+    expect(expanded).not.toContain('truncate');
     expect(expanded).not.toContain('order.settlementStatus');
     expect(expanded).not.toContain('order.collectedAmount');
     expect(expanded).not.toContain('Recent activity');
     expect(expanded).not.toContain('StatusBadge status={line.status}');
   });
 
-  it('lays out order cards responsively and uses one search glyph', () => {
+  it('uses full-width mobile and desktop cards with at most two columns', () => {
     const page = read('src/app/(dashboard)/orders/page.tsx');
     const grid = read('src/features/orders/components/order-card-grid.tsx');
     const filters = read('src/features/orders/components/order-filters.tsx');
 
-    const orderCard = read('src/features/orders/components/order-grid-card.tsx');
-    expect(grid).toContain('min-w-0 space-y-3');
-    expect(grid).not.toContain('grid-cols-');
+    const mobileUi = read('src/features/orders/components/order-list-card-mobile-ui.tsx');
+    const desktopUi = read('src/features/orders/components/order-list-card-desktop-ui.tsx');
+    const expanded = read('src/features/orders/components/order-expanded-row.tsx');
+    const ui = `${mobileUi}\n${desktopUi}\n${expanded}`;
+    expect(grid).toContain('w-full min-w-0 space-y-3');
+    expect(grid).toContain("'(min-width: 1280px)'");
     expect(page).toContain('<OrderCardGrid label={`Orders, ${rows.length} displayed`} items={orderCards} />');
-    expect(orderCard).toContain('scrollbar-table min-w-0');
-    expect(orderCard).toContain('flex min-w-[54rem] items-stretch p-3 xl:min-w-0');
-    expect(orderCard).toContain('flex min-w-[11rem] flex-[1.25]');
-    expect(orderCard).toContain('hidden size-9');
-    expect(orderCard).not.toContain('grid-cols-');
+    expect(page).toContain('buildOrderListCardData(row, canSelectOrders, targetsForRow(row))');
+    expect(mobileUi).toContain('data-order-list-card-ui="mobile"');
+    expect(desktopUi).toContain('data-order-list-card-ui="desktop"');
+    expect(mobileUi).toContain('grid-cols-2');
+    expect(desktopUi).toContain('grid-cols-2');
+    expect(expanded).toContain('grid-cols-2 items-start');
+    expect(ui).not.toMatch(/grid-cols-(?:3|4|5|6)/);
+    expect(ui).not.toContain('overflow-x-auto');
+    expect(ui).not.toContain('min-w-[54rem]');
+    expect(ui).not.toContain('truncate');
     expect(page).not.toContain('<DataTable');
     expect(page).not.toContain('{grandTotal} orders');
     expect((filters.match(/<Search\b/g) ?? [])).toHaveLength(1);
@@ -316,19 +335,23 @@ describe('responsive layout', () => {
     expect(page).toContain('const canSendAllVisibleConfirmed =');
   });
 
-  it('preserves desktop order outcomes, exchange navigation, and refund counts', () => {
-    const card = read('src/features/orders/components/order-grid-card.tsx');
+  it('preserves order outcomes, exchange navigation, and refund counts in the card views', () => {
+    const cardData = read('src/features/orders/components/order-list-card-data.ts');
+    const mobileUi = read('src/features/orders/components/order-list-card-mobile-ui.tsx');
+    const desktopUi = read('src/features/orders/components/order-list-card-desktop-ui.tsx');
     const list = read('src/features/orders/components/order-list-card.tsx');
     const expanded = read('src/features/orders/components/order-expanded-row.tsx');
+    const cardUi = `${mobileUi}\\n${desktopUi}`;
 
-    expect(card).toContain('quantityOutcomeSummary(row)');
-    expect(card).toContain('href={`/orders/${row.originalOrderId}`}');
-    expect(card).toContain('<UserRound');
-    expect(card).toContain('<Phone');
-    expect(card).toContain('Customer pays');
-    expect(card).toContain('row.customerCollectable');
-    expect(card).not.toContain('row.settlementStatus');
-    expect(card).not.toContain('row.collectedAmount');
+    expect(cardData).toContain('quantityOutcomeSummary(row)');
+    expect(cardData).toContain('row.originalOrderId');
+    expect(cardUi).toContain('href={data.originalOrderHref}');
+    expect(cardUi).toContain('<UserRound');
+    expect(cardUi).toContain('<Phone');
+    expect(cardUi).toContain('Customer pays');
+    expect(cardData).toContain('row.customerCollectable');
+    expect(cardData).not.toContain('row.settlementStatus');
+    expect(cardData).not.toContain('row.collectedAmount');
     expect(list).toContain('Operational quantity counts formerly shown in the order table');
     expect(list).toContain("if (row.status === 'DISPATCHED')");
     expect(list).toContain('<UserRound');

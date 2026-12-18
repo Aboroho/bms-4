@@ -17,7 +17,7 @@ import { OrderBulkBar } from '@/features/orders/components/order-bulk-bar';
 import { OrderCardGrid, type OrderCardGridItem } from '@/features/orders/components/order-card-grid';
 import { OrderExpandedRow } from '@/features/orders/components/order-expanded-row';
 import { OrderFilters } from '@/features/orders/components/order-filters';
-import { OrderGridCard } from '@/features/orders/components/order-grid-card';
+import { buildOrderListCardData } from '@/features/orders/components/order-list-card-data';
 import { rowTargets } from '@/features/orders/components/order-list-card';
 import { SendAllToCourier } from '@/features/orders/components/send-all-to-courier';
 import { StatusChips } from '@/features/orders/components/status-chips';
@@ -196,8 +196,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
 
   const orderCards: OrderCardGridItem[] = rows.map((row) => ({
     id: row.id,
-    code: row.code,
-    card: <OrderGridCard row={row} canSelect={canSelectOrders} targets={targetsForRow(row)} />,
+    data: buildOrderListCardData(row, canSelectOrders, targetsForRow(row)),
     details: <OrderExpandedRow order={row} />,
   }));
 

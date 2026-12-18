@@ -1,0 +1,75 @@
+import type { OrderListRow } from '@/features/orders/service';
+import type { RowActionTarget } from '@/features/orders/components/order-row-actions';
+import { quantityOutcomeSummary, rowWarnings } from '@/features/orders/components/order-list-card';
+import { formatDate } from '@/lib/dates';
+import { formatMoney } from '@/lib/money';
+import { formatPhone } from '@/lib/validation/phone';
+
+/** Plain, serializable display data shared by the mobile and desktop card UIs. */
+export type OrderListCardData = {
+  id: string;
+  code: string;
+  orderHref: string;
+  orderDate: string;
+  storeName: string;
+  status: OrderListRow['status'];
+  statusLabel?: string;
+  isExchange: boolean;
+  originalOrderHref?: string;
+  customerName: string;
+  customerPhone: string | null;
+  customerPhoneLabel: string;
+  location: string;
+  collectableLabel: string;
+  actionTotal: string;
+  quantityOutcomes: Array<{ label: string; quantity: number }>;
+  courierStatus: OrderListRow['courierStatus'];
+  courierProvider: string | null;
+  consignmentId: string | null;
+  trackingCode: string | null;
+  warnings: string[];
+  canSelect: boolean;
+  targets: RowActionTarget[];
+};
+
+/**
+ * Convert the database-backed order row into display-ready primitives before
+ * it crosses into the client card list. No policy or financial calculations
+ * are performed here; existing formatters and quantity summaries are reused.
+ */
+export function buildOrderListCardData(
+  row: OrderListRow,
+  canSelect: boolean,
+  targets: RowActionTarget[],
+): OrderListCardData {
+  const canSelectRow = canSelect && !(row.isExchange && row.status === 'CANCELLED');
+  const statusLabel = row.status === 'PRE_ORDER' && row.preOrderAvailability === 'AVAILABLE'
+    ? 'Pre-order · Available'
+    : undefined;
+
+  return {
+    id: row.id,
+    code: row.code,
+    orderHref: `/orders/${row.id}`,
+    orderDate: formatDate(row.orderDate),
+    storeName: row.store.name,
+    status: row.status,
+    statusLabel,
+    isExchange: row.isExchange,
+    originalOrderHref: row.originalOrderId ? `/orders/${row.originalOrderId}` : undefined,
+    customerName: row.customerName || 'Walk-in customer',
+    customerPhone: row.customerPhone,
+    customerPhoneLabel: row.customerPhone ? formatPhone(row.customerPhone) : 'No phone',
+    location: [row.deliveryUpazila, row.deliveryDistrict].filter(Boolean).join(', '),
+    collectableLabel: formatMoney(row.customerCollectable),
+    actionTotal: row.customerCollectable.toString(),
+    quantityOutcomes: quantityOutcomeSummary(row),
+    courierStatus: row.courierStatus,
+    courierProvider: row.consignment?.provider ?? null,
+    consignmentId: row.consignment?.consignmentId ?? null,
+    trackingCode: row.consignment?.trackingCode ?? null,
+    warnings: rowWarnings(row),
+    canSelect: canSelectRow,
+    targets,
+  };
+}
