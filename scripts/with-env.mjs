@@ -6,8 +6,8 @@ loadEnv();
 const [command, ...args] = process.argv.slice(2);
 if (!command) throw new Error('Usage: node scripts/with-env.mjs <command> [args...]');
 
-// The project uses Prisma's client engine and JavaScript schema engine. Keep
-// CLI operations on that path instead of fetching the native query engine.
+// The generated Prisma Client uses the client query engine, while CLI
+// migrations use the classic native schema engine configured in prisma.config.ts.
 if ((command === 'npx' && args[0] === 'prisma') || /(^|[\\/])prisma(?:\.exe)?$/.test(command)) {
   process.env.PRISMA_CLI_QUERY_ENGINE_TYPE ??= 'client';
 }
