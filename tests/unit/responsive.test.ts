@@ -255,7 +255,9 @@ describe('responsive layout', () => {
     expect(page).toContain('canStartExchange={!isCancelledExchange');
 
     const list = read('src/app/(dashboard)/orders/page.tsx');
-    expect(list).toMatch(/row\.isExchange && row\.status === 'CANCELLED' \? null/);
+    expect(list).toContain("rows.filter((row) => !(row.isExchange && row.status === 'CANCELLED'))");
+    expect(read('src/features/orders/components/order-grid-card.tsx'))
+      .toContain("const canSelectRow = canSelect && !(row.isExchange && row.status === 'CANCELLED');");
     expect(read('src/features/orders/components/order-list-card.tsx'))
       .toContain("const canSelectRow = canSelect && !(row.isExchange && row.status === 'CANCELLED');");
 
@@ -265,16 +267,53 @@ describe('responsive layout', () => {
     expect(read('src/features/orders/components/order-form.tsx')).toContain('Reason for restricted edit');
   });
 
-  it('offers the expandable detail on a phone as well as the desktop table', () => {
-    // The orders list expands a row to show lines and history. The mobile card
-    // used to drop that entirely, leaving the detail unreachable on a phone.
+  it('offers compact order lines and snapshot details in the phone disclosure', () => {
+    const page = read('src/app/(dashboard)/orders/page.tsx');
     const shell = read('src/components/shared/data-table-shell.tsx');
     const disclosure = read('src/components/shared/expandable-row-pair.tsx');
+    const expanded = read('src/features/orders/components/order-expanded-row.tsx');
+    expect(page).toContain('mobileExpandRow={(row) => <OrderExpandedRowMobile order={row} />}');
     expect(shell).toContain('MobileDisclosure');
     expect(shell).toMatch(/detail=\{detail\}/);
     expect(shell).not.toContain('useState');
     expect(disclosure.trimStart()).toMatch(/^['"]use client['"]/);
     expect(disclosure).toContain('export function MobileDisclosure');
+    expect(expanded).toContain('Order lines');
+    expect(expanded).toContain('Order & customer snapshot');
+    expect(expanded).not.toContain('Recent activity');
+    expect(expanded).not.toContain('StatusBadge status={line.status}');
+  });
+
+  it('lays out order cards responsively and uses one search glyph', () => {
+    const page = read('src/app/(dashboard)/orders/page.tsx');
+    const grid = read('src/features/orders/components/order-card-grid.tsx');
+    const filters = read('src/features/orders/components/order-filters.tsx');
+
+    expect(grid).toContain('md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5');
+    expect(page).toContain('grid grid-cols-1 gap-3 p-2 sm:grid-cols-2 sm:p-3');
+    expect((filters.match(/<Search\b/g) ?? [])).toHaveLength(1);
+  });
+
+  it('limits order-list actions to permitted targets and the active result set', () => {
+    const page = read('src/app/(dashboard)/orders/page.tsx');
+    const bulk = read('src/features/orders/components/order-bulk-bar.tsx');
+
+    expect(page).toContain('rowTargets(row).filter((target) => user.isAdministrator || user.permissions.has(permissionForTransition(target.status)))');
+    expect(bulk).toContain('commonTargets.filter((status) => allowedTargets.includes(status))');
+    expect(bulk).toContain('.filter((status) => allowedTargets.includes(status))');
+    expect(page).toContain('const canSendAllVisibleConfirmed =');
+  });
+
+  it('preserves desktop order outcomes, exchange navigation, and refund counts', () => {
+    const card = read('src/features/orders/components/order-grid-card.tsx');
+    const list = read('src/features/orders/components/order-list-card.tsx');
+    const expanded = read('src/features/orders/components/order-expanded-row.tsx');
+
+    expect(card).toContain('quantityOutcomeSummary(row)');
+    expect(card).toContain('href={`/orders/${row.originalOrderId}`}');
+    expect(list).toContain('Operational quantity counts formerly shown in the order table');
+    expect(list).toContain("if (row.status === 'DISPATCHED')");
+    expect(expanded).toContain('order.refunds.length > 0');
   });
 
   it('wraps full cell values in mobile data cards instead of ellipsizing them', () => {
@@ -293,9 +332,9 @@ describe('responsive layout', () => {
     expect(returns).not.toContain('truncate');
   });
 
-  it('keeps the identity column on the mobile card when a table starts with a checkbox', () => {
-    // The orders table starts with bulk-select, so `columns[0]` is a checkbox.
-    // Using it as the card header produced cards with no order number on them.
+  it('keeps the identity column on generic mobile cards when selection is first', () => {
+    // Generic data tables can still begin with bulk-select; that checkbox must
+    // never replace the record identity in their mobile card header.
     const shell = read('src/components/shared/data-table-shell.tsx');
     expect(shell).toContain("column.key !== 'select'");
     expect(shell).toContain("column.key !== 'select');");

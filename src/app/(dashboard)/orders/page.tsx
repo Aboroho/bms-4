@@ -1,42 +1,34 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { AlertTriangle, Plus, ShoppingBag } from 'lucide-react';
-import type { OrderStatus, OrderLineStatus } from '@prisma/client';
-import { requirePermission, getStoreContext } from '@/lib/auth/session';
-import { PageHeader } from '@/components/shared/page-header';
+import { AlertTriangle, Plus, ShoppingBag, Store } from 'lucide-react';
+import type { OrderLineStatus, OrderStatus } from '@prisma/client';
 import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
-import { DataTable, type Column } from '@/components/shared/data-table-shell';
-import { OrderListCard, rowTargets, rowWarnings } from '@/features/orders/components/order-list-card';
-import { OrderRowActions } from '@/features/orders/components/order-row-actions';
-import { OrderExpandedRow, OrderExpandedRowMobile } from '@/features/orders/components/order-expanded-row';
-import { Pagination } from '@/components/shared/pagination';
-import { StatusBadge } from '@/components/shared/status-badge';
+import { DataTable } from '@/components/shared/data-table-shell';
+import { EmptyState } from '@/components/ui/empty-state';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { listOrders, orderStatusCountsFor, type OrderListRow } from '@/features/orders/service';
-import { INTERNAL_STATUS_LABELS } from '@/features/orders/status';
-import { OrderBulkBar } from '@/features/orders/components/order-bulk-bar';
-import { OrderFilters } from '@/features/orders/components/order-filters';
-import { StatusChips } from '@/features/orders/components/status-chips';
-import { LINE_STATUS_FILTERS, STATUS_ORDER } from '@/features/orders/status-rules';
-import { SendAllToCourier } from '@/features/orders/components/send-all-to-courier';
-import { CopyButton } from '@/components/shared/copy-button';
-import { courierConfigurationSummary } from '@/integrations/courier';
-import { formatMoney } from '@/lib/money';
-import { formatDate } from '@/lib/dates';
-import { formatPhone } from '@/lib/validation/phone';
-import { cn } from '@/lib/utils';
+import { Pagination } from '@/components/shared/pagination';
+import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { hasOrderStatusOverride } from '@/lib/permissions';
+import { cn } from '@/lib/utils';
+import { listOrders, orderStatusCountsFor, type OrderListRow } from '@/features/orders/service';
+import { INTERNAL_STATUS_LABELS, permissionForTransition } from '@/features/orders/status';
+import { LINE_STATUS_FILTERS, STATUS_ORDER } from '@/features/orders/status-rules';
+import { OrderBulkBar } from '@/features/orders/components/order-bulk-bar';
+import { OrderCardGrid, type OrderCardGridItem } from '@/features/orders/components/order-card-grid';
+import { OrderExpandedRow, OrderExpandedRowMobile } from '@/features/orders/components/order-expanded-row';
+import { OrderFilters } from '@/features/orders/components/order-filters';
+import { OrderGridCard } from '@/features/orders/components/order-grid-card';
+import { OrderListCard, rowTargets } from '@/features/orders/components/order-list-card';
+import { SendAllToCourier } from '@/features/orders/components/send-all-to-courier';
+import { StatusChips } from '@/features/orders/components/status-chips';
+import { courierConfigurationSummary } from '@/integrations/courier';
 import { getInvoiceSettings } from '@/features/pos/queries';
 import { CourierInvoiceBulkPrintDialog } from '@/features/pos/components/courier-invoice-bulk-print-dialog';
 
 export const metadata: Metadata = { title: 'Orders' };
 
 const PAGE_SIZE = 25;
-
-const CHANNELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other', WEBSITE: 'Website' };
-
-/** Every internal status, in workflow order, for the quick filters and indicators. */
 
 /** Toggleable persistent-warning filters (spec 7.1 flag chips). */
 const FLAGS: Array<{ key: string; label: string }> = [
@@ -112,13 +104,13 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
 
   const canCreate = user.isAdministrator || user.permissions.has('orders.create');
   const canBookCourier = user.isAdministrator || user.permissions.has('orders.courier');
-  // Any single status permission unlocks the bar; the dialog and the action
-  // then authorise each target against its own permission (spec 7.2/7.6).
+  const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
+  // The bulk status workflow supports normal order transitions, dispatch, and
+  // authorized overrides. Courier-only booking has its own permission/action.
   const canChangeStatus =
     user.isAdministrator ||
-    ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.mark_dispatched', 'orders.book_courier'].some((permission) => user.permissions.has(permission as never)) ||
-    hasOrderStatusOverride(user.permissions);
-  const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
+    ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.mark_dispatched'].some((permission) => user.permissions.has(permission as never)) ||
+    canOverride;
   const canSeeNeedsAttention =
     canBookCourier ||
     canChangeStatus ||
@@ -134,6 +126,14 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     {} as Record<OrderStatus, number>,
   );
   const grandTotal = Object.values(totalsByStatus).reduce((sum, value) => sum + value, 0);
+
+  const activeFilterCount =
+    [channel, settlement, preorderAvailability, paymentStatus, district, product, isExchange, courierProvider, lineStatus, flag, from || to]
+      .filter(Boolean).length + (statuses.length > 0 ? 1 : 0);
+  const hasActiveFilters = Boolean(
+    q || statuses.length > 0 || lineStatus || courier || settlement || preorderAvailability || flag || channel || customerName || phone ||
+    paymentStatus || product || isExchange || district || from || to,
+  );
 
   const query = (overrides: Record<string, string | string[] | undefined>) => {
     const search = new URLSearchParams();
@@ -175,232 +175,80 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   };
 
   const toggleFlag = (key: string) => `/orders?${query({ flag: flag === key ? undefined : key }).toString()}`;
-
-  const columns: Column<OrderListRow>[] = [];
-
-  if (canBookCourier || canChangeStatus) {
-    columns.push({
-      key: 'select',
-      header: <span className="sr-only">Select</span>,
-      className: 'w-10',
-      cell: (row) => row.isExchange && row.status === 'CANCELLED' ? null : (
-        <input
-          type="checkbox"
-          data-bulk-form="orders-bulk"
-          value={row.id}
-          aria-label={`Select ${row.code}`}
-          className="size-4 rounded border-input accent-primary"
-        />
-      ),
-    });
-  }
-
-  columns.push(
-    {
-      key: 'order',
-      header: 'Order number',
-      interactive: true,
-      cell: (row) => (
-        <div className="min-w-0">
-          <p className="flex flex-wrap items-center gap-1.5 font-mono text-sm font-medium">
-            <Link href={`/orders/${row.id}`} className="underline-offset-4 hover:underline">
-              {row.code}
-            </Link>
-            <CopyButton value={row.code} label="Order code" />
-            {row.isExchange && row.originalOrderId ? (
-              <Link
-                href={`/orders/${row.originalOrderId}`}
-                className="rounded bg-info/10 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-info hover:underline"
-              >
-                Exchange
-              </Link>
-            ) : null}
-          </p>
-          <p className="text-xs text-muted-foreground">{formatDate(row.orderDate)}</p>
-        </div>
-      ),
-    },
-    {
-      key: 'customer',
-      header: 'Customer',
-      cell: (row) => (
-        <div className="min-w-0">
-          <p className="truncate text-sm font-medium">{row.customerName}</p>
-          <p className="flex items-center gap-0.5 text-xs font-medium tabular-nums text-foreground">
-            {formatPhone(row.customerPhone)}
-            <CopyButton value={row.customerPhone} label="Phone number" />
-          </p>
-          {/* Where the parcel actually goes: the two fields a courier asks for first. */}
-          {row.deliveryDistrict ? (
-            <p className="truncate text-[11px] text-muted-foreground">
-              {[row.deliveryUpazila, row.deliveryDistrict].filter(Boolean).join(', ')}
-            </p>
-          ) : null}
-        </div>
-      ),
-    },
-    {
-      key: 'phone',
-      header: 'Phone',
-      hideInCompact: true,
-      cell: (row) => <span className="text-sm font-medium tabular-nums text-foreground">{formatPhone(row.customerPhone)}</span>,
-    },
-    {
-      key: 'channel',
-      header: 'Channel',
-      hideInCompact: true,
-      cell: (row) => <span className="text-sm">{CHANNELS[row.channel] ?? row.channel}</span>,
-    },
-    { key: 'store', header: 'Store', hideInCompact: true, cell: (row) => <span className="text-sm">{row.store.name}</span> },
-    {
-      key: 'total',
-      header: 'Total amount',
-      align: 'right',
-      cell: (row) => <span className="font-semibold tabular-nums text-foreground">{formatMoney(row.customerCollectable)}</span>,
-    },
-    {
-      key: 'internal',
-      header: 'Status',
-      cell: (row) => (
-        <StatusBadge
-          status={row.status}
-          label={row.status === 'PRE_ORDER' && row.preOrderAvailability === 'AVAILABLE' ? 'Pre-order (Available)' : undefined}
-        />
-      ),
-    },
-    {
-      key: 'outcomes',
-      header: 'Quantity outcomes',
-      hideInCompact: true,
-      cell: (row) => {
-        // Each line holds exactly one status, so the tallies are plain sums. A
-        // line in RETURN_PROCESSING is still owed; returned units live on their
-        // own split row once they are physically back.
-        const totals = row.lines.reduce((summary, line) => {
-          if (line.status === 'READY_TO_DISPATCH') summary.ready += line.quantity;
-          if (line.status === 'PACKAGED') summary.packaged += line.quantity;
-          if (line.status === 'DELIVERED') summary.delivered += line.quantity;
-          if (line.status === 'RETURN_PROCESSING') summary.returnProcessing += line.quantity;
-          if (line.status === 'RETURNED') summary.returned += line.quantity;
-          if (line.status === 'DAMAGED') summary.damaged += line.quantity;
-          if (line.status === 'EXCHANGED' || line.status === 'EXCHANGE_PROCESSING') summary.exchanged += line.quantity;
-          return summary;
-        }, { ready: 0, packaged: 0, dispatched: 0, delivered: 0, returnProcessing: 0, returned: 0, damaged: 0, exchanged: 0 });
-        // Dispatch is recorded once on the order: every unit not yet settled left
-        // the store in that parcel. Lines keep the status their quantity is in.
-        if (row.status === 'DISPATCHED') {
-          totals.dispatched = row.lines.reduce(
-            (sum, line) => sum + (['CANCELLED', 'RETURNED', 'DAMAGED', 'LOST'].includes(line.status) ? 0 : line.quantity),
-            0,
-          );
-        }
-        const entries = [
-          ['Ready', totals.ready],
-          ['Packaged', totals.packaged],
-          ['Dispatched', totals.dispatched],
-          ['Delivered', totals.delivered],
-          ['Return processing', totals.returnProcessing],
-          ['Returned', totals.returned],
-          ['Damaged', totals.damaged],
-          ['Exchanged', totals.exchanged],
-        ].filter(([, quantity]) => Number(quantity) > 0);
-        return entries.length === 0 ? <span className="text-xs text-muted-foreground">—</span> : (
-          <div className="flex max-w-[230px] flex-wrap gap-1" aria-label="Line-item quantity outcomes">
-            {entries.map(([label, quantity]) => <Badge key={label} variant="outline" className="whitespace-nowrap text-[10px]">{label} {quantity}</Badge>)}
-          </div>
-        );
-      },
-    },
-    {
-      key: 'courier',
-      header: 'Courier',
-      /*
-       * The consignment id sits above the status: it is the reference staff read
-       * out to the courier, and hunting for it in the detail page mid-call was
-       * the slowest part of chasing a parcel.
-       */
-      cell: (row) => (
-        <div className="space-y-0.5">
-          {/*
-            The consignment ID and the tracking code are different strings, and
-            both get asked for. When only one is present it is shown with its own
-            copy button; when both are present each gets one, so the value that
-            lands on the clipboard is always the value that was clicked.
-          */}
-          {row.consignment?.consignmentId ? (
-            <p className="flex items-center gap-0.5 font-mono text-xs">
-              {row.consignment.consignmentId}
-              <CopyButton value={row.consignment.consignmentId} label="Consignment ID" />
-            </p>
-          ) : null}
-          {row.consignment?.trackingCode ? (
-            <p className="flex items-center gap-0.5 font-mono text-xs text-muted-foreground">
-              {row.consignment.trackingCode}
-              <CopyButton value={row.consignment.trackingCode} label="Tracking code" />
-            </p>
-          ) : null}
-          {row.courierStatus === 'NOT_BOOKED' ? (
-            <span className="text-xs text-muted-foreground">Not booked</span>
-          ) : (
-            <StatusBadge status={row.courierStatus} />
-          )}
-        </div>
-      ),
-    },
-    { key: 'settlement', header: 'Settlement', hideInCompact: true, cell: (row) => <StatusBadge status={row.settlementStatus} /> },
-    {
-      key: 'warnings',
-      header: 'Warnings',
-      hideInCompact: true,
-      cell: (row) => {
-        const warnings = rowWarnings(row);
-        if (warnings.length === 0) return <span className="text-xs text-muted-foreground">—</span>;
-        return (
-          <span className="flex items-center gap-0.5" title={warnings.join(' · ')}>
-            {warnings.map((warning) => (
-              <AlertTriangle key={warning} className="size-3.5 text-warning" aria-label={warning} />
-            ))}
-          </span>
-        );
-      },
-    },
-    {
-      key: 'actions',
-      header: 'Actions',
-      interactive: true,
-      cell: (row) => (
-        <OrderRowActions
-          orderId={row.id}
-          code={row.code}
-          status={row.status}
-          total={row.customerCollectable.toString()}
-          targets={rowTargets(row)}
-          warnings={rowWarnings(row)}
-        />
-      ),
-    },
+  const canSelectOrders = canBookCourier || canChangeStatus;
+  const selectableRows = canSelectOrders
+    ? rows.filter((row) => !(row.isExchange && row.status === 'CANCELLED'))
+    : [];
+  const selectableOrderIds = selectableRows.map((row) => row.id);
+  const currentStatuses = Object.fromEntries(selectableRows.map((row) => [row.id, row.status]));
+  const allowedTargets = STATUS_ORDER.filter((status) => user.isAdministrator || user.permissions.has(permissionForTransition(status)));
+  const permittedTargetsById = new Map(
+    rows.map((row) => [
+      row.id,
+      rowTargets(row).filter((target) => user.isAdministrator || user.permissions.has(permissionForTransition(target.status))),
+    ] as const),
   );
+  const targetsForRow = (row: OrderListRow) => permittedTargetsById.get(row.id) ?? [];
+  const activeStatusLabel = statuses.length === 1
+    ? INTERNAL_STATUS_LABELS[statuses[0]!]
+    : statuses.length > 1
+      ? 'Multiple statuses'
+      : 'All statuses';
+
+  const orderCards: OrderCardGridItem[] = rows.map((row) => ({
+    id: row.id,
+    code: row.code,
+    card: <OrderGridCard row={row} canSelect={canSelectOrders} targets={targetsForRow(row)} />,
+    details: <OrderExpandedRow order={row} />,
+  }));
+
+  // The one-click sweep only represents the filters its server action accepts.
+  // Selected-row bulk operations remain available for every filtered result set.
+  const canSendAllVisibleConfirmed =
+    canBookCourier && statuses.length === 1 && statuses[0] === 'CONFIRMED' &&
+    !lineStatus && !courier && !settlement && !preorderAvailability && !flag && !channel && !customerName && !phone &&
+    !paymentStatus && !product && !isExchange && !from && !to;
+
+  const emptyAction = hasActiveFilters ? (
+    <Button asChild size="sm" variant="outline">
+      <Link href="/orders">Clear filters</Link>
+    </Button>
+  ) : canCreate ? (
+    <Button asChild size="sm">
+      <Link href="/orders/new">Create order</Link>
+    </Button>
+  ) : undefined;
+
+  const activeStore = context.stores.find((store) => store.id === context.activeStoreId);
+  const storeLabel = context.isAllStores ? `All stores · ${context.stores.length}` : activeStore?.name ?? 'Active store';
 
   return (
     <div className="space-y-4">
-      <PageHeader
-        title="Orders"
-        description="Internal, courier and settlement statuses move independently — a delivered consignment never silently settles an order."
-        descriptionClassName="hidden md:block"
-        breadcrumbs={[{ label: 'Orders' }]}
-        actions={canCreate || (canPrintInvoices && invoiceSettings) ? (
+      <header className="flex min-w-0 items-center justify-between gap-3 border-b border-border/70 pb-3">
+        <div className="min-w-0 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
-            {canPrintInvoices && invoiceSettings ? <CourierInvoiceBulkPrintDialog stores={context.stores} settings={invoiceSettings} /> : null}
-            {canCreate ? (
-              <Button asChild size="sm" className="hidden h-9 gap-1.5 px-3 md:inline-flex sm:h-10 sm:px-4">
-                <Link href="/orders/new">
-                  <Plus className="size-4" /> Create Order
-                </Link>
-              </Button>
-            ) : null}
+            <h1 className="text-2xl font-bold leading-tight tracking-[-0.035em] text-foreground sm:text-3xl">Orders</h1>
+            <Badge variant="secondary" className="h-6 rounded-full px-2.5 text-[11px] tabular-nums">{grandTotal} orders</Badge>
           </div>
-        ) : undefined}
-      />
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <Badge variant="outline" className="h-6 max-w-full gap-1.5 rounded-full px-2.5 text-[10px] font-medium">
+              <Store className="size-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">{storeLabel}</span>
+            </Badge>
+            <p className="hidden text-xs text-muted-foreground sm:block">Order, courier and settlement status stay independent.</p>
+          </div>
+        </div>
+        <div className="hidden shrink-0 items-center gap-2 md:flex">
+          {canPrintInvoices && invoiceSettings ? <CourierInvoiceBulkPrintDialog stores={context.stores} settings={invoiceSettings} /> : null}
+          {canCreate ? (
+            <Button asChild size="sm" className="h-9 gap-1.5 px-3">
+              <Link href="/orders/new">
+                <Plus className="size-4" /> Create order
+              </Link>
+            </Button>
+          ) : null}
+        </div>
+      </header>
 
       <OrderFilters
         q={q}
@@ -421,10 +269,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         isExchange={isExchange ?? ''}
         flag={flag}
         couriers={couriers}
-        activeCount={
-          [channel, settlement, preorderAvailability, paymentStatus, district, product, isExchange, courierProvider, lineStatus, flag, from || to].filter(Boolean).length +
-          (statuses.length > 0 ? 1 : 0)
-        }
+        activeCount={activeFilterCount}
       />
 
       {canSeeNeedsAttention ? (
@@ -457,11 +302,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         }}
       />
 
-      {/*
-        The one-click sweep, offered only while looking at Confirmed. Anywhere else
-        it would act on rows that are not on screen.
-      */}
-      {canBookCourier && statuses.length === 1 && statuses[0] === 'CONFIRMED' ? (
+      {canSendAllVisibleConfirmed ? (
         <div className="hidden flex-wrap items-center justify-between gap-2 rounded-lg border border-success/30 bg-success/5 px-3 py-2 md:flex">
           <p className="text-xs text-muted-foreground">
             Booking every confirmed order books each parcel and moves it to Ready to Dispatch.
@@ -470,56 +311,62 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         </div>
       ) : null}
 
-      <DataTable
-        columns={columns}
-        rows={rows}
-        compact
-        compactLabel={(row) => row.code}
-        getRowKey={(row) => row.id}
-        className="rounded-none border-0 bg-transparent shadow-none md:overflow-hidden md:rounded-xl md:border md:bg-card"
-        mobileContainerClassName="space-y-3 p-2 sm:p-3"
-        mobileItemClassName="overflow-hidden rounded-xl border bg-card shadow-sm"
-        mobileDisclosureClassName="overflow-hidden rounded-xl border bg-card shadow-sm"
-        mobileDisclosureOpenClassName="border-primary/25 shadow-md ring-1 ring-primary/10"
-        mobileDetailLabel={(row) => `Show details for ${row.code}`}
-        mobileCard={(row) => (
-          <OrderListCard row={row} canSelect={false} />
-        )}
-        hideBulkBarOnMobile
-        hideSelectionOnMobile
-        bulkBar={
+      {canSelectOrders && selectableOrderIds.length > 0 ? (
+        <div className="hidden rounded-xl border bg-card px-3 py-3 shadow-sm shadow-foreground/[0.025] md:block">
           <OrderBulkBar
-            orderIds={rows.map((row) => row.id)}
-            currentStatuses={Object.fromEntries(rows.map((row) => [row.id, row.status]))}
+            orderIds={selectableOrderIds}
+            currentStatuses={currentStatuses}
             canBookCourier={canBookCourier}
             canChangeStatus={canChangeStatus}
             canOverride={canOverride}
+            allowedTargets={allowedTargets}
+            activeStatusLabel={activeStatusLabel}
           />
-        }
-        mobileExpandRow={(row) => <OrderExpandedRowMobile order={row} />}
-        expandRow={{
-          content: Object.fromEntries(rows.map((row) => [row.id, <OrderExpandedRow key={row.id} order={row} />])),
-          labels: Object.fromEntries(rows.map((row) => [row.id, `Show lines and history for ${row.code}`])),
-        }}
-        emptyTitle="No orders here"
-        emptyDescription={
-          q || statuses.length > 0 || courier || settlement || flag
-            ? 'Try clearing filters or another status.'
-            : 'Create your first order to start tracking sales.'
-        }
-        emptyClearHref={Boolean(q || statuses.length > 0 || courier || settlement || flag) ? '/orders' : null}
-        emptyIcon={ShoppingBag}
-        emptyAction={
-          canCreate ? (
-            <Button asChild size="sm">
-              <Link href="/orders/new">Create order</Link>
-            </Button>
-          ) : undefined
-        }
-        footer={<Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={pageHref} />}
-      />
+        </div>
+      ) : null}
+
+      {rows.length === 0 ? (
+        <EmptyState
+          icon={ShoppingBag}
+          title="No orders here"
+          description={hasActiveFilters ? 'Try clearing filters or choosing another status.' : 'Create your first order to start tracking sales.'}
+          action={emptyAction}
+        />
+      ) : (
+        <>
+          <div className="hidden md:block">
+            <OrderCardGrid label={`Orders, ${rows.length} displayed`} items={orderCards} />
+          </div>
+          <div className="md:hidden">
+            <DataTable
+              columns={[]}
+              rows={rows}
+              getRowKey={(row) => row.id}
+              className="overflow-visible rounded-none border-0 bg-transparent shadow-none"
+              mobileContainerClassName="grid grid-cols-1 gap-3 p-2 sm:grid-cols-2 sm:p-3"
+              mobileItemClassName="overflow-hidden rounded-xl border bg-card shadow-sm"
+              mobileDisclosureClassName="overflow-hidden rounded-xl border bg-card shadow-sm"
+              mobileDisclosureOpenClassName="border-primary/25 shadow-md ring-1 ring-primary/10"
+              mobileDetailLabel={(row) => `Show order details for ${row.code}`}
+              mobileCard={(row) => (
+                <OrderListCard
+                  row={row}
+                  canSelect={false}
+                  showSettlement
+                  showCourierReference
+                  targets={targetsForRow(row)}
+                />
+              )}
+              mobileExpandRow={(row) => <OrderExpandedRowMobile order={row} />}
+              emptyTitle="No orders here"
+            />
+          </div>
+          <div className="rounded-xl border bg-card px-3 py-3">
+            <Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={pageHref} />
+          </div>
+        </>
+      )}
       <MobileCreateFab label="Create order" items={canCreate ? [{ href: '/orders/new', label: 'Create order' }] : []} />
     </div>
   );
 }
-

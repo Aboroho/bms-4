@@ -80,6 +80,42 @@ export function rowWarnings(row: OrderListRow): string[] {
   return warnings;
 }
 
+/** Operational quantity counts formerly shown in the order table's outcome column. */
+export function quantityOutcomeSummary(row: OrderListRow): Array<{ label: string; quantity: number }> {
+  const totals = row.lines.reduce(
+    (summary, line) => {
+      if (line.status === 'READY_TO_DISPATCH') summary.ready += line.quantity;
+      if (line.status === 'PACKAGED') summary.packaged += line.quantity;
+      if (line.status === 'DELIVERED') summary.delivered += line.quantity;
+      if (line.status === 'RETURN_PROCESSING') summary.returnProcessing += line.quantity;
+      if (line.status === 'RETURNED') summary.returned += line.quantity;
+      if (line.status === 'DAMAGED') summary.damaged += line.quantity;
+      if (line.status === 'EXCHANGED' || line.status === 'EXCHANGE_PROCESSING') summary.exchanged += line.quantity;
+      return summary;
+    },
+    { ready: 0, packaged: 0, dispatched: 0, delivered: 0, returnProcessing: 0, returned: 0, damaged: 0, exchanged: 0 },
+  );
+
+  // Dispatch is recorded on the order header, not on individual lines.
+  if (row.status === 'DISPATCHED') {
+    totals.dispatched = row.lines.reduce(
+      (sum, line) => sum + (['CANCELLED', 'RETURNED', 'DAMAGED', 'LOST'].includes(line.status) ? 0 : line.quantity),
+      0,
+    );
+  }
+
+  return [
+    { label: 'Ready', quantity: totals.ready },
+    { label: 'Packaged', quantity: totals.packaged },
+    { label: 'Dispatched', quantity: totals.dispatched },
+    { label: 'Delivered', quantity: totals.delivered },
+    { label: 'Return processing', quantity: totals.returnProcessing },
+    { label: 'Returned', quantity: totals.returned },
+    { label: 'Damaged', quantity: totals.damaged },
+    { label: 'Exchanged', quantity: totals.exchanged },
+  ].filter((outcome) => outcome.quantity > 0);
+}
+
 function formatLineStatusLabel(status: string): string {
   return (ORDER_STATUS_LABELS as Record<string, string>)[status] ?? status.replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 }
@@ -130,6 +166,9 @@ export function OrderListCard({
   showBookingDate = false,
   showLocation = true,
   showDates = true,
+  showSettlement = false,
+  showCourierReference = false,
+  targets,
   className,
 }: {
   row: OrderListRow;
@@ -139,6 +178,12 @@ export function OrderListCard({
   showBookingDate?: boolean;
   showLocation?: boolean;
   showDates?: boolean;
+  /** Add an at-a-glance settlement badge for the Order List page. */
+  showSettlement?: boolean;
+  /** Show copyable consignment and tracking references on the card. */
+  showCourierReference?: boolean;
+  /** Permission-filtered row transitions; omitted on existing callers to preserve their UI. */
+  targets?: RowActionTarget[];
   className?: string;
 }) {
   const location = [row.deliveryUpazila, row.deliveryDistrict].filter(Boolean).join(', ');
@@ -177,6 +222,7 @@ export function OrderListCard({
                 Regular
               </span>
             )}
+            <span className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">Order</span>
             <StatusBadge
               status={row.status}
               label={row.status === 'PRE_ORDER' && row.preOrderAvailability === 'AVAILABLE' ? 'Pre-order (Available)' : undefined}
@@ -229,13 +275,37 @@ export function OrderListCard({
                 <span className="sr-only">Courier status</span>
                 <StatusBadge status={row.courierStatus} />
               </span>
+              {showSettlement ? (
+                <span className="inline-flex items-center justify-end gap-1">
+                  <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Payment</span>
+                  <StatusBadge status={row.settlementStatus} className="px-2 py-0.5 text-[10px]" />
+                </span>
+              ) : null}
             </div>
           ) : null}
         </div>
       </div>
 
-      {/* Row 2: courier booking date + courier status + every line-item status (statuses kept in place) */}
+      {/* Row 2: courier references, booking date, and the existing line summary. */}
       <div className="space-y-1.5 border-t border-dashed pt-2">
+        {showCourierReference ? (
+          <div className="space-y-0.5">
+            {row.consignment?.consignmentId ? (
+              <p className="flex min-w-0 items-center gap-1 text-[10px] font-mono">
+                <span className="w-16 shrink-0 text-muted-foreground">Consignment</span>
+                <span className="min-w-0 flex-1 truncate" title={row.consignment.consignmentId}>{row.consignment.consignmentId}</span>
+                <CopyButton value={row.consignment.consignmentId} label="Consignment ID" className="size-5" />
+              </p>
+            ) : null}
+            {row.consignment?.trackingCode ? (
+              <p className="flex min-w-0 items-center gap-1 text-[10px] font-mono text-muted-foreground">
+                <span className="w-16 shrink-0">Tracking</span>
+                <span className="min-w-0 flex-1 truncate" title={row.consignment.trackingCode}>{row.consignment.trackingCode}</span>
+                <CopyButton value={row.consignment.trackingCode} label="Tracking code" className="size-5" />
+              </p>
+            ) : null}
+          </div>
+        ) : null}
         {showBookingDate ? (
           <div className="space-y-1">
             <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
@@ -268,7 +338,7 @@ export function OrderListCard({
           code={row.code}
           status={row.status}
           total={row.customerCollectable.toString()}
-          targets={rowTargets(row)}
+          targets={targets ?? rowTargets(row)}
           warnings={rowWarnings(row)}
         />
       </div>

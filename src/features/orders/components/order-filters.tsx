@@ -268,13 +268,14 @@ export function OrderFilters({
         ) : null}
         <Button
           type="submit"
-          size="icon"
-          variant="ghost"
+          size="sm"
+          variant="secondary"
           aria-label={searching ? 'Searching orders' : 'Run order search'}
           disabled={searching || (term.trim() === q.trim() && Boolean(q))}
-          className="size-11 shrink-0 rounded-lg p-0"
+          className="h-9 shrink-0 rounded-lg px-3 text-xs"
         >
-          {searching ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" aria-hidden="true" />}
+          {searching ? <Loader2 className="mr-1.5 size-3.5 animate-spin" aria-hidden="true" /> : null}
+          {searching ? 'Searching…' : 'Search'}
         </Button>
       </form>
 
