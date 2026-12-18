@@ -42,7 +42,7 @@ export default async function ReadyParcelPage({ searchParams }: {
     <div className="space-y-4">
       <RackPageHeader
         title="Ready Parcel"
-        description={`${selection.store.name} · prepare a persistent parcel batch from the selected store’s Ready-to-dispatch orders. Packaging moves stock once; courier dispatch remains a separate action.`}
+        description={`${selection.store.name} · prepare a persistent parcel batch from the selected store’s Ready-to-dispatch orders. Packaging reduces physical rack quantities; ledger stock remains Booked until courier dispatch.`}
         active="ready-parcel"
         stores={selection.stores}
         storeId={storeId}

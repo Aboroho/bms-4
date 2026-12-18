@@ -213,7 +213,7 @@ export const REPORTS: ReportDefinition[] = [
     title: 'Profit and loss',
     category: 'Profit and loss',
     description:
-      'Operational profit/loss projection: collected sales less carried product cost (including dispatched and Ready Parcel transit exposure), customer delivery charges, courier deductions and refunds. Restocked returns release cost; online orders count what the courier actually collected and in-store orders count the till.',
+      'Operational profit/loss projection: collected sales less carried product cost (including dispatched units and Ready Parcel packages physically off-rack while awaiting courier handoff), customer delivery charges, courier deductions and refunds. Restocked returns release cost; online orders count what the courier actually collected and in-store orders count the till.',
     needsProfit: true,
     filters: [],
   },
@@ -221,7 +221,7 @@ export const REPORTS: ReportDefinition[] = [
     slug: 'dispatch-today',
     title: 'Dispatched today',
     category: 'Inventory',
-    description: 'The packing sheet: dispatched today, still reserved, returned today and current on-hand per variant. Print it as CSV or PDF.',
+    description: 'The dispatch sheet: units dispatched today, current Booked ledger reservations (including Ready Parcel packages awaiting handoff), returns today and on-hand quantity per variant. Print it as CSV or PDF.',
     filters: ['store'],
   },
   {

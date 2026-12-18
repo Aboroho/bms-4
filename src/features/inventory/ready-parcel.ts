@@ -7,10 +7,7 @@ import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationEr
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
-import { applyRackOutPlanInTransaction } from '@/features/inventory/racks';
-import { applyMovements } from '@/features/inventory/service';
-import type { MovementInput } from '@/features/inventory/types';
-import { movementForLineTransition } from '@/features/orders/line-service';
+import { applyReadyParcelRackOutInTransaction } from '@/features/inventory/racks';
 import {
   rackStockKey,
   suggestReadyParcelAllocation,
@@ -121,6 +118,14 @@ async function lockOrders(tx: Tx, orderIds: string[]): Promise<void> {
   if (orderIds.length === 0) return;
   await tx.$queryRaw<Array<{ id: string }>>`
     SELECT "id" FROM "Order" WHERE "id" IN (${Prisma.join([...orderIds].sort())})
+    ORDER BY "id" FOR UPDATE
+  `;
+}
+
+async function lockOrderLines(tx: Tx, orderIds: string[]): Promise<void> {
+  if (orderIds.length === 0) return;
+  await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT "id" FROM "OrderLine" WHERE "orderId" IN (${Prisma.join([...orderIds].sort())})
     ORDER BY "id" FOR UPDATE
   `;
 }
@@ -240,6 +245,25 @@ async function loadRackState(
 
 function snapshotLines(order: ReadyParcelOrderSnapshot) {
   return order.lines.map((line) => ({ lineId: line.id, stockItemId: line.stockItemId, quantity: line.quantity }));
+}
+
+function rackShortages(
+  order: ReadyParcelOrderSnapshot,
+  rackState: RackState,
+  packaged: ReadyParcelAllocation[],
+): string[] {
+  const availability = suggestReadyParcelAllocation({
+    lines: snapshotLines(order),
+    rackStocks: rackState.rackStocks,
+    packagedAllocations: packaged,
+    pendingByStockItem: rackState.pendingByStockItem,
+  });
+  return availability.variants
+    .filter((variant) => variant.shortfall > 0)
+    .map((variant) => {
+      const skus = [...new Set(order.lines.filter((line) => line.stockItemId === variant.stockItemId).map((line) => line.sku))];
+      return `${skus.join(', ')}: Insufficient quantity in the rack. Required: ${variant.requested} | Available in racks: ${variant.planned}.`;
+    });
 }
 
 function emptyAllocation(): ReadyParcelAllocation {
@@ -646,11 +670,14 @@ export async function setReadyParcelDecision(
       if (!allocation) throw new DomainError('This parcel has no valid saved rack suggestion. Refresh the page.', 'INVALID_RACK_SUGGESTION');
       const itemIds = entries.flatMap((row) => readOrderSnapshot(row.orderSnapshot)?.lines.map((line) => line.stockItemId) ?? []);
       const rackState = await loadRackState(tx, input.storeId, itemIds);
+      const otherPackaged = packagedAllocations(entries, entry.id);
+      const shortages = rackShortages(frozenOrder, rackState, otherPackaged);
+      if (shortages.length > 0) throw new ConflictError(shortages.join('\n'));
       const conflicts = validateReadyParcelAllocation({
         allocation,
         lines: snapshotLines(frozenOrder),
         rackStocks: rackState.rackStocks,
-        packagedAllocations: packagedAllocations(entries, entry.id),
+        packagedAllocations: otherPackaged,
         pendingByStockItem: rackState.pendingByStockItem,
       });
       if (conflicts.length > 0) {
@@ -1018,30 +1045,6 @@ export async function discardReadyParcelBatch(
   });
 }
 
-function movementForPackagedLine(
-  order: ReadyParcelOrderSnapshot,
-  line: ReadyParcelOrderSnapshot['lines'][number],
-  operationId: string,
-): MovementInput {
-  const movement = movementForLineTransition({
-    stockItemId: line.stockItemId,
-    from: 'READY_TO_DISPATCH',
-    to: 'DISPATCHED',
-    quantity: line.quantity,
-    transitStoreId: order.storeId,
-    orderStoreId: order.storeId,
-    reference: {
-      id: order.id,
-      number: order.code,
-      lineId: line.id,
-      reason: 'Ready Parcel batch confirmed',
-      operationId,
-    },
-  });
-  if (!movement) throw new DomainError(`No inventory movement was planned for ${order.code}.`, 'READY_PARCEL_MOVEMENT_MISSING');
-  return { ...movement, idempotencyKey: `ready-parcel:${operationId}:${line.id}` };
-}
-
 export async function confirmReadyParcelBatch(
   user: SessionUser,
   input: { storeId: string; batchId: string; expectedBatchVersion: number; idempotencyKey: string },
@@ -1053,7 +1056,7 @@ export async function confirmReadyParcelBatch(
     await reserveIdempotencyKey(tx, input.idempotencyKey, `${READY_PARCEL_SCOPE}.confirm`);
     const store = await lockStore(tx, user, input.storeId);
     const batch = await lockBatch(tx, input);
-    if (batch.status !== 'IN_PROGRESS') throw new ConflictError('Resume the batch before confirming its rack movements.');
+    if (batch.status !== 'IN_PROGRESS') throw new ConflictError('Resume the batch before confirming its physical rack-out.');
     await lockEntries(tx, input.batchId);
     const entries = (await tx.readyParcelBatchOrder.findMany({ where: { batchId: input.batchId }, orderBy: { sequence: 'asc' } })).map(entryRecord);
     if (entries.length === 0) throw new ConflictError('This batch has no orders to confirm.');
@@ -1067,6 +1070,7 @@ export async function confirmReadyParcelBatch(
       frozenOrders.set(entry.id, frozen);
     }
     await lockOrders(tx, entries.map((entry) => entry.orderId));
+    await lockOrderLines(tx, entries.map((entry) => entry.orderId));
     const liveOrders = new Map<string, ReadyParcelOrderRecord>();
     for (const entry of entries) {
       const frozen = frozenOrders.get(entry.id)!;
@@ -1080,37 +1084,19 @@ export async function confirmReadyParcelBatch(
       const frozenOrder = frozenOrders.get(entry.id)!;
       const allocation = allocationFrom(entry.savedAllocation);
       if (!allocation) throw new ConflictError(`Order ${frozenOrder.code} has no persisted rack allocation. Nothing was moved.`);
+      const otherPackaged = packagedAllocations(entries, entry.id);
+      const shortages = rackShortages(frozenOrder, rackState, otherPackaged);
+      if (shortages.length > 0) throw new ConflictError(`${frozenOrder.code}: ${shortages.join(' ')}`);
       const conflicts = validateReadyParcelAllocation({
         allocation,
         lines: snapshotLines(frozenOrder),
         rackStocks: rackState.rackStocks,
-        packagedAllocations: packagedAllocations(entries, entry.id),
+        packagedAllocations: otherPackaged,
         pendingByStockItem: rackState.pendingByStockItem,
       });
       if (conflicts.length > 0) throw new ConflictError(`Order ${frozenOrder.code} cannot be packed from its frozen rack pick: ${conflicts[0]} Nothing was moved.`);
     }
 
-    const movementPlans: Array<{ entryId: string; orderLineId: string; movement: MovementInput }> = [];
-    const operationId = `ready-parcel-${batch.id}`.slice(0, 60);
-    for (const entry of allPackaged) {
-      const frozen = frozenOrders.get(entry.id)!;
-      for (const line of frozen.lines) {
-        movementPlans.push({ entryId: entry.id, orderLineId: line.id, movement: movementForPackagedLine(frozen, line, operationId) });
-      }
-    }
-    const appliedMovements = await applyMovements(
-      tx,
-      movementPlans.map((plan) => plan.movement),
-      { actorId: user.id, actorName: user.name, referenceLabel: `Ready Parcel ${batch.id}` },
-    );
-    const movementIdByLineId = new Map(movementPlans.map((plan, index) => [plan.orderLineId, appliedMovements[index]!.movementId]));
-
-    const totalOutByStockItem = new Map<string, number>();
-    const remainingOutByStockItem = new Map<string, number>();
-    for (const plan of movementPlans) {
-      totalOutByStockItem.set(plan.movement.stockItemId, (totalOutByStockItem.get(plan.movement.stockItemId) ?? 0) + plan.movement.quantity);
-    }
-    for (const [stockItemId, total] of totalOutByStockItem) remainingOutByStockItem.set(stockItemId, total);
     const liveRackStocks = new Map(rackState.rackStocks.map((stock) => [rackStockKey(stock.rackId, stock.stockItemId), {
       quantity: stock.quantity,
       version: stock.version,
@@ -1131,46 +1117,32 @@ export async function confirmReadyParcelBatch(
       const mutationsForEntry: NonNullable<ReturnType<typeof rackMutationsByEntry.get>> = [];
       for (const variant of allocation.variants) {
         if (variant.allocations.length === 0) continue;
-        const remainingOut = remainingOutByStockItem.get(variant.stockItemId) ?? 0;
-        const pending = await tx.rackPending.findUnique({ where: { storeId_stockItemId: { storeId: store.id, stockItemId: variant.stockItemId } } });
-        if (!pending || pending.pendingIn !== 0 || pending.pendingOut !== remainingOut) {
-          throw new ConflictError(`Pending rack work for ${variant.stockItemId} changed before confirmation. Nothing was moved.`);
-        }
         const rows = variant.allocations.map((rack) => {
           const current = liveRackStocks.get(rackStockKey(rack.rackId, variant.stockItemId));
-          if (!current) throw new ConflictError(`Rack ${rack.rackNumber} is no longer available. Nothing was moved.`);
+          if (!current) throw new ConflictError(`Rack ${rack.rackNumber} is no longer available. Nothing was removed.`);
           return {
             rackId: rack.rackId,
+            rackNumber: rack.rackNumber,
             quantity: rack.quantity,
             expectedRackQuantity: current.quantity,
             expectedStockVersion: current.version,
           };
         });
-        const quantityOut = rows.reduce((sum, row) => sum + row.quantity, 0);
-        const result = await applyRackOutPlanInTransaction(user, tx, {
+        const result = await applyReadyParcelRackOutInTransaction(user, tx, {
           storeId: store.id,
           stockItemId: variant.stockItemId,
-          expectedPendingVersion: pending.version,
-          expectedPendingOut: pending.pendingOut,
           rows,
-        }, { activityAction: 'READY_PARCEL_RACK_OUT', requireNoPendingIn: true });
-        const expectedAfter = remainingOut - quantityOut;
-        if (result.pendingOutRemaining !== expectedAfter) {
-          throw new ConflictError(`Rack-out work for ${variant.stockItemId} was not fully applied. Nothing was moved.`);
-        }
-        remainingOutByStockItem.set(variant.stockItemId, expectedAfter);
+          referenceLabel: `Ready Parcel ${batch.id}`,
+        });
         for (const mutation of result.rackMutations) {
           liveRackStocks.set(rackStockKey(mutation.rackId, variant.stockItemId), {
             quantity: mutation.afterQuantity,
             version: mutation.afterVersion,
           });
-          mutationsForEntry.push({ ...mutation, stockItemId: variant.stockItemId });
+          mutationsForEntry.push(mutation);
         }
       }
       rackMutationsByEntry.set(entry.id, mutationsForEntry);
-    }
-    if ([...remainingOutByStockItem.values()].some((quantity) => quantity !== 0)) {
-      throw new ConflictError('Not every pending rack-out movement was cleared. Nothing was moved.');
     }
 
     const completedAt = new Date();
@@ -1180,12 +1152,32 @@ export async function confirmReadyParcelBatch(
     for (const entry of entries) {
       const frozenOrder = frozenOrders.get(entry.id)!;
       const allocation = entry.decision === 'PACKAGED' ? allocationFrom(entry.savedAllocation) : null;
-      const movementIds = entry.decision === 'PACKAGED'
-        ? frozenOrder.lines.map((line) => movementIdByLineId.get(line.id)).filter((id): id is string => Boolean(id))
-        : [];
+      // Ready Parcel changes physical rack stock only. The booked inventory
+      // ledger movement is recorded later at courier dispatch.
+      const movementIds: string[] = [];
       const rackMutations = allocation ? rackMutationsByEntry.get(entry.id) ?? [] : [];
       if (entry.decision === 'PACKAGED') {
         const live = liveOrders.get(entry.id)!;
+        const packagedLines = await tx.orderLine.updateMany({
+          where: { id: { in: frozenOrder.lines.map((line) => line.id) }, orderId: live.id, status: 'READY_TO_DISPATCH' },
+          data: { status: 'PACKAGED' },
+        });
+        if (packagedLines.count !== frozenOrder.lines.length) throw new VersionConflictError('order lines');
+        for (const line of frozenOrder.lines) {
+          await tx.orderStatusHistory.create({
+            data: {
+              orderId: live.id,
+              fromStatus: 'READY_TO_DISPATCH',
+              toStatus: 'PACKAGED',
+              scope: 'LINE',
+              orderLineId: line.id,
+              quantity: line.quantity,
+              reason: `Ready Parcel batch ${batch.id} confirmed`,
+              actorId: user.id,
+              actorName: user.name,
+            },
+          });
+        }
         const claimed = await tx.order.updateMany({
           where: { id: live.id, status: 'READY_TO_DISPATCH', version: live.version, readyParcelRackOutBatchId: null },
           data: {
@@ -1268,7 +1260,7 @@ export async function confirmReadyParcelBatch(
       batchId: batch.id,
       eventType: 'BATCH_CONFIRMED',
       user,
-      detail: { packagedCount, skippedCount, movementIds: movementPlans.map((plan) => movementIdByLineId.get(plan.orderLineId)).filter(Boolean) },
+      detail: { packagedCount, skippedCount, inventoryMovementsPosted: 0, rackOutOnly: true },
     });
     await recordActivity(tx, user, {
       module: 'inventory.ready-parcel',

@@ -363,8 +363,10 @@ export async function applyMovements(
 
   // Rack work is a separate stored projection, but inventory movements can
   // create its pending in/out quantities inside the same atomic transaction.
-  // They never change RackStock and never require a rack to exist.
-  await updateRackPending(tx, normalized);
+  // They never change RackStock and never require a rack to exist. Ready Parcel
+  // already removed Packaged units physically, so dispatch records its ledger
+  // movement without creating a second pending rack-out task.
+  if (!context.suppressRackPendingUpdate) await updateRackPending(tx, normalized);
 
   for (const [key, quantity] of running) {
     const row = balances.get(key);

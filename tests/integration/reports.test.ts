@@ -211,7 +211,7 @@ describe('profit and loss rules', () => {
     expect(detail.totals.profit.toFixed(2)).toBe('0.00');
   });
 
-  it('counts Ready Parcel packages as carried transit cost in aggregate P&L before courier handoff', async () => {
+  it('includes physically rack-out Packaged cost in aggregate P&L while order-profit detail waits for courier outcomes', async () => {
     const order = await makeOrder({ quantity: 1 });
     await advance(order.id, ['CONFIRMED']);
     await bookConsignment(admin, {
@@ -261,10 +261,13 @@ describe('profit and loss rules', () => {
     const pickList = await runReport(admin, 'ready-to-dispatch', filters(), RANGE());
     expect(pickList!.table.rows).toHaveLength(0);
     const dispatchSheet = await runReport(admin, 'dispatch-today', filters(), RANGE());
-    expect(dispatchSheet!.table.rows).toHaveLength(0);
+    expect(dispatchSheet!.table.rows).toHaveLength(1);
+    expect(dispatchSheet!.table.rows[0]).toMatchObject({ reserved: 1 });
+    expect(dispatchSheet!.headline.find((item) => item.label === 'Still Booked')?.value).toBe('1');
 
     // Detail continues to defer line cost until a courier outcome; that projection difference is documented.
     const detail = await orderProfitDetail(order.id);
+    expect(detail.lines[0]?.status).toBe('PACKAGED');
     expect(detail.totals.productCost.toFixed(2)).toBe('0.00');
   });
 

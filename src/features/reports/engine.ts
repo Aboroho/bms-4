@@ -115,10 +115,11 @@ function carriedCost(
   const perUnit = dec(line.productCostSnapshot);
   if (perUnit.isZero()) return perUnit;
   const costBearing = ['DISPATCHED', 'DELIVERED', 'EXCHANGE_PROCESSING', 'EXCHANGED', 'RETURN_PROCESSING', 'DAMAGED', 'LOST'];
-  // Ready Parcel moves the package to OUTGOING_TRANSIT before the line-level
-  // status changes to DISPATCHED. Count it as carried cost by the order header.
-  const packagedInTransit = orderStatus === 'PACKAGED' && line.status === 'READY_TO_DISPATCH';
-  return costBearing.includes(line.status) || packagedInTransit ? perUnit.times(line.quantity) : dec(0);
+  // A Ready Parcel package has left its rack but remains Booked in the ledger
+  // until courier handoff. Keep its cost in aggregate exposure while it awaits
+  // dispatch; READY_TO_DISPATCH also covers legacy pre-backfill rows.
+  const packagedAwaitingHandoff = orderStatus === 'PACKAGED' && ['PACKAGED', 'READY_TO_DISPATCH'].includes(line.status);
+  return costBearing.includes(line.status) || packagedAwaitingHandoff ? perUnit.times(line.quantity) : dec(0);
 }
 
 function orderScope(filters: ReportFilters, range: ReportRange, extra: Prisma.OrderWhereInput = {}): Prisma.OrderWhereInput {
@@ -1481,9 +1482,9 @@ async function exchanges(filters: ReportFilters, range: ReportRange): Promise<Re
 
 /**
  * Aggregate operating profit/loss uses carried inventory cost, not only the
- * outcome-based cost shown in order-profit detail. It includes dispatched and
- * Ready Parcel-Packaged stock already in transit; a restocked return releases
- * its cost. This is an operational exposure view, not a financial statement.
+ * outcome-based cost shown in order-profit detail. It includes dispatched stock
+ * and physically rack-out Packaged stock awaiting courier handoff; a restocked
+ * return releases its cost. This is an operational exposure view, not a financial statement.
  *
  * Online (courier) orders:
  *   collected (courier collected + any up-front payment)
@@ -1556,8 +1557,8 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
     // Cancelled orders never happened: nothing collected, nothing spent.
     if (order.status === 'CANCELLED') continue;
     const deliveredLines = order.lines.filter((line) => line.status === 'DELIVERED' || line.status === 'EXCHANGED');
-    // Dispatched and Ready Parcel-packaged units carry cost while outside the
-    // store; a damaged return remains a loss and sellable returns release cost.
+    // Dispatched units and physically rack-out Packaged units carry cost until
+    // they are delivered or returned; sellable returns release cost.
     const productCost = order.lines.reduce((sum, line) => sum.plus(carriedCost(line, order.status)), dec(0));
 
     // Collected: the till for in-store, the courier's remittance plus any
@@ -1648,7 +1649,7 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
         refunds: toStr(totals.refunds),
         profit: toStr(totals.profit),
       },
-      note: 'Online: collected − carried product cost (including dispatched or Packaged transit exposure; restocked returns release cost) − courier deductions − customer delivery charge − refunds. In store: collected − carried product cost − refunds. Cancelled orders are excluded.',
+      note: 'Online: collected − carried product cost (including dispatched units and Packaged units physically out of racks but still awaiting handoff; restocked returns release cost) − courier deductions − customer delivery charge − refunds. In store: collected − carried product cost − refunds. Cancelled orders are excluded.',
     },
     headline: [
       { label: totals.profit.greaterThanOrEqualTo(0) ? 'Profit' : 'Loss', value: money(totals.profit.abs()).toFixed(2), tone: totals.profit.greaterThanOrEqualTo(0) ? 'success' : 'destructive' },
@@ -1674,22 +1675,12 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
   const todayStart = businessDayRange(businessDateKey(new Date()), businessDateKey(new Date()));
   void range;
   const storeFilter = filters.storeIds ? { storeId: { in: filters.storeIds } } : {};
-  const [dispatchedToday, bookedNow, returnsToday, balances] = await Promise.all([
+  const [dispatchedToday, returnsToday, balances] = await Promise.all([
     prisma.orderLine.groupBy({
       by: ['stockItemId'],
       where: {
         order: { dispatchedAt: { gte: todayStart.start, lte: todayStart.end }, ...storeFilter },
         status: { in: ['DISPATCHED', 'DELIVERED', 'EXCHANGED'] },
-      },
-      _sum: { quantity: true },
-    }),
-    prisma.orderLine.groupBy({
-      by: ['stockItemId'],
-      where: {
-        // Booking is a line status now (§7): Pending, Confirmed and Ready to
-        // dispatch hold Booked stock unless Ready Parcel has moved it to transit.
-        order: { ...storeFilter, status: { not: 'PACKAGED' } },
-        status: { in: ['PENDING', 'CONFIRMED', 'READY_TO_DISPATCH'] },
       },
       _sum: { quantity: true },
     }),
@@ -1721,7 +1712,6 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
   }
   const itemIds = new Set<string>([
     ...dispatchedToday.map((row) => row.stockItemId),
-    ...bookedNow.map((row) => row.stockItemId),
     ...balances.map((row) => row.stockItemId),
   ]);
   const items = await prisma.stockItem.findMany({
@@ -1730,12 +1720,18 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
   });
   const itemMap = new Map(items.map((item) => [item.id, item]));
   const dispatchMap = new Map(dispatchedToday.map((row) => [row.stockItemId, row._sum.quantity ?? 0]));
-  const bookedMap = new Map(bookedNow.map((row) => [row.stockItemId, row._sum.quantity ?? 0]));
+  const bookedMap = new Map<string, number>();
   const balanceOnHandMap = new Map<string, number>();
+  // InventoryBalance is the source of truth: newly Packaged units remain BOOKED,
+  // while legacy packages already moved to OUTGOING_TRANSIT are not counted here.
   for (const row of balances) {
+    const quantity = row._sum.quantity ?? 0;
+    if (row.bucket === 'BOOKED') {
+      bookedMap.set(row.stockItemId, (bookedMap.get(row.stockItemId) ?? 0) + quantity);
+    }
     balanceOnHandMap.set(
       row.stockItemId,
-      (balanceOnHandMap.get(row.stockItemId) ?? 0) + (row._sum.quantity ?? 0),
+      (balanceOnHandMap.get(row.stockItemId) ?? 0) + quantity,
     );
   }
   const rows = [...new Set([...dispatchMap.keys(), ...bookedMap.keys(), ...balanceOnHandMap.keys()])]
@@ -1762,7 +1758,7 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
         { key: 'product', label: 'Product' },
         { key: 'variant', label: 'Variant' },
         { key: 'dispatchedToday', label: 'Dispatched today', numeric: true },
-        { key: 'reserved', label: 'Reserved', numeric: true },
+        { key: 'reserved', label: 'Booked (ledger)', numeric: true },
         { key: 'returnedToday', label: 'Returned today', numeric: true },
         { key: 'onHand', label: 'On hand', numeric: true },
       ],
@@ -1776,11 +1772,11 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
         returnedToday: rows.reduce((sum, row) => sum + row.returnedToday, 0),
         onHand: rows.reduce((sum, row) => sum + row.onHand, 0),
       },
-      note: 'Dispatched today is always today, whatever the date range says — it is a packing sheet, not a historical report. Export it as CSV or PDF to hand to the packers.',
+      note: 'Dispatched today is always today, whatever the date range says — it is a handoff sheet, not a historical report. Booked units include Ready Parcel packages that are physically out of racks but remain in the ledger until dispatch. Export it as CSV or PDF for dispatch coordination.',
     },
     headline: [
       { label: 'Dispatched today', value: String(rows.reduce((sum, row) => sum + row.dispatchedToday, 0)) },
-      { label: 'Still reserved', value: String(rows.reduce((sum, row) => sum + row.reserved, 0)) },
+      { label: 'Still Booked', value: String(rows.reduce((sum, row) => sum + row.reserved, 0)) },
       { label: 'Returned today', value: String(rows.reduce((sum, row) => sum + row.returnedToday, 0)) },
       { label: 'Variants', value: String(rows.length) },
     ],
@@ -1788,7 +1784,7 @@ async function dispatchToday(filters: ReportFilters, range: ReportRange): Promis
 }
 
 async function readyToDispatch(filters: ReportFilters): Promise<ReportResult> {
-  // This is a pack list: Packaged orders have left the rack and now belong in transit, not among units to pick.
+  // This is a rack pick list: Packaged orders have left the rack and must not be picked again. Their ledger stays Booked until courier handoff.
   const lines = await prisma.orderLine.findMany({
     where: {
       order: {

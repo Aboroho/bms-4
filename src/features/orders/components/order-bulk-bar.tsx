@@ -51,6 +51,7 @@ export function OrderBulkBar({
   const [preview, setPreview] = React.useState<BulkPreview | null>(null);
   const [previewing, setPreviewing] = React.useState(false);
   const [applying, setApplying] = React.useState(false);
+  const [rackOutConfirmed, setRackOutConfirmed] = React.useState(false);
   const [result, setResult] = React.useState<BulkResult | null>(null);
   const [showBlocked, setShowBlocked] = React.useState(false);
   const [showFailed, setShowFailed] = React.useState(false);
@@ -115,11 +116,13 @@ export function OrderBulkBar({
   const chooseTarget = (value: string) => {
     if (value === '__override__') {
       setOverride(true);
+      setRackOutConfirmed(false);
       setTarget('');
       setPreview(null);
       return;
     }
     setOverride(false);
+    setRackOutConfirmed(false);
     const nextTarget = value as OrderStatus;
     setTarget(nextTarget);
     setPreview(null);
@@ -128,6 +131,7 @@ export function OrderBulkBar({
 
   const chooseOverrideTarget = (value: string) => {
     const nextTarget = value as OrderStatus;
+    setRackOutConfirmed(false);
     setTarget(nextTarget);
     setPreview(null);
     void runPreview(nextTarget, true);
@@ -135,6 +139,7 @@ export function OrderBulkBar({
 
   // Routine workflow moves need no reason; an override or a cancellation does.
   const reasonRequired = override || target === 'CANCELLED';
+  const requiresRackOutConfirmation = target === 'DISPATCHED' && Boolean(preview?.eligible.some((entry) => entry.from === 'READY_TO_DISPATCH'));
 
   /**
    * Statuses every selected order can reach without an override, computed
@@ -149,15 +154,22 @@ export function OrderBulkBar({
     const selectedStatuses = selected.map((id) => currentStatuses[id]).filter(Boolean);
     if (selectedStatuses.length === 0) return [] as OrderStatus[];
     const [first, ...rest] = selectedStatuses;
+    const mixesReadyAndPackaged = selectedStatuses.includes('READY_TO_DISPATCH') && selectedStatuses.includes('PACKAGED');
     return allowedOrderTransitions(first).filter(
-      (status) => status !== first && !BULK_WORKFLOW_ONLY_TARGETS.has(status) && rest.every((from) => allowedOrderTransitions(from).includes(status)),
+      (status) => status !== first && !BULK_WORKFLOW_ONLY_TARGETS.has(status) && !(mixesReadyAndPackaged && status === 'DISPATCHED') && rest.every((from) => allowedOrderTransitions(from).includes(status)),
     );
   }, [selected, currentStatuses]);
 
   const apply = async () => {
     if (!target) return;
     setApplying(true);
-    const response = await bulkOrderStatusAction({ orderIds: selected, target, reason: reason.trim() || null, override });
+    const response = await bulkOrderStatusAction({
+      orderIds: selected,
+      target,
+      reason: reason.trim() || null,
+      override,
+      confirmRackOutWarning: rackOutConfirmed,
+    });
     setApplying(false);
     if (!response.ok) {
       toast.error(response.error);
@@ -285,7 +297,7 @@ export function OrderBulkBar({
             <Button
               type="button"
               loading={applying}
-              disabled={!preview || preview.eligible.length === 0 || (reasonRequired && reason.trim().length < 5)}
+              disabled={!preview || preview.eligible.length === 0 || (reasonRequired && reason.trim().length < 5) || (requiresRackOutConfirmation && !rackOutConfirmed)}
               onClick={apply}
             >
               Apply to {preview?.eligible.length ?? 0} eligible {preview?.eligible.length === 1 ? 'order' : 'orders'}
@@ -364,6 +376,22 @@ export function OrderBulkBar({
             <p className="flex items-center gap-2 text-xs text-muted-foreground">
               <Loader2 className="size-3.5 animate-spin" /> Checking eligibility…
             </p>
+          ) : null}
+
+          {requiresRackOutConfirmation ? (
+            <div role="alert" className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
+              <p className="font-semibold">Ready-to-dispatch orders create pending rack-out work.</p>
+              <p className="text-xs text-muted-foreground">Dispatch moves Booked stock to Outgoing transit. It does not deduct rack quantities; remove those units later from Pending Rack Assign → Rack out.</p>
+              <label className="flex min-h-10 cursor-pointer items-center gap-2 text-xs font-medium">
+                <input
+                  type="checkbox"
+                  checked={rackOutConfirmed}
+                  onChange={(event) => setRackOutConfirmed(event.target.checked)}
+                  className="size-4 accent-primary"
+                />
+                I understand and want to dispatch these Ready-to-dispatch orders.
+              </label>
+            </div>
           ) : null}
 
           {preview ? (

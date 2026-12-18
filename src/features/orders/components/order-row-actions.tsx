@@ -54,6 +54,7 @@ export function OrderRowActions({
   const [open, setOpen] = React.useState(false);
   const [target, setTarget] = React.useState<OrderStatus | null>(null);
   const [reason, setReason] = React.useState('');
+  const [rackOutConfirmed, setRackOutConfirmed] = React.useState(false);
   const [pending, setPending] = React.useState(false);
 
   const chosen = targets.find((entry) => entry.status === target) ?? null;
@@ -64,6 +65,7 @@ export function OrderRowActions({
   const openFor = (next: OrderStatus) => {
     setTarget(next);
     setReason('');
+    setRackOutConfirmed(false);
     setOpen(true);
   };
 
@@ -73,9 +75,18 @@ export function OrderRowActions({
       toast.error('Add a cancellation reason of at least 5 characters.');
       return;
     }
+    if (target === 'DISPATCHED' && status === 'READY_TO_DISPATCH' && !rackOutConfirmed) {
+      toast.error('Acknowledge the pending rack-out warning before dispatching this order.');
+      return;
+    }
     setPending(true);
     try {
-      const result = await changeOrderStatusAction({ orderId, status: target, reason: reason.trim() || null });
+      const result = await changeOrderStatusAction({
+        orderId,
+        status: target,
+        reason: reason.trim() || null,
+        confirmRackOutWarning: rackOutConfirmed,
+      });
       if (!result.ok) {
         toast.error(result.error);
         return;
@@ -119,7 +130,10 @@ export function OrderRowActions({
 
       <ResponsiveDialog mobileDefaultHeight={0.60}
         open={open}
-        onOpenChange={setOpen}
+        onOpenChange={(nextOpen) => {
+          setOpen(nextOpen);
+          if (!nextOpen) setRackOutConfirmed(false);
+        }}
         mobilePresentation="dialog"
         title={chosen ? `Move ${code} to ${ORDER_STATUS_LABELS[chosen.status]}` : code}
         description="Review what this does before it is applied."
@@ -128,7 +142,13 @@ export function OrderRowActions({
             <Button type="button" variant="outline" className="h-9 min-h-9 sm:min-h-0" onClick={() => setOpen(false)} disabled={pending}>
               Cancel
             </Button>
-            <Button type="button" className="h-9 min-h-9 sm:min-h-0" onClick={() => void confirm()} loading={pending} disabled={pending}>
+            <Button
+              type="button"
+              className="h-9 min-h-9 sm:min-h-0"
+              onClick={() => void confirm()}
+              loading={pending}
+              disabled={pending || (target === 'DISPATCHED' && status === 'READY_TO_DISPATCH' && !rackOutConfirmed)}
+            >
               {chosen ? `Yes, ${ORDER_STATUS_LABELS[chosen.status].toLowerCase()}` : 'Confirm'}
             </Button>
           </>
@@ -158,6 +178,22 @@ export function OrderRowActions({
                   {warning}
                 </p>
               ))}
+            </div>
+          ) : null}
+
+          {target === 'DISPATCHED' && status === 'READY_TO_DISPATCH' ? (
+            <div role="alert" className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
+              <p className="font-semibold">Dispatch creates pending rack-out work.</p>
+              <p className="text-xs text-muted-foreground">Booked stock moves to Outgoing transit, but rack quantities are not deducted. Complete the physical rack-out later from Pending Rack Assign → Rack out.</p>
+              <label className="flex min-h-10 cursor-pointer items-center gap-2 text-xs font-medium">
+                <input
+                  type="checkbox"
+                  checked={rackOutConfirmed}
+                  onChange={(event) => setRackOutConfirmed(event.target.checked)}
+                  className="size-4 accent-primary"
+                />
+                I acknowledge the pending rack-out work and want to dispatch this order.
+              </label>
             </div>
           ) : null}
 

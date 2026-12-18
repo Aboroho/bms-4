@@ -19,8 +19,9 @@ import { NotFoundError } from '@/lib/errors';
  *   collected − outcome-classified line cost
  *
  * Dispatched and Ready Parcel-Packaged quantities remain outcome-unclassified
- * here until a courier outcome; aggregate P&L separately presents carried
- * in-transit cost exposure. Damaged units keep cost, so a write-off remains a loss.
+ * here until a courier outcome; aggregate P&L separately presents carried cost
+ * for dispatched units and rack-out packages awaiting handoff. Damaged units keep
+ * cost, so a write-off remains a loss.
  */
 
 export type OrderProfit = Awaited<ReturnType<typeof orderProfitDetail>>;
@@ -86,9 +87,9 @@ export async function orderProfitDetail(orderId: string) {
     /*
      * A line that is only Dispatched is still awaiting a courier outcome, so it
      * is neither realized revenue nor outcome-classified cost in this detail
-     * view. Ready Parcel leaves its lines Ready to dispatch when the order is
-     * Packaged; those quantities are also unclassified here even though
-     * aggregate P&L shows their carried in-transit cost exposure.
+     * view. Ready Parcel leaves the line status as Packaged while the order is
+     * still awaiting courier handoff; those quantities are also unclassified
+     * here even though aggregate P&L includes their packaged cost exposure.
      */
     const costBearing = ['DELIVERED', 'EXCHANGE_PROCESSING', 'EXCHANGED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'LOST'].includes(line.status);
     // The snapshot is per unit and survives a split unchanged. A restocked

@@ -1083,7 +1083,7 @@ export async function cancelConsignment(user: SessionUser, input: { orderId: str
   assertOrderNotCancelledExchange(order);
   if (!order.consignment) throw new DomainError('This order has no consignment to cancel.', 'NO_CONSIGNMENT');
   if (order.status === 'PACKAGED') {
-    throw new DomainError('Ready Parcel has already moved inventory to Outgoing transit. Keep this booking for handoff; contact an administrator if the courier cannot accept it.', 'PACKAGED_ORDER_LOCKED');
+    throw new DomainError('Ready Parcel has already physically removed this parcel from its racks. Keep the live booking for handoff; contact an administrator if the courier cannot accept it.', 'PACKAGED_ORDER_LOCKED');
   }
   if (order.consignment.cancelledAt || order.courierStatus === 'CANCELLED') {
     throw new DomainError('This consignment was already cancelled.', 'ALREADY_CANCELLED');

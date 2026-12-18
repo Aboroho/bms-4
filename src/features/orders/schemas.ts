@@ -116,6 +116,7 @@ export const changeOrderStatusSchema = z.object({
   ]),
   reason: z.string().trim().max(500).nullish().transform((value) => (value ? value : null)),
   override: z.boolean().default(false),
+  confirmRackOutWarning: z.boolean().optional().default(false),
 });
 
 export const cancelOrderSchema = z.object({
@@ -159,6 +160,7 @@ export const transitionOrderLineAllocationSchema = z.object({
 export const markOrderDispatchedSchema = z.object({
   orderId: z.string().min(1),
   note: optionalText(500),
+  confirmRackOutWarning: z.boolean().optional().default(false),
   idempotencyKey,
 });
 

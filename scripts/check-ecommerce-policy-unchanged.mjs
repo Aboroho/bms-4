@@ -9,16 +9,16 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 
 const protectedFiles = new Map([
-  // Reviewed Ready Parcel lifecycle addition: Packaged is order-only, and the
-  // handoff edge to Dispatched is guarded for both Ready and Packaged orders.
-  ['src/features/orders/status-rules.ts', '0cfba2152d2de2697575a0bed6bc2388c5e5bd20a5a84c8b61f7c40f31d33e53'],
-  // Dispatch may suppress its normal movement only when Ready Parcel already
-  // posted that exact inventory transition; Packaged also resists status re-derivation.
-  ['src/features/orders/line-service.ts', '93379cf657ddf2da966969c6a188738cb71bdf0017203cc5a9a4243bae5e63c6'],
+  // Reviewed Ready Parcel lifecycle: Packaged remains a Booked reservation,
+  // is system-assigned only, and supports dispatch plus pre-dispatch release paths.
+  ['src/features/orders/status-rules.ts', '9ff2b3b9da7bcc689ebfd6df96070289e3461528e4c7180e000de0ea5bd92cd3'],
+  // Ready Parcel changes rack stock without posting a ledger movement. Dispatch
+  // posts the movement once and suppresses only the duplicate pending rack-out.
+  ['src/features/orders/line-service.ts', 'ef75b7dd99eb2b0ad986ea472a9c164364582e965af69ebae40855feaf5ebcb6'],
   ['src/features/orders/pricing.ts', '80b2429eb93374fec6022efe08f8481c052f0626ed151e33c15bae64316253f7'],
-  // This file is pinned at the reviewed PostgreSQL port of the pre-Ecommerce
-  // inventory policy; raw SQL is covered by the same whole-file hash as JS logic.
-  ['src/features/inventory/service.ts', '938059ee7168c74334aabb06b58a32366bc177de0c50c65f4c35cf08af427f89'],
+  // Pinned inventory policy includes the reviewed PostgreSQL implementation
+  // and Ready Parcel's no-duplicate-pending-rack-out dispatch exception.
+  ['src/features/inventory/service.ts', 'aec8d4c87b8a44acb5e596623454f043a96afceb714639d1cd0b865a4d899646'],
   ['src/features/inventory/availability.ts', 'cb9e314317af54ea8a45a6748039afad2465e579a92615ebe68e68e341f13e4a'],
 ]);
 

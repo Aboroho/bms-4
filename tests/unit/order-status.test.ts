@@ -12,6 +12,7 @@ import {
   canTransitionOrder,
   DERIVED_ONLY_ORDER_STATUSES,
   DISPATCHED_ORDER_STATUSES,
+  IN_FLIGHT_LINE_STATUSES,
   POST_DISPATCH_ORDER_STATUSES,
 } from '@/features/orders/status';
 import { LINE_STATUS_FILTERS, RETURN_DELIVERY_TRANSITIONS, canTransitionReturnDelivery } from '@/features/orders/status-rules';
@@ -37,7 +38,7 @@ describe('line status matrix', () => {
   it('has no line-level edge for the order-level statuses', () => {
     // §4.1: these move only with the whole order, so a single line can never
     // be edited into one. The services enforce the same rule.
-    for (const status of ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'CANCELLED'] as const) {
+    for (const status of ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'PACKAGED', 'CANCELLED'] as const) {
       expect(allowedLineTransitions(status)).toEqual([]);
     }
     // A line never walks backwards into dispatch, and outcomes never sit behind
@@ -76,10 +77,12 @@ describe('line status matrix', () => {
     expect(allowedLineTransitions('DELIVERED')).toEqual(['RETURN_PROCESSING', 'EXCHANGE_PROCESSING']);
   });
 
-  it('books only Pending, Confirmed and Ready to dispatch', () => {
-    for (const status of ['PENDING', 'CONFIRMED', 'READY_TO_DISPATCH'] as const) {
+  it('keeps Ready Parcel Packaged lines reserved until courier dispatch', () => {
+    for (const status of ['PENDING', 'CONFIRMED', 'READY_TO_DISPATCH', 'PACKAGED'] as const) {
       expect(lineStatusHoldsReservation(status)).toBe(true);
     }
+    expect(IN_FLIGHT_LINE_STATUSES).toContain('PACKAGED');
+    expect(LINE_STATUS_LABELS.PACKAGED).toBe('Packaged');
     expect(lineStatusHoldsReservation('PRE_ORDER')).toBe(false);
     expect(lineStatusHoldsReservation('ON_HOLD')).toBe(false);
     for (const status of ['DISPATCHED', 'DELIVERED', 'CANCELLED', 'RETURNED', 'DAMAGED', 'LOST'] as const) {
@@ -89,9 +92,13 @@ describe('line status matrix', () => {
 });
 
 describe('Ready Parcel order status', () => {
-  it('keeps Packaged distinct from courier dispatch and allows only the dispatch handoff', () => {
-    expect(allowedOrderTransitions('PACKAGED')).toEqual(['DISPATCHED']);
+  it('keeps Packaged distinct from courier dispatch and allows only dispatch or explicit release paths', () => {
+    expect(allowedOrderTransitions('PACKAGED')).toEqual(['DISPATCHED', 'ON_HOLD', 'PRE_ORDER', 'CANCELLED']);
     expect(canTransitionOrder('PACKAGED', 'DISPATCHED')).toBe(true);
+    expect(canTransitionOrder('PACKAGED', 'ON_HOLD')).toBe(true);
+    expect(canTransitionOrder('PACKAGED', 'PRE_ORDER')).toBe(true);
+    expect(canTransitionOrder('PACKAGED', 'CANCELLED')).toBe(true);
+    expect(canTransitionOrder('PACKAGED', 'CONFIRMED')).toBe(false);
     expect(DERIVED_ONLY_ORDER_STATUSES).toContain('PACKAGED');
     expect(DISPATCHED_ORDER_STATUSES).not.toContain('PACKAGED');
     expect(POST_DISPATCH_ORDER_STATUSES).not.toContain('PACKAGED');
@@ -148,6 +155,7 @@ describe('Return & Delivery quantity status matrix', () => {
       PRE_ORDER: [],
       ON_HOLD: [],
       READY_TO_DISPATCH: [],
+      PACKAGED: [],
       DISPATCHED: ['DELIVERED', 'RETURN_PROCESSING', 'RETURNED'],
       DELIVERED: ['RETURN_PROCESSING', 'EXCHANGE_PROCESSING'],
       RETURN_PROCESSING: ['RETURNED', 'DAMAGED', 'LOST'],
@@ -173,9 +181,11 @@ describe('Return & Delivery quantity status matrix', () => {
 
 describe('line-status filters', () => {
   it('includes dispatched quantities and every reported terminal outcome', () => {
+    expect(LINE_STATUS_FILTERS).toContain('PACKAGED');
     expect(LINE_STATUS_FILTERS).toContain('DISPATCHED');
     expect(LINE_STATUS_FILTERS).toContain('LOST');
     expect(LINE_STATUS_FILTERS).toEqual([
+      'PACKAGED',
       'DISPATCHED',
       'DELIVERED',
       'RETURN_PROCESSING',
@@ -212,7 +222,7 @@ describe('settlement dimension', () => {
   it('labels every status (no colour-only communication)', () => {
     expect(Object.keys(INTERNAL_STATUS_LABELS)).toHaveLength(20);
     for (const label of Object.values(INTERNAL_STATUS_LABELS)) expect(label.length).toBeGreaterThan(2);
-    expect(Object.keys(LINE_STATUS_LABELS)).toHaveLength(14);
+    expect(Object.keys(LINE_STATUS_LABELS)).toHaveLength(15);
     for (const label of Object.values(LINE_STATUS_LABELS)) expect(label.length).toBeGreaterThan(2);
   });
 });

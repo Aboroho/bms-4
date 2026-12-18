@@ -314,8 +314,10 @@ export async function applyLineTransitions(
      * the caller has already checked the order-level matrix.
      */
     orderLevelMove?: boolean;
-    /** The movement was posted during an earlier Ready Parcel package confirmation. */
+    /** The movement was posted during an earlier legacy Ready Parcel confirmation. */
     skipInventoryMovements?: boolean;
+    /** Ready Parcel already completed physical rack-out for Packaged lines. */
+    suppressRackPendingUpdate?: boolean;
   },
 ): Promise<Array<{ lineId: string; from: OrderLineStatus; to: OrderLineStatus; quantity: number }>> {
   /*
@@ -440,6 +442,7 @@ export async function applyLineTransitions(
         actorName: context.userName,
         isSystem: context.isSystem ?? false,
         referenceLabel: input.orderCode,
+        suppressRackPendingUpdate: input.suppressRackPendingUpdate,
       });
     }
 
@@ -472,11 +475,11 @@ export async function rederiveOrderStatus(
     where: { id: orderId },
     select: { id: true, code: true, storeId: true, status: true, version: true, deliveredAt: true },
   });
-  // Ready Parcel is a persisted package-preparation state between Ready and
-  // Dispatched. Unrelated courier/payment updates must not derive it backwards
-  // from line statuses that intentionally remain Ready to dispatch.
-  if (order.status === 'PACKAGED') return null;
+  // Ready Parcel remains a distinct persisted state while any active line is
+  // still Packaged. Once a legitimate order-level release moves those lines to
+  // On hold, Pre-order or Cancelled, derive the new header normally.
   const lines = await tx.orderLine.findMany({ where: { orderId }, select: { status: true, quantity: true } });
+  if (order.status === 'PACKAGED' && lines.some((line) => line.status === 'PACKAGED')) return null;
   const derived = deriveOrderStatus(lines);
   if (derived === null) return null;
   if (derived === order.status) return null;

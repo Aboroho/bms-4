@@ -41,8 +41,8 @@ import { getCachedOrderIdByCode, getOrderDetailAggregate, loadOrderActivityLogs 
  * Order lifecycle service (policy §7–§9).
  *
  * The header status is normally **derived** from the quantity in each line
- * status. Ready Parcel is the one system-owned order-only exception: it records
- * `PACKAGED` after posting its rack-out and transit movement. Other order
+ * status. Ready Parcel is the one system-owned order-header exception: it records
+ * `PACKAGED` after physically removing the selected units from racks. Other order
  * workflows move line quantities through `applyLineTransitions`, then re-derive
  * the header. Stock lives in the business buckets and only the movement service
  * writes it.
@@ -99,7 +99,7 @@ export type OrderListRow = Prisma.OrderGetPayload<{ select: typeof ORDER_LIST_SE
   preOrderAvailability: 'AVAILABLE' | 'UNAVAILABLE' | null;
 };
 
-const PRE_DISPATCH_LINE: OrderLineStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH'];
+const PRE_DISPATCH_LINE: OrderLineStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'PACKAGED'];
 const STAFF_EDITABLE_ORDER: OrderStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH'];
 
 export function assertOrderNotCancelledExchange(order: { isExchange: boolean; status: OrderStatus }): void {
@@ -874,6 +874,16 @@ async function loadOrderForTransition(tx: Tx, orderId: string): Promise<OrderFor
   return order;
 }
 
+/** Non-empty movementIds identify batches confirmed under the former in-transit-on-pack semantics. */
+async function readyParcelMovementIds(tx: Tx, orderId: string, batchId: string): Promise<string[]> {
+  const entry = await tx.readyParcelBatchOrder.findFirst({
+    where: { orderId, batchId },
+    select: { movementIds: true },
+  });
+  if (!entry || !Array.isArray(entry.movementIds)) return [];
+  return entry.movementIds.filter((value): value is string => typeof value === 'string');
+}
+
 function requirePermission(user: SessionUser, permission: string): void {
   if (!user.isAdministrator && !user.permissions.has(permission as never)) {
     throw new ForbiddenError(`You need the "${permission}" permission for this action.`);
@@ -885,32 +895,34 @@ function requirePermission(user: SessionUser, permission: string): void {
  *
  * Shared by the dispatch action (`markOrderDispatched`) and the general status
  * change (`changeOrderStatus` with target `DISPATCHED`) so both paths stamp
- * every Ready to dispatch line, move its units `Booked → Outgoing transit`,
- * record `dispatchedAt`, and write the same history, delivery log, profit and
- * activity rows exactly once.
+ * every active Ready-to-dispatch or Packaged line, move its units `Booked →
+ * Outgoing transit` when needed, record `dispatchedAt`, and write the same
+ * history, delivery log, profit and activity rows exactly once.
  */
 async function dispatchOrderTx(
   tx: Tx,
   user: SessionUser,
   order: OrderForTransition,
   reason: string,
+  confirmRackOutWarning = false,
 ): Promise<{ from: OrderStatus; moved: number }> {
-  /*
-   * §3.4: Dispatched is reachable from Ready to dispatch or Ready Parcel's
-   * Packaged state, and only with a live courier booking (a cancelled
-   * consignment is not a booking). Packaged stock already moved to Outgoing
-   * transit during confirmation, so that path records line/status history but
-   * must not post the same inventory movement again.
-   */
   if (order.status !== 'READY_TO_DISPATCH' && order.status !== 'PACKAGED') {
     throw new DomainError(
       `Only a Ready to dispatch or Packaged order can be dispatched (currently ${ORDER_STATUS_LABELS[order.status].toLowerCase()}).`,
       'ORDER_NOT_READY_TO_DISPATCH',
     );
   }
-  const readyParcelAlreadyMovedStock = Boolean(order.readyParcelRackOutBatchId);
-  if ((order.status === 'PACKAGED') !== readyParcelAlreadyMovedStock) {
-    throw new DomainError('The packaged order inventory reference is inconsistent. Contact an administrator before dispatch.', 'PACKAGED_INVENTORY_MISMATCH');
+  if (order.status === 'READY_TO_DISPATCH' && order.readyParcelRackOutBatchId) {
+    throw new DomainError('The Ready-to-dispatch order still references a Ready Parcel batch. Contact an administrator before dispatch.', 'PACKAGED_INVENTORY_MISMATCH');
+  }
+  if (order.status === 'PACKAGED' && !order.readyParcelRackOutBatchId) {
+    throw new DomainError('The Packaged order has no confirmed Ready Parcel batch. Contact an administrator before dispatch.', 'PACKAGED_INVENTORY_MISMATCH');
+  }
+  if (order.status === 'READY_TO_DISPATCH' && !confirmRackOutWarning) {
+    throw new DomainError(
+      'Confirm the rack-out warning before dispatching: this creates pending rack-out work and does not deduct rack quantities.',
+      'RACK_OUT_CONFIRMATION_REQUIRED',
+    );
   }
   if (order.courierStatus === 'NOT_BOOKED' || !order.consignment) {
     throw new DomainError('Book the courier before marking this order dispatched.', 'COURIER_NOT_BOOKED');
@@ -921,10 +933,16 @@ async function dispatchOrderTx(
       'COURIER_NOT_BOOKED',
     );
   }
-  const candidates = order.lines.filter((line) => line.status === 'READY_TO_DISPATCH');
-  if (candidates.length === 0) throw new DomainError('No line is ready to dispatch.', 'NOTHING_TO_DISPATCH');
 
-  const transitions = candidates.map((line) => ({
+  const legacyMovementIds = order.status === 'PACKAGED' && order.readyParcelRackOutBatchId
+    ? await readyParcelMovementIds(tx, order.id, order.readyParcelRackOutBatchId)
+    : [];
+  const expectedLineStatus = order.status === 'PACKAGED' ? 'PACKAGED' : 'READY_TO_DISPATCH';
+  const activeLines = order.lines.filter((line) => line.status !== 'CANCELLED');
+  if (activeLines.length === 0 || activeLines.some((line) => line.status !== expectedLineStatus)) {
+    throw new DomainError('This order has mixed or non-dispatchable line quantities; resolve them in the order workflow first.', 'NOTHING_TO_DISPATCH');
+  }
+  const transitions = activeLines.map((line) => ({
     line,
     request: { lineId: line.id, quantity: line.quantity, targetStatus: 'DISPATCHED' as OrderLineStatus },
   }));
@@ -935,7 +953,12 @@ async function dispatchOrderTx(
     transitions,
     reason,
     orderLevelMove: true,
-    skipInventoryMovements: readyParcelAlreadyMovedStock,
+    // Historical batches moved Booked → Outgoing transit during confirmation.
+    // New Ready Parcel batches leave it Booked until this handoff.
+    skipInventoryMovements: order.status === 'PACKAGED' && legacyMovementIds.length > 0,
+    // New packaged stock is already physically out of its rack. Post its ledger
+    // movement now, but do not create a duplicate pending rack-out task.
+    suppressRackPendingUpdate: order.status === 'PACKAGED' && legacyMovementIds.length === 0,
   });
   const dispatchedAt = new Date();
   await tx.order.update({
@@ -966,9 +989,9 @@ async function dispatchOrderTx(
     storeId: order.storeId,
     reason,
     beforeData: { status: order.status },
-    afterData: { status: 'DISPATCHED', lines: candidates.length },
+    afterData: { status: 'DISPATCHED', lines: activeLines.length, readyParcelLegacyMovement: legacyMovementIds.length > 0 },
   });
-  return { from: order.status, moved: candidates.length };
+  return { from: order.status, moved: activeLines.length };
 }
 
 /**
@@ -980,7 +1003,7 @@ async function dispatchOrderTx(
  */
 export async function changeOrderStatus(
   user: SessionUser,
-  input: { orderId: string; status: OrderStatus; reason?: string | null; override?: boolean },
+  input: { orderId: string; status: OrderStatus; reason?: string | null; override?: boolean; confirmRackOutWarning?: boolean },
   transaction?: Tx,
   options: { allowExchangeCancellation?: boolean } = {},
 ): Promise<{ from: OrderStatus; to: OrderStatus; affectedLines: number }> {
@@ -1014,15 +1037,20 @@ export async function changeOrderStatus(
     const order = await loadOrderForTransition(tx, input.orderId);
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
     assertOrderNotCancelledExchange(order);
-    if (order.status === 'PACKAGED' && !dispatching) {
-      throw new DomainError('A Packaged order can only move through the courier dispatch and delivery workflow.', 'PACKAGED_ORDER_LOCKED');
+    if (order.status === 'PACKAGED' && !dispatching && !['ON_HOLD', 'PRE_ORDER', 'CANCELLED'].includes(input.status)) {
+      throw new DomainError('A Packaged order can only be dispatched, placed On hold, moved to Pre-order, or cancelled.', 'PACKAGED_ORDER_LOCKED');
     }
+    const legacyPackagedMovementIds = order.status === 'PACKAGED'
+      ? order.readyParcelRackOutBatchId
+        ? await readyParcelMovementIds(tx, order.id, order.readyParcelRackOutBatchId)
+        : (() => { throw new DomainError('The Packaged order has no confirmed Ready Parcel batch.', 'PACKAGED_INVENTORY_MISMATCH'); })()
+      : [];
     if (input.status === 'CANCELLED' && order.isExchange && !options.allowExchangeCancellation) {
       throw new DomainError('Exchange replacements must be cancelled through the linked exchange workflow.', 'EXCHANGE_MANAGED');
     }
 
     if (dispatching) {
-      const result = await dispatchOrderTx(tx, user, order, reasonText || 'Parcel dispatched');
+      const result = await dispatchOrderTx(tx, user, order, reasonText || 'Parcel dispatched', Boolean(input.confirmRackOutWarning));
       await enqueueEcommerceTrackingEvent(tx, input.orderId, 'order.dispatched');
       return { from: result.from, to: 'DISPATCHED' as OrderStatus, affectedLines: result.moved };
     }
@@ -1075,6 +1103,7 @@ export async function changeOrderStatus(
         transitions,
         reason: reasonText || 'Order cancelled',
         orderLevelMove: true,
+        skipInventoryMovements: order.status === 'PACKAGED' && legacyPackagedMovementIds.length > 0,
       });
       if (irreversible.length > 0) {
         await tx.orderDeliveryLog.create({
@@ -1120,9 +1149,45 @@ export async function changeOrderStatus(
           transitions,
           reason: reasonText || `Order moved to ${ORDER_STATUS_LABELS[input.status]}`,
           orderLevelMove: true,
+          skipInventoryMovements: order.status === 'PACKAGED' && legacyPackagedMovementIds.length > 0,
         });
       }
       if (input.status === 'CONFIRMED') await tx.order.update({ where: { id: order.id }, data: { confirmedAt: new Date() } });
+    }
+
+    if (order.status === 'PACKAGED' && legacyPackagedMovementIds.length > 0) {
+      const legacyReleaseMovements: MovementInput[] = order.lines
+        .filter((line) => line.status === 'PACKAGED')
+        .map((line) => ({
+          stockItemId: line.stockItemId,
+          sourceBucket: 'OUTGOING_TRANSIT',
+          destinationBucket: 'AVAILABLE',
+          sourceStoreId: order.storeId,
+          destinationStoreId: order.storeId,
+          quantity: line.quantity,
+          type: 'ORDER_STATUS',
+          referenceType: 'ORDER',
+          referenceId: order.id,
+          referenceNumber: order.code,
+          orderLineId: line.id,
+          reason: `Legacy Ready Parcel package released to ${ORDER_STATUS_LABELS[input.status]}`,
+          operationId: `ready-parcel-release-${order.id}`.slice(0, 60),
+        }));
+      if (legacyReleaseMovements.length === 0) throw new DomainError('The legacy Packaged order has no releasable line quantities.', 'PACKAGED_INVENTORY_MISMATCH');
+      await applyMovements(tx, legacyReleaseMovements, { actorId: user.id, actorName: user.name, referenceLabel: order.code });
+    }
+
+    if (order.status === 'PACKAGED' && !dispatching) {
+      await tx.order.update({
+        where: { id: order.id },
+        data: {
+          readyParcelRackOutBatchId: null,
+          packagedAt: null,
+          packagedById: null,
+          packagedByName: null,
+          version: { increment: 1 },
+        },
+      });
     }
 
     await rederiveOrderStatusTx(tx, order.id, { user, reason: reasonText || `Order moved to ${ORDER_STATUS_LABELS[input.status]}` });
@@ -1209,6 +1274,9 @@ export async function recordLineStatusChangesTx(
         'Confirm that the courier return has been physically received and inspected before marking it Returned.',
         'RETURN_NOT_RECEIVED_OR_INSPECTED',
       );
+    }
+    if (change.targetStatus === 'PACKAGED') {
+      throw new DomainError('Ready Parcel packaging is the only workflow that can assign Packaged.', 'WORKFLOW_ONLY');
     }
     const permission = permissionForLineTransition(change.targetStatus);
     requirePermission(user, permission);
@@ -1363,22 +1431,22 @@ export async function markLinesReadyToDispatch(
  * Dispatch is an order-level action from Ready to dispatch or Ready Parcel's
  * Packaged state and moves each active line to `DISPATCHED` (policy §3.3.5).
  * The ordinary path posts one movement per line, `Booked → Outgoing transit`;
- * Packaged already posted that movement during confirmation, so handoff only
- * records dispatch history and status.
+ * Ready Parcel packaging only removes units from physical racks, so this is
+ * where packaged orders record the ledger movement (without duplicate rack work).
  *
  * Lines that already settled (a partial delivery, a return in progress) keep
  * their own status; dispatch never invents a per-line outcome.
  */
 export async function markOrderDispatched(
   user: SessionUser,
-  input: { orderId: string; note?: string | null },
+  input: { orderId: string; note?: string | null; confirmRackOutWarning?: boolean },
 ): Promise<{ moved: number }> {
   requirePermission(user, 'orders.mark_dispatched');
   return withTransaction(async (tx) => {
     const order = await loadOrderForTransition(tx, input.orderId);
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
     assertOrderNotCancelledExchange(order);
-    const result = await dispatchOrderTx(tx, user, order, input.note?.trim() || 'Parcel dispatched');
+    const result = await dispatchOrderTx(tx, user, order, input.note?.trim() || 'Parcel dispatched', Boolean(input.confirmRackOutWarning));
     await enqueueEcommerceTrackingEvent(tx, order.id, 'order.dispatched');
     return { moved: result.moved };
   });

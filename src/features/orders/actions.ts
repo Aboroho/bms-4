@@ -74,6 +74,7 @@ export const changeOrderStatusAction = guardedAction(
       status: input.status,
       reason: input.reason,
       override: input.override && canOverride,
+      confirmRackOutWarning: input.confirmRackOutWarning,
     });
     revalidatePath('/orders');
     revalidatePath(`/orders/${input.orderId}`);
@@ -195,7 +196,11 @@ export const recordLineStatusChangesAction = guardedAction(
 export const markOrderDispatchedAction = guardedAction(
   { permissions: ['orders.mark_dispatched'], schema: markOrderDispatchedSchema, module: 'orders', action: 'DISPATCH', entityType: 'Order' },
   async ({ input, user }) => {
-    const result = await markOrderDispatched(user, { orderId: input.orderId, note: input.note ?? null });
+    const result = await markOrderDispatched(user, {
+      orderId: input.orderId,
+      note: input.note ?? null,
+      confirmRackOutWarning: input.confirmRackOutWarning,
+    });
     revalidatePath(`/orders/${input.orderId}`);
     revalidatePath('/orders');
     revalidatePath('/inventory');
@@ -269,7 +274,13 @@ export const previewBulkStatusAction = guardedAction(
 export const bulkOrderStatusAction = guardedAction(
   {
     permissions: ['orders.view'],
-    schema: z.object({ orderIds: bulkIds, target: orderStatusEnum, reason: z.string().trim().max(500).nullish(), override: z.boolean().optional() }),
+    schema: z.object({
+      orderIds: bulkIds,
+      target: orderStatusEnum,
+      reason: z.string().trim().max(500).nullish(),
+      override: z.boolean().optional(),
+      confirmRackOutWarning: z.boolean().optional().default(false),
+    }),
     module: 'orders',
     action: 'BULK_STATUS',
     entityType: 'Order',

@@ -45,6 +45,7 @@ export function OrderStatusActions({
   const [target, setTarget] = React.useState<OrderStatus | null>(null);
   const [overrideMode, setOverrideMode] = React.useState(false);
   const [reason, setReason] = React.useState('');
+  const [rackOutConfirmed, setRackOutConfirmed] = React.useState(false);
   const [pending, startTransition] = React.useTransition();
   // Spec 7.6: confirming checks stock first and explains any shortfall.
   const [shortages, setShortages] = React.useState<Array<{ lineId: string; sku: string; productTitle: string; required: number; available: number; shortBy: number }> | null>(null);
@@ -71,8 +72,9 @@ export function OrderStatusActions({
     'EXCHANGED',
     'MIXED',
   ]);
-  // Dispatch appears only with a live booking. A packaged parcel was already moved
-  // to Outgoing transit, so dispatch records handover without deducting stock again.
+  // Dispatch appears only with a live booking. Ready-to-dispatch needs the
+  // explicit pending-rack-out warning; Packaged posts its ledger movement but
+  // must not create another rack-out or deduct rack stock.
   const dispatchOffered = (currentStatus === 'READY_TO_DISPATCH' || currentStatus === 'PACKAGED') && booked && !consignmentCancelled;
   /*
    * §3.2: once the courier holds the parcel the order cannot go back to Pending
@@ -111,10 +113,20 @@ export function OrderStatusActions({
       toast.error(target === 'CANCELLED' ? 'Provide a cancellation reason of at least 5 characters.' : 'Provide an override reason of at least 5 characters.');
       return;
     }
+    if (target === 'DISPATCHED' && currentStatus === 'READY_TO_DISPATCH' && !rackOutConfirmed) {
+      toast.error('Acknowledge the pending rack-out warning before dispatching this order.');
+      return;
+    }
     // Existing behavior: confirming a pending order with shortages moves it to On Hold.
     const nextTarget = (shortages && shortages.length > 0 && target === 'CONFIRMED' && !overrideMode) ? 'ON_HOLD' : target;
     startTransition(async () => {
-      const result = await changeOrderStatusAction({ orderId, status: nextTarget, reason: reason.trim() || null, override: overrideMode });
+      const result = await changeOrderStatusAction({
+        orderId,
+        status: nextTarget,
+        reason: reason.trim() || null,
+        override: overrideMode,
+        confirmRackOutWarning: rackOutConfirmed,
+      });
       if (result.ok) {
         toast.success(nextTarget === 'DISPATCHED' ? 'Parcel dispatched.' : `Order moved to ${ORDER_STATUS_LABELS[nextTarget]}.`);
         setTarget(null);
@@ -142,8 +154,8 @@ export function OrderStatusActions({
    */
   const stockEffect = (status: OrderStatus) => {
     if (status === 'DISPATCHED') return currentStatus === 'PACKAGED'
-      ? 'The courier handoff is recorded; Ready Parcel already moved these units to Outgoing transit, so stock is not deducted again.'
-      : 'The parcel leaves the store: every Ready to dispatch line becomes Dispatched and its units move from Booked to Outgoing transit.';
+      ? 'Every Packaged line moves from Booked to Outgoing transit. Rack quantities were removed during Ready Parcel and will not be deducted or queued again.'
+      : 'Every Ready-to-dispatch line moves from Booked to Outgoing transit. A pending rack-out task is created; rack quantities stay unchanged until that task is completed.';
     if (status === 'CANCELLED') return 'Booked units return to Available, so they can be sold again. Nothing physically moves.';
     if (status === 'PRE_ORDER' || status === 'ON_HOLD') return 'Units leave Booked and return to Available; the order no longer reserves them.';
     if (status === 'PENDING' || status === 'CONFIRMED') return 'Units move from Available to Booked for this store. They stay in the store until dispatch.';
@@ -183,6 +195,7 @@ export function OrderStatusActions({
                 setTarget(status);
                 setOverrideMode(false);
                 setReason('');
+                setRackOutConfirmed(false);
                 setShortages(null);
                 const requiresStockCheck = status === 'CONFIRMED' || (currentStatus === 'PRE_ORDER' && status !== 'CANCELLED');
                 if (requiresStockCheck) {
@@ -209,6 +222,7 @@ export function OrderStatusActions({
                     setTarget(status);
                     setOverrideMode(true);
                     setReason('');
+                    setRackOutConfirmed(false);
                     setShortages(null);
                     setPreview(null);
                     const requiresStockCheck = currentStatus === 'PRE_ORDER' && status !== 'CANCELLED';
@@ -234,19 +248,19 @@ export function OrderStatusActions({
 
       <ResponsiveDialog mobileDefaultHeight={0.58}
         open={Boolean(target)}
-        onOpenChange={(open) => { if (!open) { setTarget(null); setOverrideMode(false); setReason(''); } }}
+        onOpenChange={(open) => { if (!open) { setTarget(null); setOverrideMode(false); setReason(''); setRackOutConfirmed(false); } }}
         title={(effectiveTarget ?? target) ? `${overrideMode ? 'Override status' : 'Change status'} to ${ORDER_STATUS_LABELS[(effectiveTarget ?? target) as OrderStatus]}` : 'Change status'}
         description={actionSummary}
         maxWidth="sm:max-w-md"
         footer={
           <>
-            <Button variant="outline" onClick={() => { setTarget(null); setOverrideMode(false); setReason(''); }} disabled={pending}>
+            <Button variant="outline" onClick={() => { setTarget(null); setOverrideMode(false); setReason(''); setRackOutConfirmed(false); }} disabled={pending}>
               Cancel
             </Button>
             <Button
               onClick={submit}
               loading={pending}
-              disabled={checking || (reasonRequired && reason.trim().length < 5) || (currentStatus === 'PRE_ORDER' && target !== 'CANCELLED' && Boolean(shortages?.length))}
+              disabled={checking || (reasonRequired && reason.trim().length < 5) || (currentStatus === 'PRE_ORDER' && target !== 'CANCELLED' && Boolean(shortages?.length)) || (target === 'DISPATCHED' && currentStatus === 'READY_TO_DISPATCH' && !rackOutConfirmed)}
               variant={target === 'CANCELLED' || (shortages && shortages.length > 0) ? 'destructive' : 'default'}
             >
               {currentStatus === 'PRE_ORDER' && target !== 'CANCELLED' && shortages?.length
@@ -269,6 +283,22 @@ export function OrderStatusActions({
                   : ''}
             </p>
           </div>
+
+          {target === 'DISPATCHED' && currentStatus === 'READY_TO_DISPATCH' ? (
+            <div role="alert" className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+              <p className="font-semibold">This order is not packaged.</p>
+              <p className="text-xs text-muted-foreground">Dispatch creates pending rack-out work and does not deduct rack quantities. Remove the units separately from Pending Rack Assign → Rack out.</p>
+              <label className="flex min-h-10 cursor-pointer items-center gap-2 text-xs font-medium">
+                <input
+                  type="checkbox"
+                  checked={rackOutConfirmed}
+                  onChange={(event) => setRackOutConfirmed(event.target.checked)}
+                  className="size-4 accent-primary"
+                />
+                I understand and want to dispatch this Ready-to-dispatch order.
+              </label>
+            </div>
+          ) : null}
 
           {overrideMode ? (
             <p className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive">

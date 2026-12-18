@@ -36,10 +36,12 @@ export function rowTargets(row: OrderListRow): RowActionTarget[] {
   const shortLines = row.lines.filter((line) => line.status === 'ON_HOLD' || line.status === 'PRE_ORDER');
   // Dispatch is the physical handover: Ready to dispatch or Packaged orders
   // with a live (not cancelled) courier booking can take it, exactly as the
-  // service enforces. Packaged skips the duplicate inventory movement.
+  // service enforces. Packaged has already been physically racked out, but its
+  // Booked → Outgoing transit ledger movement is still posted at handoff.
   const liveBooking = Boolean(row.consignment) && !row.consignment?.cancelledAt && row.courierStatus !== 'NOT_BOOKED' && row.courierStatus !== 'CANCELLED';
   const booked = row.courierStatus !== 'NOT_BOOKED' || Boolean(row.consignment);
-  const notReadyLines = row.lines.filter((line) => line.status !== 'CANCELLED' && line.status !== 'READY_TO_DISPATCH');
+  const dispatchableLineStatus = row.status === 'PACKAGED' ? 'PACKAGED' : 'READY_TO_DISPATCH';
+  const notReadyLines = row.lines.filter((line) => line.status !== 'CANCELLED' && line.status !== dispatchableLineStatus);
   return allowedOrderTransitions(row.status)
     .filter((status) => status !== 'READY_TO_DISPATCH')
     .filter((status) => status !== 'DISPATCHED' || liveBooking)
@@ -48,14 +50,18 @@ export function rowTargets(row: OrderListRow): RowActionTarget[] {
       status,
       effect:
         status === 'DISPATCHED' && row.status === 'PACKAGED'
-          ? 'Ready Parcel already moved these units to Outgoing transit; this action records the live courier handoff without another stock movement.'
-          : ACTION_EFFECTS[status] ?? 'The order moves to this status. Stock rules and the transition matrix still apply.',
+          ? 'Ready Parcel already removed these units from their racks. Dispatch now moves Booked stock to Outgoing transit without deducting rack quantities or creating duplicate rack-out work.'
+          : status === 'DISPATCHED'
+            ? 'Dispatch moves Booked stock to Outgoing transit and creates pending rack-out work. It does not deduct rack quantities; remove those units later from Pending Rack Assign → Rack out.'
+            : ACTION_EFFECTS[status] ?? 'The order moves to this status. Stock rules and the transition matrix still apply.',
       warnings:
         status === 'DISPATCHED' && notReadyLines.length > 0
-          ? [`${notReadyLines.length} line(s) are not Ready to dispatch yet — dispatch only moves quantities that are Ready to dispatch.`]
-          : status === 'CONFIRMED' && shortLines.length > 0
-            ? [`${shortLines.length} line(s) exceed available stock; the server refuses the booking (Not enough stock in Available) unless stock arrives first.`]
-            : undefined,
+          ? [`${notReadyLines.length} line(s) are not ready for dispatch yet — dispatch only moves quantities in the order’s current pre-dispatch state.`]
+          : status === 'DISPATCHED' && row.status === 'READY_TO_DISPATCH'
+            ? ['Dispatch creates pending rack-out work; rack quantities stay unchanged until that work is completed. Acknowledge this before dispatching.']
+            : status === 'CONFIRMED' && shortLines.length > 0
+              ? [`${shortLines.length} line(s) exceed available stock; the server refuses the booking (Not enough stock in Available) unless stock arrives first.`]
+              : undefined,
     }));
 }
 
@@ -89,6 +95,7 @@ export function lineStatusSummary(row: OrderListRow): Array<{ status: OrderLineS
     'ON_HOLD',
     'CONFIRMED',
     'READY_TO_DISPATCH',
+    'PACKAGED',
     // 'DISPATCHED' is deliberately absent: dispatch is an order-level fact, so a
     // line breakdown never reports it. The order card shows that status itself.
     'DELIVERED',

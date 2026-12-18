@@ -4,7 +4,7 @@ import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { CopyButton } from '@/components/shared/copy-button';
-import { Ban, BookOpen, Link2, PackageCheck, Play, RefreshCw, Send, Truck, ExternalLink } from 'lucide-react';
+import { AlertTriangle, Ban, BookOpen, Link2, PackageCheck, Play, RefreshCw, Send, Truck, ExternalLink } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -74,7 +74,8 @@ export function CourierPanel({
   canSync: boolean;
 }) {
   const router = useRouter();
-  const [dialog, setDialog] = React.useState<'book' | 'manual' | 'cancel' | null>(null);
+  const [dialog, setDialog] = React.useState<'book' | 'manual' | 'cancel' | 'dispatch' | null>(null);
+  const [dispatchRackOutConfirmed, setDispatchRackOutConfirmed] = React.useState(false);
   const [pending, startTransition] = React.useTransition();
   const [provider, setProvider] = React.useState(providerOptions[0]?.id ?? 'manual');
   const [recipientName, setRecipientName] = React.useState(defaults.recipientName);
@@ -168,7 +169,8 @@ export function CourierPanel({
     Boolean(consignment) ||
     ['BOOKED', 'PICKED_UP', 'IN_TRANSIT', 'OUT_FOR_DELIVERY', 'PARTIALLY_DELIVERED', 'DELIVERED'].includes(courierStatus);
   // Dispatch needs a live booking and cannot be repeated. Packaged orders have
-  // already moved stock to Outgoing transit; this action records only handoff.
+  // already been physically removed from racks, but their ledger movement is
+  // posted at this courier handoff without queuing a second rack-out.
   const showDispatch = canDispatch && (status === 'READY_TO_DISPATCH' || status === 'PACKAGED') && Boolean(consignment) && !consignment?.cancelledAt && courierStatus !== 'CANCELLED';
   /*
    * §3.2: a booked order that was paused (On hold) or short-shipped (Pre-order)
@@ -189,12 +191,22 @@ export function CourierPanel({
   };
 
   const dispatchOrder = () => {
+    if (status === 'READY_TO_DISPATCH' && !dispatchRackOutConfirmed) {
+      toast.error('Acknowledge the pending rack-out warning before dispatching this order.');
+      return;
+    }
     startTransition(async () => {
-      const result = await markOrderDispatchedAction({ orderId, note: null });
+      const result = await markOrderDispatchedAction({
+        orderId,
+        note: null,
+        confirmRackOutWarning: status === 'READY_TO_DISPATCH' && dispatchRackOutConfirmed,
+      });
       if (result.ok) {
         toast.success(status === 'PACKAGED'
-          ? 'Courier handoff recorded. Ready Parcel already moved stock; record the courier outcomes when they arrive.'
-          : 'Parcel dispatched. Record the courier outcomes on each line when they arrive.');
+          ? 'Courier handoff recorded. Ready Parcel already removed the units from racks; Booked stock now moves to Outgoing transit.'
+          : 'Parcel dispatched. Booked stock moved to Outgoing transit; pending rack-out work remains to be completed.');
+        setDialog(null);
+        setDispatchRackOutConfirmed(false);
         router.refresh();
       } else {
         toast.error(result.error);
@@ -256,13 +268,19 @@ export function CourierPanel({
 
           {/*
             Dispatch is the physical handover and an order-level fact: the parcel
-            leaves once. It is offered here, beside the booking it depends on,
-            instead of in the status menu where a line-level change would be the
-            natural reading. Booked but not yet handed over is the only moment
-            it applies.
+            leaves once. Ready-to-dispatch requires acknowledgement that rack-out
+            is still pending; Packaged has already been physically racked out.
           */}
           {showDispatch ? (
-            <Button size="sm" variant="secondary" onClick={dispatchOrder} disabled={pending}>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setDispatchRackOutConfirmed(false);
+                setDialog('dispatch');
+              }}
+              disabled={pending}
+            >
               <PackageCheck className="size-3.5" /> Mark dispatched
             </Button>
           ) : null}
@@ -325,7 +343,7 @@ export function CourierPanel({
           The courier status is its own dimension. Booking a parcel does not dispatch the order, and a courier “delivered” event never
           settles payment.
           {status === 'PACKAGED'
-            ? ' Ready Parcel moved stock to Outgoing transit; keep the active booking for courier handoff.'
+            ? ' Ready Parcel physically removed the units from racks; dispatch will now move Booked stock to Outgoing transit.'
             : showDispatch
               ? ' Booking is done — mark the order dispatched when the goods physically leave.'
               : ''}
@@ -404,6 +422,58 @@ export function CourierPanel({
             <Input id="courier-note" value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} />
           </div>
         </form>
+      </ResponsiveDialog>
+
+      {/* Physical courier handoff */}
+      <ResponsiveDialog mobileDefaultHeight={0.55}
+        open={dialog === 'dispatch'}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDialog(null);
+            setDispatchRackOutConfirmed(false);
+          }
+        }}
+        title={`Mark ${orderCode} dispatched?`}
+        description={status === 'PACKAGED'
+          ? 'Ready Parcel has already removed these units from their racks. This handoff posts Booked → Outgoing transit without a second rack deduction.'
+          : 'This handoff posts Booked → Outgoing transit. The physical rack quantities will stay unchanged until pending rack-out work is completed.'}
+        maxWidth="sm:max-w-md"
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setDialog(null)} disabled={pending}>Cancel</Button>
+            <Button
+              type="button"
+              onClick={dispatchOrder}
+              loading={pending}
+              disabled={pending || (status === 'READY_TO_DISPATCH' && !dispatchRackOutConfirmed)}
+            >
+              Confirm dispatch
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-sm">
+          {status === 'READY_TO_DISPATCH' ? (
+            <div role="alert" className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 p-3">
+              <p className="flex items-center gap-2 font-semibold"><AlertTriangle className="size-4 shrink-0" /> Ready-to-dispatch creates pending rack-out work.</p>
+              <p className="text-xs text-muted-foreground">This does not deduct rack quantities. Remove the units later from Pending Rack Assign → Rack out.</p>
+              <label className="flex min-h-10 cursor-pointer items-center gap-2 text-xs font-medium">
+                <input
+                  type="checkbox"
+                  checked={dispatchRackOutConfirmed}
+                  onChange={(event) => setDispatchRackOutConfirmed(event.target.checked)}
+                  className="size-4 accent-primary"
+                />
+                I acknowledge the pending rack-out work and want to dispatch this order.
+              </label>
+            </div>
+          ) : (
+            <p className="rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground">
+              Rack quantities were already reduced when this parcel was packaged. This action posts the inventory ledger movement and will not create duplicate rack-out work.
+            </p>
+          )}
+          <p className="text-xs text-muted-foreground">Courier delivery outcomes still need to be recorded after the handoff.</p>
+        </div>
       </ResponsiveDialog>
 
       {/* Manual tracking code */}

@@ -43,6 +43,7 @@ export const STATUS_ORDER: OrderStatus[] = [
  * line-level states and can be filtered here.
  */
 export const LINE_STATUS_FILTERS: OrderLineStatus[] = [
+  'PACKAGED',
   'DISPATCHED',
   'DELIVERED',
   'RETURN_PROCESSING',
@@ -85,6 +86,7 @@ export const LINE_STATUS_LABELS: Record<OrderLineStatus, string> = {
   PRE_ORDER: 'Pre-order',
   ON_HOLD: 'On hold',
   READY_TO_DISPATCH: 'Ready to dispatch',
+  PACKAGED: 'Packaged',
   DISPATCHED: 'Dispatched',
   DELIVERED: 'Delivered',
   RETURN_PROCESSING: 'Return processing',
@@ -113,6 +115,10 @@ export const LINE_TRANSITIONS: Record<OrderLineStatus, OrderLineStatus[]> = {
   PRE_ORDER: [],
   ON_HOLD: [],
   READY_TO_DISPATCH: [],
+  // Only Ready Parcel confirmation can assign Packaged. Order-level moves may
+  // move it to dispatch, On hold, Pre-order or Cancelled; ordinary line actions
+  // never create this status.
+  PACKAGED: [],
   // Dispatch is recorded at order level from Ready to dispatch or Packaged and
   // stamps every active line with it. A physically received and inspected courier return may
   // be recorded directly as Returned; the service requires an explicit receipt
@@ -147,17 +153,17 @@ export function canTransitionLine(from: OrderLineStatus, to: OrderLineStatus): b
  * Pending, Confirmed and Ready to dispatch keep the units Booked. On hold and
  * Pre-order hold nothing, Cancelled releases.
  */
-export const RESERVING_LINE_STATUSES: OrderLineStatus[] = ['PENDING', 'CONFIRMED', 'READY_TO_DISPATCH'];
+export const RESERVING_LINE_STATUSES: OrderLineStatus[] = ['PENDING', 'CONFIRMED', 'READY_TO_DISPATCH', 'PACKAGED'];
 
 export function lineStatusHoldsReservation(status: OrderLineStatus): boolean {
   return RESERVING_LINE_STATUSES.includes(status);
 }
 
 /** Statuses that still represent operational (not yet closed) quantity. */
-export const PRE_DISPATCH_LINE_STATUSES: OrderLineStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH'];
+export const PRE_DISPATCH_LINE_STATUSES: OrderLineStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'PACKAGED'];
 
 /** Statuses whose orders can still be edited or cancelled before dispatch. */
-export const PRE_DISPATCH_ORDER_STATUSES: OrderStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH'];
+export const PRE_DISPATCH_ORDER_STATUSES: OrderStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'PACKAGED'];
 /** Retained export name used by the existing order screens. */
 export const PRE_DISPATCH_STATUSES = PRE_DISPATCH_ORDER_STATUSES;
 
@@ -174,8 +180,10 @@ export const ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   // Dispatched is reached only by the courier handoff action, from Ready to
   // dispatch or Packaged; it is never a manually selected status.
   READY_TO_DISPATCH: ['DISPATCHED', 'ON_HOLD', 'PRE_ORDER', 'CANCELLED'],
-  // Ready Parcel moves inventory once during packing; dispatch only records the courier handoff.
-  PACKAGED: ['DISPATCHED'],
+  // Ready Parcel performs only the physical rack-out; stock stays Booked until
+  // dispatch. Before handoff, the existing release paths may move it to a pause
+  // or cancellation state.
+  PACKAGED: ['DISPATCHED', 'ON_HOLD', 'PRE_ORDER', 'CANCELLED'],
   /*
    * A cancelled order may be reopened before dispatch, to any pre-dispatch
    * status (§3.1). Pending and Confirmed re-reserve the stock (and are refused
@@ -253,7 +261,7 @@ export const POST_DISPATCH_ORDER_STATUSES: OrderStatus[] = [
  * belongs here alongside the pre-dispatch reservations a not-yet-stamped order
  * can still hold.
  */
-export const IN_FLIGHT_LINE_STATUSES: OrderLineStatus[] = ['DISPATCHED', 'CONFIRMED', 'PENDING', 'READY_TO_DISPATCH'];
+export const IN_FLIGHT_LINE_STATUSES: OrderLineStatus[] = ['DISPATCHED', 'CONFIRMED', 'PENDING', 'READY_TO_DISPATCH', 'PACKAGED'];
 
 /** Statuses only an authorized override/reversal operation may assign. */
 export const CORRECTION_ONLY_STATUSES: OrderStatus[] = ['RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST'];
@@ -307,7 +315,7 @@ export function deriveOrderStatus(entries: Array<{ status: OrderLineStatus; quan
 
   // 4. Pre-dispatch mixes keep the most progress-averse operational status so the
   //    order still allows the ordinary workflow (Pending over Confirmed over …).
-  const preDispatch: OrderLineStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH'];
+  const preDispatch: OrderLineStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'PACKAGED'];
   if ([...totals.keys()].every((status) => preDispatch.includes(status) || status === 'CANCELLED')) {
     if (totals.size === 1) return 'CANCELLED';
     const pick = preDispatch.find((status) => has(status));
@@ -429,6 +437,7 @@ export const LINE_STATUS_TONES: Record<OrderLineStatus, StatusTone> = {
   PRE_ORDER: 'info',
   ON_HOLD: 'warning',
   READY_TO_DISPATCH: 'info',
+  PACKAGED: 'info',
   DISPATCHED: 'info',
   DELIVERED: 'success',
   RETURN_PROCESSING: 'warning',

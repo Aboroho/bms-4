@@ -127,6 +127,8 @@ export type MovementContext = {
   isSystem?: boolean;
   /** Label used in error messages, e.g. the order number. */
   referenceLabel?: string;
+  /** The physical rack-out was completed earlier at Ready Parcel confirmation. */
+  suppressRackPendingUpdate?: boolean;
 };
 
 export type AppliedMovement = {

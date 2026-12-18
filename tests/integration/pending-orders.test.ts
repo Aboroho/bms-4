@@ -49,6 +49,7 @@ describe('pending orders by phone', () => {
     const { id } = await createOrder(admin, baseOrder());
     // Ready Parcel owns this order-level state; this test focuses on the query's open-status filter.
     await prisma.order.update({ where: { id }, data: { status: 'PACKAGED' } });
+    await prisma.orderLine.updateMany({ where: { orderId: id }, data: { status: 'PACKAGED' } });
     expect((await pendingOrdersForPhone('01712345678')).map((order) => order.id)).toContain(id);
   });
 

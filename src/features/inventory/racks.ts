@@ -477,6 +477,125 @@ export async function applyRackOutPlanInTransaction(
   return { stockItemId: input.stockItemId, applied, pendingOutRemaining: pending.pendingOut - applied, rackMutations };
 }
 
+/**
+ * Ready Parcel performs an actual rack pull without changing the booked stock
+ * ledger or creating a pending rack-out task. The saved allocation is checked
+ * against live physical quantities under the same store/rack/stock locks used by
+ * manual rack operations. Existing pending work still blocks the pull.
+ */
+export async function applyReadyParcelRackOutInTransaction(
+  user: SessionUser,
+  tx: Tx,
+  input: {
+    storeId: string;
+    stockItemId: string;
+    rows: Array<{
+      rackId: string;
+      rackNumber: number;
+      quantity: number;
+      expectedRackQuantity: number;
+      expectedStockVersion: number;
+    }>;
+    referenceLabel: string;
+  },
+): Promise<{
+  stockItemId: string;
+  applied: number;
+  rackMutations: Array<{
+    rackId: string;
+    rackNumber: number;
+    stockItemId: string;
+    rackStockId: string;
+    quantity: number;
+    beforeQuantity: number;
+    afterQuantity: number;
+    beforeVersion: number;
+    afterVersion: number;
+  }>;
+}> {
+  requireRackPermission(user, 'inventory.racks.out');
+  if (input.rows.length === 0) throw new ValidationError('There is no rack stock in this Ready Parcel allocation to remove.');
+  const rackIds = input.rows.map((row) => row.rackId);
+  if (new Set(rackIds).size !== rackIds.length) throw new ValidationError('A rack can appear only once in a Ready Parcel allocation.');
+  for (const row of input.rows) {
+    assertQuantity(row.quantity, false);
+    assertQuantity(row.expectedRackQuantity);
+    assertRackNumber(row.rackNumber);
+    if (!Number.isSafeInteger(row.expectedStockVersion) || row.expectedStockVersion < 0) {
+      throw new ValidationError('The Ready Parcel rack allocation is invalid. Refresh and retry.');
+    }
+  }
+
+  await lockStore(tx, input.storeId, user);
+  const pending = await lockRackPending(tx, input.storeId, input.stockItemId);
+  if (pending.pendingIn !== 0 || pending.pendingOut !== 0) {
+    throw new ConflictError(`Pending rack work for ${input.stockItemId} changed before Ready Parcel confirmation. Nothing was removed.`);
+  }
+  const lockedRacks = await tx.$queryRaw<LockedRack[]>`
+    SELECT "id", "storeId", "number", "version" FROM "InventoryRack"
+    WHERE "storeId" = ${input.storeId} AND "id" IN (${Prisma.join(rackIds)})
+    ORDER BY "id" FOR UPDATE
+  `;
+  if (lockedRacks.length !== rackIds.length) {
+    throw new ConflictError('A rack in this Ready Parcel allocation is no longer in the selected store. Nothing was removed.');
+  }
+  const racksById = new Map(lockedRacks.map((rack) => [rack.id, rack]));
+  const stocks = new Map<string, LockedRackStock>();
+  for (const rackId of [...rackIds].sort()) {
+    stocks.set(rackId, await lockRackStock(tx, rackId, input.stockItemId));
+  }
+  for (const row of input.rows) {
+    const rack = racksById.get(row.rackId)!;
+    const stock = stocks.get(row.rackId)!;
+    if (rack.number !== row.rackNumber) {
+      throw new ConflictError(`Rack ${row.rackNumber} changed its number. Nothing was removed.`);
+    }
+    if (stock.version !== row.expectedStockVersion || stock.quantity !== row.expectedRackQuantity) {
+      throw new ConflictError(`Rack ${rack.number} stock changed after this Ready Parcel pick was saved. Nothing was removed.`);
+    }
+    if (stock.quantity < row.quantity) {
+      throw new ConflictError(`Rack ${rack.number} no longer has enough stock for ${input.stockItemId}. Nothing was removed.`);
+    }
+  }
+
+  const now = new Date();
+  for (const row of input.rows) {
+    const stock = stocks.get(row.rackId)!;
+    const updated = await tx.rackStock.updateMany({
+      where: { id: stock.id, version: row.expectedStockVersion, quantity: row.expectedRackQuantity },
+      data: { quantity: { decrement: row.quantity }, version: { increment: 1 }, updatedAt: now },
+    });
+    if (updated.count !== 1) throw new VersionConflictError('rack stock');
+  }
+  for (const rackId of [...rackIds].sort()) await touchRack(tx, rackId, user);
+  const rackMutations = input.rows.map((row) => {
+    const stock = stocks.get(row.rackId)!;
+    const rack = racksById.get(row.rackId)!;
+    return {
+      rackId: row.rackId,
+      rackNumber: rack.number,
+      stockItemId: input.stockItemId,
+      rackStockId: stock.id,
+      quantity: row.quantity,
+      beforeQuantity: stock.quantity,
+      afterQuantity: stock.quantity - row.quantity,
+      beforeVersion: stock.version,
+      afterVersion: stock.version + 1,
+    };
+  });
+  const applied = input.rows.reduce((sum, row) => sum + row.quantity, 0);
+  await recordActivity(tx, user, {
+    module: 'inventory.racks',
+    action: 'READY_PARCEL_RACK_OUT',
+    entityType: 'RackStock',
+    entityId: input.stockItemId,
+    entityRef: `${input.referenceLabel} · rack out ${applied} units`,
+    storeId: input.storeId,
+    afterData: { applied, racks: rackMutations.map((row) => ({ rackId: row.rackId, quantity: row.quantity })) },
+  });
+  return { stockItemId: input.stockItemId, applied, rackMutations };
+}
+
 /** Applies a previously-created Default out plan as one indivisible rack operation. */
 export async function applyRackOutPlan(
   user: SessionUser,

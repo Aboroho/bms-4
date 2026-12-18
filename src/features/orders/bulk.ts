@@ -6,7 +6,7 @@ import type { SessionUser } from '@/lib/auth/session';
 import { changeOrderStatus, stockShortagesFor } from '@/features/orders/service';
 import { allowedOrderTransitions, lineStatusHoldsReservation, MANUAL_ORDER_STATUSES, ORDER_STATUS_LABELS } from '@/features/orders/status';
 import { canAccessStore } from '@/lib/auth/session';
-import { NotFoundError } from '@/lib/errors';
+import { DomainError, NotFoundError } from '@/lib/errors';
 
 /**
  * Bulk order operations (spec 7.2).
@@ -62,7 +62,7 @@ const DERIVED_ONLY_BULK_TARGETS = new Set<OrderStatus>([
   'MIXED',
 ]);
 
-const PRE_DISPATCH_LINE_STATUSES = new Set(['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH']);
+const PRE_DISPATCH_LINE_STATUSES = new Set(['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'PACKAGED']);
 
 /** Header-only moves a bulk action may take; dispatch and booking have their own flows. */
 /* Bulk actions only ever pick a manual (staff-chosen) target status. Dispatch,
@@ -76,7 +76,10 @@ export function commonTargets(statuses: OrderStatus[]): OrderStatus[] {
   // still bulk-applicable from Ready to dispatch or Packaged; other statuses
   // must not be mixed into the selected handoff set.
   const isBulkTarget = (status: OrderStatus) => BULK_TARGETS.has(status) || status === 'DISPATCHED';
-  const candidates = allowedOrderTransitions(first!).filter((status) => status !== first && isBulkTarget(status) && !WORKFLOW_ONLY_BULK_TARGETS.has(status));
+  const mixesReadyAndPackaged = statuses.includes('READY_TO_DISPATCH') && statuses.includes('PACKAGED');
+  const candidates = allowedOrderTransitions(first!).filter((status) =>
+    status !== first && isBulkTarget(status) && !WORKFLOW_ONLY_BULK_TARGETS.has(status) && !(mixesReadyAndPackaged && status === 'DISPATCHED'),
+  );
   return candidates.filter((status) => rest.every((from) => allowedOrderTransitions(from).includes(status)));
 }
 
@@ -103,8 +106,8 @@ async function blockReasonFor(
   allowStockOverride: boolean,
 ): Promise<string | null> {
   const from = order.status;
-  if (from === 'PACKAGED' && target !== 'DISPATCHED') {
-    return `${order.code} is Packaged; only the courier dispatch handoff is allowed.`;
+  if (from === 'PACKAGED' && target !== 'DISPATCHED' && !['ON_HOLD', 'PRE_ORDER', 'CANCELLED'].includes(target)) {
+    return `${order.code} is Packaged; only dispatch, On hold, Pre-order, or cancellation is allowed.`;
   }
   if (from === 'CANCELLED' && order.isExchange) {
     return `${order.code}: cancelled exchange orders are view-only and cannot be changed.`;
@@ -250,6 +253,9 @@ export async function previewBulkStatus(
 
   const eligible: BulkPreview['eligible'] = [];
   const blocked: BulkBlockReason[] = [];
+  const mixesReadyAndPackaged = input.target === 'DISPATCHED' &&
+    orders.some((order) => order.status === 'READY_TO_DISPATCH') &&
+    orders.some((order) => order.status === 'PACKAGED');
 
   for (const orderId of input.orderIds) {
     const order = byId.get(orderId);
@@ -264,6 +270,9 @@ export async function previewBulkStatus(
     const override = Boolean(input.override);
     const activeStatuses = order.lines.filter((line) => line.status !== 'CANCELLED').map((line) => line.status);
     let reason = await blockReasonFor(order, input.target, override, allowStockOverride);
+    if (mixesReadyAndPackaged) {
+      reason = `${order.code}: Ready-to-dispatch and Packaged orders cannot be bulk-dispatched together. Split the selection by status.`;
+    }
     const restoringCancelled = order.status === 'CANCELLED' && input.target === 'PENDING' &&
       order.lines.length > 0 && order.lines.every((line) => line.status === 'CANCELLED');
     if (!reason && activeStatuses.length === 0 && !restoringCancelled) {
@@ -278,7 +287,8 @@ export async function previewBulkStatus(
       reason = `${order.code} has delivered, dispatched, return, damage, or exchange quantities; use a quantity workflow instead of a bulk header change.`;
     }
     if (!reason && input.target === 'DISPATCHED') {
-      if (activeStatuses.length === 0 || activeStatuses.some((status) => status !== 'READY_TO_DISPATCH')) {
+      const expectedLineStatus = order.status === 'PACKAGED' ? 'PACKAGED' : 'READY_TO_DISPATCH';
+      if (activeStatuses.length === 0 || activeStatuses.some((status) => status !== expectedLineStatus)) {
         reason = `${order.code} contains mixed or non-dispatchable line quantities; resolve them in the order workflow first.`;
       }
     }
@@ -307,10 +317,11 @@ export async function previewBulkStatus(
     const targetHolds = input.target === 'PENDING' || input.target === 'CONFIRMED';
     const heldAfter = targetHolds ? units : 0;
     if (heldAfter > heldNow) unitsToReserve += heldAfter - heldNow;
-    // Only the ordinary path moves Booked units to Outgoing transit; Ready
-    // Parcel already posted that movement before a Packaged order is handed off.
+    // Dispatch now posts Booked → Outgoing transit for both Ready and Packaged
+    // lines. Packaged stock was physically removed from racks earlier, so its
+    // handoff suppresses only the duplicate rack-pending projection.
     if (input.target === 'DISPATCHED') {
-      if (order.status !== 'PACKAGED') unitsToDispatch += units;
+      unitsToDispatch += units;
     } else if (heldNow > heldAfter) {
       unitsToRelease += heldNow - heldAfter;
     }
@@ -344,9 +355,12 @@ export type BulkResult = {
  */
 export async function bulkChangeStatus(
   user: SessionUser,
-  input: { orderIds: string[]; target: OrderStatus; reason?: string | null; override?: boolean },
+  input: { orderIds: string[]; target: OrderStatus; reason?: string | null; override?: boolean; confirmRackOutWarning?: boolean },
 ): Promise<BulkResult> {
   const preview = await previewBulkStatus(user, input);
+  if (input.target === 'DISPATCHED' && preview.eligible.some((entry) => entry.from === 'READY_TO_DISPATCH') && !input.confirmRackOutWarning) {
+    throw new DomainError('Confirm the rack-out warning before bulk-dispatching Ready-to-dispatch orders.', 'RACK_OUT_CONFIRMATION_REQUIRED');
+  }
   const updated: BulkResult['updated'] = [];
   const failed: BulkResult['failed'] = preview.blocked.map((entry) => ({ orderId: entry.orderId, code: entry.code, reason: entry.reason }));
 
@@ -357,6 +371,7 @@ export async function bulkChangeStatus(
         status: input.target,
         reason: input.reason ?? null,
         override: Boolean(input.override),
+        confirmRackOutWarning: Boolean(input.confirmRackOutWarning),
       });
       updated.push({ orderId: entry.orderId, code: entry.code });
     } catch (error) {
