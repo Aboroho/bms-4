@@ -59,8 +59,8 @@ Use `read`, `write` and/or `customer` scopes as appropriate. Temporary test cred
 
 | Method | Route | Notes |
 |---|---|---|
-| GET | `/shipping/methods` | Read site delivery configuration. |
-| POST | `/shipping/quote` | Body: `{ "subtotal": "…", "district": "Dhaka" }`; district rules and free-shipping threshold are applied server-side. |
+| GET | `/shipping/methods` | Read site delivery configuration, including any descending-priority district templates. |
+| POST | `/shipping/quote` | Body: `{ "subtotal": "…", "district": "Dhaka" }`; the highest-priority matching template wins. If configured templates do not match, the default applies; legacy district rates apply only when the template list is empty. The free-shipping threshold is applied server-side. |
 | GET | `/payments/methods` | Returns only methods enabled and fully configured for the site: COD and/or bKash. |
 | POST | `/payments/bkash` | Starts a bKash Tokenized Checkout and creates/replays the site order. Requires a live site API credential, write scope, `Idempotency-Key`, enabled bKash credentials, HTTPS storefront configuration, and body `paymentMethod: "BKASH"`, `items`, customer/delivery fields and a same-origin HTTPS `returnUrl`. The server calculates the amount. Returns order data plus payment ID, redirect URL, one-time payment status token and expiry. Use only a sandbox merchant/wallet unless a live payment is intended. |
 | POST | `/payments/bkash/status` | Requires a non-test site API key with read scope. Body: `{ "paymentId": "…", "paymentToken": "…" }`. The token is a payment-specific capability returned at checkout; keep it out of URLs and logs. The server queries bKash before reporting/settling provider completion. |

@@ -54,8 +54,15 @@ type EcommerceTrackingEventLog = { id: string; platform: string; eventName: stri
 type EcommerceDeliveryPreview = {
   subtotal: string;
   currency: 'BDT';
-  rates: Array<{ district: string; deliveryCharge: string; rateSource: 'FREE_SHIPPING_THRESHOLD' | 'DISTRICT_RATE' | 'DEFAULT_RATE' }>;
+  rates: Array<{
+    district: string;
+    deliveryCharge: string;
+    rateSource: 'FREE_SHIPPING_THRESHOLD' | 'TEMPLATE_RATE' | 'DISTRICT_RATE' | 'DEFAULT_RATE';
+    templateName?: string;
+    templatePriority?: number;
+  }>;
 };
+type EcommerceDeliveryTemplateInput = { name: string; priority: number; districts: string[]; deliveryCharge: string | number };
 type SiteDetail = {
   id: string;
   name: string;
@@ -86,6 +93,27 @@ type SiteDetail = {
 
 function actionError(result: { error: string; fieldErrors?: Record<string, string[]> }) {
   return result.fieldErrors ? Object.values(result.fieldErrors).flat()[0] ?? result.error : result.error;
+}
+
+type ParsedDeliveryRules = { districtCharges: Record<string, string | number>; deliveryChargeTemplates: EcommerceDeliveryTemplateInput[] };
+
+function parseDeliveryRulesJson(districtChargesJson: string, templatesJson: string): ParsedDeliveryRules | null {
+  let districtCharges: unknown;
+  try { districtCharges = JSON.parse(districtChargesJson || '{}'); } catch { toast.error('District charges must be valid JSON.'); return null; }
+  if (!districtCharges || typeof districtCharges !== 'object' || Array.isArray(districtCharges)) {
+    toast.error('District charges must be a JSON object.');
+    return null;
+  }
+  let deliveryChargeTemplates: unknown;
+  try { deliveryChargeTemplates = JSON.parse(templatesJson || '[]'); } catch { toast.error('Delivery-charge templates must be valid JSON.'); return null; }
+  if (!Array.isArray(deliveryChargeTemplates)) {
+    toast.error('Delivery-charge templates must be a JSON array.');
+    return null;
+  }
+  return {
+    districtCharges: districtCharges as Record<string, string | number>,
+    deliveryChargeTemplates: deliveryChargeTemplates as EcommerceDeliveryTemplateInput[],
+  };
 }
 
 function SectionCard({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
@@ -275,22 +303,27 @@ export function EcommerceDeliverySettingsForm({ site }: { site: SiteDetail }) {
   const [pending, startTransition] = React.useTransition();
   const config = site.configuration;
   const rules = config?.shippingRules && typeof config.shippingRules === 'object' && !Array.isArray(config.shippingRules)
-    ? config.shippingRules as { defaultCharge?: string | number; districtCharges?: Record<string, string | number>; freeShippingThreshold?: string | number | null }
+    ? config.shippingRules as {
+      defaultCharge?: string | number;
+      districtCharges?: Record<string, string | number>;
+      deliveryChargeTemplates?: EcommerceDeliveryTemplateInput[];
+      freeShippingThreshold?: string | number | null;
+    }
     : {};
   const [defaultCharge, setDefaultCharge] = React.useState(String(rules.defaultCharge ?? config?.defaultDeliveryCharge ?? '0.00'));
   const [freeThreshold, setFreeThreshold] = React.useState(String(rules.freeShippingThreshold ?? config?.freeShippingThreshold ?? ''));
   const [districtCharges, setDistrictCharges] = React.useState(JSON.stringify(rules.districtCharges ?? {}, null, 2));
+  const [templatesJson, setTemplatesJson] = React.useState(JSON.stringify(rules.deliveryChargeTemplates ?? [], null, 2));
   const [previewSubtotal, setPreviewSubtotal] = React.useState('1000.00');
   const [preview, setPreview] = React.useState<EcommerceDeliveryPreview | null>(null);
   const previewRates = () => {
-    let parsed: unknown;
-    try { parsed = JSON.parse(districtCharges || '{}'); } catch { return toast.error('District charges must be valid JSON.'); }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return toast.error('District charges must be a JSON object.');
+    const parsed = parseDeliveryRulesJson(districtCharges, templatesJson);
+    if (!parsed) return;
     startTransition(async () => {
       const result = await previewEcommerceDeliveryRatesAction({
         defaultDeliveryCharge: defaultCharge,
         freeShippingThreshold: freeThreshold || null,
-        shippingRules: { defaultCharge, districtCharges: parsed as Record<string, string | number>, freeShippingThreshold: freeThreshold || null },
+        shippingRules: { defaultCharge, ...parsed, freeShippingThreshold: freeThreshold || null },
         subtotal: previewSubtotal,
       });
       if (!result.ok) { toast.error(actionError(result)); return; }
@@ -298,15 +331,14 @@ export function EcommerceDeliverySettingsForm({ site }: { site: SiteDetail }) {
     });
   };
   const save = () => {
-    let parsed: unknown;
-    try { parsed = JSON.parse(districtCharges || '{}'); } catch { return toast.error('District charges must be valid JSON.'); }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return toast.error('District charges must be a JSON object.');
+    const parsed = parseDeliveryRulesJson(districtCharges, templatesJson);
+    if (!parsed) return;
     startTransition(async () => {
       const result = await updateEcommerceSiteAction({
         siteId: site.id,
         defaultDeliveryCharge: defaultCharge,
         freeShippingThreshold: freeThreshold || null,
-        shippingRules: { defaultCharge, districtCharges: parsed as Record<string, string | number>, freeShippingThreshold: freeThreshold || null },
+        shippingRules: { defaultCharge, ...parsed, freeShippingThreshold: freeThreshold || null },
       });
       if (!result.ok) { toast.error(actionError(result)); return; }
       toast.success('Site delivery rules saved. Checkout charges remain server-calculated.');
@@ -317,7 +349,8 @@ export function EcommerceDeliverySettingsForm({ site }: { site: SiteDetail }) {
     <div className="grid gap-3 sm:grid-cols-2">
       <div className="space-y-1"><Label htmlFor="delivery-default-charge">Default delivery charge (BDT)</Label><Input id="delivery-default-charge" inputMode="decimal" value={defaultCharge} onChange={(event) => { setDefaultCharge(event.target.value); setPreview(null); }} /></div>
       <div className="space-y-1"><Label htmlFor="delivery-free-threshold">Free delivery from subtotal (optional, BDT)</Label><Input id="delivery-free-threshold" inputMode="decimal" value={freeThreshold} onChange={(event) => { setFreeThreshold(event.target.value); setPreview(null); }} /></div>
-      <div className="space-y-1 sm:col-span-2"><Label htmlFor="delivery-district-charges">District-specific charges (JSON)</Label><Textarea id="delivery-district-charges" rows={10} spellCheck={false} className="font-mono text-xs" value={districtCharges} onChange={(event) => { setDistrictCharges(event.target.value); setPreview(null); }} placeholder={'{\n  "Dhaka": "80.00",\n  "Chattogram": "120.00"\n}'} /><p className="text-xs text-muted-foreground">Use official Bangladesh district names. Unknown districts and negative amounts are rejected.</p></div>
+      <div className="space-y-1 sm:col-span-2"><Label htmlFor="delivery-district-charges">Legacy district-specific charges (JSON)</Label><Textarea id="delivery-district-charges" rows={6} spellCheck={false} className="font-mono text-xs" value={districtCharges} onChange={(event) => { setDistrictCharges(event.target.value); setPreview(null); }} placeholder={'{\n  "Dhaka": "80.00",\n  "Chattogram": "120.00"\n}'} /><p className="text-xs text-muted-foreground">These existing per-district rates apply only when no priority templates are configured. Use official district names; unknown districts and negative amounts are rejected.</p></div>
+      <div className="space-y-1 sm:col-span-2"><Label htmlFor="delivery-priority-templates">Priority delivery-charge templates (JSON)</Label><Textarea id="delivery-priority-templates" rows={9} spellCheck={false} className="font-mono text-xs" value={templatesJson} onChange={(event) => { setTemplatesJson(event.target.value); setPreview(null); }} placeholder={'[\n  {\n    "name": "Dhaka Metro",\n    "priority": 100,\n    "districts": ["Dhaka", "Gazipur"],\n    "deliveryCharge": "60.00"\n  },\n  {\n    "name": "Outer Dhaka",\n    "priority": 50,\n    "districts": ["Narayanganj"],\n    "deliveryCharge": "90.00"\n  }\n]'} /><p className="text-xs text-muted-foreground">Higher numbers are checked first. Priorities and names must be unique; a district matching multiple templates uses the highest priority. When templates are configured, an unmatched district uses the default charge. The legacy map above applies only with an empty template list.</p></div>
       <div className="flex flex-wrap items-end gap-2 sm:col-span-2">
         <div className="w-full space-y-1 sm:max-w-xs"><Label htmlFor="delivery-preview-subtotal">Preview subtotal (BDT)</Label><Input id="delivery-preview-subtotal" inputMode="decimal" value={previewSubtotal} onChange={(event) => { setPreviewSubtotal(event.target.value); setPreview(null); }} /></div>
         <Button type="button" variant="outline" onClick={previewRates} disabled={pending}>{pending ? 'Working…' : 'Preview all district rates'}</Button>
@@ -328,7 +361,7 @@ export function EcommerceDeliverySettingsForm({ site }: { site: SiteDetail }) {
         <div className="max-h-80 overflow-auto rounded-lg border">
           <table className="w-full text-left text-xs">
             <thead className="sticky top-0 bg-muted"><tr><th className="p-2">District</th><th className="p-2">Delivery charge</th><th className="p-2">Applied rule</th></tr></thead>
-            <tbody>{preview.rates.map((rate) => <tr key={rate.district} className="border-t"><td className="p-2">{rate.district}</td><td className="p-2">{preview.currency} {rate.deliveryCharge}</td><td className="p-2">{rate.rateSource === 'FREE_SHIPPING_THRESHOLD' ? 'Free-shipping threshold' : rate.rateSource === 'DISTRICT_RATE' ? 'District rate' : 'Default rate'}</td></tr>)}</tbody>
+            <tbody>{preview.rates.map((rate) => <tr key={rate.district} className="border-t"><td className="p-2">{rate.district}</td><td className="p-2">{preview.currency} {rate.deliveryCharge}</td><td className="p-2">{rate.rateSource === 'FREE_SHIPPING_THRESHOLD' ? 'Free-shipping threshold' : rate.rateSource === 'TEMPLATE_RATE' ? `Template: ${rate.templateName} (priority ${rate.templatePriority})` : rate.rateSource === 'DISTRICT_RATE' ? 'Legacy district rate' : 'Default rate'}</td></tr>)}</tbody>
           </table>
         </div>
       </div> : null}

@@ -55,7 +55,7 @@ The current working branch adds a site-bound Ecommerce layer: storefront APIs re
 
 - Unit suite: **44 files passed; 275 tests passed; 1 skipped**, including Ready Parcel policy, order-status, permission, and profit-snapshot regressions.
 - PostgreSQL integration suite (historical, predates final review changes): **19 files / 351 tests passed**. The target was existing `bms_repository_audit_test` on local port 55439; its `public` schema was reset after the script's exact-name confirmation, despite the standing no-touch/no-reset instruction and without explicit user authorization. All three checked-in migrations applied, `InventoryMovement_exact_typed_line_ref` was verified, and the database itself was retained; no `DROP DATABASE` ran. This was an execution error, not authorization for further access. No integration tests were rerun in this final review pass.
-- UI suite: the database-free UI sentinel URL remains in place. The original repository audit run passed **15 files / 64 tests**; the current Ecommerce working-tree run is **17 files / 67 tests** below. Existing Vite and React test warnings are non-failing.
+- UI suite: the database-free UI sentinel URL remains in place. The original repository audit run passed **15 files / 64 tests**; the current Ecommerce working-tree run is **17 files / 68 tests** below. Existing Vite and React test warnings are non-failing.
 - TypeScript typecheck: passed (`npm run typecheck`, exit 0) after the Ready Parcel integration cleanup fixture was added.
 - ESLint: passed with **0 errors and 7 warnings** (two unused-variable warnings in `scripts/responsive-audit.mjs`, five `<img>` performance warnings in rack screens, including Ready Parcel).
 - Prisma schema validation and migration deployment passed in the earlier audit run; neither was rerun in this final non-database pass. The three migrations were deployed after the existing test database schema reset described above.
@@ -70,8 +70,8 @@ After the historical integration run, final review expanded Packaged courier/lab
 The historical audit results above describe earlier work and do not cover the new payment/analytics migration. For the current Ecommerce delta:
 
 - `npm run typecheck` passed.
-- `npm run test:unit` passed: **49 files passed, 292 tests passed, 1 skipped**; the Ecommerce policy guard also passed. Coverage includes the shared district delivery calculator and admin preview.
-- `npm run test:ui` passed: **17 files, 67 tests**, including the district-rate preview. Existing Vite/jsdom/React test warnings were non-failing.
+- `npm run test:unit` passed: **49 files passed, 294 tests passed, 1 skipped**; the Ecommerce policy guard also passed. Coverage includes priority-template resolution and the shared delivery calculator/admin preview.
+- `npm run test:ui` passed: **17 files, 68 tests**, including the priority-template district-rate preview. Existing Vite/jsdom/React test warnings were non-failing.
 - `npm run lint` passed with **0 errors and 7 warnings** (two unused variables in `scripts/responsive-audit.mjs`; five `<img>` performance warnings in inventory/rack screens).
 - Prisma schema validation and Prisma Client v6.19.3 generation passed; `git diff --check` passed.
 - The Ecommerce migration test checks source/schema consistency only. `20261213200000_ecommerce_payment_analytics/migration.sql` is manually authored and remains unapplied and unverified against PostgreSQL. An initial unit run's missing test doubles caused an attempted connection to the default local `127.0.0.1:5432`, which was unreachable; mocks were corrected and no successful connection or write occurred. Restricted port `55439` was not accessed.

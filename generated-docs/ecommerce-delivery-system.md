@@ -8,22 +8,23 @@ This feature describes storefront delivery **pricing and address validation**. I
 
 - `defaultDeliveryCharge` — fallback fee if no district-specific fee exists.
 - `freeShippingThreshold` — site-level threshold fallback.
-- `shippingRules` JSON — optional `defaultCharge`, `districtCharges` map and `freeShippingThreshold` override.
+- `shippingRules` JSON — optional `defaultCharge`, legacy `districtCharges` map, priority-ordered `deliveryChargeTemplates`, and `freeShippingThreshold` override.
 - `orderStoreId` — the associated active BMS store used for order creation; clients cannot select a store.
 - `allowLowStockOrders` — controls the existing aggregate Available-stock check at checkout.
 
 All storefront currency and order prices are in BDT. The admin delivery form saves through the existing site update action. Its rate preview evaluates all supported districts at a chosen subtotal through the same policy calculator as checkout; it is illustrative and does not save or reserve anything. Changes are audited with before/after values and apply to future quotes/orders; existing orders keep their stored delivery charge.
 
-## Fee resolution
+## Fee resolution and priority templates
 
 For a subtotal and normalized Bangladesh district:
 
-1. A matching `districtCharges[district]` is used if present.
-2. Otherwise use `shippingRules.defaultCharge`, then `defaultDeliveryCharge`.
-3. Resolve the free-shipping threshold from `shippingRules.freeShippingThreshold`, falling back to the site-level `freeShippingThreshold`.
-4. If the discounted customer-collectable subtotal is greater than or equal to the threshold, delivery is `0.00`; otherwise use the resolved fee.
+1. If `shippingRules.deliveryChargeTemplates` contains templates, sort them by numeric `priority` descending and use the first template whose `districts` contains the selected district. A larger priority number wins; template priorities and names must be unique, and a district can appear only once within each template.
+2. If templates are configured but none matches, use the default directly; do not fall back to the legacy district map.
+3. When no templates are configured, preserve the existing behavior and use a matching `districtCharges[district]` rate if present.
+4. Otherwise use `shippingRules.defaultCharge`, then `defaultDeliveryCharge`.
+5. Resolve the free-shipping threshold from `shippingRules.freeShippingThreshold`, falling back to the site-level `freeShippingThreshold`. If the discounted customer-collectable subtotal is greater than or equal to the threshold, delivery is `0.00` regardless of the matched rate.
 
-Amounts must be non-negative. District names are canonicalized and checked against supported Bangladesh districts. If an upazila is supplied, it must belong to the selected district.
+A template has this shape: `{ "name": "Dhaka Metro", "priority": 100, "districts": ["Dhaka", "Gazipur"], "deliveryCharge": "60.00" }`. District aliases are canonicalized and validated against supported Bangladesh districts. Amounts must be non-negative. If an upazila is supplied, it must belong to the selected district. No database migration is needed because templates are stored in the existing `shippingRules` JSON configuration.
 
 ## API
 
@@ -40,6 +41,6 @@ After order placement, subsequent courier booking, handoff, delivery status and 
 
 ## Admin and audit
 
-The site **Delivery** page (`/ecommerce/[siteId]/delivery`) is permission-gated by `ecommerce.manage`. Saved default/district/threshold values are audited. Site store and order-store bindings are managed separately; the configured order store must remain associated and active.
+The site **Delivery** page (`/ecommerce/[siteId]/delivery`) is permission-gated by `ecommerce.manage`. Saved defaults, legacy district rates, priority templates and threshold values are audited. The preview identifies the winning template/priority or default fallback. Site store and order-store bindings are managed separately; the configured order store must remain associated and active.
 
 For route payloads and current schema constraints, see `src/features/ecommerce/schemas.ts`, `src/features/ecommerce/service.ts` and the [API reference](ecommerce-api-reference.md).

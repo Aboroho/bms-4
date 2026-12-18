@@ -68,12 +68,43 @@ describe('Ecommerce delivery-rate preview', () => {
     await waitFor(() => expect(mocks.previewRates).toHaveBeenCalledWith({
       defaultDeliveryCharge: '90.00',
       freeShippingThreshold: '500.00',
-      shippingRules: { defaultCharge: '90.00', districtCharges: { Dhaka: '70.00' }, freeShippingThreshold: '500.00' },
+      shippingRules: { defaultCharge: '90.00', districtCharges: { Dhaka: '70.00' }, deliveryChargeTemplates: [], freeShippingThreshold: '500.00' },
       subtotal: '1000.00',
     }));
     expect(await screen.findByText('Effective charges at a BDT 1000.00 subtotal. This is a preview only; checkout recalculates from the saved server settings.')).toBeInTheDocument();
     expect(screen.getByText('Dhaka')).toBeInTheDocument();
     expect(screen.getByText('Rangpur')).toBeInTheDocument();
-    expect(screen.getByText('District rate')).toBeInTheDocument();
+    expect(screen.getByText('Legacy district rate')).toBeInTheDocument();
+  });
+
+  it('sends priority templates to the preview action and identifies the winning rule', async () => {
+    const user = userEvent.setup();
+    const templateSite = {
+      ...site,
+      configuration: {
+        ...site.configuration,
+        shippingRules: {
+          ...site.configuration.shippingRules,
+          deliveryChargeTemplates: [{ name: 'Dhaka Metro', priority: 100, districts: ['Dhaka', 'Gazipur'], deliveryCharge: '60.00' }],
+        },
+      },
+    };
+    mocks.previewRates.mockResolvedValue({ ok: true, data: {
+      subtotal: '1000.00', currency: 'BDT', rates: [
+        { district: 'Dhaka', deliveryCharge: '60.00', rateSource: 'TEMPLATE_RATE', templateName: 'Dhaka Metro', templatePriority: 100 },
+        { district: 'Rangpur', deliveryCharge: '90.00', rateSource: 'DEFAULT_RATE' },
+      ],
+    } });
+    render(<EcommerceDeliverySettingsForm site={templateSite} />);
+
+    await user.click(screen.getByRole('button', { name: 'Preview all district rates' }));
+
+    await waitFor(() => expect(mocks.previewRates).toHaveBeenCalledWith(expect.objectContaining({
+      shippingRules: expect.objectContaining({
+        deliveryChargeTemplates: [{ name: 'Dhaka Metro', priority: 100, districts: ['Dhaka', 'Gazipur'], deliveryCharge: '60.00' }],
+      }),
+    })));
+    expect(await screen.findByText('Template: Dhaka Metro (priority 100)')).toBeInTheDocument();
+    expect(screen.getByText('Default rate')).toBeInTheDocument();
   });
 });

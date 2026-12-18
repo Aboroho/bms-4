@@ -1,9 +1,17 @@
-import { canonicalDistrict, DISTRICTS } from '@/lib/geo/bd-locations';
+import { canonicalDistrict, DISTRICTS, isKnownDistrict } from '@/lib/geo/bd-locations';
 import { dec, type DecimalValue } from '@/lib/money';
+
+export type EcommerceDeliveryChargeTemplate = {
+  name: string;
+  priority: number;
+  districts: string[];
+  deliveryCharge: string | number;
+};
 
 type ShippingRules = {
   defaultCharge?: string | number;
   districtCharges: Record<string, string | number>;
+  deliveryChargeTemplates?: EcommerceDeliveryChargeTemplate[];
   freeShippingThreshold?: string | number | null;
 };
 
@@ -16,12 +24,19 @@ export type EcommerceShippingConfig = {
 export type EcommerceDistrictDeliveryRate = {
   district: string;
   deliveryCharge: string;
-  rateSource: 'FREE_SHIPPING_THRESHOLD' | 'DISTRICT_RATE' | 'DEFAULT_RATE';
+  rateSource: 'FREE_SHIPPING_THRESHOLD' | 'TEMPLATE_RATE' | 'DISTRICT_RATE' | 'DEFAULT_RATE';
+  templateName?: string;
+  templatePriority?: number;
 };
 
 export function parseEcommerceShippingRules(value: unknown): ShippingRules {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { districtCharges: {} };
-  const raw = value as { defaultCharge?: unknown; districtCharges?: unknown; freeShippingThreshold?: unknown };
+  const raw = value as {
+    defaultCharge?: unknown;
+    districtCharges?: unknown;
+    deliveryChargeTemplates?: unknown;
+    freeShippingThreshold?: unknown;
+  };
   const districtCharges: Record<string, string | number> = {};
   if (raw.districtCharges && typeof raw.districtCharges === 'object' && !Array.isArray(raw.districtCharges)) {
     for (const [district, amount] of Object.entries(raw.districtCharges)) {
@@ -30,9 +45,33 @@ export function parseEcommerceShippingRules(value: unknown): ShippingRules {
       }
     }
   }
+
+  const deliveryChargeTemplates: EcommerceDeliveryChargeTemplate[] = [];
+  if (Array.isArray(raw.deliveryChargeTemplates)) {
+    for (const candidate of raw.deliveryChargeTemplates) {
+      if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue;
+      const template = candidate as { name?: unknown; priority?: unknown; districts?: unknown; deliveryCharge?: unknown };
+      if (typeof template.name !== 'string' || !template.name.trim() || template.name.trim().length > 80) continue;
+      if (typeof template.priority !== 'number' || !Number.isInteger(template.priority) || template.priority < 1 || template.priority > 10000) continue;
+      if ((typeof template.deliveryCharge !== 'string' && typeof template.deliveryCharge !== 'number') || !Number.isFinite(Number(template.deliveryCharge)) || Number(template.deliveryCharge) < 0) continue;
+      if (!Array.isArray(template.districts) || template.districts.length < 1 || template.districts.length > 64) continue;
+      const districts = template.districts.map((district) => typeof district === 'string' ? district : '');
+      if (districts.some((district) => !district || !isKnownDistrict(district))) continue;
+      const canonicalDistricts = districts.map(canonicalDistrict);
+      if (new Set(canonicalDistricts.map((district) => district.toLowerCase())).size !== canonicalDistricts.length) continue;
+      deliveryChargeTemplates.push({
+        name: template.name.trim(),
+        priority: template.priority,
+        districts: canonicalDistricts,
+        deliveryCharge: template.deliveryCharge,
+      });
+    }
+  }
+
   return {
     ...(typeof raw.defaultCharge === 'string' || typeof raw.defaultCharge === 'number' ? { defaultCharge: raw.defaultCharge } : {}),
     districtCharges,
+    ...(deliveryChargeTemplates.length ? { deliveryChargeTemplates } : {}),
     ...(typeof raw.freeShippingThreshold === 'string' || typeof raw.freeShippingThreshold === 'number' || raw.freeShippingThreshold === null
       ? { freeShippingThreshold: raw.freeShippingThreshold as string | number | null }
       : {}),
@@ -51,19 +90,28 @@ function chargeForParsedRules(
   subtotal: DecimalValue,
   district?: string | null,
 ) {
-  const districtCharge = matchingDistrictCharge(rules, district);
-  const configuredCharge = districtCharge ?? rules.defaultCharge ?? String(config.defaultDeliveryCharge ?? '0');
+  const canonical = district ? canonicalDistrict(district) : '';
+  const templates = rules.deliveryChargeTemplates ?? [];
+  const matchedTemplate = templates.length
+    ? [...templates].sort((a, b) => b.priority - a.priority).find((template) => template.districts.some((name) => name.toLowerCase() === canonical.toLowerCase()))
+    : undefined;
+  const legacyDistrictCharge = templates.length ? undefined : matchingDistrictCharge(rules, district);
+  const configuredCharge = matchedTemplate?.deliveryCharge
+    ?? legacyDistrictCharge
+    ?? rules.defaultCharge
+    ?? String(config.defaultDeliveryCharge ?? '0');
   const freeThreshold = rules.freeShippingThreshold ?? config.freeShippingThreshold;
   if (freeThreshold !== null && freeThreshold !== undefined && dec(subtotal).greaterThanOrEqualTo(dec(String(freeThreshold)))) {
     return { deliveryCharge: '0.00', rateSource: 'FREE_SHIPPING_THRESHOLD' as const };
   }
   return {
     deliveryCharge: dec(String(configuredCharge)).toFixed(2),
-    rateSource: districtCharge === undefined ? 'DEFAULT_RATE' as const : 'DISTRICT_RATE' as const,
+    rateSource: matchedTemplate ? 'TEMPLATE_RATE' as const : legacyDistrictCharge === undefined ? 'DEFAULT_RATE' as const : 'DISTRICT_RATE' as const,
+    ...(matchedTemplate ? { templateName: matchedTemplate.name, templatePriority: matchedTemplate.priority } : {}),
   };
 }
 
-/** Shared authoritative district/default/threshold calculation used by quotes and admin previews. */
+/** Shared authoritative template/district/default/threshold calculation used by quotes and admin previews. */
 export function calculateEcommerceDeliveryCharge(config: EcommerceShippingConfig, subtotal: DecimalValue, district?: string | null): string {
   const rules = parseEcommerceShippingRules(config.shippingRules);
   return chargeForParsedRules(config, rules, subtotal, district).deliveryCharge;

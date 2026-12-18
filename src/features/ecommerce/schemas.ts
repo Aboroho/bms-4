@@ -21,14 +21,41 @@ export const createEcommerceSiteSchema = z.object({
   publicBaseUrl: httpsUrl.nullable().optional(),
 }).strict();
 
+const deliveryTemplateDistrict = z.string().trim().min(2).max(100)
+  .refine((district) => isKnownDistrict(canonicalDistrict(district)), 'Choose a valid Bangladesh district.')
+  .transform(canonicalDistrict);
+
+const ecommerceDeliveryChargeTemplateSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  priority: z.number().int().min(1).max(10000),
+  districts: z.array(deliveryTemplateDistrict).min(1).max(64)
+    .refine((districts) => new Set(districts.map((district) => district.toLowerCase())).size === districts.length, 'A district may appear only once in a template.'),
+  deliveryCharge: requiredNonNegativeMoney,
+}).strict();
+
 export const shippingRulesSchema = z.object({
   defaultCharge: nonNegativeMoney.optional(),
   districtCharges: z.record(
     z.string().trim().min(2).max(100).refine((district) => isKnownDistrict(canonicalDistrict(district)), 'Choose a valid Bangladesh district.'),
     nonNegativeMoney,
   ).default({}),
+  deliveryChargeTemplates: z.array(ecommerceDeliveryChargeTemplateSchema).max(100).optional(),
   freeShippingThreshold: optionalMoney.optional(),
-}).strict();
+}).strict().superRefine((rules, ctx) => {
+  const priorities = new Set<number>();
+  const names = new Set<string>();
+  for (const [index, template] of (rules.deliveryChargeTemplates ?? []).entries()) {
+    if (priorities.has(template.priority)) {
+      ctx.addIssue({ code: 'custom', path: ['deliveryChargeTemplates', index, 'priority'], message: 'Template priorities must be unique.' });
+    }
+    priorities.add(template.priority);
+    const normalizedName = template.name.toLowerCase();
+    if (names.has(normalizedName)) {
+      ctx.addIssue({ code: 'custom', path: ['deliveryChargeTemplates', index, 'name'], message: 'Template names must be unique.' });
+    }
+    names.add(normalizedName);
+  }
+});
 
 export const ecommerceDeliveryRatesPreviewSchema = z.object({
   defaultDeliveryCharge: nonNegativeMoney,

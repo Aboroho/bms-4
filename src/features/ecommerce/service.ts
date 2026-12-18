@@ -755,6 +755,12 @@ const publicEcommerceConfigSchema = z.object({
   shippingRules: z.object({
     defaultCharge: z.union([z.string(), z.number()]).optional(),
     districtCharges: z.record(z.string(), z.union([z.string(), z.number()])),
+    deliveryChargeTemplates: z.array(z.object({
+      name: z.string(),
+      priority: z.number(),
+      districts: z.array(z.string()),
+      deliveryCharge: z.union([z.string(), z.number()]),
+    }).strict()).optional(),
     freeShippingThreshold: z.union([z.string(), z.number(), z.null()]).optional(),
   }).strict(),
   catalogMode: z.enum(['ALL_ACTIVE', 'SELECTED']),

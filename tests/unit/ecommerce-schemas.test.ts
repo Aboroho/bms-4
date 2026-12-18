@@ -71,6 +71,32 @@ describe('Ecommerce request schemas', () => {
     expect(() => shippingRulesSchema.parse({ districtCharges: { Atlantis: '80.00' } })).toThrow();
   });
 
+  it('canonicalizes priority-template districts and rejects ambiguous priorities or duplicate districts', () => {
+    const parsed = shippingRulesSchema.parse({
+      districtCharges: {},
+      deliveryChargeTemplates: [{
+        name: 'Coastal', priority: 50, districts: ['Chittagong', 'Cox Bazar'], deliveryCharge: '120.00',
+      }],
+    });
+    expect(parsed.deliveryChargeTemplates?.[0]?.districts).toEqual(['Chattogram', "Cox's Bazar"]);
+
+    expect(() => shippingRulesSchema.parse({
+      districtCharges: {},
+      deliveryChargeTemplates: [
+        { name: 'First', priority: 50, districts: ['Dhaka'], deliveryCharge: '50.00' },
+        { name: 'Second', priority: 50, districts: ['Gazipur'], deliveryCharge: '60.00' },
+      ],
+    })).toThrow(/priorities must be unique/i);
+    expect(() => shippingRulesSchema.parse({
+      districtCharges: {},
+      deliveryChargeTemplates: [{ name: 'Aliases', priority: 50, districts: ['Chittagong', 'Chattogram'], deliveryCharge: '60.00' }],
+    })).toThrow(/district may appear only once/i);
+    expect(() => shippingRulesSchema.parse({
+      districtCharges: {},
+      deliveryChargeTemplates: [{ name: 'Blank', priority: 50, districts: ['Dhaka'], deliveryCharge: '' }],
+    })).toThrow(/non-negative amount/i);
+  });
+
   it('keeps storefront currency aligned with the BDT-denominated order policy', () => {
     expect(updateEcommerceSiteSchema.parse({ siteId: 'site-1', currency: 'BDT' }).currency).toBe('BDT');
     expect(() => updateEcommerceSiteSchema.parse({ siteId: 'site-1', currency: 'USD' })).toThrow();

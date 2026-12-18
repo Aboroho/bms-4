@@ -58,7 +58,7 @@ describe('Ecommerce API authentication and credentials', () => {
         configuration: {
           siteId: 'etag-site', orderStoreId: null, allowLowStockOrders: true, currency: 'BDT', codEnabled: true,
           guestCheckoutEnabled: true, defaultDeliveryCharge: '0.00', freeShippingThreshold: null,
-          shippingRules: { districtCharges: {} }, catalogMode: 'ALL_ACTIVE', metaFeedEnabled: false,
+          shippingRules: { districtCharges: {}, deliveryChargeTemplates: [{ name: 'Dhaka Metro', priority: 100, districts: ['Dhaka'], deliveryCharge: '60.00' }] }, catalogMode: 'ALL_ACTIVE', metaFeedEnabled: false,
           metaFeedTitle: null, metaFeedDescription: null, trackingWebhookUrl: null,
           trackingWebhookSecret: 'encrypted-webhook-secret', feedTokenHash: 'hash-only-feed-token',
           version: 0, createdAt: now, updatedAt: now,
@@ -86,7 +86,10 @@ describe('Ecommerce API authentication and credentials', () => {
       expect(configBody).not.toContain('hash-only-feed-token');
       expect(JSON.parse(configBody)).toMatchObject({
         ok: true,
-        data: { site: { name: 'ETag shop' }, currency: 'BDT', orderStoreConfigured: false },
+        data: {
+          site: { name: 'ETag shop' }, currency: 'BDT', orderStoreConfigured: false,
+          shippingRules: { deliveryChargeTemplates: [{ name: 'Dhaka Metro', priority: 100, districts: ['Dhaka'], deliveryCharge: '60.00' }] },
+        },
       });
 
       const first = await handleEcommerceApiRequest(new Request('https://example.test/api/ecommerce/v1/catalog/categories', { headers }), ['catalog', 'categories']);
