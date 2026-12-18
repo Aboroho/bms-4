@@ -293,12 +293,14 @@ describe('responsive layout', () => {
     const filters = read('src/features/orders/components/order-filters.tsx');
 
     const orderCard = read('src/features/orders/components/order-grid-card.tsx');
-    expect(grid).toContain('grid min-w-0 grid-cols-1 gap-3');
+    expect(grid).toContain('min-w-0 space-y-3');
+    expect(grid).not.toContain('grid-cols-');
     expect(page).toContain('<OrderCardGrid label={`Orders, ${rows.length} displayed`} items={orderCards} />');
-    expect(orderCard).toContain('grid-cols-2 gap-x-3 gap-y-3 p-3 sm:grid-cols-3 sm:gap-x-4 lg:grid-cols-4 xl:grid-cols-');
-    expect(orderCard).toContain('col-span-2');
-    expect(orderCard).toContain('xl:col-span-1');
+    expect(orderCard).toContain('scrollbar-table min-w-0');
+    expect(orderCard).toContain('flex min-w-[54rem] items-stretch p-3 xl:min-w-0');
+    expect(orderCard).toContain('flex min-w-[11rem] flex-[1.25]');
     expect(orderCard).toContain('hidden size-9');
+    expect(orderCard).not.toContain('grid-cols-');
     expect(page).not.toContain('<DataTable');
     expect(page).not.toContain('{grandTotal} orders');
     expect((filters.match(/<Search\b/g) ?? [])).toHaveLength(1);

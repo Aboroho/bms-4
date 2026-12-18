@@ -25,6 +25,8 @@ describe('order card grid disclosures', () => {
     const toggle = screen.getByRole('button', { name: 'Show details for ORD-001' });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(toggle).toHaveAttribute('data-order-card-disclosure');
+    expect(toggle.parentElement).toHaveClass('flex min-w-0 items-stretch');
+    expect(toggle.parentElement).toContainElement(screen.getByRole('button', { name: 'Copy code' }));
 
     await user.click(screen.getByRole('button', { name: 'Copy code' }));
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
