@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import type { OrderLineStatus } from '@prisma/client';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { AlertTriangle, ArrowRight, BadgeCheck, Ban, Clock, MapPin, PackageCheck, PackageSearch, Pencil, Phone, ShoppingBag, Truck } from 'lucide-react';
+import { AlertTriangle, ArrowRight, BadgeCheck, Ban, CalendarDays, Clock, MapPin, PackageCheck, PackageSearch, Pencil, Phone, ShoppingBag, Truck } from 'lucide-react';
 import { canAccessStore, requirePermission } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
@@ -31,9 +31,12 @@ import { LineOutcomesPanel } from '@/features/orders/components/line-outcomes-pa
 import { ResolveAttentionButton } from '@/features/orders/components/resolve-attention-button';
 import { OrderCustomerEditor } from '@/features/orders/components/order-customer-editor';
 import { OrderLifecycleActions } from '@/features/orders/components/order-lifecycle-actions';
+import { OrderLabelManager } from '@/features/orders/components/order-label-manager';
+import { fromPrismaOrderLabelType } from '@/features/orders/order-labels';
+import type { OrderLabelDisplay } from '@/features/orders/components/order-label-badges';
 import { getCatalogueOptions } from '@/features/catalogue/queries';
 import { payableAfterAdvance } from '@/features/orders/pricing';
-import { formatDateTime } from '@/lib/dates';
+import { formatDate, formatDateTime } from '@/lib/dates';
 import { CopyButton } from '@/components/shared/copy-button';
 import { formatPhone } from '@/lib/validation/phone';
 import { hasOrderStatusOverride } from '@/lib/permissions';
@@ -85,6 +88,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             ? 'This order has no saved consignment ID. Save one before printing a label.'
             : null;
   const can = (permission: string) => user.isAdministrator || user.permissions.has(permission as never);
+  const canManageOrderLabels = can('orders.labels.manage');
+  const orderLabels: OrderLabelDisplay[] = order.labels.map((label) => ({
+    id: label.id,
+    text: label.text,
+    type: fromPrismaOrderLabelType(label.type),
+    source: label.source,
+  }));
   // Spec 7.7: orders.edit covers ordinary preparation. Once stock has left,
   // money is settled, or a courier parcel is live, details edits also need the
   // dedicated after-dispatch permission and an audited reason.
@@ -683,6 +693,19 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           </>
         }
       />
+
+      {canManageOrderLabels || orderLabels.length > 0 ? (
+        <OrderLabelManager orderId={order.id} orderCode={order.code} labels={orderLabels} canManage={canManageOrderLabels} />
+      ) : null}
+      {order.holdUntil ? (
+        <div className="flex min-w-0 items-center gap-2 rounded-xl border border-info/30 bg-info/5 px-4 py-3 text-sm">
+          <CalendarDays className="size-4 shrink-0 text-info" aria-hidden="true" />
+          <span className="font-medium text-muted-foreground">Hold until</span>
+          <time className="min-w-0 break-words font-semibold tabular-nums text-foreground" dateTime={order.holdUntil.toISOString()}>
+            {formatDate(order.holdUntil)}
+          </time>
+        </div>
+      ) : null}
 
       {/* Primary collection information (prominent, in the Order ID section). */}
       <div className={order.channel === 'IN_STORE' ? 'grid gap-3' : 'grid gap-3 sm:grid-cols-2'}>

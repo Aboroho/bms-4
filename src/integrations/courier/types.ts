@@ -175,6 +175,7 @@ export type CourierPaymentSnapshot = {
   /** Legacy provider amount field, normalized as total received. */
   amount: string;
   total?: string | null;
+  /** Payment-level total reported by the API; never derived from consignment rows. */
   totalCollected?: string | null;
   totalReceived?: string | null;
   totalOrderCount?: number | null;
@@ -199,6 +200,7 @@ export type CourierPaymentSummary = {
   paidAt: string | null;
   amount: string | null;
   total?: string | null;
+  /** Payment-level total reported by the API; never derived from consignment rows. */
   totalCollected?: string | null;
   totalReceived?: string | null;
   totalOrderCount?: number | null;

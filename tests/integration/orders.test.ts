@@ -19,19 +19,25 @@ import {
 import { bookConsignment, cancelConsignment } from '@/features/courier/service';
 import { loadCourierInvoicePrintRows, searchCourierInvoiceOrders } from '@/features/pos/courier-invoice';
 import { withTransaction } from '@/lib/db-utils';
+import { businessDateKey, parseBusinessDate } from '@/lib/dates';
 import { bulkChangeStatus, bulkBookCourier, commonTargets, overridePreview, previewBulkStatus } from '@/features/orders/bulk';
 import { canTransitionLine, deriveOrderStatusFromLines, permissionForTransition } from '@/features/orders/status';
 import {
+  addManualOrderLabel,
   assertOrderEditable,
   changeOrderStatus,
   createOrder,
   deleteCancelledOrder,
   getOrderDetail,
   listOrders,
+  orderStatusCountsFor,
   markOrderDispatched,
   recordCollectedAmount,
   recordLineStatusChanges,
+  removeManualOrderLabel,
+  removeSystemOrderLabel,
   setCourierStatusFromProvider,
+  upsertSystemOrderLabel,
   stockShortagesFor,
   updateOrder,
 } from '@/features/orders/service';
@@ -262,10 +268,41 @@ describe('status chosen at creation', () => {
     expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 0, available: 10 });
   });
 
+  it('uses a future Hold until date for On hold, saves the generated note, and reserves no stock', async () => {
+    const holdUntil = '2099-04-15';
+    const { id } = await createOrder(clerk, { ...baseOrder(), holdUntil });
+    const order = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+    expect(order).toMatchObject({ status: 'ON_HOLD', holdUntil: parseBusinessDate(holdUntil), internalNote: `Order hold until - ${holdUntil}` });
+    expect(order.lines.every((line) => line.status === 'ON_HOLD')).toBe(true);
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 0, available: 10 });
+    expect(await prisma.orderStatusHistory.findFirstOrThrow({ where: { orderId: id, scope: 'ORDER' } })).toMatchObject({
+      toStatus: 'ON_HOLD',
+      reason: `Order hold until - ${holdUntil}`,
+    });
+  });
+
+  it('keeps an explicitly selected Pre-order when a Hold until date is supplied', async () => {
+    const holdUntil = '2099-04-16';
+    const { id } = await createOrder(clerk, { ...baseOrder(), holdUntil, initialStatus: 'PRE_ORDER' });
+    const order = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+    expect(order).toMatchObject({ status: 'PRE_ORDER', holdUntil: parseBusinessDate(holdUntil), internalNote: `Order hold until - ${holdUntil}` });
+    expect(order.lines.every((line) => line.status === 'PRE_ORDER')).toBe(true);
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 0, available: 10 });
+  });
+
+  it('rejects today, past, and impossible Hold until dates on the server', async () => {
+    const today = businessDateKey(new Date());
+    const past = businessDateKey(new Date(Date.now() - 3 * 24 * 60 * 60 * 1000));
+    for (const holdUntil of [today, past, '2027-02-29']) {
+      await expect(createOrder(clerk, { ...baseOrder(), holdUntil })).rejects.toMatchObject({ code: 'VALIDATION' });
+    }
+  });
+
   it('refuses On hold and Pre-order on a counter sale', async () => {
     await expect(createOrder(admin, { ...baseOrder(), channel: 'IN_STORE', initialStatus: 'ON_HOLD' })).rejects.toMatchObject({
       code: 'VALIDATION',
     });
+    await expect(createOrder(admin, { ...baseOrder(), channel: 'IN_STORE', holdUntil: '2099-04-15' })).rejects.toMatchObject({ code: 'VALIDATION' });
     await expect(createOrder(admin, { ...baseOrder(), channel: 'IN_STORE', initialStatus: 'PRE_ORDER' })).rejects.toMatchObject({
       code: 'VALIDATION',
     });
@@ -867,6 +904,48 @@ describe('updateOrder', () => {
     ...overrides,
   });
 
+  it('adds, changes, and removes the generated Hold until note while preserving status and stock rules', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    const before = await prisma.order.findUniqueOrThrow({ where: { id } });
+    await updateOrder(clerk, editInput({
+      orderId: id,
+      expectedVersion: before.version,
+      holdUntil: '2099-05-10',
+      internalNote: 'Customer asked to receive after Eid',
+    }));
+    let order = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+    expect(order).toMatchObject({
+      status: 'ON_HOLD',
+      holdUntil: parseBusinessDate('2099-05-10'),
+      internalNote: 'Customer asked to receive after Eid\nOrder hold until - 2099-05-10',
+    });
+    expect(order.lines.every((line) => line.status === 'ON_HOLD')).toBe(true);
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 0, available: 10 });
+
+    await updateOrder(clerk, editInput({
+      orderId: id,
+      expectedVersion: order.version,
+      holdUntil: '2099-05-12',
+      internalNote: order.internalNote,
+    }));
+    order = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+    expect(order.internalNote).toBe('Customer asked to receive after Eid\nOrder hold until - 2099-05-12');
+    expect(order.holdUntil).toEqual(parseBusinessDate('2099-05-12'));
+    expect(order.status).toBe('ON_HOLD');
+
+    await updateOrder(clerk, editInput({
+      orderId: id,
+      expectedVersion: order.version,
+      holdUntil: '',
+      internalNote: order.internalNote,
+    }));
+    order = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+    expect(order).toMatchObject({ status: 'ON_HOLD', holdUntil: null, internalNote: 'Customer asked to receive after Eid' });
+    expect(order.lines.every((line) => line.status === 'ON_HOLD')).toBe(true);
+    expect(await prisma.orderStatusHistory.count({ where: { orderId: id, scope: 'ORDER', toStatus: 'ON_HOLD' } })).toBe(1);
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 0, available: 10 });
+  });
+
   it('applies a reservation delta and enforces the expected version', async () => {
     const { id } = await createOrder(clerk, baseOrder());
     const before = await prisma.order.findUniqueOrThrow({ where: { id } });
@@ -943,6 +1022,43 @@ describe('updateOrder', () => {
   });
 });
 
+describe('order labels', () => {
+  it('supports typed manual and system labels without changing status or inventory, with permission checks', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    const labelManager = await createUserContext(prisma, { permissions: ['orders.view', 'orders.labels.manage'], storeIds: [storeId] });
+    const viewer = await createUserContext(prisma, { permissions: ['orders.view'], storeIds: [storeId] });
+    const beforeBalance = await balanceOf();
+
+    const danger = await addManualOrderLabel(labelManager, { orderId: id, text: '  Fragile   packaging ', type: 'danger' });
+    expect(danger.created).toBe(true);
+    const duplicate = await addManualOrderLabel(labelManager, { orderId: id, text: 'fragile packaging', type: 'danger' });
+    expect(duplicate).toEqual({ id: danger.id, created: false });
+    await addManualOrderLabel(labelManager, { orderId: id, text: 'Gift wrap', type: 'positive' });
+    await addManualOrderLabel(labelManager, { orderId: id, text: 'Call before dispatch', type: 'attention' });
+    await addManualOrderLabel(labelManager, { orderId: id, text: 'Customer request', type: 'general' });
+    await expect(addManualOrderLabel(labelManager, { orderId: id, text: 'FRAGILE PACKAGING', type: 'positive' })).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(addManualOrderLabel(viewer, { orderId: id, text: 'No permission', type: 'general' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const system = await withTransaction((tx) => upsertSystemOrderLabel(tx, { orderId: id, text: 'Priority review', type: 'attention' }));
+    await withTransaction((tx) => upsertSystemOrderLabel(tx, { orderId: id, text: 'Priority review', type: 'danger' }));
+    await expect(removeManualOrderLabel(labelManager, { orderId: id, labelId: system.id })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const listed = await listOrders({ storeId, page: 1, pageSize: 10, q: (await prisma.order.findUniqueOrThrow({ where: { id } })).code });
+    expect(listed.rows[0]?.labels).toHaveLength(5);
+    expect(listed.rows[0]?.labels.map((label) => label.type)).toEqual(expect.arrayContaining(['DANGER', 'ATTENTION', 'POSITIVE', 'GENERAL']));
+    expect(listed.rows[0]?.labels.find((label) => label.id === system.id)?.source).toBe('SYSTEM');
+
+    await removeManualOrderLabel(labelManager, { orderId: id, labelId: danger.id });
+    await withTransaction((tx) => removeSystemOrderLabel(tx, { orderId: id, text: 'Priority review' }));
+    const remaining = await prisma.orderLabel.findMany({ where: { orderId: id } });
+    expect(remaining.map((label) => label.text)).toEqual(expect.arrayContaining(['Gift wrap', 'Call before dispatch', 'Customer request']));
+    expect(remaining.some((label) => label.source === 'SYSTEM')).toBe(false);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id } })).status).toBe('PENDING');
+    expect(await balanceOf()).toMatchObject(beforeBalance);
+    expect(await prisma.activityLog.count({ where: { entityId: id, action: { in: ['ORDER_LABEL_ADDED', 'ORDER_LABEL_REMOVED', 'SYSTEM_ORDER_LABEL_ADDED', 'SYSTEM_ORDER_LABEL_UPDATED', 'SYSTEM_ORDER_LABEL_REMOVED'] } } })).toBeGreaterThanOrEqual(8);
+  });
+});
+
 describe('settlement and courier fields', () => {
   it('caps collected amounts at the customer collectable total', async () => {
     const { id } = await createOrder(clerk, baseOrder());
@@ -970,6 +1086,37 @@ describe('settlement and courier fields', () => {
 });
 
 describe('listOrders', () => {
+  it('filters Hold by date and Hold-end in the database with search, status, store, and pagination', async () => {
+    const holdByDate = '2099-06-10';
+    const otherDate = '2099-06-11';
+    const sameDateOnHold = await createOrder(clerk, { ...baseOrder(), holdUntil: holdByDate });
+    const sameDatePreOrder = await createOrder(clerk, { ...baseOrder(), holdUntil: holdByDate, initialStatus: 'PRE_ORDER' });
+    const futureOtherDate = await createOrder(clerk, { ...baseOrder(), holdUntil: otherDate });
+    const expired = await createOrder(clerk, { ...baseOrder(), holdUntil: otherDate });
+    await prisma.order.update({ where: { id: expired.id }, data: { holdUntil: parseBusinessDate(businessDateKey(new Date())) } });
+
+    const firstPage = await listOrders({ storeId, holdByDate, page: 1, pageSize: 1 });
+    const secondPage = await listOrders({ storeId, holdByDate, page: 2, pageSize: 1 });
+    expect(firstPage.total).toBe(2);
+    expect(secondPage.total).toBe(2);
+    expect(new Set([...firstPage.rows, ...secondPage.rows].map((row) => row.id))).toEqual(new Set([sameDateOnHold.id, sameDatePreOrder.id]));
+
+    const onHoldOnly = await listOrders({ storeId, holdByDate, status: 'ON_HOLD', page: 1, pageSize: 10 });
+    expect(onHoldOnly.rows.map((row) => row.id)).toEqual([sameDateOnHold.id]);
+    const bySearch = await listOrders({ storeId, holdByDate, q: sameDatePreOrder.code, page: 1, pageSize: 10 });
+    expect(bySearch.rows.map((row) => row.id)).toEqual([sameDatePreOrder.id]);
+
+    const holdEnd = await listOrders({ storeId, holdEnd: true, page: 1, pageSize: 10 });
+    expect(holdEnd.rows.map((row) => row.id)).toEqual([expired.id]);
+    expect(holdEnd.rows.map((row) => row.id)).not.toContain(futureOtherDate.id);
+    const futureDateAndEnd = await listOrders({ storeId, holdByDate, holdEnd: true, page: 1, pageSize: 10 });
+    expect(futureDateAndEnd.total).toBe(0);
+    const otherStore = await listOrders({ storeId: 'different-store', holdByDate, page: 1, pageSize: 10 });
+    expect(otherStore.total).toBe(0);
+    const counts = await orderStatusCountsFor({ storeId, holdByDate });
+    expect(counts).toMatchObject({ ON_HOLD: 1, PRE_ORDER: 1 });
+  });
+
   it('filters by stage, search text and workflow flags', async () => {
     const first = await createOrder(clerk, baseOrder());
     const secondInput = baseOrder();

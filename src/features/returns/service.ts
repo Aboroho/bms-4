@@ -497,6 +497,7 @@ export async function createExchangeOrder(
         storeId: input.storeId,
         channel: input.channel,
         orderDate: input.orderDate ?? '',
+        holdUntil: input.holdUntil ?? null,
         customerId: input.customerId,
         customerName: input.customerName,
         customerPhone: input.customerPhone,

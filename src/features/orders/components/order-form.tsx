@@ -33,6 +33,7 @@ import type { CustomerMatch } from '@/features/customers/service';
 import { formatMoney, dec } from '@/lib/money';
 import { payableAfterAdvance } from '@/features/orders/pricing';
 import { toDateInputValue } from '@/lib/dates';
+import { isFutureBusinessDate, nextBusinessDateInput } from '@/features/orders/hold-until';
 import { priceOrder } from '@/features/orders/pricing';
 import { canonicalDistrict, isUpazilaOf } from '@/lib/geo/bd-locations';
 import { generateIdempotencyKey } from '@/lib/utils';
@@ -41,6 +42,7 @@ const formSchema = z.object({
   storeId: z.string().min(1, 'Choose a store'),
   channel: z.enum(['FACEBOOK', 'IN_STORE', 'OTHER', 'WEBSITE']),
   orderDate: z.string().min(1),
+  holdUntil: z.string(),
   deliveryCharge: z.string(),
   orderDiscountType: z.enum(['FIXED', 'PERCENT']),
   orderDiscountValue: z.string(),
@@ -87,6 +89,7 @@ export type OrderFormInitial = {
   code: string;
   expectedVersion: number;
   orderDate: string;
+  holdUntil: string;
   channel: 'FACEBOOK' | 'IN_STORE' | 'OTHER' | 'WEBSITE';
   deliveryCharge: string;
   orderDiscountType: 'FIXED' | 'PERCENT' | null;
@@ -257,6 +260,7 @@ export function OrderForm({
       storeId: exchangeDefaults?.storeId ?? (activeStoreId || stores[0]?.id || ''),
       channel: initial?.channel ?? exchangeDefaults?.channel ?? 'FACEBOOK',
       orderDate: initial?.orderDate ?? toDateInputValue(new Date()),
+      holdUntil: initial?.holdUntil ?? '',
       deliveryCharge: initial?.deliveryCharge ?? '',
       orderDiscountType: initial?.orderDiscountType ?? 'FIXED',
       orderDiscountValue: initial?.orderDiscountValue ?? '',
@@ -415,12 +419,15 @@ export function OrderForm({
 
   const channel = form.watch('channel');
   const inStore = channel === 'IN_STORE';
+  const holdUntilValue = form.watch('holdUntil');
 
   // Spec 7.4 A: switching to In-store changes what is being promised, so the
   // consequences are spelled out and delivery fields stop applying.
   React.useEffect(() => {
     if (inStore) {
       form.setValue('deliveryCharge', '');
+      form.setValue('holdUntil', '');
+      setInitialStatus('PENDING');
       setInStoreConfirmed(false);
     }
   }, [inStore, form]);
@@ -487,6 +494,11 @@ export function OrderForm({
       if (!/^\d+(\.\d{1,2})?$/.test(line.unitPrice)) next.lines = 'Enter a valid unit price for every line.';
       if (line.discountValue && !/^\d+(\.\d{1,2})?$/.test(line.discountValue)) next.lines = 'Enter a valid discount amount.';
     }
+    const holdUntilValue = form.getValues('holdUntil');
+    if (holdUntilValue && inStore) next.holdUntil = 'A counter sale cannot have a Hold until date.';
+    else if (holdUntilValue && holdUntilValue !== initial?.holdUntil && !isFutureBusinessDate(holdUntilValue)) {
+      next.holdUntil = 'Choose a Hold until date strictly after today.';
+    }
     /*
      * Counter sales do not need a customer on file. Everything that ships does:
      * the courier needs someone to call and somewhere to go.
@@ -548,6 +560,7 @@ export function OrderForm({
       deliveryDistrict: customer.district.trim(),
       deliveryUpazila: customer.upazila.trim() || null,
       deliveryNote: customer.note.trim() || null,
+      holdUntil: values.holdUntil || null,
       internalNote: values.internalNote.trim() || null,
       courierNote: values.courierNote.trim() || null,
       lines: lines.map((line) => ({
@@ -701,7 +714,11 @@ export function OrderForm({
             saveCustomer: customer.id ? false : customer.saveCustomer,
             amountPaid: values.amountPaid || null,
             // Ignored by the service for a counter sale, which cannot be held.
-            initialStatus: inStore ? undefined : initialStatus,
+            initialStatus: inStore
+              ? undefined
+              : holdUntilValue && initialStatus !== 'PRE_ORDER'
+                ? 'ON_HOLD'
+                : initialStatus,
             idempotencyKey,
           });
 
@@ -712,11 +729,12 @@ export function OrderForm({
   const resetForAnother = () => {
     const keepStore = form.getValues('storeId');
     const keepChannel = form.getValues('channel');
-    const keepDate = form.getValues('orderDate');
+    const keepOrderDate = form.getValues('orderDate');
     form.reset({
       storeId: keepStore,
       channel: keepChannel,
-      orderDate: keepDate,
+      orderDate: keepOrderDate,
+      holdUntil: '',
       internalNote: '',
       courierNote: '',
       deliveryCharge: '',
@@ -891,9 +909,31 @@ export function OrderForm({
                 </SelectContent>
               </Select>
             </FormField>
-            <FormField id="orderDate" label="Order date" required>
-              <Input id="orderDate" type="date" {...form.register('orderDate')} />
+            <FormField
+              id="orderDate"
+              label="Order date"
+              required
+              description={isEdit ? 'The placed date is fixed after the order is created.' : 'Business date when this order was placed.'}
+            >
+              <Input id="orderDate" type="date" readOnly={isEdit} {...form.register('orderDate')} />
             </FormField>
+            {!inStore ? (
+              <FormField
+                id="holdUntil"
+                label="Hold until"
+                optionalLabel="Optional"
+                description="Requested product receiving or delivery date. A date starts the order On hold unless you explicitly choose Pre-order. Leave blank for no requested date."
+                error={errors.holdUntil}
+              >
+                <Input
+                  id="holdUntil"
+                  type="date"
+                  min={nextBusinessDateInput()}
+                  aria-invalid={Boolean(errors.holdUntil)}
+                  {...form.register('holdUntil', { onChange: () => setErrors((previous) => ({ ...previous, holdUntil: '' })) })}
+                />
+              </FormField>
+            ) : null}
             {/*
               Status on creation, for orders that ship only. A counter sale hands
               the goods over there and then, so holding it or pre-ordering it are
@@ -904,20 +944,26 @@ export function OrderForm({
               <FormField
                 id="initialStatus"
                 label="Start as"
-                description={shortLines.length > 0
+                description={shortLines.length > 0 && !holdUntilValue
                   ? 'Pre-order is forced while any line is short. Your previous selection will return when all lines are available.'
-                  : 'Choose Pending, On hold or Pre-order. Pre-orders do not reserve stock or confirm automatically.'}
+                  : holdUntilValue
+                    ? 'A Hold until date starts the order On hold unless you explicitly choose Pre-order. On hold and Pre-order reserve no stock.'
+                    : 'Choose Pending, On hold or Pre-order. Pre-orders do not reserve stock or confirm automatically.'}
               >
                 <Select
-                  value={shortLines.length > 0 ? 'PRE_ORDER' : initialStatus}
+                  value={shortLines.length > 0 && !holdUntilValue
+                    ? 'PRE_ORDER'
+                    : holdUntilValue && initialStatus !== 'PRE_ORDER'
+                      ? 'ON_HOLD'
+                      : initialStatus}
                   onValueChange={(value) => setInitialStatus(value as typeof initialStatus)}
-                  disabled={shortLines.length > 0}
+                  disabled={shortLines.length > 0 && !holdUntilValue}
                 >
-                  <SelectTrigger id="initialStatus" disabled={shortLines.length > 0}>
+                  <SelectTrigger id="initialStatus" disabled={shortLines.length > 0 && !holdUntilValue}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="PENDING">Pending (default)</SelectItem>
+                    <SelectItem value="PENDING" disabled={Boolean(holdUntilValue)}>Pending (default)</SelectItem>
                     <SelectItem value="PRE_ORDER">Pre-order</SelectItem>
                     <SelectItem value="ON_HOLD">On hold</SelectItem>
                   </SelectContent>

@@ -7,19 +7,23 @@ import { getStoreContext, requirePermission, requireStoreAccess } from '@/lib/au
 import {
   cancelOrderSchema,
   changeOrderStatusSchema,
+  createOrderLabelSchema,
   createOrderSchema,
   markOrderDispatchedSchema,
   recordCollectedSchema,
   recordLineStatusChangesSchema,
   resolveDeliveryAttentionSchema,
+  removeOrderLabelSchema,
   transitionOrderLineAllocationSchema,
   updateOrderSchema,
 } from '@/features/orders/schemas';
 import {
+  addManualOrderLabel,
   assertOrderEditable,
   changeOrderStatus,
   createOrder,
   markOrderDispatched,
+  removeManualOrderLabel,
   deleteCancelledOrder,
   recordCollectedAmount,
   resolveDeliveryAttention,
@@ -58,6 +62,26 @@ export const updateOrderAction = guardedAction(
     revalidatePath(`/orders/${input.orderId}`);
     revalidatePath('/inventory');
     return { id: input.orderId };
+  },
+);
+
+export const addOrderLabelAction = guardedAction(
+  { permissions: ['orders.labels.manage'], schema: createOrderLabelSchema, module: 'orders', action: 'LABEL_ADD', entityType: 'Order' },
+  async ({ input, user }) => {
+    const result = await addManualOrderLabel(user, input);
+    revalidatePath('/orders');
+    revalidatePath(`/orders/${input.orderId}`);
+    return result;
+  },
+);
+
+export const removeOrderLabelAction = guardedAction(
+  { permissions: ['orders.labels.manage'], schema: removeOrderLabelSchema, module: 'orders', action: 'LABEL_REMOVE', entityType: 'Order' },
+  async ({ input, user }) => {
+    await removeManualOrderLabel(user, input);
+    revalidatePath('/orders');
+    revalidatePath(`/orders/${input.orderId}`);
+    return { id: input.labelId };
   },
 );
 

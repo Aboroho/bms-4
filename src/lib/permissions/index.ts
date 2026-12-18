@@ -52,6 +52,7 @@ export type PermissionKey =
   | 'orders.create'
   | 'orders.edit'
   | 'orders.edit_price'
+  | 'orders.labels.manage'
   | 'orders.confirm'
   | 'orders.hold'
   | 'orders.cancel'
@@ -165,6 +166,7 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'orders.create', label: 'Create orders', group: 'Orders', adminOnly: false },
   { key: 'orders.edit', label: 'Edit orders', group: 'Orders', adminOnly: false },
   { key: 'orders.edit_price', label: 'Override line/order prices', group: 'Orders', adminOnly: false },
+  { key: 'orders.labels.manage', label: 'Add and remove manual order labels', group: 'Orders', adminOnly: false },
   { key: 'orders.confirm', label: 'Confirm orders', group: 'Orders', adminOnly: false },
   { key: 'orders.hold', label: 'Put orders on hold', group: 'Orders', adminOnly: false },
   { key: 'orders.cancel', label: 'Cancel orders', group: 'Orders', adminOnly: false },

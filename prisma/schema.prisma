@@ -83,6 +83,18 @@ enum OrderChannel {
   WEBSITE
 }
 
+enum OrderLabelType {
+  DANGER
+  ATTENTION
+  POSITIVE
+  GENERAL
+}
+
+enum OrderLabelSource {
+  MANUAL
+  SYSTEM
+}
+
 enum OrderStatus {
   PENDING
   CONFIRMED
@@ -1574,7 +1586,10 @@ model Order {
   channel          OrderChannel     @default(FACEBOOK)
   storeId          String
   store            Store            @relation(fields: [storeId], references: [id])
-  orderDate        DateTime @db.Timestamptz(3)
+  /// Business date the order was placed; kept separate from the customer's requested hold date.
+  orderDate        DateTime          @db.Timestamptz(3)
+  /// Optional requested delivery/receiving date; labels and order status remain independent.
+  holdUntil        DateTime?         @db.Timestamptz(3)
   /// Derived from line-item quantities (policy §8.2). Never independently editable.
   status           OrderStatus      @default(PENDING)
   courierStatus    CourierStatus    @default(NOT_BOOKED)
@@ -1641,6 +1656,7 @@ model Order {
   packagedById        String?
   packagedByName      String?   @db.VarChar(150)
   statusHistory       OrderStatusHistory[]
+  labels              OrderLabel[]
   consignment         CourierConsignment?
   paymentAssociations OrderPaymentAssociation[]
   refunds             Refund[]
@@ -1674,10 +1690,29 @@ model Order {
   @@index([settlementStatus])
   @@index([customerPhone])
   @@index([orderDate])
+  @@index([status, holdUntil])
   @@index([createdAt])
   @@index([customerId])
   @@index([originalOrderId])
   @@index([readyParcelRackOutBatchId])
+}
+
+/// Freeform order annotations are independent of Order.status and can be added manually or by system rules.
+model OrderLabel {
+  id                String          @id @default(cuid())
+  orderId           String
+  order             Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  text              String          @db.VarChar(100)
+  /// Case/whitespace-normalized identity used to prevent duplicate labels per order.
+  normalizedText    String          @db.VarChar(100)
+  type              OrderLabelType
+  source            OrderLabelSource @default(MANUAL)
+  createdById       String?
+  createdByName     String?         @db.VarChar(150)
+  createdAt         DateTime        @default(now()) @db.Timestamptz(3)
+
+  @@unique([orderId, normalizedText])
+  @@index([orderId, createdAt])
 }
 
 model OrderLine {
@@ -1947,7 +1982,7 @@ model CourierPayment {
   paidAt              DateTime? @db.Timestamptz(3)
   /// Effective total received used by reconciliation; mirrors the latest API total or manual override.
   amount              Decimal                   @db.Decimal(14, 2)
-  /// Original total collected reported by the courier (or derived only from its complete order rows).
+  /// Original payment-level total collected reported by the courier; never derived from individual order rows.
   apiTotalCollected   Decimal?                  @db.Decimal(14, 2)
   /// Staff override; the API value above remains unchanged for audit.
   totalCollectedOverride Decimal?               @db.Decimal(14, 2)
@@ -1957,6 +1992,9 @@ model CourierPayment {
   totalReceivedOverride Decimal?                @db.Decimal(14, 2)
   /// Total order rows reported in the latest complete payment detail response.
   totalOrderCount     Int?
+  /// Matched/unmatched counts from the latest API reconciliation. Unmatched row details are transient only.
+  matchedOrderCount   Int?
+  unmatchedOrderCount Int?
   /// Batch-level courier delivery deductions; this is not a customer's order deliveryCharge.
   deliveryCharge      Decimal?                  @db.Decimal(14, 2)
   codCharge           Decimal?                  @db.Decimal(14, 2)
@@ -1970,39 +2008,10 @@ model CourierPayment {
   createdAt           DateTime                  @default(now()) @db.Timestamptz(3)
   updatedAt           DateTime                  @updatedAt @db.Timestamptz(3)
   associations        OrderPaymentAssociation[]
-  unmatchedRecords    CourierPaymentUnmatched[]
 
   @@unique([provider, paymentId])
   @@index([paidAt])
   @@index([status])
-}
-
-/// A courier reference on a payment that matched no order (spec 12.4).
-model CourierPaymentUnmatched {
-  id                String         @id @default(cuid())
-  courierPaymentId  String
-  courierPayment    CourierPayment @relation(fields: [courierPaymentId], references: [id], onDelete: Cascade)
-  reference         String         @db.VarChar(80)
-  invoice           String?        @db.VarChar(80)
-  consignmentId     String?        @db.VarChar(80)
-  trackingCode      String?        @db.VarChar(80)
-  unmatchedReason   String?        @db.VarChar(160)
-  collectedAmount   Decimal?       @db.Decimal(14, 2)
-  /// Courier-reported delivery deduction for this unmatched statement row.
-  deliveryCharge    Decimal?       @db.Decimal(14, 2)
-  codCharge         Decimal?       @db.Decimal(14, 2)
-  otherCharge       Decimal?       @db.Decimal(14, 2)
-  returnCharge      Decimal?       @db.Decimal(14, 2)
-  /// Original item-level statement row, with credential-like fields redacted.
-  rawPayload        Json?
-  /// Cleared once staff match the reference to an order.
-  resolvedAt        DateTime? @db.Timestamptz(3)
-  resolvedOrderId   String?
-  resolvedActorName String?        @db.VarChar(150)
-  createdAt         DateTime       @default(now()) @db.Timestamptz(3)
-
-  @@unique([courierPaymentId, reference])
-  @@index([courierPaymentId])
 }
 
 model OrderPaymentAssociation {

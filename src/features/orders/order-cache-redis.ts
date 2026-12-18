@@ -182,11 +182,11 @@ function safeOrderId(value: string): boolean {
 }
 
 function canonicalKey(prefix: string, orderId: string): string {
-  return `${prefix}:{order-detail-v1}:data:${orderId}`;
+  return `${prefix}:{order-detail-v2}:data:${orderId}`;
 }
 
 function generationFenceKey(prefix: string, orderId: string): string {
-  return `${prefix}:{order-detail-v1}:fence:${orderId}`;
+  return `${prefix}:{order-detail-v2}:fence:${orderId}`;
 }
 
 function allIndexKeys(refs: OrderCacheIndexRefs): string[] {
@@ -200,7 +200,7 @@ function allIndexKeys(refs: OrderCacheIndexRefs): string[] {
 }
 
 function validIndexKey(key: string): boolean {
-  return key.length <= 250 && /^[A-Za-z0-9:_-]{1,50}:\{order-detail-v1\}:[A-Za-z0-9:_-]{1,180}$/.test(key);
+  return key.length <= 250 && /^[A-Za-z0-9:_-]{1,50}:\{order-detail-v2\}:[A-Za-z0-9:_-]{1,180}$/.test(key);
 }
 
 function evalRedis(backend: CacheBackend, script: string, keys: string[], args: string[]): Promise<unknown> {

@@ -28,6 +28,8 @@ export function OrderFilters({
   q,
   from,
   to,
+  holdByDate,
+  holdEnd,
   channel,
   courier,
   settlement,
@@ -48,6 +50,8 @@ export function OrderFilters({
   q: string;
   from: string;
   to: string;
+  holdByDate: string;
+  holdEnd: boolean;
   channel: string;
   courier: string;
   settlement: string;
@@ -80,6 +84,8 @@ export function OrderFilters({
     if (q) params.set('q', q);
     if (from) params.set('from', from);
     if (to) params.set('to', to);
+    if (holdByDate) params.set('holdByDate', holdByDate);
+    if (holdEnd) params.set('holdEnd', '1');
     if (channel) params.set('channel', channel);
     if (courier) params.set('courier', courier);
     if (settlement) params.set('settlement', settlement);
@@ -92,7 +98,7 @@ export function OrderFilters({
     statuses.forEach((status) => params.append('status', status));
     if (lineStatus) params.set('lineStatus', lineStatus);
     return params;
-  }, [q, from, to, channel, courier, settlement, paymentStatus, district, product, isExchange, preorderAvailability, flag, statuses, lineStatus]);
+  }, [q, from, to, holdByDate, holdEnd, channel, courier, settlement, paymentStatus, district, product, isExchange, preorderAvailability, flag, statuses, lineStatus]);
 
   React.useEffect(() => {
     setTerm(q);
@@ -101,7 +107,7 @@ export function OrderFilters({
 
   React.useEffect(() => {
     setApplying(false);
-  }, [channel, settlement, paymentStatus, district, product, isExchange, preorderAvailability, courier, from, to, flag, lineStatus, currentStatus]);
+  }, [channel, settlement, paymentStatus, district, product, isExchange, preorderAvailability, courier, from, to, holdByDate, holdEnd, flag, lineStatus, currentStatus]);
 
   const runSearch = (event: React.FormEvent) => {
     event.preventDefault();
@@ -119,6 +125,18 @@ export function OrderFilters({
       <FilterField label="Order date">
         <DateRangeFilter from={from} to={to} label="Order date" formId={formId} className="w-full" />
       </FilterField>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <FilterField label="Hold by date">
+          <Input id="holdByDate" name="holdByDate" type="date" defaultValue={holdByDate} className="w-full" />
+        </FilterField>
+        <FilterField label="Hold-end">
+          <div className="flex min-h-10 items-center gap-2 rounded-md border px-3">
+            <input id="holdEnd" name="holdEnd" type="checkbox" value="1" defaultChecked={holdEnd} className="size-4 accent-primary" />
+            <label htmlFor="holdEnd" className="text-sm">Dates today or earlier</label>
+          </div>
+        </FilterField>
+      </div>
 
       <div className="grid gap-4 sm:grid-cols-2">
         <FilterField label="Order status">

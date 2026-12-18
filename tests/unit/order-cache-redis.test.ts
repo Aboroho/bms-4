@@ -81,8 +81,8 @@ redisDescribe('Redis Lua order-detail cache adapter', () => {
         ...allRefs.codeKeys,
         ...allRefs.phoneKeys,
         ...allRefs.consignmentKeys,
-        `${prefix}:{order-detail-v1}:fence:order-a`,
-        `${prefix}:{order-detail-v1}:fence:order-b`,
+        `${prefix}:{order-detail-v2}:fence:order-a`,
+        `${prefix}:{order-detail-v2}:fence:order-b`,
       ];
       await redis.del(...redisKeys);
     }

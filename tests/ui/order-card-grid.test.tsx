@@ -21,6 +21,7 @@ function cardData(id: string, code: string): OrderListCardData {
     code,
     orderHref: `/orders/${id}`,
     orderDate: '13 Dec 2026',
+    labels: [],
     storeName: 'Dhanmondi store',
     status: 'PENDING',
     isExchange: false,
@@ -62,7 +63,11 @@ describe('order card grid', () => {
       <OrderCardGrid
         items={[{
           id: 'order-1',
-          data: cardData('order-1', 'ORD-001'),
+          data: {
+            ...cardData('order-1', 'ORD-001'),
+            holdUntil: '30 Dec 2099',
+            labels: [{ id: 'label-1', text: 'Handle with care: extra-long label that should wrap on narrow screens', type: 'attention', source: 'MANUAL' }],
+          },
           details: <p>Complete order line and delivery snapshot</p>,
         }]}
       />,
@@ -76,6 +81,9 @@ describe('order card grid', () => {
     expect(toggle).toHaveClass('w-full');
     expect(screen.getByText('CONSIGNMENT-IDENTIFIER-THAT-IS-VERY-LONG-001')).toHaveClass('break-all');
     expect(screen.getByText('An exceptionally long delivery location that wraps rather than overflows')).toHaveClass('break-words');
+    expect(screen.getByText('Hold until')).toBeVisible();
+    expect(screen.getByText('30 Dec 2099')).toBeVisible();
+    expect(screen.getByText('Handle with care: extra-long label that should wrap on narrow screens')).toHaveClass('whitespace-normal', 'break-words');
     expect(screen.getByRole('link', { name: 'View' })).toBeVisible();
 
     toggle.focus();
@@ -106,6 +114,8 @@ describe('order card grid', () => {
     expect(article.firstElementChild).toHaveClass('grid-cols-2');
     expect(article).not.toHaveClass('overflow-x-auto');
     expect(screen.getByRole('button', { name: 'Show details for ORD-002' })).toBeInTheDocument();
+    expect(screen.queryByText('Hold until')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Order labels')).not.toBeInTheDocument();
   });
 
   it('keeps one card expanded at a time and keeps summary controls separate', async () => {

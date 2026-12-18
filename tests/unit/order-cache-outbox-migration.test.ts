@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 const migrationPath = join(process.cwd(), 'prisma/migrations/20261213160000_postgresql_current_baseline/migration.sql');
 const migration = readFileSync(migrationPath, 'utf8');
 const normalizedMigration = migration.replaceAll("''", "'");
+const holdUntilLabelsMigration = readFileSync(join(process.cwd(), 'prisma/migrations/20261213180000_order_labels_hold_until/migration.sql'), 'utf8');
 
 const triggerTables = [
   'Order',
@@ -36,6 +37,12 @@ describe('order cache outbox migration coverage', () => {
     expect(normalizedMigration).toContain('ON CONFLICT ("orderId") DO UPDATE SET');
     expect(normalizedMigration).toContain('"generation" = "OrderCacheOutbox"."generation" + 1');
     expect(normalizedMigration).toContain('SELECT NOT EXISTS (SELECT 1 FROM "Order" WHERE "id" = p_order_id)');
+  });
+
+  it('invalidates cached order details when labels are inserted, updated, or removed', () => {
+    expect(holdUntilLabelsMigration).toContain('CREATE TABLE "OrderLabel"');
+    expect(holdUntilLabelsMigration).toMatch(/AFTER INSERT OR UPDATE OR DELETE ON "OrderLabel"\s+FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger/);
+    expect(holdUntilLabelsMigration).toContain('"holdUntil" TIMESTAMPTZ(3)');
   });
 
   it('fans out exchange, order-line, courier-payment, customer, store, and Ecommerce-site dependencies', () => {

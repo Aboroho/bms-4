@@ -93,6 +93,12 @@ const moneyString = (value: unknown): string | null => {
 
 const asRows = (value: unknown): SteadfastBody[] => (Array.isArray(value) ? value.map(asObject).filter((row): row is SteadfastBody => row !== null) : []);
 
+function steadfastPaymentId(row: SteadfastBody, fallback?: string): string | null {
+  const candidates = [asString(row.payment_id), asString(row.id)].filter((value): value is string => Boolean(value));
+  const displayId = candidates.find((value) => /^SFC[-_ ]?[A-Za-z0-9][A-Za-z0-9._/-]*$/i.test(value));
+  return displayId ? normalizeSteadfastPaymentId(displayId) : candidates[0] ?? fallback ?? null;
+}
+
 function responseRows(body: SteadfastBody | null, keys: string[] = ['data', 'payments']): SteadfastBody[] {
   if (!body) return [];
   for (const key of keys) {
@@ -692,11 +698,11 @@ export const steadfastProvider: SteadfastProvider = {
       });
       const rows = responseRows(response, ['data', 'payments', 'results']);
       for (const row of rows) {
-        const rawPaymentId = asString(row.payment_id) ?? asString(row.id);
+        const rawPaymentId = steadfastPaymentId(row);
         // Preserve malformed list entries so the payment service can reject the
         // entire sync atomically instead of silently importing only some batches.
         payments.push({
-          paymentId: rawPaymentId ? normalizeSteadfastPaymentId(rawPaymentId) : '',
+          paymentId: rawPaymentId ?? '',
           status: asString(row.status) ?? asString(row.status_label) ?? 'unknown',
           statusLabel: asString(row.status_label),
           method: asString(row.method),
@@ -752,7 +758,7 @@ export const steadfastProvider: SteadfastProvider = {
       throw new CourierIntegrationError('steadfast', 'Steadfast payment detail contains an order row without any usable reference.');
     }
 
-    const resolvedPaymentId = asString(body.payment_id) ?? canonicalId;
+    const resolvedPaymentId = steadfastPaymentId(body, canonicalId) ?? canonicalId;
     const totalReceived =
       moneyString(body.total_received) ??
       moneyString(body.received_amount) ??
@@ -875,11 +881,9 @@ export const steadfastProvider: SteadfastProvider = {
   },
 };
 
-/** Strip the common Steadfast display prefix so SFC-88213 and 88213 are one payout. */
+/** Preserve the complete Steadfast payment identifier, including prefixes and letters. */
 export function normalizeSteadfastPaymentId(value: string): string {
-  const trimmed = value.trim();
-  const match = /^SFC[-_ ]?(\d+)$/i.exec(trimmed);
-  return match?.[1] ?? trimmed;
+  return value.trim();
 }
 
 /** Interpret the documented fraud response without turning null ratios into zero. */

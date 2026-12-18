@@ -11,7 +11,9 @@ import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
 import { resolveNotificationTx } from '@/lib/notifications';
 import { dec, money } from '@/lib/money';
-import { parseBusinessDate } from '@/lib/dates';
+import { businessDateKey, endOfBusinessDay, parseBusinessDate } from '@/lib/dates';
+import { isCalendarDate, isFutureBusinessDate, synchronizeHoldUntilNote } from '@/features/orders/hold-until';
+import { fromPrismaOrderLabelType, normalizeOrderLabelText, toPrismaOrderLabelType, type OrderLabelType } from '@/features/orders/order-labels';
 import { normalizePhone } from '@/lib/validation/phone';
 import { canonicalDistrict } from '@/lib/geo/bd-locations';
 import { applyMovements, getAvailability } from '@/features/inventory/service';
@@ -23,6 +25,7 @@ import {
   IN_FLIGHT_LINE_STATUSES,
   MANUAL_ORDER_STATUSES,
   POST_DISPATCH_ORDER_STATUSES,
+  PRE_DISPATCH_ORDER_STATUSES,
   lineStatusForOrderTarget,
   lineStatusHoldsReservation,
   ORDER_STATUS_LABELS,
@@ -62,7 +65,12 @@ const ORDER_LIST_SELECT = {
   collectedAmount: true,
   createdByName: true,
   orderDate: true,
+  holdUntil: true,
   createdAt: true,
+  labels: {
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: { id: true, text: true, type: true, source: true, createdByName: true, createdAt: true },
+  },
   dispatchedAt: true,
   isExchange: true,
   originalOrderId: true,
@@ -122,6 +130,31 @@ function requireChannelDetails(input: { channel: string; customerName: string; c
   if (input.deliveryAddress.trim().length < 3) missing.deliveryAddress = ['Enter the delivery address'];
   if (input.deliveryDistrict.trim().length < 2) missing.deliveryDistrict = ['Choose the district'];
   if (Object.keys(missing).length > 0) throw new ValidationError('Add the customer and delivery details for this channel.', missing);
+}
+
+/** Parse a date-only hold request in the business timezone, retaining an unchanged date after it expires. */
+function resolveHoldUntil(value: string | null | undefined, existing: Date | null = null): Date | null {
+  if (value === undefined) return existing;
+  if (value === null) return null;
+  const dateKey = value.trim();
+  if (!dateKey) return null;
+  if (existing && businessDateKey(existing) === dateKey) return existing;
+  if (!isFutureBusinessDate(dateKey)) {
+    throw new ValidationError('Hold until must be a valid date later than today.', { holdUntil: ['Choose a date after today.'] });
+  }
+  return parseBusinessDate(dateKey);
+}
+
+function holdUntilKey(value: Date | null): string | null {
+  return value ? businessDateKey(value) : null;
+}
+
+function holdUntilNote(note: string | null | undefined, dateKey: string | null): string | null {
+  const result = synchronizeHoldUntilNote(note, dateKey);
+  if (result && result.length > 1000) {
+    throw new ValidationError('The internal note is too long after adding the Hold until note.', { internalNote: ['Keep the internal note under 1000 characters.'] });
+  }
+  return result;
 }
 
 async function writeStatusHistory(
@@ -280,11 +313,16 @@ export async function createOrder(
     }
 
     const inStore = input.channel === 'IN_STORE';
-    if (inStore && (input.initialStatus === 'PRE_ORDER' || input.initialStatus === 'ON_HOLD')) {
-      throw new ValidationError('A counter sale cannot be a pre-order or on hold — the goods leave with the customer.', {
-        initialStatus: ['Not available for an in-store sale'],
-      });
+    const requestedHoldUntil = input.holdUntil ?? null;
+    const holdUntil = resolveHoldUntil(requestedHoldUntil);
+    if (inStore && (holdUntil || input.initialStatus === 'PRE_ORDER' || input.initialStatus === 'ON_HOLD')) {
+      const fieldErrors: Record<string, string[]> = {};
+      if (holdUntil) fieldErrors.holdUntil = ['Not available for an in-store sale'];
+      if (input.initialStatus === 'PRE_ORDER' || input.initialStatus === 'ON_HOLD') fieldErrors.initialStatus = ['Not available for an in-store sale'];
+      throw new ValidationError('A counter sale cannot have a Hold until date, be a pre-order, or be on hold — the goods leave with the customer.', fieldErrors);
     }
+    // A requested delivery date parks the order unless the user explicitly chose Pre-order.
+    const initialStatus = holdUntil && input.initialStatus !== 'PRE_ORDER' ? 'ON_HOLD' : input.initialStatus;
 
     /*
      * §2: a single line beyond Available makes the whole order a Pre-order —
@@ -298,12 +336,12 @@ export async function createOrder(
       : input.lines.filter((line) => line.quantity > (availability.get(line.stockItemId)?.available ?? 0));
     const requestedStatus: OrderLineStatus = inStore
       ? 'DELIVERED'
-      : input.initialStatus === 'ON_HOLD'
+      : initialStatus === 'ON_HOLD'
         ? 'ON_HOLD'
-        : input.initialStatus === 'PRE_ORDER'
+        : initialStatus === 'PRE_ORDER'
           ? 'PRE_ORDER'
           : 'PENDING';
-    const keepPaused = input.initialStatus === 'ON_HOLD' || input.initialStatus === 'PRE_ORDER';
+    const keepPaused = initialStatus === 'ON_HOLD' || initialStatus === 'PRE_ORDER';
     const lineStatus: OrderLineStatus = shortLines.length > 0 && !keepPaused ? 'PRE_ORDER' : requestedStatus;
     const status = deriveOrderStatus(input.lines.map((line) => ({ status: lineStatus, quantity: line.quantity }))) ?? 'PENDING';
 
@@ -313,6 +351,7 @@ export async function createOrder(
         channel: input.channel,
         storeId: input.storeId,
         orderDate: input.orderDate ? parseBusinessDate(input.orderDate) : new Date(),
+        holdUntil,
         status,
         courierStatus: 'NOT_BOOKED',
         settlementStatus: inStore ? 'SETTLED' : 'UNSETTLED',
@@ -324,7 +363,7 @@ export async function createOrder(
         deliveryDistrict: input.deliveryDistrict,
         deliveryUpazila: input.deliveryUpazila,
         deliveryNote: input.deliveryNote,
-        internalNote: input.internalNote,
+        internalNote: holdUntilNote(input.internalNote, requestedHoldUntil),
         courierNote: (input.courierNote ?? null),
         grossAmount: totals.grossAmount,
         lineDiscountTotal: totals.lineDiscountTotal,
@@ -444,7 +483,13 @@ export async function createOrder(
       to: status,
       scope: 'ORDER',
       user,
-      reason: shortLines.length > 0 ? 'Created as a pre-order (stock short)' : inStore ? 'In-store sale' : undefined,
+      reason: shortLines.length > 0
+        ? 'Created as a pre-order (stock short)'
+        : inStore
+          ? 'In-store sale'
+          : requestedHoldUntil && status === 'ON_HOLD'
+            ? `Order hold until - ${requestedHoldUntil}`
+            : undefined,
     });
     if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: order.id } });
     await recordActivity(tx, user, {
@@ -515,6 +560,8 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
         courierStatus: true,
         settlementStatus: true,
         customerId: true,
+        holdUntil: true,
+        internalNote: true,
         lines: {
           select: {
             id: true, stockItemId: true, quantity: true, status: true, productTitle: true, variantLabel: true,
@@ -542,6 +589,15 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
     }
     if ((dispatchedOrLater || courierBooked || order.settlementStatus === 'SETTLED') && (input.reason?.trim().length ?? 0) < 5) {
       throw new ValidationError('An edit after dispatch, courier booking, or settlement requires a reason of at least 5 characters.', { reason: ['Required'] });
+    }
+
+    const holdUntil = resolveHoldUntil(input.holdUntil, order.holdUntil);
+    const holdUntilDateKey = holdUntilKey(holdUntil);
+    const noteInput = input.internalNote === undefined ? order.internalNote : input.internalNote;
+    const internalNote = holdUntilNote(noteInput, holdUntilDateKey);
+    const shouldTransitionToHold = Boolean(holdUntil) && order.status !== 'ON_HOLD' && order.status !== 'PRE_ORDER';
+    if (shouldTransitionToHold && !PRE_DISPATCH_ORDER_STATUSES.includes(order.status)) {
+      throw new ValidationError('A Hold until date can only be set on a pre-dispatch order.', { holdUntil: ['This order is no longer in a holdable workflow state.'] });
     }
 
     const requestedIds = input.lines.map((line) => line.stockItemId);
@@ -765,7 +821,8 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
         deliveryDistrict: input.deliveryDistrict,
         deliveryUpazila: input.deliveryUpazila,
         deliveryNote: input.deliveryNote,
-        internalNote: input.internalNote,
+        internalNote,
+        holdUntil,
         courierNote: input.courierNote ?? null,
         grossAmount: totals.grossAmount,
         lineDiscountTotal: totals.lineDiscountTotal,
@@ -783,18 +840,160 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
       },
     });
     if (claimed.count !== 1) throw new VersionConflictError('order');
-    await recalculateOrderProfitLoss(tx, order.id);
+    const statusChange = shouldTransitionToHold
+      ? await changeOrderStatus(user, {
+          orderId: order.id,
+          status: 'ON_HOLD',
+          reason: holdUntilDateKey ? `Order hold until - ${holdUntilDateKey}` : 'Order placed on hold with a requested date',
+        }, tx)
+      : null;
+    if (!statusChange) await recalculateOrderProfitLoss(tx, order.id);
     await recordActivity(tx, user, {
       module: 'orders',
       action: dispatchedOrLater ? 'ORDER_EDITED_AFTER_DISPATCH' : 'ORDER_UPDATED',
       entityType: 'Order',
       entityId: order.id,
       entityRef: order.code,
+      storeId: order.storeId,
       reason: input.reason ?? null,
-      beforeData: { lines: order.lines.length, status: order.status },
-      afterData: { collectable: totals.customerCollectable.toString(), lines: input.lines.length },
+      beforeData: { lines: order.lines.length, status: order.status, holdUntil: holdUntilKey(order.holdUntil) },
+      afterData: { collectable: totals.customerCollectable.toString(), lines: input.lines.length, status: statusChange?.to ?? order.status, holdUntil: holdUntilDateKey },
     });
     if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: order.id } });
+  });
+}
+
+function requireManualOrderLabelPermission(user: SessionUser): void {
+  if (!user.isAdministrator && !user.permissions.has('orders.labels.manage')) {
+    throw new ForbiddenError('You need the "orders.labels.manage" permission to manage manual order labels.');
+  }
+}
+
+function normalizedLabelInput(text: string): { text: string; normalizedText: string } {
+  const normalizedText = normalizeOrderLabelText(text);
+  if (!normalizedText) throw new ValidationError('Enter a label.');
+  if (normalizedText.length > 100) throw new ValidationError('Labels are limited to 100 characters.');
+  return { text: text.trim().replace(/\s+/g, ' '), normalizedText };
+}
+
+/** Manual labels are independent of lifecycle status and are scoped by store access. */
+export async function addManualOrderLabel(
+  user: SessionUser,
+  input: { orderId: string; text: string; type: OrderLabelType },
+): Promise<{ id: string; created: boolean }> {
+  requireManualOrderLabelPermission(user);
+  const labelText = normalizedLabelInput(input.text);
+  return withTransaction(async (tx) => {
+    const order = await tx.order.findUnique({ where: { id: input.orderId }, select: { id: true, code: true, storeId: true } });
+    if (!order) throw new NotFoundError('Order');
+    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    const type = toPrismaOrderLabelType(input.type);
+    const existing = await tx.orderLabel.findUnique({ where: { orderId_normalizedText: { orderId: order.id, normalizedText: labelText.normalizedText } } });
+    if (existing) {
+      if (existing.type !== type) throw new ConflictError('A label with this text already exists with a different type.');
+      return { id: existing.id, created: false };
+    }
+    const created = await tx.orderLabel.create({
+      data: {
+        orderId: order.id,
+        ...labelText,
+        type,
+        source: 'MANUAL',
+        createdById: user.id,
+        createdByName: user.name,
+      },
+      select: { id: true, text: true, normalizedText: true, type: true, source: true },
+    });
+    await recordActivity(tx, user, {
+      module: 'orders',
+      action: 'ORDER_LABEL_ADDED',
+      entityType: 'Order',
+      entityId: order.id,
+      entityRef: order.code,
+      storeId: order.storeId,
+      afterData: { label: { id: created.id, text: created.text, type: fromPrismaOrderLabelType(created.type), source: created.source } },
+    });
+    return { id: created.id, created: true };
+  });
+}
+
+/** Manual deletion is limited to manually-created labels; system labels are reconciled by their owning rule. */
+export async function removeManualOrderLabel(
+  user: SessionUser,
+  input: { orderId: string; labelId: string },
+): Promise<void> {
+  requireManualOrderLabelPermission(user);
+  await withTransaction(async (tx) => {
+    const order = await tx.order.findUnique({ where: { id: input.orderId }, select: { id: true, code: true, storeId: true } });
+    if (!order) throw new NotFoundError('Order');
+    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    const label = await tx.orderLabel.findUnique({ where: { id: input.labelId } });
+    if (!label || label.orderId !== order.id) throw new NotFoundError('Order label');
+    if (label.source !== 'MANUAL') throw new ForbiddenError('System-generated labels cannot be removed manually.');
+    await tx.orderLabel.delete({ where: { id: label.id } });
+    await recordActivity(tx, user, {
+      module: 'orders',
+      action: 'ORDER_LABEL_REMOVED',
+      entityType: 'Order',
+      entityId: order.id,
+      entityRef: order.code,
+      storeId: order.storeId,
+      beforeData: { label: { id: label.id, text: label.text, type: fromPrismaOrderLabelType(label.type), source: label.source } },
+    });
+  });
+}
+
+/** Idempotent hook for automation: system labels can be safely reconciled by normalized text. */
+export async function upsertSystemOrderLabel(
+  tx: Tx,
+  input: { orderId: string; text: string; type: OrderLabelType },
+): Promise<{ id: string }> {
+  const labelText = normalizedLabelInput(input.text);
+  const order = await tx.order.findUnique({ where: { id: input.orderId }, select: { id: true, code: true, storeId: true } });
+  if (!order) throw new NotFoundError('Order');
+  const type = toPrismaOrderLabelType(input.type);
+  const existing = await tx.orderLabel.findUnique({ where: { orderId_normalizedText: { orderId: order.id, normalizedText: labelText.normalizedText } } });
+  const label = existing
+    ? await tx.orderLabel.update({
+        where: { id: existing.id },
+        data: { ...labelText, type, source: 'SYSTEM', createdById: null, createdByName: null },
+        select: { id: true, text: true, type: true, source: true },
+      })
+    : await tx.orderLabel.create({
+        data: { orderId: order.id, ...labelText, type, source: 'SYSTEM' },
+        select: { id: true, text: true, type: true, source: true },
+      });
+  if (!existing || existing.text !== label.text || existing.type !== label.type || existing.source !== label.source) {
+    await recordActivity(tx, null, {
+      module: 'orders',
+      action: existing ? 'SYSTEM_ORDER_LABEL_UPDATED' : 'SYSTEM_ORDER_LABEL_ADDED',
+      entityType: 'Order',
+      entityId: order.id,
+      entityRef: order.code,
+      storeId: order.storeId,
+      beforeData: existing ? { label: { id: existing.id, text: existing.text, type: fromPrismaOrderLabelType(existing.type), source: existing.source } } : undefined,
+      afterData: { label: { id: label.id, text: label.text, type: fromPrismaOrderLabelType(label.type), source: label.source } },
+    });
+  }
+  return { id: label.id };
+}
+
+/** Remove a system annotation only from the system rule that owns it. */
+export async function removeSystemOrderLabel(tx: Tx, input: { orderId: string; text: string }): Promise<void> {
+  const { normalizedText } = normalizedLabelInput(input.text);
+  const label = await tx.orderLabel.findUnique({ where: { orderId_normalizedText: { orderId: input.orderId, normalizedText } } });
+  if (!label || label.source !== 'SYSTEM') return;
+  const order = await tx.order.findUnique({ where: { id: input.orderId }, select: { id: true, code: true, storeId: true } });
+  if (!order) throw new NotFoundError('Order');
+  await tx.orderLabel.delete({ where: { id: label.id } });
+  await recordActivity(tx, null, {
+    module: 'orders',
+    action: 'SYSTEM_ORDER_LABEL_REMOVED',
+    entityType: 'Order',
+    entityId: order.id,
+    entityRef: order.code,
+    storeId: order.storeId,
+    beforeData: { label: { id: label.id, text: label.text, type: fromPrismaOrderLabelType(label.type), source: label.source } },
   });
 }
 
@@ -1508,6 +1707,10 @@ export type OrderListFilters = {
   district?: string;
   from?: string;
   to?: string;
+  /** Exact requested Hold until business date. */
+  holdByDate?: string;
+  /** Hold dates at or before the current Asia/Dhaka business day. */
+  holdEnd?: boolean;
 };
 
 async function preOrderIdsByAvailability(availability: 'AVAILABLE' | 'UNAVAILABLE'): Promise<string[]> {
@@ -1584,6 +1787,19 @@ async function orderListConditions(params: OrderListFilters, includeStatus: bool
   }
   if (params.from) conditions.push({ orderDate: { gte: new Date(`${params.from}T00:00:00.000Z`) } });
   if (params.to) conditions.push({ orderDate: { lte: new Date(`${params.to}T23:59:59.999Z`) } });
+  if (params.holdByDate || params.holdEnd) {
+    const holdConditions: Prisma.OrderWhereInput[] = [
+      { status: { in: ['ON_HOLD', 'PRE_ORDER'] } },
+      { holdUntil: { not: null } },
+    ];
+    if (params.holdByDate) {
+      if (!isCalendarDate(params.holdByDate)) throw new ValidationError('Use a valid YYYY-MM-DD date for Hold by date.');
+      const start = parseBusinessDate(params.holdByDate);
+      holdConditions.push({ holdUntil: { gte: start, lte: endOfBusinessDay(start) } });
+    }
+    if (params.holdEnd) holdConditions.push({ holdUntil: { lte: endOfBusinessDay(new Date()) } });
+    conditions.push(...holdConditions);
+  }
   if (params.preorderAvailability) conditions.push({ id: { in: await preOrderIdsByAvailability(params.preorderAvailability) } });
   if (params.q) {
     const digits = params.q.replace(/[^\d]/g, '');

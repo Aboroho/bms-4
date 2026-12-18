@@ -3,8 +3,8 @@ import { Prisma } from '@prisma/client';
 import { normalizePhone } from '@/lib/validation/phone';
 
 export const ORDER_DETAIL_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60;
-const ORDER_CACHE_KEY_VERSION = 'order-detail-v1';
-const CACHE_VALUE_MARKER = '__bms_order_detail_cache_v1__';
+const ORDER_CACHE_KEY_VERSION = 'order-detail-v2';
+const CACHE_VALUE_MARKER = '__bms_order_detail_cache_v2__';
 
 export type OrderCacheIndexRefs = {
   dataKeys: string[];
@@ -26,7 +26,7 @@ export type OrderCacheSnapshot<T> = {
 };
 
 export type EncodedOrderCacheEntry<T> = {
-  version: 1;
+  version: 2;
   orderId: string;
   generation: string;
   payload: T;
@@ -186,7 +186,7 @@ export function parseOrderCacheIndexRefs(value: unknown): OrderCacheIndexRefs | 
   }
   // Only cache-namespace keys can be supplied to the Lua scripts.
   const everyKey = allKeys(parsed as OrderCacheIndexRefs);
-  if (everyKey.some((key) => !/^[A-Za-z0-9:_-]{1,50}:\{order-detail-v1\}:[A-Za-z0-9:_-]{1,180}$/.test(key))) return null;
+  if (everyKey.some((key) => !/^[A-Za-z0-9:_-]{1,50}:\{order-detail-v2\}:[A-Za-z0-9:_-]{1,180}$/.test(key))) return null;
   return parsed as OrderCacheIndexRefs;
 }
 
@@ -262,6 +262,12 @@ function isOrderAggregate(value: unknown, expectedId: string): value is Record<s
   if (!isRecord(value) || value.id !== expectedId || typeof value.code !== 'string' || !value.code.trim()) return false;
   if (!isRecord(value.store) || typeof value.store.id !== 'string' || typeof value.store.name !== 'string') return false;
   if (!(value.orderDate instanceof Date) || !(value.createdAt instanceof Date) || !(value.grossAmount instanceof Prisma.Decimal)) return false;
+  // Cache entries from before hold dates/labels were selected must be reloaded.
+  if (value.holdUntil !== null && !(value.holdUntil instanceof Date)) return false;
+  if (!Array.isArray(value.labels) || !value.labels.every((label) =>
+    isRecord(label) && typeof label.id === 'string' && typeof label.text === 'string' &&
+    typeof label.type === 'string' && typeof label.source === 'string' && label.createdAt instanceof Date,
+  )) return false;
   // Required to distinguish current order-detail cache payloads from legacy
   // entries written before the packaged-at timeline milestone was added.
   if (value.packagedAt !== null && !(value.packagedAt instanceof Date)) return false;
@@ -295,7 +301,7 @@ export function serializeOrderCacheEntry<T extends { id: string; code: string }>
   if (!/^\d+$/.test(generation) || !isOrderAggregate(aggregate, aggregate.id) || !Number.isFinite(maxEntryBytes) || maxEntryBytes < 0) return null;
   try {
     const envelope: EncodedOrderCacheEntry<unknown> = {
-      version: 1,
+      version: 2,
       orderId: aggregate.id,
       generation,
       payload: encodeTagged(aggregate, new WeakSet<object>()),
@@ -320,7 +326,7 @@ export function parseOrderCacheEntry<T extends { id: string; code: string }>(
   } catch {
     return null;
   }
-  if (!isRecord(decoded) || decoded.version !== 1 || decoded.orderId !== expectedId || typeof decoded.generation !== 'string' || !/^\d+$/.test(decoded.generation)) return null;
+  if (!isRecord(decoded) || decoded.version !== 2 || decoded.orderId !== expectedId || typeof decoded.generation !== 'string' || !/^\d+$/.test(decoded.generation)) return null;
   let aggregate: unknown;
   try {
     aggregate = decodeTagged(decoded.payload);

@@ -21,7 +21,7 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
     'EcommerceTrackingLog', 'EcommerceTrackingEvent', 'EcommerceIdempotencyRecord',
     'EcommerceSiteConfig', 'EcommerceTrackingConfig', 'EcommerceApiCredential', 'EcommerceCoupon',
     'EcommerceSiteProduct', 'EcommerceSiteStore', 'EcommerceCustomerAccount', 'EcommerceSite',
-    'CourierPaymentUnmatched', 'OrderPaymentAssociation', 'CourierEvent', 'CourierStatusOverride',
+    'OrderPaymentAssociation', 'CourierEvent', 'CourierStatusOverride',
     'CourierConsignment', 'Notification', 'OrderStatusHistory', 'OrderDeliveryLog',
     'ExchangeLink', 'Refund', 'ReturnEntry', 'InventoryMovement', 'OrderLine', 'Order', 'OrderCacheOutbox',
     'PurchaseReceiptLine', 'PurchaseReceipt', 'PurchaseLine', 'Purchase', 'Supplier',

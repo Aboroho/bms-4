@@ -8,6 +8,7 @@ import { CopyButton } from '@/components/shared/copy-button';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
 import { OrderRowActions } from '@/features/orders/components/order-row-actions';
+import { OrderLabelBadges } from '@/features/orders/components/order-label-badges';
 import type { OrderListCardData } from '@/features/orders/components/order-list-card-data';
 
 type OrderListCardDesktopUIProps = {
@@ -50,12 +51,18 @@ export function OrderListCardDesktopUI({ data, details, expanded, onToggle }: Or
           <div className="grid min-w-0 grid-cols-2 gap-3">
             <MetadataField label="Order date" icon={CalendarDays}>{data.orderDate}</MetadataField>
             <MetadataField label="Store" icon={Store}>{data.storeName}</MetadataField>
+            {data.holdUntil ? (
+              <div className="col-span-2">
+                <MetadataField label="Hold until" icon={CalendarDays}>{data.holdUntil}</MetadataField>
+              </div>
+            ) : null}
           </div>
 
           <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-border/70 pt-3">
             <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Order status</span>
             <StatusBadge status={data.status} label={data.statusLabel} className="max-w-full break-words text-xs" />
           </div>
+          <OrderLabelBadges labels={data.labels} />
         </section>
 
         {/* Customer details stay in one generous column for long names/locations. */}

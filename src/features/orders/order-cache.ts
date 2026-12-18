@@ -24,7 +24,12 @@ const ORDER_DETAIL_SELECT = {
   code: true,
   channel: true,
   orderDate: true,
+  holdUntil: true,
   createdAt: true,
+  labels: {
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: { id: true, text: true, type: true, source: true, createdByName: true, createdAt: true },
+  },
   confirmedAt: true,
   packagedAt: true,
   dispatchedAt: true,

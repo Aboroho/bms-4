@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { holdUntilDateInput } from '@/features/orders/schemas';
 import { idempotencyKey, optionalMoney, optionalText, positiveInt, requiredMoney } from '@/lib/validation/primitives';
 
 const reasonKind = z.enum(['CUSTOMER_REJECTED', 'WRONG_SIZE', 'DEFECTIVE', 'WRONG_ITEM', 'COURIER_RETURN', 'OTHER']);
@@ -86,7 +87,9 @@ export const createExchangeOrderSchema = z.object({
   selections: z.array(exchangeSelectionSchema).min(1, 'Select the items being exchanged').max(100),
   storeId: z.string().min(1, 'Choose a store'),
   channel: z.enum(['FACEBOOK', 'IN_STORE', 'OTHER', 'WEBSITE']),
+  /** Legacy placed-date input remains accepted; the dashboard sends holdUntil. */
   orderDate: z.string().trim().max(40).optional(),
+  holdUntil: holdUntilDateInput,
   customerId: z.string().nullish().transform((value) => (value ? value : null)),
   customerName: z.string().trim().min(2, 'Enter the customer name').max(150),
   customerPhone: z.string().trim().min(1, 'Enter the customer phone'),

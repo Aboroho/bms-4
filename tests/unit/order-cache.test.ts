@@ -159,7 +159,9 @@ type TestAggregate = {
   originalOrder: { id: string; code: string } | null;
   ecommerceOrder: { site: { id: string } } | null;
   orderDate: Date;
+  holdUntil: Date | null;
   createdAt: Date;
+  labels: Array<{ id: string; text: string; type: string; source: string; createdAt: Date }>;
   packagedAt: Date | null;
   grossAmount: Prisma.Decimal;
   lines: Array<{ id: string; stockItemId: string; productTitle: string; sku: string; quantity: number; status: string; unitPrice: Prisma.Decimal }>;
@@ -190,7 +192,9 @@ function aggregate(id: string, fields: Partial<TestAggregate> = {}): TestAggrega
     originalOrder: null,
     ecommerceOrder: null,
     orderDate: new Date('2026-12-13T12:00:00.000Z'),
+    holdUntil: null,
     createdAt: new Date('2026-12-13T12:00:00.000Z'),
+    labels: [],
     packagedAt: null,
     grossAmount: new Prisma.Decimal('105.40'),
     lines: [{ id: `line-${id}`, stockItemId: 'stock-1', productTitle: 'Cache Item', sku: 'CACHE-ITEM', quantity: 2, status: 'PENDING', unitPrice: new Prisma.Decimal('52.70') }],
@@ -335,7 +339,7 @@ describe('Redis order-detail cache core', () => {
   });
 
   it('rejects malformed/colliding Prisma-value tags and bounds serialized cache entries', () => {
-    const marker = '__bms_order_detail_cache_v1__';
+    const marker = '__bms_order_detail_cache_v2__';
     const value = aggregate('order-safe-serialization', {
       rawJson: { [marker]: { type: 'date', value: '2026-12-13T12:00:00.000Z' } },
     });

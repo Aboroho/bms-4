@@ -10,6 +10,7 @@ import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { MobileCreateFabButton } from '@/components/shared/mobile-create-fab';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -335,6 +336,20 @@ export function ResyncCourierPaymentButton({ paymentId }: { paymentId: string })
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
   const [pending, setPending] = React.useState(false);
+  const [result, setResult] = React.useState<{
+    matched: number;
+    unmatched: number;
+    totalOrderCount: number;
+    matchedOrders: string[];
+    unmatchedRows: Array<{
+      reference: string;
+      consignmentId: string | null;
+      invoice: string | null;
+      trackingCode: string | null;
+      reason: string;
+      canManualMatch: boolean;
+    }>;
+  } | null>(null);
 
   const resync = async () => {
     setPending(true);
@@ -344,7 +359,7 @@ export function ResyncCourierPaymentButton({ paymentId }: { paymentId: string })
       toast.error(response.error);
       return;
     }
-    toast.success(`Payment resynced: ${response.data.matched} order(s) matched, ${response.data.unmatched} reference(s) unmatched.`);
+    setResult(response.data);
     setOpen(false);
     router.refresh();
   };
@@ -363,6 +378,7 @@ export function ResyncCourierPaymentButton({ paymentId }: { paymentId: string })
           <ul className="list-disc space-y-1 pl-4 text-xs">
             <li>Stale automatic matches will be removed and courier-payment data on those orders cleared.</li>
             <li>Manual matches and their manually entered amounts and charges will be preserved.</li>
+            <li>Unmatched courier rows are shown in the results but are not saved as local orders.</li>
             <li>If fetching or validation fails, the payment and its orders remain unchanged.</li>
           </ul>
         }
@@ -371,6 +387,52 @@ export function ResyncCourierPaymentButton({ paymentId }: { paymentId: string })
         loading={pending}
         onConfirm={() => void resync()}
       />
+      <Dialog open={result !== null} onOpenChange={(next) => { if (!next) setResult(null); }}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Payment resync complete</DialogTitle>
+            <DialogDescription>
+              {result?.matched ?? 0} matched and {result?.unmatched ?? 0} unmatched of {result?.totalOrderCount ?? 0} courier order(s).
+              Unmatched details are transient and were not saved.
+            </DialogDescription>
+          </DialogHeader>
+          {result ? (
+            <Tabs defaultValue="matched" className="space-y-3">
+              <TabsList aria-label="Resync reconciliation results">
+                <TabsTrigger value="matched">Matched ({result.matched})</TabsTrigger>
+                <TabsTrigger value="unmatched">Unmatched ({result.unmatched})</TabsTrigger>
+              </TabsList>
+              <TabsContent value="matched" className="max-h-64 overflow-y-auto rounded-md border p-3">
+                {result.matchedOrders.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No courier rows matched a system order.</p>
+                ) : (
+                  <ul className="space-y-1 text-sm">
+                    {result.matchedOrders.map((code) => <li key={code} className="font-mono">{code}</li>)}
+                  </ul>
+                )}
+              </TabsContent>
+              <TabsContent value="unmatched" className="max-h-64 space-y-2 overflow-y-auto">
+                {result.unmatchedRows.length === 0 ? (
+                  <p className="rounded-md border p-3 text-sm text-muted-foreground">No unmatched courier orders.</p>
+                ) : result.unmatchedRows.map((row) => (
+                  <div key={row.reference} className="rounded-md border p-3 text-xs">
+                    <p className="font-mono font-medium">{row.reference}</p>
+                    <p className="break-all text-muted-foreground">
+                      {row.consignmentId ? `Consignment ${row.consignmentId}` : 'No consignment ID'}
+                      {row.invoice ? ` · invoice ${row.invoice}` : ''}
+                      {row.trackingCode ? ` · tracking ${row.trackingCode}` : ''}
+                    </p>
+                    <p className="text-muted-foreground">{row.reason}</p>
+                  </div>
+                ))}
+              </TabsContent>
+            </Tabs>
+          ) : null}
+          <DialogFooter>
+            <Button onClick={() => setResult(null)}>Done</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

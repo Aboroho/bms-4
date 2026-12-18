@@ -17,6 +17,7 @@ import { OrderBulkBar } from '@/features/orders/components/order-bulk-bar';
 import { OrderCardGrid, type OrderCardGridItem } from '@/features/orders/components/order-card-grid';
 import { OrderExpandedRow } from '@/features/orders/components/order-expanded-row';
 import { OrderFilters } from '@/features/orders/components/order-filters';
+import { isCalendarDate } from '@/features/orders/hold-until';
 import { buildOrderListCardData } from '@/features/orders/components/order-list-card-data';
 import { rowTargets } from '@/features/orders/components/order-list-card';
 import { SendAllToCourier } from '@/features/orders/components/send-all-to-courier';
@@ -68,6 +69,9 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const district = first('district');
   const from = first('from');
   const to = first('to');
+  const holdByDateValue = first('holdByDate');
+  const holdByDate = isCalendarDate(holdByDateValue) ? holdByDateValue : '';
+  const holdEnd = ['1', 'true'].includes(first('holdEnd').toLowerCase());
   const page = Math.max(1, Number(first('page') || 1));
 
   // Only administrators browse across stores; everyone else is scoped.
@@ -90,6 +94,8 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     district: district || undefined,
     from: from || undefined,
     to: to || undefined,
+    holdByDate: holdByDate || undefined,
+    holdEnd,
     storeId,
   };
 
@@ -127,11 +133,11 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const grandTotal = Object.values(totalsByStatus).reduce((sum, value) => sum + value, 0);
 
   const activeFilterCount =
-    [channel, settlement, preorderAvailability, paymentStatus, district, product, isExchange, courierProvider, lineStatus, flag, from || to]
-      .filter(Boolean).length + (statuses.length > 0 ? 1 : 0);
+    [channel, settlement, preorderAvailability, paymentStatus, district, product, isExchange, courierProvider, lineStatus, flag, from || to, holdByDate]
+      .filter(Boolean).length + (statuses.length > 0 ? 1 : 0) + (holdEnd ? 1 : 0);
   const hasActiveFilters = Boolean(
     q || statuses.length > 0 || lineStatus || courier || settlement || preorderAvailability || flag || channel || customerName || phone ||
-    paymentStatus || product || isExchange || district || from || to,
+    paymentStatus || product || isExchange || district || from || to || holdByDate || holdEnd,
   );
 
   const query = (overrides: Record<string, string | string[] | undefined>) => {
@@ -153,6 +159,8 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       district,
       from,
       to,
+      holdByDate,
+      holdEnd: holdEnd ? '1' : undefined,
       ...overrides,
     };
     for (const [key, value] of Object.entries(base)) {
@@ -205,7 +213,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const canSendAllVisibleConfirmed =
     canBookCourier && statuses.length === 1 && statuses[0] === 'CONFIRMED' &&
     !lineStatus && !courier && !settlement && !preorderAvailability && !flag && !channel && !customerName && !phone &&
-    !paymentStatus && !product && !isExchange && !from && !to;
+    !paymentStatus && !product && !isExchange && !from && !to && !holdByDate && !holdEnd;
 
   const emptyAction = hasActiveFilters ? (
     <Button asChild size="sm" variant="outline">
@@ -249,6 +257,8 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         q={q}
         from={from}
         to={to}
+        holdByDate={holdByDate}
+        holdEnd={holdEnd}
         channel={channel}
         courier={courierProvider}
         settlement={settlement}

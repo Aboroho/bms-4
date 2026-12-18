@@ -34,10 +34,12 @@ type Candidate = {
 export function MatchOrderDialog({
   paymentId,
   unmatchedReference,
+  unmatchedConsignmentId,
   trigger,
 }: {
   paymentId: string;
   unmatchedReference?: string | null;
+  unmatchedConsignmentId?: string | null;
   trigger?: React.ReactNode;
 }) {
   const router = useRouter();
@@ -117,13 +119,14 @@ export function MatchOrderDialog({
   const canReview = Boolean(
     selected &&
       collectedAmount.trim() &&
+      (!unmatchedConsignmentId || selected.consignmentId === unmatchedConsignmentId) &&
       [collectedAmount, deliveryCharge, codCharge, otherCharge, returnCharge].every(validMoneyInput) &&
       !pending,
   );
 
   return (
     <>
-      <span onClick={() => setOpen(true)} className="contents">
+      <span onClick={() => { setQ(unmatchedConsignmentId ?? ''); setOpen(true); }} className="contents">
         {trigger ?? (
           <Button size="sm" variant="outline">
             <Link2 className="size-3.5" /> Add order manually
@@ -137,7 +140,7 @@ export function MatchOrderDialog({
         title={unmatchedReference ? 'Manually match courier reference' : 'Add order manually'}
         description={
           unmatchedReference
-            ? `Assign reference ${unmatchedReference} to an eligible order. Enter the payment figures shown on the courier statement.`
+            ? `Assign reference ${unmatchedReference} only to the system order with consignment ID ${unmatchedConsignmentId ?? 'reported by the courier'}. The server rechecks the current courier detail before saving.`
             : 'Search unlinked courier orders. Any non-store order with a consignment ID is eligible regardless of delivery stage; delivered/returned orders without an ID remain eligible. Turn on the replacement toggle to see existing associations.'
         }
         maxWidth="sm:max-w-xl"

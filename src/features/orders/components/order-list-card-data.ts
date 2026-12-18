@@ -1,5 +1,7 @@
 import type { OrderListRow } from '@/features/orders/service';
 import type { RowActionTarget } from '@/features/orders/components/order-row-actions';
+import { fromPrismaOrderLabelType } from '@/features/orders/order-labels';
+import type { OrderLabelDisplay } from '@/features/orders/components/order-label-badges';
 import { quantityOutcomeSummary, rowWarnings } from '@/features/orders/components/order-list-card';
 import { formatDate } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
@@ -11,6 +13,8 @@ export type OrderListCardData = {
   code: string;
   orderHref: string;
   orderDate: string;
+  holdUntil?: string;
+  labels: OrderLabelDisplay[];
   storeName: string;
   status: OrderListRow['status'];
   statusLabel?: string;
@@ -52,6 +56,13 @@ export function buildOrderListCardData(
     code: row.code,
     orderHref: `/orders/${row.id}`,
     orderDate: formatDate(row.orderDate),
+    holdUntil: row.holdUntil ? formatDate(row.holdUntil) : undefined,
+    labels: row.labels.map((label) => ({
+      id: label.id,
+      text: label.text,
+      type: fromPrismaOrderLabelType(label.type),
+      source: label.source,
+    })),
     storeName: row.store.name,
     status: row.status,
     statusLabel,

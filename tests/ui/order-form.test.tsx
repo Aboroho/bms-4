@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
+import { businessDateKey } from '@/lib/dates';
 
 /*
  * The create path is where "it doesn't work" keeps landing, and every server-side
@@ -134,6 +135,7 @@ describe('create order', () => {
     const user = userEvent.setup();
     render(<OrderForm stores={stores} activeStoreId="store-1" />);
     expect(screen.getByText(/Billed to the customer and added to their amount due/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/order date/i), { target: { value: '2026-02-03' } });
 
     await fillCustomer(user);
     await user.click(screen.getAllByText('stub-add-item')[0]);
@@ -144,13 +146,62 @@ describe('create order', () => {
     expect(payload).toMatchObject({
       storeId: 'store-1',
       channel: 'FACEBOOK',
+      orderDate: '2026-02-03',
       customerName: 'Test Buyer',
       customerPhone: '01712345678',
       deliveryAddress: '12 Test Road',
+      holdUntil: null,
     });
     expect(payload.lines).toHaveLength(1);
 
     await waitFor(() => expect(push).toHaveBeenCalledWith('/orders/order-42'));
+  });
+
+  it('defaults Hold until to empty and starts a future-dated order On hold', async () => {
+    createOrderAction.mockResolvedValue({ ok: true, data: { id: 'order-hold', code: 'ORD-HOLD' } });
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+    const holdUntil = screen.getAllByLabelText(/hold until/i)[0] as HTMLInputElement;
+    expect(holdUntil).toHaveValue('');
+    fireEvent.change(holdUntil, { target: { value: '2099-06-20' } });
+    expect(screen.getAllByRole('combobox', { name: /start as/i })[0]).toHaveTextContent(/on hold/i);
+
+    await fillCustomer(user);
+    await user.click(screen.getAllByText('stub-add-item')[0]);
+    await press(user, /^create order$/i);
+
+    await waitFor(() => expect(createOrderAction).toHaveBeenCalledTimes(1));
+    expect(createOrderAction.mock.calls[0]?.[0]).toMatchObject({ holdUntil: '2099-06-20', initialStatus: 'ON_HOLD' });
+  });
+
+  it('allows an explicit Pre-order with a Hold until date', async () => {
+    createOrderAction.mockResolvedValue({ ok: true, data: { id: 'order-pre', code: 'ORD-PRE' } });
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+    const holdUntil = screen.getAllByLabelText(/hold until/i)[0] as HTMLInputElement;
+    fireEvent.change(holdUntil, { target: { value: '2099-06-21' } });
+    await user.click(screen.getAllByRole('combobox', { name: /start as/i })[0]!);
+    await user.click(await screen.findByRole('option', { name: 'Pre-order' }));
+
+    await fillCustomer(user);
+    await user.click(screen.getAllByText('stub-add-item')[0]);
+    await press(user, /^create order$/i);
+
+    await waitFor(() => expect(createOrderAction).toHaveBeenCalledTimes(1));
+    expect(createOrderAction.mock.calls[0]?.[0]).toMatchObject({ holdUntil: '2099-06-21', initialStatus: 'PRE_ORDER' });
+  });
+
+  it('rejects today as a Hold until date before calling the server action', async () => {
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+    const holdUntil = screen.getAllByLabelText(/hold until/i)[0] as HTMLInputElement;
+    fireEvent.change(holdUntil, { target: { value: businessDateKey(new Date()) } });
+    await fillCustomer(user);
+    await user.click(screen.getAllByText('stub-add-item')[0]);
+    await press(user, /^create order$/i);
+
+    expect(createOrderAction).not.toHaveBeenCalled();
+    expect(screen.getAllByText(/strictly after today/i).length).toBeGreaterThan(0);
   });
 
   it('prefills and keeps the normal replacement-order form editable for an exchange', async () => {
@@ -324,7 +375,8 @@ describe('restricted order edit', () => {
       orderId: 'order-45',
       code: 'ORD-000045',
       expectedVersion: 4,
-      orderDate: '2026-12-12',
+      orderDate: '2026-12-13',
+      holdUntil: '',
       channel: 'FACEBOOK' as const,
       deliveryCharge: '60.00',
       orderDiscountType: null,

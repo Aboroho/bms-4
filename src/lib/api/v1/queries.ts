@@ -246,6 +246,10 @@ async function ordersQuery(url: URL, user: SessionUser) {
   }
   const rawCourierFilter = text(url, 'courier');
   const courierFilter = rawCourierFilter?.toLowerCase() === 'any' ? undefined : rawCourierFilter;
+  const rawHoldEnd = text(url, 'holdEnd')?.toLowerCase();
+  if (rawHoldEnd && !['1', '0', 'true', 'false'].includes(rawHoldEnd)) {
+    throw new z.ZodError([{ code: 'custom', path: ['holdEnd'], message: 'Use true or false for holdEnd.' }]);
+  }
   const explicitCourierStatus = enumText(url, 'courierStatus', COURIER_STATUSES, { any: true });
   const courierAliasIsStatus = Boolean(courierFilter && COURIER_STATUSES.includes(courierFilter as (typeof COURIER_STATUSES)[number]));
   const filters = {
@@ -266,6 +270,8 @@ async function ordersQuery(url: URL, user: SessionUser) {
     district: text(url, 'district'),
     from: dateText(url, 'from'),
     to: dateText(url, 'to'),
+    holdByDate: dateText(url, 'holdByDate'),
+    holdEnd: rawHoldEnd === '1' || rawHoldEnd === 'true',
     flag: enumText(url, 'flag', ORDER_FLAGS),
     storeId: context.isAllStores ? null : context.activeStoreId,
   };

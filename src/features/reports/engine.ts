@@ -1289,10 +1289,12 @@ async function paymentReconciliation(filters: ReportFilters, range: ReportRange)
     orderBy: { createdAt: 'desc' },
     take: 2000,
   });
-  const unmatched = await prisma.courierPaymentUnmatched.findMany({
-    where: { resolvedAt: null, createdAt: { gte: start, lte: end } },
-    select: { reference: true, collectedAmount: true, courierPayment: { select: { provider: true } } },
+  const unmatchedPayments = await prisma.courierPayment.findMany({
+    where: { unmatchedOrderCount: { gt: 0 }, createdAt: { gte: start, lte: end } },
+    select: { provider: true, paymentId: true, unmatchedOrderCount: true },
   });
+  const unmatchedCount = unmatchedPayments.reduce((count, payment) => count + (payment.unmatchedOrderCount ?? 0), 0);
+  const unmatchedReferences = unmatchedPayments.slice(0, 5).map((payment) => `${payment.provider}/${payment.paymentId} (${payment.unmatchedOrderCount ?? 0})`);
   const rows = associations.map((entry) => {
     const difference = dec(entry.order.customerCollectable).minus(dec(entry.amount));
     return {
@@ -1332,13 +1334,13 @@ async function paymentReconciliation(filters: ReportFilters, range: ReportRange)
         matchedBy: null,
         settlement: null,
       },
-      note: unmatched.length > 0 ? `${unmatched.length} unmatched courier reference(s) in this window: ${unmatched.slice(0, 5).map((entry) => entry.reference).join(', ')}${unmatched.length > 5 ? '…' : ''}` : null,
+      note: unmatchedCount > 0 ? `${unmatchedCount} unmatched courier order(s) across ${unmatchedPayments.length} payment(s) in this window: ${unmatchedReferences.join(', ')}${unmatchedPayments.length > 5 ? '…' : ''}` : null,
     },
     headline: [
       { label: 'Matched', value: totalCollected.toFixed(2) },
       { label: 'Expected', value: totalExpected.toFixed(2) },
       { label: 'Differences', value: money(totalExpected.minus(totalCollected)).toFixed(2), tone: totalExpected.minus(totalCollected).greaterThan(0) ? 'warning' : 'default' },
-      { label: 'Unmatched references', value: String(unmatched.length), tone: unmatched.length > 0 ? 'destructive' : 'default' },
+      { label: 'Unmatched orders', value: String(unmatchedCount), tone: unmatchedCount > 0 ? 'destructive' : 'default' },
     ],
   };
 }

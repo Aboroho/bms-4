@@ -8,6 +8,7 @@ import { CopyButton } from '@/components/shared/copy-button';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
 import { OrderRowActions } from '@/features/orders/components/order-row-actions';
+import { OrderLabelBadges } from '@/features/orders/components/order-label-badges';
 import type { OrderListCardData } from '@/features/orders/components/order-list-card-data';
 
 type OrderListCardMobileUIProps = {
@@ -49,12 +50,18 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle }: Ord
         <div className="col-span-2 grid min-w-0 grid-cols-2 gap-2">
           <MetadataField label="Order date" icon={CalendarDays}>{data.orderDate}</MetadataField>
           <MetadataField label="Store" icon={Store}>{data.storeName}</MetadataField>
+          {data.holdUntil ? (
+            <div className="col-span-2">
+              <MetadataField label="Hold until" icon={CalendarDays}>{data.holdUntil}</MetadataField>
+            </div>
+          ) : null}
         </div>
 
         <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-1.5">
           <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Order status</span>
           <StatusBadge status={data.status} label={data.statusLabel} className="max-w-full break-words text-[11px]" />
         </div>
+        <OrderLabelBadges labels={data.labels} className="col-span-2" />
 
         {/* Customer fields use the full card width for legible wrapping. */}
         <section aria-label={`Customer for ${data.code}`} className="col-span-2 min-w-0 space-y-2 border-t border-border/70 pt-3">

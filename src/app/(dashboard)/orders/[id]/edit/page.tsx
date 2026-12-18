@@ -51,6 +51,7 @@ export default async function EditOrderPage({ params }: { params: Promise<{ id: 
     code: order.code,
     expectedVersion: order.version,
     orderDate: toDateInputValue(order.orderDate),
+    holdUntil: toDateInputValue(order.holdUntil),
     channel: order.channel,
     deliveryCharge: inputAmount(order.deliveryCharge),
     orderDiscountType: order.orderDiscountType === 'PERCENT' ? 'PERCENT' : order.orderDiscountType === 'FIXED' ? 'FIXED' : null,

@@ -157,7 +157,17 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
     { key: 'status', header: 'Status', cell: (row) => <StatusBadge status={row.status} /> },
     { key: 'created', header: 'Created date', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="text-xs">{formatDate(row.createdAt)}</span> },
     { key: 'paid', header: 'Paid date', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="text-xs">{row.paidAt ? formatDate(row.paidAt) : '—'}</span> },
-    { key: 'orders', header: 'Orders', align: 'right', cell: (row) => <span className="tabular-nums">{row._count.associations}</span> },
+    {
+      key: 'orders',
+      header: 'Matched / total',
+      align: 'right',
+      cell: (row) => (
+        <div className="text-right tabular-nums">
+          <span>{row.matchedOrderCount ?? row._count.associations} / {row.totalOrderCount ?? row._count.associations}</span>
+          {(row.unmatchedOrderCount ?? 0) > 0 ? <span className="block text-[10px] text-warning">{row.unmatchedOrderCount} unmatched</span> : null}
+        </div>
+      ),
+    },
     { key: 'warnings', header: 'Warnings', cell: (row) => <PaymentWarningChips warnings={paymentWarnings(row)} /> },
     {
       key: 'actions',
@@ -185,7 +195,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
     <div className="space-y-4">
       <PageHeader
         title="Courier Payment"
-        description="Batches the couriers transfer to you. A batch never settles orders on its own — each order is matched to what the courier actually paid for it."
+        description="Courier payments are batches. Consignments link to existing orders only by exact consignment ID, and order-level financials come from the system order."
         breadcrumbs={[{ label: 'Courier Payment' }]}
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -314,7 +324,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
       </ResponsiveFilters>
       {total > 0 ? (
         <p className="text-xs text-muted-foreground">
-          Showing {total} batch(es) · received {formatMoney(totals._sum.amount ?? 0)} · unmatched {formatMoney(totals._sum.unallocatedAmount ?? 0)}
+          Showing {total} batch(es) · received {formatMoney(totals._sum.amount ?? 0)} · unallocated {formatMoney(totals._sum.unallocatedAmount ?? 0)}
         </p>
       ) : null}
 
@@ -347,7 +357,8 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                <span>{row._count.associations} order{row._count.associations === 1 ? '' : 's'}</span>
+                <span>{row.matchedOrderCount ?? row._count.associations}/{row.totalOrderCount ?? row._count.associations} matched/total</span>
+                {(row.unmatchedOrderCount ?? 0) > 0 ? <span>{row.unmatchedOrderCount} unmatched</span> : null}
                 <span>{formatDate(row.createdAt)}</span>
                 {row.method ? <span>{row.method}</span> : null}
               </div>
@@ -378,7 +389,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
 
       {quick === 'WARNINGS' ? (
         <Badge variant="warning" className="text-[11px]">
-          Payments needing attention — unmatched references, unverified imports, or orders whose settlement does not agree with the batch.
+          Payments needing attention — unmatched courier rows, unverified imports, or orders whose settlement does not agree with the batch.
         </Badge>
       ) : null}
     </div>
