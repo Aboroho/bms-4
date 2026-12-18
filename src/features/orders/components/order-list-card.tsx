@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { CalendarDays, MapPin, Truck } from 'lucide-react';
+import { CalendarDays, MapPin, Phone, Truck, UserRound } from 'lucide-react';
 import type { OrderStatus, OrderLineStatus } from '@prisma/client';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { CopyButton } from '@/components/shared/copy-button';
@@ -166,7 +166,6 @@ export function OrderListCard({
   showBookingDate = false,
   showLocation = true,
   showDates = true,
-  showSettlement = false,
   showCourierReference = false,
   targets,
   className,
@@ -178,8 +177,6 @@ export function OrderListCard({
   showBookingDate?: boolean;
   showLocation?: boolean;
   showDates?: boolean;
-  /** Add an at-a-glance settlement badge for the Order List page. */
-  showSettlement?: boolean;
   /** Show copyable consignment and tracking references on the card. */
   showCourierReference?: boolean;
   /** Permission-filtered row transitions; omitted on existing callers to preserve their UI. */
@@ -229,9 +226,13 @@ export function OrderListCard({
             />
           </div>
           <div className="space-y-1.5">
-            <p className="truncate text-sm font-medium leading-tight text-foreground">{row.customerName || 'Walk-in customer'}</p>
-            <p className="flex min-w-0 items-center gap-1 text-xs leading-tight h-3 mb-2">
-              <span className="truncate font-medium tabular-nums text-foreground">{row.customerPhone ? formatPhone(row.customerPhone) : 'No phone'}</span>
+            <p className="flex min-w-0 items-start gap-1.5 text-sm font-medium leading-tight text-foreground">
+              <UserRound className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="min-w-0 break-words">{row.customerName || 'Walk-in customer'}</span>
+            </p>
+            <p className="flex min-w-0 items-center gap-1.5 text-xs leading-tight">
+              <Phone className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="min-w-0 break-all font-medium tabular-nums text-foreground">{row.customerPhone ? formatPhone(row.customerPhone) : 'No phone'}</span>
               {row.customerPhone ? <CopyButton value={row.customerPhone} label="Phone number" /> : null}
             </p>
             {showLocation && location ? (
@@ -275,12 +276,6 @@ export function OrderListCard({
                 <span className="sr-only">Courier status</span>
                 <StatusBadge status={row.courierStatus} />
               </span>
-              {showSettlement ? (
-                <span className="inline-flex items-center justify-end gap-1">
-                  <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Payment</span>
-                  <StatusBadge status={row.settlementStatus} className="px-2 py-0.5 text-[10px]" />
-                </span>
-              ) : null}
             </div>
           ) : null}
         </div>

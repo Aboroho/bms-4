@@ -60,6 +60,7 @@ const ORDER_LIST_SELECT = {
   customerAltPhone: true,
   customerCollectable: true,
   collectedAmount: true,
+  createdByName: true,
   orderDate: true,
   createdAt: true,
   dispatchedAt: true,

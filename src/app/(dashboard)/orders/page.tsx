@@ -3,7 +3,6 @@ import Link from 'next/link';
 import { AlertTriangle, Plus, ShoppingBag, Store } from 'lucide-react';
 import type { OrderLineStatus, OrderStatus } from '@prisma/client';
 import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
-import { DataTable } from '@/components/shared/data-table-shell';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -16,10 +15,10 @@ import { INTERNAL_STATUS_LABELS, permissionForTransition } from '@/features/orde
 import { LINE_STATUS_FILTERS, STATUS_ORDER } from '@/features/orders/status-rules';
 import { OrderBulkBar } from '@/features/orders/components/order-bulk-bar';
 import { OrderCardGrid, type OrderCardGridItem } from '@/features/orders/components/order-card-grid';
-import { OrderExpandedRow, OrderExpandedRowMobile } from '@/features/orders/components/order-expanded-row';
+import { OrderExpandedRow } from '@/features/orders/components/order-expanded-row';
 import { OrderFilters } from '@/features/orders/components/order-filters';
 import { OrderGridCard } from '@/features/orders/components/order-grid-card';
-import { OrderListCard, rowTargets } from '@/features/orders/components/order-list-card';
+import { rowTargets } from '@/features/orders/components/order-list-card';
 import { SendAllToCourier } from '@/features/orders/components/send-all-to-courier';
 import { StatusChips } from '@/features/orders/components/status-chips';
 import { courierConfigurationSummary } from '@/integrations/courier';
@@ -226,17 +225,14 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     <div className="space-y-4">
       <header className="flex min-w-0 items-center justify-between gap-3 border-b border-border/70 pb-3">
         <div className="min-w-0 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <h1 className="text-2xl font-bold leading-tight tracking-[-0.035em] text-foreground sm:text-3xl">Orders</h1>
-            <Badge variant="secondary" className="h-6 rounded-full px-2.5 text-[11px] tabular-nums">{grandTotal} orders</Badge>
-          </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <Badge variant="outline" className="h-6 max-w-full gap-1.5 rounded-full px-2.5 text-[10px] font-medium">
               <Store className="size-3 shrink-0" aria-hidden="true" />
               <span className="truncate">{storeLabel}</span>
             </Badge>
-            <p className="hidden text-xs text-muted-foreground sm:block">Order, courier and settlement status stay independent.</p>
           </div>
+          <p className="hidden text-xs text-muted-foreground sm:block">Order and courier statuses are tracked independently.</p>
         </div>
         <div className="hidden shrink-0 items-center gap-2 md:flex">
           {canPrintInvoices && invoiceSettings ? <CourierInvoiceBulkPrintDialog stores={context.stores} settings={invoiceSettings} /> : null}
@@ -334,33 +330,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         />
       ) : (
         <>
-          <div className="hidden md:block">
-            <OrderCardGrid label={`Orders, ${rows.length} displayed`} items={orderCards} />
-          </div>
-          <div className="md:hidden">
-            <DataTable
-              columns={[]}
-              rows={rows}
-              getRowKey={(row) => row.id}
-              className="overflow-visible rounded-none border-0 bg-transparent shadow-none"
-              mobileContainerClassName="grid grid-cols-1 gap-3 p-2 sm:grid-cols-2 sm:p-3"
-              mobileItemClassName="overflow-hidden rounded-xl border bg-card shadow-sm"
-              mobileDisclosureClassName="overflow-hidden rounded-xl border bg-card shadow-sm"
-              mobileDisclosureOpenClassName="border-primary/25 shadow-md ring-1 ring-primary/10"
-              mobileDetailLabel={(row) => `Show order details for ${row.code}`}
-              mobileCard={(row) => (
-                <OrderListCard
-                  row={row}
-                  canSelect={false}
-                  showSettlement
-                  showCourierReference
-                  targets={targetsForRow(row)}
-                />
-              )}
-              mobileExpandRow={(row) => <OrderExpandedRowMobile order={row} />}
-              emptyTitle="No orders here"
-            />
-          </div>
+          <OrderCardGrid label={`Orders, ${rows.length} displayed`} items={orderCards} />
           <div className="rounded-xl border bg-card px-3 py-3">
             <Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={pageHref} />
           </div>

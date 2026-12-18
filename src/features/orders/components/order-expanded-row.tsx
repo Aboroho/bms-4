@@ -1,49 +1,46 @@
 import Link from 'next/link';
-import { ChevronRight, MapPin, PackageSearch, Store, Truck, Wallet } from 'lucide-react';
-import { CopyButton } from '@/components/shared/copy-button';
+import { CalendarDays, ChevronRight, MapPin, PackageSearch, Phone, ShoppingBag, Store, Truck, UserRound } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import { CopyButton } from '@/components/shared/copy-button';
 import { StatusBadge } from '@/components/shared/status-badge';
+import { cn } from '@/lib/utils';
+import { INTERNAL_STATUS_LABELS } from '@/features/orders/status-rules';
 import { formatDate } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 import { formatPhone } from '@/lib/validation/phone';
-import { INTERNAL_STATUS_LABELS } from '@/features/orders/status-rules';
 import type { OrderListRow } from '@/features/orders/service';
 
 const CHANNEL_LABELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other', WEBSITE: 'Website' };
 
 /** Compact order lines and immutable order/customer snapshots for the list card. */
 export function OrderExpandedRow({ order }: { order: OrderListRow }) {
-  return <ExpandedOrderDetails order={order} compact={false} idPrefix="desktop" />;
+  return <ExpandedOrderDetails order={order} />;
 }
 
-/** Same information in the existing mobile-card disclosure. */
-export function OrderExpandedRowMobile({ order }: { order: OrderListRow }) {
-  return <ExpandedOrderDetails order={order} compact idPrefix="mobile" />;
-}
-
-function ExpandedOrderDetails({ order, compact, idPrefix }: { order: OrderListRow; compact: boolean; idPrefix: string }) {
+function ExpandedOrderDetails({ order }: { order: OrderListRow }) {
   const units = order.lines.reduce((total, line) => total + line.quantity, 0);
   const address = [order.deliveryAddress, order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ');
   const orderStatusLabel = order.status === 'PRE_ORDER' && order.preOrderAvailability === 'AVAILABLE'
     ? 'Pre-order · Available'
     : INTERNAL_STATUS_LABELS[order.status];
 
-  const linesHeadingId = `${idPrefix}-lines-${order.id}`;
-  const snapshotHeadingId = `${idPrefix}-snapshot-${order.id}`;
+  const linesHeadingId = `order-lines-${order.id}`;
+  const snapshotHeadingId = `order-snapshot-${order.id}`;
 
   return (
-    <div className="space-y-3">
-      <section aria-labelledby={linesHeadingId} className="space-y-2">
+    <div className="grid min-w-0 gap-3 lg:grid-cols-2">
+      <section aria-labelledby={linesHeadingId} className="min-w-0 space-y-2 rounded-lg border bg-background p-3">
         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <h3 id={linesHeadingId} className="text-xs font-semibold text-foreground">Order lines</h3>
+          <h3 id={linesHeadingId} className="text-xs font-semibold text-foreground">Order Details</h3>
           <p className="text-[10px] tabular-nums text-muted-foreground">
             {order.lines.length} {order.lines.length === 1 ? 'line' : 'lines'} · {units} {units === 1 ? 'unit' : 'units'}
           </p>
         </div>
         {order.lines.length === 0 ? (
-          <p className="rounded-lg border bg-background px-3 py-2 text-xs text-muted-foreground">No line items</p>
+          <p className="rounded-lg border px-3 py-2 text-xs text-muted-foreground">No line items</p>
         ) : (
-          <ul className="divide-y rounded-lg border bg-background">
+          <ul className="divide-y rounded-lg border">
             {order.lines.map((line) => (
               <li key={line.id} className="flex min-w-0 items-start gap-2.5 px-2.5 py-2">
                 {line.stockItem?.imageUrl || line.stockItem?.product.primaryImage ? (
@@ -53,7 +50,7 @@ function ExpandedOrderDetails({ order, compact, idPrefix }: { order: OrderListRo
                     decoding="async"
                     src={line.stockItem.imageUrl ?? line.stockItem.product.primaryImage ?? ''}
                     alt=""
-                    className={compact ? 'size-9 shrink-0 rounded border object-cover' : 'size-8 shrink-0 rounded border object-cover'}
+                    className="size-8 shrink-0 rounded border object-cover sm:size-9"
                   />
                 ) : (
                   <span className="flex size-8 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
@@ -79,44 +76,41 @@ function ExpandedOrderDetails({ order, compact, idPrefix }: { order: OrderListRo
         )}
       </section>
 
-      <section aria-labelledby={snapshotHeadingId} className="space-y-2 rounded-lg border bg-background p-2.5">
-        <h3 id={snapshotHeadingId} className="text-xs font-semibold text-foreground">Order & customer snapshot</h3>
+      <section aria-labelledby={snapshotHeadingId} className="min-w-0 space-y-2 rounded-lg border bg-background p-3">
+        <h3 id={snapshotHeadingId} className="text-xs font-semibold text-foreground">Order and Customer</h3>
         <dl className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2">
-          <SnapshotField label="Customer">
+          <SnapshotField label="Customer" icon={UserRound}>
             <span className="break-words">{order.customerName || 'Walk-in customer'}</span>
           </SnapshotField>
-          <SnapshotField label="Phone">
+          <SnapshotField label="Phone" icon={Phone}>
             <span className="flex min-w-0 items-center gap-0.5">
-              <span className="min-w-0 truncate tabular-nums">{order.customerPhone ? formatPhone(order.customerPhone) : '—'}</span>
+              <span className="min-w-0 break-all tabular-nums">{order.customerPhone ? formatPhone(order.customerPhone) : '—'}</span>
               {order.customerPhone ? <CopyButton value={order.customerPhone} label="Phone number" className="size-5" /> : null}
             </span>
           </SnapshotField>
           {order.customerAltPhone ? (
-            <SnapshotField label="Alt. phone">
+            <SnapshotField label="Alt. phone" icon={Phone}>
               <span className="flex min-w-0 items-center gap-0.5">
-                <span className="min-w-0 truncate tabular-nums">{formatPhone(order.customerAltPhone)}</span>
+                <span className="min-w-0 break-all tabular-nums">{formatPhone(order.customerAltPhone)}</span>
                 <CopyButton value={order.customerAltPhone} label="Alternate phone number" className="size-5" />
               </span>
             </SnapshotField>
           ) : null}
-          <SnapshotField label="Delivery address">
-            <span className="flex min-w-0 items-start gap-1 break-words">
-              <MapPin className="mt-0.5 size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-              {address || '—'}
-            </span>
+          <SnapshotField label="Order creator" icon={UserRound}>
+            {order.createdByName || 'Not recorded'}
           </SnapshotField>
-          <SnapshotField label="Order date">{formatDate(order.orderDate)}</SnapshotField>
-          <SnapshotField label="Sales channel">{CHANNEL_LABELS[order.channel] ?? order.channel}</SnapshotField>
-          <SnapshotField label="Store">
-            <span className="flex min-w-0 items-center gap-1 break-words">
-              <Store className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-              {order.store.name}
-            </span>
+          <SnapshotField label="Delivery address" icon={MapPin} className="sm:col-span-2">
+            <span className="break-words">{address || '—'}</span>
+          </SnapshotField>
+          <SnapshotField label="Order date" icon={CalendarDays}>{formatDate(order.orderDate)}</SnapshotField>
+          <SnapshotField label="Sales channel" icon={ShoppingBag}>{CHANNEL_LABELS[order.channel] ?? order.channel}</SnapshotField>
+          <SnapshotField label="Store" icon={Store}>
+            <span className="break-words">{order.store.name}</span>
           </SnapshotField>
         </dl>
       </section>
 
-      <section aria-label="Order, courier, and settlement summary" className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2 rounded-lg border bg-background p-2.5">
+      <section aria-label="Order and courier summary" className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2 rounded-lg border bg-background p-3 lg:col-span-2">
         <div className="min-w-0 space-y-1">
           <p className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">Order</p>
           <StatusBadge status={order.status} label={orderStatusLabel} className="text-[10px]" />
@@ -128,15 +122,8 @@ function ExpandedOrderDetails({ order, compact, idPrefix }: { order: OrderListRo
           <StatusBadge status={order.courierStatus} className="text-[10px]" />
         </div>
         <div className="min-w-0 space-y-1">
-          <p className="flex items-center gap-1 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
-            <Wallet className="size-3" aria-hidden="true" /> Settlement
-          </p>
-          <StatusBadge status={order.settlementStatus} className="text-[10px]" />
-        </div>
-        <div className="min-w-0 space-y-1">
           <p className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">Customer pays</p>
           <p className="text-xs font-semibold tabular-nums text-foreground">{formatMoney(order.customerCollectable)}</p>
-          <p className="text-[10px] tabular-nums text-muted-foreground">Collected {formatMoney(order.collectedAmount)}</p>
         </div>
         {order.consignment ? (
           <div className="min-w-0 flex-1 space-y-0.5 text-[10px]">
@@ -163,7 +150,7 @@ function ExpandedOrderDetails({ order, compact, idPrefix }: { order: OrderListRo
 
       <Link
         href={`/orders/${order.id}`}
-        className="inline-flex min-h-9 items-center gap-1 text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:underline"
+        className="inline-flex min-h-9 items-center gap-1 text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:underline lg:col-span-2"
       >
         Open full order <ChevronRight className="size-3.5" aria-hidden="true" />
       </Link>
@@ -171,10 +158,23 @@ function ExpandedOrderDetails({ order, compact, idPrefix }: { order: OrderListRo
   );
 }
 
-function SnapshotField({ label, children }: { label: string; children: React.ReactNode }) {
+function SnapshotField({
+  label,
+  children,
+  icon: Icon,
+  className,
+}: {
+  label: string;
+  children: React.ReactNode;
+  icon?: LucideIcon;
+  className?: string;
+}) {
   return (
-    <div className="min-w-0 space-y-0.5">
-      <dt className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</dt>
+    <div className={cn('min-w-0 space-y-0.5', className)}>
+      <dt className="flex items-center gap-1 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
+        {Icon ? <Icon className="size-3 shrink-0" aria-hidden="true" /> : null}
+        {label}
+      </dt>
       <dd className="min-w-0 break-words text-[11px] leading-snug text-foreground">{children}</dd>
     </div>
   );

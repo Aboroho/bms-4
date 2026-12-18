@@ -267,19 +267,22 @@ describe('responsive layout', () => {
     expect(read('src/features/orders/components/order-form.tsx')).toContain('Reason for restricted edit');
   });
 
-  it('offers compact order lines and snapshot details in the phone disclosure', () => {
+  it('shows separate order and customer cards in the shared order disclosure', () => {
     const page = read('src/app/(dashboard)/orders/page.tsx');
-    const shell = read('src/components/shared/data-table-shell.tsx');
-    const disclosure = read('src/components/shared/expandable-row-pair.tsx');
+    const grid = read('src/features/orders/components/order-card-grid.tsx');
     const expanded = read('src/features/orders/components/order-expanded-row.tsx');
-    expect(page).toContain('mobileExpandRow={(row) => <OrderExpandedRowMobile order={row} />}');
-    expect(shell).toContain('MobileDisclosure');
-    expect(shell).toMatch(/detail=\{detail\}/);
-    expect(shell).not.toContain('useState');
-    expect(disclosure.trimStart()).toMatch(/^['"]use client['"]/);
-    expect(disclosure).toContain('export function MobileDisclosure');
-    expect(expanded).toContain('Order lines');
-    expect(expanded).toContain('Order & customer snapshot');
+    expect(page).toContain('<OrderCardGrid label={`Orders, ${rows.length} displayed`} items={orderCards} />');
+    expect(page).not.toContain('OrderExpandedRowMobile');
+    expect(page).not.toContain('<DataTable');
+    expect(grid).toContain('data-order-card-disclosure');
+    expect(grid).toContain('aria-expanded={expanded}');
+    expect(expanded).toContain('Order Details');
+    expect(expanded).toContain('Order and Customer');
+    expect(expanded).toContain('lg:grid-cols-2');
+    expect(expanded).toContain('order.createdByName');
+    expect(read('src/features/orders/service.ts')).toContain('createdByName: true');
+    expect(expanded).not.toContain('order.settlementStatus');
+    expect(expanded).not.toContain('order.collectedAmount');
     expect(expanded).not.toContain('Recent activity');
     expect(expanded).not.toContain('StatusBadge status={line.status}');
   });
@@ -289,8 +292,15 @@ describe('responsive layout', () => {
     const grid = read('src/features/orders/components/order-card-grid.tsx');
     const filters = read('src/features/orders/components/order-filters.tsx');
 
-    expect(grid).toContain('md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5');
-    expect(page).toContain('grid grid-cols-1 gap-3 p-2 sm:grid-cols-2 sm:p-3');
+    const orderCard = read('src/features/orders/components/order-grid-card.tsx');
+    expect(grid).toContain('grid min-w-0 grid-cols-1 gap-3');
+    expect(page).toContain('<OrderCardGrid label={`Orders, ${rows.length} displayed`} items={orderCards} />');
+    expect(orderCard).toContain('grid-cols-2 gap-x-3 gap-y-3 p-3 sm:grid-cols-3 sm:gap-x-4 lg:grid-cols-4 xl:grid-cols-');
+    expect(orderCard).toContain('col-span-2');
+    expect(orderCard).toContain('xl:col-span-1');
+    expect(orderCard).toContain('hidden size-9');
+    expect(page).not.toContain('<DataTable');
+    expect(page).not.toContain('{grandTotal} orders');
     expect((filters.match(/<Search\b/g) ?? [])).toHaveLength(1);
   });
 
@@ -311,8 +321,18 @@ describe('responsive layout', () => {
 
     expect(card).toContain('quantityOutcomeSummary(row)');
     expect(card).toContain('href={`/orders/${row.originalOrderId}`}');
+    expect(card).toContain('<UserRound');
+    expect(card).toContain('<Phone');
+    expect(card).toContain('Customer pays');
+    expect(card).toContain('row.customerCollectable');
+    expect(card).not.toContain('row.settlementStatus');
+    expect(card).not.toContain('row.collectedAmount');
     expect(list).toContain('Operational quantity counts formerly shown in the order table');
     expect(list).toContain("if (row.status === 'DISPATCHED')");
+    expect(list).toContain('<UserRound');
+    expect(list).toContain('<Phone');
+    expect(list).not.toContain('row.settlementStatus');
+    expect(list).not.toContain('row.collectedAmount');
     expect(expanded).toContain('order.refunds.length > 0');
   });
 

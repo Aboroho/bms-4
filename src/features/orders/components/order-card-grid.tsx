@@ -28,7 +28,7 @@ export function OrderCardGrid({
   const [expandedId, setExpandedId] = React.useState<string | null>(null);
 
   return (
-    <section aria-label={label} className={cn('grid min-w-0 gap-3 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5', className)}>
+    <section aria-label={label} className={cn('grid min-w-0 grid-cols-1 gap-3', className)}>
       {items.map((item) => (
         <ExpandableOrderCard
           key={item.id}
