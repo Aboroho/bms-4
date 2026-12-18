@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getEcommercePlaygroundRoutes } from '@/features/ecommerce/playground-catalog';
 
 const mocks = vi.hoisted(() => {
   class TestApiRequestError extends Error {
@@ -68,11 +69,130 @@ describe('Ecommerce admin API playground safety', () => {
     expect(mocks.handleApi).not.toHaveBeenCalled();
   });
 
-  it('requires server-enforced write confirmation before issuing a temporary credential', async () => {
+  it('accepts every OpenAPI catalog operation through the proxy with its sample path and required query names', async () => {
+    mocks.handleApi.mockImplementation(async () => Response.json({ ok: true, data: { accepted: true } }));
+    const queryExamples: Record<string, string> = {
+      q: 'shoes', code: 'ORDER-100', phone: '01712345678', state: 'opaque-state',
+      paymentID: 'payment-1', status: 'success', signature: 'provider-signature',
+    };
+
+    for (const route of getEcommercePlaygroundRoutes()) {
+      const query = new URLSearchParams();
+      for (const parameter of route.parameters.filter((entry) => entry.in === 'query' && entry.required)) {
+        query.set(parameter.name, queryExamples[parameter.name] ?? 'sample-value');
+      }
+      const path = `${route.path}${query.size ? `?${query.toString()}` : ''}`;
+      const body = route.body ? JSON.parse(route.body) as unknown : undefined;
+      const response = await post(request({
+        siteId: 'site-1',
+        path,
+        method: route.method,
+        ...(body !== undefined ? { body } : {}),
+        ...(route.parameters.some((parameter) => parameter.in === 'header' && parameter.name.toLowerCase() === 'idempotency-key') ? { idempotencyKey: 'openapi-playground-key' } : {}),
+        ...(route.template === '/feeds/meta' ? { feedToken: `ec_feed_${'F'.repeat(43)}` } : {}),
+        ...(route.template.startsWith('/tracking/') && route.method === 'POST' ? { publicTrackingKey: `ec_track_${'T'.repeat(43)}`, storefrontOrigin: 'https://shop.example.test' } : {}),
+        ...(route.template === '/payments/bkash' ? { apiKey: `ec_live_${'L'.repeat(43)}` } : {}),
+        confirmedWrite: route.method !== 'GET' || route.requiresConfirmation,
+      }));
+      expect(response.status, `${route.id} through playground proxy`).toBe(200);
+    }
+
+    expect(mocks.handleApi).toHaveBeenCalledTimes(getEcommercePlaygroundRoutes().length);
+  });
+
+  it('requires server-enforced confirmation for writes and the state-changing bKash GET callback', async () => {
     const response = await post(request({ siteId: 'site-1', path: 'orders', method: 'POST', body: {} }));
+    const callback = await post(request({ siteId: 'site-1', path: 'payments/bkash/callback?state=one-time-state&paymentID=payment-1&status=success&signature=provider-signature' }));
     expect(response.status).toBe(400);
+    expect(callback.status).toBe(400);
     expect(mocks.createCredential).not.toHaveBeenCalled();
     expect(mocks.handleApi).not.toHaveBeenCalled();
+  });
+
+  it('resolves static routes before overlapping parameterized routes and validates their declared queries', async () => {
+    mocks.handleApi.mockResolvedValue(Response.json({ ok: true, data: { status: 'PENDING' } }));
+    const response = await post(request({ siteId: 'site-1', path: 'orders/track?code=ORDER-100&phone=01712345678' }));
+
+    expect(response.status).toBe(200);
+    const forwarded = mocks.handleApi.mock.calls[0]?.[0] as Request;
+    expect(new URL(forwarded.url).pathname).toBe('/api/ecommerce/v1/orders/track');
+    expect(new URL(forwarded.url).searchParams.get('phone')).toBe('01712345678');
+  });
+
+  it('allows the public tracking config, payment methods, and confirmed bKash route through the proxy', async () => {
+    mocks.handleApi.mockImplementation(async () => Response.json({ ok: true, data: { status: 'PENDING' } }));
+
+    const trackingConfig = await post(request({ siteId: 'site-1', path: 'tracking/config' }));
+    const paymentMethods = await post(request({ siteId: 'site-1', path: 'payments/methods' }));
+    const feed = await post(request({ siteId: 'site-1', path: 'feeds/meta', feedToken: `ec_feed_${'F'.repeat(43)}` }));
+    const heartbeat = await post(request({
+      siteId: 'site-1', path: 'tracking/heartbeat', method: 'POST',
+      body: { visitorId: 'v'.repeat(24), sessionId: 's'.repeat(24) },
+      publicTrackingKey: `ec_track_${'T'.repeat(43)}`, storefrontOrigin: 'https://shop.example.test',
+      confirmedWrite: true,
+    }));
+    const callback = await post(request({
+      siteId: 'site-1',
+      path: 'payments/bkash/callback?state=one-time-state&paymentID=payment-1&status=success&signature=provider-signature',
+      method: 'GET',
+      confirmedWrite: true,
+    }));
+    const bkash = await post(request({
+      siteId: 'site-1',
+      path: 'payments/bkash',
+      method: 'POST',
+      body: { paymentMethod: 'BKASH' },
+      idempotencyKey: 'playground-idempotency-key',
+      apiKey: `ec_live_${'L'.repeat(43)}`,
+      confirmedWrite: true,
+    }));
+
+    expect(trackingConfig.status).toBe(200);
+    expect(paymentMethods.status).toBe(200);
+    expect(feed.status).toBe(200);
+    expect(heartbeat.status).toBe(200);
+    expect(callback.status).toBe(200);
+    expect(bkash.status).toBe(200);
+    const forwarded = mocks.handleApi.mock.calls.map(([requestValue]) => requestValue as Request);
+    expect(forwarded.map((forwardedRequest) => new URL(forwardedRequest.url).pathname)).toEqual([
+      '/api/ecommerce/v1/tracking/config',
+      '/api/ecommerce/v1/payments/methods',
+      '/api/ecommerce/v1/feeds/meta',
+      '/api/ecommerce/v1/tracking/heartbeat',
+      '/api/ecommerce/v1/payments/bkash/callback',
+      '/api/ecommerce/v1/payments/bkash',
+    ]);
+    expect(forwarded[2]?.headers.get('x-ecommerce-feed-token')).toBe(`ec_feed_${'F'.repeat(43)}`);
+    expect(forwarded[3]?.headers.get('x-ecommerce-public-tracking-key')).toBe(`ec_track_${'T'.repeat(43)}`);
+    expect(forwarded[3]?.headers.get('origin')).toBe('https://shop.example.test');
+    expect(new URL(forwarded[4]!.url).searchParams.get('signature')).toBe('provider-signature');
+    expect(forwarded[4]?.headers.get('authorization')).toMatch(/^Bearer ec_test_/);
+    expect(forwarded[5]?.headers.get('idempotency-key')).toBe('playground-idempotency-key');
+    expect(forwarded[5]?.headers.get('authorization')).toBe(`Bearer ec_live_${'L'.repeat(43)}`);
+    expect(mocks.createCredential).toHaveBeenCalledTimes(5);
+  });
+
+  it('routes OpenAPI-listed feed and public visitor operations with dedicated credentials and safe headers', async () => {
+    mocks.handleApi.mockImplementation(async () => Response.json({ ok: true, data: { accepted: true } }));
+    const feed = await post(request({ siteId: 'site-1', path: 'feeds/meta', method: 'GET', feedToken: `ec_feed_${'F'.repeat(43)}` }));
+    const heartbeat = await post(request({
+      siteId: 'site-1',
+      path: 'tracking/heartbeat',
+      method: 'POST',
+      body: { visitorId: 'v'.repeat(24), sessionId: 's'.repeat(24) },
+      publicTrackingKey: `ec_track_${'T'.repeat(43)}`,
+      storefrontOrigin: 'https://shop.example.test',
+      headers: { 'If-None-Match': '"test-etag"' },
+      confirmedWrite: true,
+    }));
+
+    expect(feed.status).toBe(200);
+    expect(heartbeat.status).toBe(200);
+    const forwarded = mocks.handleApi.mock.calls.map(([value]) => value as Request);
+    expect(forwarded[0]?.headers.get('x-ecommerce-feed-token')).toBe(`ec_feed_${'F'.repeat(43)}`);
+    expect(forwarded[1]?.headers.get('x-ecommerce-public-tracking-key')).toBe(`ec_track_${'T'.repeat(43)}`);
+    expect(forwarded[1]?.headers.get('origin')).toBe('https://shop.example.test');
+    expect(forwarded[1]?.headers.get('if-none-match')).toBe('"test-etag"');
   });
 
   it('uses and deletes a one-request test credential while redacting sensitive response fields', async () => {

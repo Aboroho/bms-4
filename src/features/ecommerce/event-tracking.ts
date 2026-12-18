@@ -20,8 +20,8 @@ export type TrackingFieldMapping = { source: string; transform?: string; default
 export type TrackingDataMapping = Record<string, Record<string, Record<string, TrackingFieldMapping>>>;
 
 export const TRACKING_EVENT_NAMES: TrackingEventName[] = [
-  'PageView', 'ViewContent', 'Search', 'AddToCart', 'InitiateCheckout', 'AddPaymentInfo',
-  'Purchase', 'Lead', 'CompleteRegistration',
+  'PageView', 'ViewContent', 'Search', 'AddToCart', 'RemoveFromCart', 'ViewCart',
+  'InitiateCheckout', 'AddPaymentInfo', 'AddShippingInfo', 'Purchase', 'Login', 'Lead', 'CompleteRegistration',
 ];
 
 export const DEFAULT_TRACKING_TOGGLES: Record<TrackingEventName, boolean> = {
@@ -29,9 +29,13 @@ export const DEFAULT_TRACKING_TOGGLES: Record<TrackingEventName, boolean> = {
   ViewContent: true,
   Search: true,
   AddToCart: true,
+  RemoveFromCart: true,
+  ViewCart: true,
   InitiateCheckout: true,
   AddPaymentInfo: true,
+  AddShippingInfo: true,
   Purchase: true,
+  Login: true,
   Lead: true,
   CompleteRegistration: true,
 };
@@ -42,33 +46,45 @@ export const DEFAULT_TRACKING_MAPPING: TrackingDataMapping = {
     ViewContent: { content_name: { source: 'event.event_name', defaultValue: 'ViewContent' } },
     Search: { search_string: { source: 'event.search_string' } },
     AddToCart: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
+    RemoveFromCart: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
+    ViewCart: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
     InitiateCheckout: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
     AddPaymentInfo: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
+    AddShippingInfo: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
     Purchase: { value: { source: 'order.value', transform: 'money' }, currency: { source: 'order.currency', defaultValue: 'BDT' }, content_ids: { source: 'order.items', transform: 'json' } },
     Lead: { content_name: { source: 'event.event_name', defaultValue: 'Lead' } },
     CompleteRegistration: { content_name: { source: 'event.event_name', defaultValue: 'CompleteRegistration' } },
+    Login: { content_name: { source: 'event.event_name', defaultValue: 'Login' } },
   },
   google: {
     PageView: { page_location: { source: 'event.page_url' }, page_referrer: { source: 'event.referrer' } },
     ViewContent: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
     Search: { search_term: { source: 'event.search_string' } },
     AddToCart: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
+    RemoveFromCart: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
+    ViewCart: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
     InitiateCheckout: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
     AddPaymentInfo: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
+    AddShippingInfo: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
     Purchase: { value: { source: 'order.value', transform: 'money' }, currency: { source: 'order.currency', defaultValue: 'BDT' }, transaction_id: { source: 'order.id' } },
     Lead: {},
     CompleteRegistration: {},
+    Login: {},
   },
   tiktok: {
     PageView: { page_url: { source: 'event.page_url' } },
     ViewContent: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
     Search: { search_string: { source: 'event.search_string' } },
     AddToCart: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
+    RemoveFromCart: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
+    ViewCart: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
     InitiateCheckout: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
     AddPaymentInfo: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
+    AddShippingInfo: { value: { source: 'event.value', transform: 'money' }, currency: { source: 'event.currency', defaultValue: 'BDT' } },
     Purchase: { value: { source: 'order.value', transform: 'money' }, currency: { source: 'order.currency', defaultValue: 'BDT' }, contents: { source: 'order.items', transform: 'json' } },
     Lead: {},
     CompleteRegistration: {},
+    Login: {},
   },
 };
 
@@ -227,8 +243,9 @@ function mappingValues(platform: TrackingPlatform, event: EcommerceTrackingEvent
 function canonicalGoogleName(name: TrackingEventName): string {
   return ({
     PageView: 'page_view', ViewContent: 'view_item', Search: 'search', AddToCart: 'add_to_cart',
-    InitiateCheckout: 'begin_checkout', AddPaymentInfo: 'add_payment_info', Purchase: 'purchase',
-    Lead: 'generate_lead', CompleteRegistration: 'sign_up',
+    RemoveFromCart: 'remove_from_cart', ViewCart: 'view_cart', InitiateCheckout: 'begin_checkout',
+    AddPaymentInfo: 'add_payment_info', AddShippingInfo: 'add_shipping_info', Purchase: 'purchase',
+    Login: 'login', Lead: 'generate_lead', CompleteRegistration: 'sign_up',
   } as const)[name];
 }
 
@@ -322,13 +339,34 @@ function readSettings(config: {
   };
 }
 
+export async function getPublicEcommerceTrackingConfig(context: Pick<EcommerceApiContext, 'siteId' | 'site'>) {
+  const config = await prisma.ecommerceTrackingConfig.findUnique({ where: { siteId: context.siteId } });
+  if (!config) return {
+    site: { name: context.site.name, slug: context.site.slug },
+    meta: { enabled: false, pixelId: null },
+    google: { enabled: false, measurementId: null },
+    tiktok: { enabled: false, pixelId: null },
+    eventToggles: DEFAULT_TRACKING_TOGGLES,
+  };
+  const settings = readSettings(config);
+  return {
+    site: { name: context.site.name, slug: context.site.slug },
+    meta: { enabled: settings.meta.enabled && Boolean(settings.meta.pixelId), pixelId: settings.meta.pixelId },
+    google: { enabled: settings.google.enabled && Boolean(settings.google.measurementId), measurementId: settings.google.measurementId },
+    tiktok: { enabled: settings.tiktok.enabled && Boolean(settings.tiktok.pixelId), pixelId: settings.tiktok.pixelId },
+    eventToggles: settings.toggles,
+  };
+}
+
 function platformEnabled(settings: ReturnType<typeof readSettings>, platform: TrackingPlatform): boolean {
   if (platform === 'google') return settings.google.enabled && Boolean(settings.google.secret) && Boolean(settings.google.measurementId);
   if (platform === 'meta') return settings.meta.enabled && Boolean(settings.meta.secret) && Boolean(settings.meta.pixelId);
   return settings.tiktok.enabled && Boolean(settings.tiktok.secret) && Boolean(settings.tiktok.pixelId);
 }
 
-async function addEvent(context: Pick<EcommerceApiContext, 'siteId' | 'site'>, input: EcommerceTrackingEventInput, orderId?: string | null) {
+type TrackingDeliveryContext = { siteId: string; site: { name: string } };
+
+async function addEvent(context: TrackingDeliveryContext, input: EcommerceTrackingEventInput, orderId?: string | null) {
   const config = await prisma.ecommerceTrackingConfig.findUnique({ where: { siteId: context.siteId } });
   if (!config) return { accepted: false, disabled: true, duplicate: false };
   const settings = readSettings(config);
@@ -357,7 +395,7 @@ export async function storeEcommerceTrackingEvents(context: EcommerceApiContext,
   return { accepted: results.filter((result) => result.accepted).length, duplicates: results.filter((result) => result.duplicate).length, disabled: results.filter((result) => result.disabled).length };
 }
 
-export async function enqueueEcommercePurchaseEvent(context: EcommerceApiContext, orderId: string, eventId: string) {
+export async function enqueueEcommercePurchaseEvent(context: TrackingDeliveryContext, orderId: string, eventId: string) {
   const order = await prisma.order.findFirst({
     where: { id: orderId, ecommerceOrder: { siteId: context.siteId } },
     select: {
@@ -390,6 +428,12 @@ export async function enqueueEcommercePurchaseEvent(context: EcommerceApiContext
   }
 }
 
+export async function enqueueEcommercePurchaseEventForSite(siteId: string, orderId: string, eventId: string) {
+  const site = await prisma.ecommerceSite.findUnique({ where: { id: siteId }, select: { name: true } });
+  if (!site) throw new NotFoundError('Ecommerce site');
+  await enqueueEcommercePurchaseEvent({ siteId, site }, orderId, eventId);
+}
+
 function maskValue(value: string | null): string | null {
   if (!value) return null;
   return value.length <= 4 ? '••••' : `••••${value.slice(-4)}`;
@@ -397,15 +441,21 @@ function maskValue(value: string | null): string | null {
 
 export async function getEcommerceTrackingSettings(user: SessionUser, siteId: string) {
   if (!user.isAdministrator && !user.permissions.has('ecommerce.tracking.view')) throw new ForbiddenError('You do not have permission to view Ecommerce tracking settings.');
-  const config = await prisma.ecommerceTrackingConfig.findUnique({ where: { siteId } });
+  const [config, analyticsConfig] = await Promise.all([
+    prisma.ecommerceTrackingConfig.findUnique({ where: { siteId } }),
+    prisma.ecommerceAnalyticsConfig.findUnique({ where: { siteId }, select: { publicTokenHash: true } }),
+  ]);
+  const publicTrackingTokenConfigured = Boolean(analyticsConfig?.publicTokenHash);
   if (!config) return {
     siteId, meta: { enabled: false, pixelId: null, accessTokenConfigured: false },
     google: { enabled: false, measurementId: null, apiSecretConfigured: false },
     tiktok: { enabled: false, pixelId: null, accessTokenConfigured: false },
     eventToggles: DEFAULT_TRACKING_TOGGLES, dataMapping: DEFAULT_TRACKING_MAPPING, version: 0,
+    publicTrackingTokenConfigured,
   };
   return {
     siteId,
+    publicTrackingTokenConfigured,
     meta: { enabled: config.metaEnabled, pixelId: maskValue(config.metaPixelId), accessTokenConfigured: Boolean(config.metaAccessTokenEncrypted) },
     google: { enabled: config.googleEnabled, measurementId: maskValue(config.googleMeasurementId), apiSecretConfigured: Boolean(config.googleApiSecretEncrypted) },
     tiktok: { enabled: config.tiktokEnabled, pixelId: maskValue(config.tiktokPixelId), accessTokenConfigured: Boolean(config.tiktokAccessTokenEncrypted) },

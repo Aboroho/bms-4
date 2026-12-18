@@ -4,6 +4,9 @@ import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
 import {
   createEcommerceSiteSchema,
+  ecommerceAttributionCorrectionSchema,
+  ecommerceDeliveryRatesPreviewSchema,
+  ecommercePaymentSettingsSchema,
   ecommerceSiteIdSchema,
   ecommerceTrackingPreviewSchema,
   ecommerceTrackingSettingsSchema,
@@ -15,15 +18,19 @@ import {
   updateEcommerceStoresSchema,
 } from '@/features/ecommerce/schemas';
 import {
+  correctEcommerceOrderSiteAttribution,
   createEcommerceSite,
   issueEcommerceCredential,
   issueEcommerceFeedToken,
+  previewEcommerceDeliveryRates,
   retryEcommerceTracking,
   revokeEcommerceCredential,
   updateEcommerceProducts,
   updateEcommerceSite,
   updateEcommerceStores,
 } from '@/features/ecommerce/service';
+import { issueEcommercePublicTrackingToken } from '@/features/ecommerce/analytics';
+import { testEcommerceBkashCredentials, updateEcommercePaymentSettings } from '@/features/ecommerce/payments';
 import {
   previewEcommerceTrackingMapping,
   retryEcommerceTrackingEvent,
@@ -52,6 +59,11 @@ export const updateEcommerceSiteAction = guardedAction(
     refreshSite(input.siteId);
     return result;
   },
+);
+
+export const previewEcommerceDeliveryRatesAction = guardedAction(
+  { permissions: ['ecommerce.manage'], schema: ecommerceDeliveryRatesPreviewSchema, module: 'ecommerce', action: 'DELIVERY_RATES_PREVIEW', entityType: 'EcommerceSite' },
+  async ({ input, user }) => previewEcommerceDeliveryRates(user, input),
 );
 
 export const updateEcommerceStoresAction = guardedAction(
@@ -86,6 +98,43 @@ export const issueEcommerceFeedTokenAction = guardedAction(
   async ({ input, user }) => {
     const result = await issueEcommerceFeedToken(user, input.siteId);
     refreshSite(input.siteId);
+    return result;
+  },
+);
+
+export const issueEcommercePublicTrackingTokenAction = guardedAction(
+  { permissions: ['ecommerce.manage'], schema: ecommerceSiteIdSchema, module: 'ecommerce', action: 'PUBLIC_TRACKING_TOKEN_ROTATE', entityType: 'EcommerceSite' },
+  async ({ input, user }) => {
+    const result = await issueEcommercePublicTrackingToken(user, input.siteId);
+    refreshSite(input.siteId);
+    revalidatePath(`/ecommerce/${input.siteId}/tracking`);
+    return result;
+  },
+);
+
+export const updateEcommercePaymentSettingsAction = guardedAction(
+  { permissions: ['ecommerce.manage'], schema: ecommercePaymentSettingsSchema, module: 'ecommerce', action: 'PAYMENT_SETTINGS_UPDATE', entityType: 'EcommerceSite' },
+  async ({ input, user }) => {
+    const result = await updateEcommercePaymentSettings(user, input);
+    refreshSite(input.siteId);
+    revalidatePath(`/ecommerce/${input.siteId}/payments`);
+    revalidatePath(`/ecommerce/${input.siteId}/config`);
+    return result;
+  },
+);
+
+export const testEcommerceBkashCredentialsAction = guardedAction(
+  { permissions: ['ecommerce.manage'], schema: ecommerceSiteIdSchema, module: 'ecommerce', action: 'BKASH_CREDENTIALS_TEST', entityType: 'EcommerceSite' },
+  async ({ input, user }) => testEcommerceBkashCredentials(user, input.siteId),
+);
+
+export const correctEcommerceOrderSiteAttributionAction = guardedAction(
+  { permissions: ['ecommerce.attribution.correct'], schema: ecommerceAttributionCorrectionSchema, module: 'ecommerce', action: 'ORDER_SITE_ATTRIBUTION_CORRECT', entityType: 'EcommerceOrder' },
+  async ({ input, user }) => {
+    const result = await correctEcommerceOrderSiteAttribution(user, input);
+    refreshSite(result.fromSiteId);
+    refreshSite(result.toSiteId);
+    revalidatePath('/ecommerce/attribution');
     return result;
   },
 );

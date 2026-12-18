@@ -7,6 +7,7 @@ import { ApiRequestError, apiFailure, apiSuccess, statusForApiCode } from '@/lib
 import { isUniqueConstraintError } from '@/lib/db-utils';
 import {
   authenticateEcommerceFeedRequest,
+  authenticateEcommercePublicTrackingRequest,
   authenticateEcommerceRequest,
   requireEcommerceScope,
   type EcommerceApiContext,
@@ -14,6 +15,9 @@ import {
 import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/openapi';
 import {
   ecommerceAddressSchema,
+  ecommerceBkashCheckoutSchema,
+  ecommercePaymentStatusSchema,
+  ecommerceVisitorHeartbeatSchema,
   ecommerceCartMergeSchema,
   ecommerceCartPatchSchema,
   ecommerceCartQuoteSchema,
@@ -69,7 +73,9 @@ import {
   validateEcommerceCart,
   validatePublicEcommerceCoupon,
 } from '@/features/ecommerce/service';
-import { storeEcommerceTrackingEvent, storeEcommerceTrackingEvents } from '@/features/ecommerce/event-tracking';
+import { getPublicEcommerceTrackingConfig, storeEcommerceTrackingEvent, storeEcommerceTrackingEvents } from '@/features/ecommerce/event-tracking';
+import { assertEcommerceStorefrontOrigin, recordEcommerceVisitorHeartbeat } from '@/features/ecommerce/analytics';
+import { completeEcommerceBkashCallback, getEcommerceBkashPaymentStatus, listEcommercePaymentMethods, startEcommerceBkashCheckout } from '@/features/ecommerce/payments';
 import { recordRuntimeOperation } from '@/lib/db-query-profiler';
 
 const MAX_JSON_BYTES = 1_048_576;
@@ -129,6 +135,33 @@ function requireRead(context: EcommerceApiContext) { requireEcommerceScope(conte
 function requireWrite(context: EcommerceApiContext) { requireEcommerceScope(context, 'write'); }
 function requireCustomer(context: EcommerceApiContext) { requireEcommerceScope(context, 'customer'); }
 
+function sanitizePublicTrackingEvent(input: z.infer<typeof ecommerceTrackingEventSchema>, context: EcommerceApiContext) {
+  if (input.event_name === 'Purchase' || input.customer || input.order) {
+    throw new ApiRequestError(422, 'VALIDATION', 'Public browser events cannot claim a Purchase or include order/customer identifiers.');
+  }
+  const sanitizeUrl = (value: string | undefined, requireSiteOrigin: boolean): string | undefined => {
+    if (!value) return undefined;
+    try {
+      const url = new URL(value);
+      if (url.protocol !== 'https:' || url.username || url.password) throw new Error('invalid');
+      if (requireSiteOrigin && (!context.site.publicBaseUrl || url.origin !== new URL(context.site.publicBaseUrl).origin)) {
+        throw new Error('origin');
+      }
+      url.search = '';
+      url.hash = '';
+      return url.toString();
+    } catch {
+      throw new ApiRequestError(422, 'VALIDATION', 'Public tracking URLs must be HTTPS and the page URL must use the configured storefront origin.');
+    }
+  };
+  return {
+    ...input,
+    page_url: sanitizeUrl(input.page_url, true),
+    referrer: sanitizeUrl(input.referrer, false),
+    search_string: undefined,
+  };
+}
+
 function intParam(value: string | null, fallback: number, min: number, max: number): number {
   if (value === null || value === '') return fallback;
   const parsed = Number(value);
@@ -186,7 +219,16 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
 
   if (path.length === 1 && (path[0] === 'site' || path[0] === 'config') && method === 'GET') {
     requireRead(context);
-    return apiEtagSuccess(request, await getPublicEcommerceConfig(context));
+    const [config, tracking] = await Promise.all([
+      getPublicEcommerceConfig(context),
+      getPublicEcommerceTrackingConfig(context),
+    ]);
+    return apiEtagSuccess(request, { ...config, tracking });
+  }
+
+  if (path.length === 2 && path[0] === 'tracking' && path[1] === 'config' && method === 'GET') {
+    requireRead(context);
+    return apiEtagSuccess(request, await getPublicEcommerceTrackingConfig(context));
   }
 
   if (path.length === 1 && path[0] === 'locations' && method === 'GET') {
@@ -320,8 +362,22 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
 
   if (path.length === 2 && path[0] === 'payments' && path[1] === 'methods' && method === 'GET') {
     requireRead(context);
-    const config = await getPublicEcommerceConfig(context);
-    return apiSuccess({ methods: config.codEnabled ? [{ id: 'COD', name: 'Cash on delivery', enabled: true }] : [] });
+    return apiSuccess(await listEcommercePaymentMethods(context));
+  }
+
+  if (path.length === 2 && path[0] === 'payments' && path[1] === 'bkash' && method === 'POST') {
+    requireWrite(context);
+    const input = ecommerceBkashCheckoutSchema.parse(await body());
+    const key = request.headers.get('idempotency-key')?.trim();
+    if (!key || key.length < 8 || key.length > 120) throw new ApiRequestError(400, 'IDEMPOTENCY_KEY_REQUIRED', 'Send an Idempotency-Key header (8–120 characters).');
+    if (request.headers.has('x-ecommerce-customer-token')) requireCustomer(context);
+    const customer = await getEcommerceCustomerIdentity(context, request, false);
+    return apiSuccess(await startEcommerceBkashCheckout(context, request.url, input, key, customer), 201);
+  }
+
+  if (path.length === 3 && path[0] === 'payments' && path[1] === 'bkash' && path[2] === 'status' && method === 'POST') {
+    requireRead(context);
+    return apiSuccess(await getEcommerceBkashPaymentStatus(context, ecommercePaymentStatusSchema.parse(await body())));
   }
 
   if (path.length === 2 && path[0] === 'shipping' && path[1] === 'methods' && method === 'GET') {
@@ -443,15 +499,30 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
     }
   }
 
+  if (path.length === 2 && path[0] === 'tracking' && path[1] === 'heartbeat' && method === 'POST') {
+    requireWrite(context);
+    assertEcommerceStorefrontOrigin(request, context);
+    return apiSuccess(await recordEcommerceVisitorHeartbeat(context, request, ecommerceVisitorHeartbeatSchema.parse(await body())), 202);
+  }
+
   if (path.length === 2 && path[0] === 'tracking' && path[1] === 'events' && method === 'POST') {
     requireWrite(context);
-    return apiSuccess(await storeEcommerceTrackingEvent(context, ecommerceTrackingEventSchema.parse(await body())), 202);
+    const raw = ecommerceTrackingEventSchema.parse(await body());
+    const event = request.headers.has('x-ecommerce-public-tracking-key')
+      ? (assertEcommerceStorefrontOrigin(request, context), sanitizePublicTrackingEvent(raw, context))
+      : raw;
+    if (context.isTest) throw new ApiRequestError(403, 'FORBIDDEN', 'Temporary playground credentials cannot send events to configured tracking providers.');
+    return apiSuccess(await storeEcommerceTrackingEvent(context, event), 202);
   }
 
   if (path.length === 3 && path[0] === 'tracking' && path[1] === 'events' && path[2] === 'batch' && method === 'POST') {
     requireWrite(context);
     const batch = ecommerceTrackingBatchSchema.parse(await body());
-    return apiSuccess(await storeEcommerceTrackingEvents(context, batch.events), 202);
+    const events = request.headers.has('x-ecommerce-public-tracking-key')
+      ? (assertEcommerceStorefrontOrigin(request, context), batch.events.map((event) => sanitizePublicTrackingEvent(event, context)))
+      : batch.events;
+    if (context.isTest) throw new ApiRequestError(403, 'FORBIDDEN', 'Temporary playground credentials cannot send events to configured tracking providers.');
+    return apiSuccess(await storeEcommerceTrackingEvents(context, events), 202);
   }
 
   if (path.length === 2 && path[0] === 'feeds' && path[1] === 'meta' && method === 'GET') {
@@ -478,10 +549,20 @@ export async function handleEcommerceApiRequest(request: Request, path: string[]
       return new Response(JSON.stringify(ECOMMERCE_OPENAPI), { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=300' } });
     }
     try {
-      const isMetaFeed = path.length === 2 && path[0] === 'feeds' && path[1] === 'meta' && request.method.toUpperCase() === 'GET';
+      const method = request.method.toUpperCase();
+      const isBkashCallback = path.length === 3 && path[0] === 'payments' && path[1] === 'bkash' && path[2] === 'callback' && method === 'GET';
+      if (isBkashCallback) return await completeEcommerceBkashCallback(request);
+
+      const isMetaFeed = path.length === 2 && path[0] === 'feeds' && path[1] === 'meta' && method === 'GET';
+      const isPublicTrackingRequest = request.headers.has('x-ecommerce-public-tracking-key') && method === 'POST' && (
+        path.length === 2 && path[0] === 'tracking' && ['heartbeat', 'events'].includes(path[1]) ||
+        path.length === 3 && path[0] === 'tracking' && path[1] === 'events' && path[2] === 'batch'
+      );
       const context = isMetaFeed
         ? await authenticateEcommerceFeedRequest(request)
-        : await authenticateEcommerceRequest(request);
+        : isPublicTrackingRequest
+          ? await authenticateEcommercePublicTrackingRequest(request)
+          : await authenticateEcommerceRequest(request);
       return await dispatch(context, request, path);
     } catch (error) {
       return domainErrorResponse(error);

@@ -58,7 +58,13 @@ export const ECOMMERCE_OPENAPI = {
     '/checkout': { post: { tags: ['Checkout'], summary: 'Create a site order with the required idempotency key', parameters: idempotency, requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/PlaceOrder' } } } }, responses: { ...jsonResponse, '409': { description: 'Idempotency or external order reference conflict' } } } },
     '/shipping/methods': { get: { tags: ['Shipping and payment'], summary: 'List enabled shipping configuration', responses: jsonResponse } },
     '/shipping/quote': { post: { tags: ['Shipping and payment'], summary: 'Quote delivery by Bangladesh district and subtotal', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['subtotal', 'district'], properties: { subtotal: { type: ['string', 'number'] }, district: { type: 'string' } } } } } }, responses: jsonResponse } },
-    '/payments/methods': { get: { tags: ['Shipping and payment'], summary: 'List enabled payment methods (currently COD)', responses: jsonResponse } },
+    '/payments/methods': { get: { tags: ['Shipping and payment'], summary: 'List site-enabled and fully configured payment methods (COD and bKash only)', responses: jsonResponse } },
+    '/payments/bkash': { post: { tags: ['Shipping and payment'], summary: 'Create a site order with server-calculated totals and start bKash Tokenized Checkout', parameters: idempotency, requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/BkashCheckout' } } } }, responses: { '201': { description: 'Order and pending payment created; redirect the customer to the validated bKash URL' }, '409': { description: 'Idempotency conflict or a payment attempt already exists for this order' } } } },
+    '/payments/bkash/status': { post: { tags: ['Shipping and payment'], summary: 'Read and reconcile a site payment using its one-time status capability', requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/BkashPaymentStatus' } } } }, responses: jsonResponse } },
+    '/payments/bkash/callback': { get: { security: [], 'x-requires-confirmation': true, tags: ['Shipping and payment'], summary: 'Provider-only bKash callback; validates state and signature, then executes/queries before recording success', parameters: [
+      { name: 'state', in: 'query', required: true, schema: { type: 'string' } }, { name: 'paymentID', in: 'query', required: true, schema: { type: 'string' } },
+      { name: 'status', in: 'query', required: true, schema: { enum: ['success', 'failure', 'cancel'] } }, { name: 'signature', in: 'query', required: true, schema: { type: 'string' } },
+    ], responses: { '303': { description: 'Redirect to the configured storefront return URL with a non-sensitive payment status' }, '202': { description: 'Payment remains under review if a safe storefront redirect cannot be constructed.', content: { 'application/json': { schema: { $ref: '#/components/schemas/PaymentCallbackResult' } } } } } } },
     '/coupons': { get: { tags: ['Checkout'], summary: 'List currently active public coupons', responses: jsonResponse } },
     '/coupons/validate': { post: { tags: ['Checkout'], summary: 'Validate a site coupon against a subtotal', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['code', 'subtotal'], properties: { code: { type: 'string' }, subtotal: { type: ['string', 'number'] } } } } } }, responses: jsonResponse } },
     '/orders': {
@@ -87,10 +93,12 @@ export const ECOMMERCE_OPENAPI = {
       put: { tags: ['Customer accounts'], summary: 'Replace a saved address', security: apiAndCustomer, parameters: [{ $ref: '#/components/parameters/addressId' }], requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/Address' } } } }, responses: jsonResponse },
       delete: { tags: ['Customer accounts'], summary: 'Delete a saved address', security: apiAndCustomer, parameters: [{ $ref: '#/components/parameters/addressId' }], responses: jsonResponse },
     },
+    '/tracking/config': { get: { tags: ['Tracking'], summary: 'Read only public browser pixel IDs and event toggles; provider secrets are never returned', responses: jsonResponse } },
     '/tracking/guest': { get: { tags: ['Tracking'], summary: 'Guest order tracking by order code and customer phone', parameters: [{ name: 'code', in: 'query', required: true, schema: { type: 'string' } }, { name: 'phone', in: 'query', required: true, schema: { type: 'string' } }], responses: jsonResponse } },
     '/tracking/orders/{orderCode}': { get: { tags: ['Tracking'], summary: 'Guest order tracking by order code and customer phone', parameters: [{ name: 'orderCode', in: 'path', required: true, schema: { type: 'string' } }, { name: 'phone', in: 'query', required: true, schema: { type: 'string' } }], responses: jsonResponse } },
-    '/tracking/events': { post: { tags: ['Tracking'], summary: 'Record a site tracking event; event_id is required and shared with browser/server providers', requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/TrackingEvent' } } } }, responses: { '202': { description: 'Queued, deduplicated, or disabled event' } } } },
-    '/tracking/events/batch': { post: { tags: ['Tracking'], summary: 'Record up to 100 site events in a batch', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['events'], properties: { events: { type: 'array', minItems: 1, maxItems: 100, items: { $ref: '#/components/schemas/TrackingEvent' } } } } } } }, responses: { '202': { description: 'Batch accepted' } } } },
+    '/tracking/heartbeat': { post: { security: [{ publicTrackingKey: [] }], tags: ['Tracking'], summary: 'Record a five-minute, privacy-minimized live visitor heartbeat; requires the configured storefront Origin', requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/VisitorHeartbeat' } } } }, responses: { '202': { description: 'Heartbeat accepted; random visitor/session IDs are stored only as hashes' } } } },
+    '/tracking/events': { post: { security: [{ bearerAuth: [] }, { publicTrackingKey: [] }], tags: ['Tracking'], summary: 'Queue a site event; public browser key is origin-checked and cannot claim Purchase or include customer/order identifiers', requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/TrackingEvent' } } } }, responses: { '202': { description: 'Queued, deduplicated, or disabled event' } } } },
+    '/tracking/events/batch': { post: { security: [{ bearerAuth: [] }, { publicTrackingKey: [] }], tags: ['Tracking'], summary: 'Record up to 100 events; public browser key is origin-checked and restricted to non-purchase browser events', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['events'], properties: { events: { type: 'array', minItems: 1, maxItems: 100, items: { $ref: '#/components/schemas/TrackingEvent' } } } } } } }, responses: { '202': { description: 'Batch accepted' } } } },
     '/feeds/meta': { get: { tags: ['Feeds'], security: feedKey, summary: 'Download a Meta Commerce CSV using the dedicated one-time feed token in the query or X-Ecommerce-Feed-Token header', responses: { '200': { description: 'Aggregated Meta catalog CSV', content: { 'text/csv': { schema: { type: 'string' } } } } } } },
   },
   components: {
@@ -98,6 +106,7 @@ export const ECOMMERCE_OPENAPI = {
       bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'BMS Ecommerce API key' },
       customerSession: { type: 'apiKey', in: 'header', name: 'X-Ecommerce-Customer-Token' },
       cartToken: { type: 'apiKey', in: 'header', name: 'X-Ecommerce-Cart-Token' },
+      publicTrackingKey: { type: 'apiKey', in: 'header', name: 'X-Ecommerce-Public-Tracking-Key' },
       feedToken: { type: 'apiKey', in: 'query', name: 'token' },
       feedTokenHeader: { type: 'apiKey', in: 'header', name: 'X-Ecommerce-Feed-Token' },
     },
@@ -109,14 +118,21 @@ export const ECOMMERCE_OPENAPI = {
       addressId: { name: 'addressId', in: 'path', required: true, schema: { type: 'string' } },
     },
     schemas: {
-      SuccessEnvelope: { type: 'object', required: ['ok', 'data'], properties: { ok: { const: true }, data: {} } },
+      SuccessEnvelope: { type: 'object', required: ['ok', 'data'], properties: { ok: { const: true }, data: { description: 'Route-specific success payload. See the operation summary and request/response examples; values are site-scoped.', additionalProperties: true } } },
+      ErrorEnvelope: { type: 'object', required: ['ok', 'error'], properties: { ok: { const: false }, error: { type: 'object', required: ['code', 'message'], properties: { code: { type: 'string' }, message: { type: 'string' }, fieldErrors: { type: 'object', additionalProperties: { type: 'array', items: { type: 'string' } } }, details: {} } } } },
+      IdempotencyKey: { type: 'string', minLength: 8, maxLength: 120, description: 'Required on order creation and bKash checkout; replays the same request safely.' },
+      PaymentCallbackResult: { type: 'object', required: ['paymentId', 'status'], properties: { paymentId: { type: 'string' }, status: { type: 'string', enum: ['paid', 'pending', 'failed', 'cancelled', 'review'] } } },
+      ApiError: { $ref: '#/components/schemas/ErrorEnvelope' },
       CartItem: { type: 'object', additionalProperties: false, required: ['stockItemId', 'quantity'], properties: { stockItemId: { type: 'string' }, quantity: { type: 'integer', minimum: 1 } } },
       CartQuote: { type: 'object', additionalProperties: false, required: ['items'], properties: { items: { type: 'array', minItems: 1, maxItems: 50, items: { $ref: '#/components/schemas/CartItem' } }, couponCode: { type: 'string' }, deliveryDistrict: { type: 'string' } } },
       CartPatch: { type: 'object', additionalProperties: false, properties: { items: { type: 'array', minItems: 1, maxItems: 50, items: { $ref: '#/components/schemas/CartItem' } }, couponCode: { type: ['string', 'null'] } } },
       BulkInventory: { type: 'object', additionalProperties: false, properties: { stockItemIds: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'string' } }, skus: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'string' } } } },
       PlaceOrder: { type: 'object', additionalProperties: false, required: ['items', 'customerName', 'customerPhone', 'deliveryAddress', 'deliveryDistrict'], properties: { customerName: { type: 'string', minLength: 2 }, customerPhone: { type: 'string' }, customerAltPhone: { type: ['string', 'null'] }, deliveryAddress: { type: 'string', minLength: 3 }, deliveryDistrict: { type: 'string' }, deliveryUpazila: { type: ['string', 'null'] }, deliveryNote: { type: ['string', 'null'] }, paymentMethod: { const: 'COD' }, externalOrderId: { type: 'string', maxLength: 120 }, purchaseEventId: { type: 'string', maxLength: 160 }, couponCode: { type: 'string' }, items: { type: 'array', minItems: 1, maxItems: 50, items: { $ref: '#/components/schemas/CartItem' } } } },
+      BkashCheckout: { type: 'object', additionalProperties: false, required: ['items', 'customerName', 'customerPhone', 'deliveryAddress', 'deliveryDistrict', 'returnUrl'], properties: { customerName: { type: 'string', minLength: 2 }, customerPhone: { type: 'string' }, customerAltPhone: { type: ['string', 'null'] }, deliveryAddress: { type: 'string', minLength: 3 }, deliveryDistrict: { type: 'string' }, deliveryUpazila: { type: ['string', 'null'] }, deliveryNote: { type: 'string' }, paymentMethod: { const: 'BKASH' }, returnUrl: { type: 'string', format: 'uri', maxLength: 500, description: 'Must be HTTPS and use the credential-bound site’s configured storefront origin.' }, externalOrderId: { type: 'string', maxLength: 120 }, purchaseEventId: { type: 'string', maxLength: 160 }, couponCode: { type: 'string' }, items: { type: 'array', minItems: 1, maxItems: 50, items: { $ref: '#/components/schemas/CartItem' } } } },
+      BkashPaymentStatus: { type: 'object', additionalProperties: false, required: ['paymentId', 'paymentToken'], properties: { paymentId: { type: 'string', maxLength: 60 }, paymentToken: { type: 'string', minLength: 20, maxLength: 200 } } },
+      VisitorHeartbeat: { type: 'object', additionalProperties: false, required: ['visitorId', 'sessionId'], properties: { visitorId: { type: 'string', minLength: 16, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$' }, sessionId: { type: 'string', minLength: 16, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$' } } },
       TrackingEvent: { type: 'object', additionalProperties: false, required: ['platform', 'event_name', 'event_id'], properties: {
-        platform: { enum: ['meta', 'google', 'tiktok'] }, event_name: { enum: ['PageView', 'ViewContent', 'Search', 'AddToCart', 'InitiateCheckout', 'AddPaymentInfo', 'Purchase', 'Lead', 'CompleteRegistration'] },
+        platform: { enum: ['meta', 'google', 'tiktok'] }, event_name: { enum: ['PageView', 'ViewContent', 'Search', 'AddToCart', 'RemoveFromCart', 'ViewCart', 'InitiateCheckout', 'AddPaymentInfo', 'AddShippingInfo', 'Purchase', 'Login', 'Lead', 'CompleteRegistration'] },
         event_id: { type: 'string', minLength: 1, maxLength: 160 }, event_time: { type: ['integer', 'string'] }, page_url: { type: 'string', format: 'uri' }, referrer: { type: 'string', format: 'uri' },
         search_string: { type: 'string', maxLength: 200 }, value: { type: ['string', 'number'], minimum: 0 }, currency: { const: 'BDT' },
         customer: { type: 'object', additionalProperties: false, properties: { email: { type: 'string', format: 'email' }, phone: { type: 'string' } } },
@@ -127,3 +143,32 @@ export const ECOMMERCE_OPENAPI = {
     },
   },
 } as const;
+
+// Keep response envelopes present for every documented operation, including
+// routes whose domain-specific payload is intentionally represented by a
+// shared success envelope. The OpenAPI response tree is also consumed by the
+// generated playground catalog and docs page.
+type MutableResponse = { description?: string; content?: Record<string, unknown>; headers?: Record<string, unknown> };
+type MutableOperation = { responses?: Record<string, MutableResponse>; security?: unknown };
+const mutableDocument = ECOMMERCE_OPENAPI as unknown as { paths: Record<string, Record<string, MutableOperation>> };
+for (const [path, operations] of Object.entries(mutableDocument.paths)) {
+  for (const operation of Object.values(operations)) {
+    const responses = operation.responses ?? (operation.responses = {});
+    for (const [status, response] of Object.entries(responses)) {
+      if (status.startsWith('2') && !response.content) {
+        response.content = path === '/openapi.json'
+          ? { 'application/json': { schema: { type: 'object', description: 'OpenAPI 3.1 document.' } } }
+          : { 'application/json': { schema: { $ref: '#/components/schemas/SuccessEnvelope' } } };
+      } else if ((status.startsWith('4') || status.startsWith('5')) && !response.content) {
+        response.content = { 'application/json': { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } };
+      }
+      if (status === '303') {
+        response.headers ??= { Location: { description: 'Validated storefront return URL.', schema: { type: 'string', format: 'uri' } } };
+      }
+    }
+    responses.default ??= {
+      description: 'An API error envelope. See ErrorEnvelope for the stable error shape; status codes depend on validation, authorization, resource state and provider response.',
+      content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } },
+    };
+  }
+}

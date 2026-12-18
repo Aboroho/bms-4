@@ -27,6 +27,32 @@ enum EcommerceCatalogMode {
   SELECTED
 }
 
+enum EcommercePaymentMethod {
+  COD
+  BKASH
+}
+
+enum EcommercePaymentEnvironment {
+  SANDBOX
+  PRODUCTION
+}
+
+enum EcommercePaymentStatus {
+  UNPAID
+  INITIATING
+  PENDING
+  VERIFYING
+  PAID
+  FAILED
+  CANCELLED
+  EXPIRED
+  REVIEW
+}
+
+enum EcommercePaymentProvider {
+  BKASH
+}
+
 enum StoreType {
   STORE
   WAREHOUSE
@@ -430,6 +456,9 @@ model EcommerceSite {
   carts              EcommerceCart[]
   coupons            EcommerceCoupon[]
   idempotencyRecords EcommerceIdempotencyRecord[]
+  paymentConfig      EcommercePaymentConfig?
+  analyticsConfig    EcommerceAnalyticsConfig?
+  visitorSessions    EcommerceVisitorSession[]
   createdAt          DateTime                     @default(now()) @db.Timestamptz(3)
   updatedAt          DateTime                     @updatedAt @db.Timestamptz(3)
 
@@ -561,11 +590,16 @@ model EcommerceOrder {
   externalOrderId   String?                   @db.VarChar(120)
   requestHash       String?                   @db.Char(64)
   isTest            Boolean                   @default(false)
+  paymentMethod     EcommercePaymentMethod    @default(COD)
+  paymentStatus     EcommercePaymentStatus    @default(UNPAID)
+  payments          EcommercePayment[]
   createdAt         DateTime                  @default(now()) @db.Timestamptz(3)
 
   @@unique([siteId, externalOrderId])
+  @@unique([orderId, siteId])
   @@index([siteId, customerAccountId, createdAt])
   @@index([siteId, isTest, createdAt])
+  @@index([siteId, paymentStatus, createdAt])
 }
 
 model EcommerceIdempotencyRecord {
@@ -694,6 +728,100 @@ model EcommerceCoupon {
 
   @@unique([siteId, code])
   @@index([siteId, isActive, expiresAt])
+}
+
+/// Encrypted, site-specific bKash Tokenized Checkout credentials and cached OAuth tokens.
+/// The only operational online provider currently implemented is bKash.
+model EcommercePaymentConfig {
+  siteId                       String                      @id
+  site                         EcommerceSite               @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  bkashEnabled                 Boolean                     @default(false)
+  bkashEnvironment             EcommercePaymentEnvironment @default(SANDBOX)
+  bkashAppKeyEncrypted         String?                     @db.Text
+  bkashAppSecretEncrypted      String?                     @db.Text
+  bkashUsernameEncrypted       String?                     @db.Text
+  bkashPasswordEncrypted       String?                     @db.Text
+  bkashAccessTokenEncrypted    String?                     @db.Text
+  bkashRefreshTokenEncrypted   String?                     @db.Text
+  bkashAccessTokenExpiresAt    DateTime?                   @db.Timestamptz(3)
+  bkashRefreshTokenExpiresAt   DateTime?                   @db.Timestamptz(3)
+  bkashTokenLeaseToken         String?                     @db.VarChar(60)
+  bkashTokenLeaseExpiresAt     DateTime?                   @db.Timestamptz(3)
+  version                      Int                         @default(0)
+  createdAt                    DateTime                    @default(now()) @db.Timestamptz(3)
+  updatedAt                    DateTime                    @updatedAt @db.Timestamptz(3)
+}
+
+/// Shared, atomic bKash authorization-call budget per application key and environment.
+/// The application key is represented only by a SHA-256 hash so multiple site configs
+/// using the same merchant application cannot exceed the provider's shared hourly cap.
+model EcommerceBkashTokenBudget {
+  applicationKeyHash String                      @db.Char(64)
+  environment        EcommercePaymentEnvironment
+  windowStartedAt    DateTime                    @db.Timestamptz(3)
+  callsInWindow      Int                         @default(0)
+  updatedAt          DateTime                    @updatedAt @db.Timestamptz(3)
+
+  @@id([applicationKeyHash, environment])
+}
+
+/// A verified one-time bKash checkout attempt. Provider credentials and access tokens
+/// are never copied into this record; callback and status capabilities are SHA-256 hashes.
+model EcommercePayment {
+  id                       String                    @id @default(cuid())
+  siteId                   String
+  orderId                  String
+  order                    EcommerceOrder            @relation(fields: [orderId, siteId], references: [orderId, siteId], onDelete: Restrict)
+  provider                 EcommercePaymentProvider  @default(BKASH)
+  status                   EcommercePaymentStatus    @default(INITIATING)
+  amount                   Decimal                   @db.Decimal(14, 2)
+  currency                 String                    @default("BDT") @db.Char(3)
+  merchantInvoiceNumber    String                    @unique @db.VarChar(120)
+  providerPaymentId        String?                   @unique @db.VarChar(120)
+  providerTransactionId    String?                   @unique @db.VarChar(80)
+  callbackSignatureHash    String?                   @db.Char(64)
+  callbackStateHash        String                    @unique @db.Char(64)
+  statusTokenHash          String                    @unique @db.Char(64)
+  redirectUrlEncrypted     String?                   @db.Text
+  returnOrigin             String                    @db.VarChar(500)
+  returnPath               String                    @db.VarChar(500)
+  expiresAt                DateTime                  @db.Timestamptz(3)
+  verifiedAt               DateTime?                 @db.Timestamptz(3)
+  lastError                String?                   @db.VarChar(500)
+  createdAt                DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt                DateTime                  @updatedAt @db.Timestamptz(3)
+
+  @@unique([siteId, orderId])
+  @@index([siteId, status, expiresAt])
+  @@index([orderId, createdAt])
+}
+
+/// Site-scoped short-lived public token for browser tracking/analytics beacons.
+/// It is a publishable key, unlike the encrypted server-side provider credentials.
+model EcommerceAnalyticsConfig {
+  siteId           String        @id
+  site             EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  publicTokenHash  String?       @unique @db.Char(64)
+  version          Int           @default(0)
+  createdAt        DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime      @updatedAt @db.Timestamptz(3)
+}
+
+/// Privacy-minimized, site-scoped visitor sessions: only hashes of random client IDs
+/// and coarse timestamps are stored. IP addresses, full URLs and user agents are not retained.
+model EcommerceVisitorSession {
+  id          String        @id @default(cuid())
+  siteId      String
+  site        EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  visitorHash String        @db.Char(64)
+  sessionHash String        @db.Char(64)
+  firstSeenAt DateTime      @default(now()) @db.Timestamptz(3)
+  lastSeenAt  DateTime      @updatedAt @db.Timestamptz(3)
+  expiresAt   DateTime      @db.Timestamptz(3)
+
+  @@unique([siteId, sessionHash])
+  @@index([siteId, expiresAt])
+  @@index([siteId, firstSeenAt])
 }
 
 // ---------------------------------------------------------------------------

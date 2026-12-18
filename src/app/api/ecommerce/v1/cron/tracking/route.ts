@@ -3,6 +3,7 @@ import { apiFailure, apiSuccess } from '@/lib/api/http';
 import { withApiCors } from '@/lib/api/cors';
 import { processEcommerceTrackingRetries } from '@/features/ecommerce/tracking';
 import { processEcommerceTrackingEventRetries } from '@/features/ecommerce/event-tracking';
+import { pruneEcommerceVisitorSessions } from '@/features/ecommerce/analytics';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -29,7 +30,8 @@ async function post(request: Request): Promise<Response> {
   try {
     const webhookEvents = await processEcommerceTrackingRetries(RETRY_BATCH_PER_QUEUE);
     const platformEvents = await processEcommerceTrackingEventRetries(RETRY_BATCH_PER_QUEUE);
-    return apiSuccess({ webhookEvents, platformEvents });
+    const expiredVisitorSessionsDeleted = await pruneEcommerceVisitorSessions(1000);
+    return apiSuccess({ webhookEvents, platformEvents, expiredVisitorSessionsDeleted });
   } catch {
     return apiFailure('INTERNAL', 'Tracking retry processing failed.', 500);
   }

@@ -194,6 +194,8 @@ export type EcommerceOrderCreateContext = {
   requestHash?: string | null;
   externalOrderId?: string | null;
   isTest?: boolean;
+  paymentMethod?: 'COD' | 'BKASH';
+  paymentStatus?: 'UNPAID' | 'PENDING';
 };
 
 export async function createOrder(
@@ -345,6 +347,8 @@ export async function createOrder(
                   requestHash: ecommerce.requestHash ?? null,
                   externalOrderId: ecommerce.externalOrderId ?? null,
                   isTest: ecommerce.isTest ?? false,
+                  paymentMethod: ecommerce.paymentMethod ?? 'COD',
+                  paymentStatus: ecommerce.paymentStatus ?? 'UNPAID',
                 },
               },
             }
@@ -1651,6 +1655,56 @@ export async function recalculateOrderTotals(tx: Tx, orderId: string): Promise<v
     },
   });
   await recalculateOrderProfitLoss(tx, orderId);
+}
+
+export async function recordEcommerceOnlinePayment(
+  user: SessionUser | null,
+  input: { siteId: string; orderId: string; amount: string; provider: 'BKASH'; transactionId: string },
+  transaction?: Tx,
+): Promise<void> {
+  const apply = async (tx: Tx) => {
+    const order = await tx.order.findFirst({
+      where: { id: input.orderId, ecommerceOrder: { siteId: input.siteId, paymentMethod: input.provider } },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        customerCollectable: true,
+        amountPaid: true,
+        collectedAmount: true,
+        ecommerceOrder: { select: { paymentStatus: true } },
+      },
+    });
+    if (!order) throw new NotFoundError('Pending Ecommerce payment order');
+    const paid = money(dec(input.amount));
+    if (!paid.greaterThan(0) || !paid.equals(order.customerCollectable)) {
+      throw new ValidationError('The verified online payment must exactly match the server-calculated order total.');
+    }
+    if (order.ecommerceOrder?.paymentStatus === 'PAID' || dec(order.amountPaid ?? 0).greaterThan(0)) {
+      if (dec(order.amountPaid ?? 0).equals(paid) && dec(order.collectedAmount ?? 0).equals(paid)) return;
+      throw new ConflictError('This Ecommerce order already has a different payment recorded.');
+    }
+    if (order.status === 'CANCELLED') throw new ConflictError('A cancelled order cannot receive an Ecommerce payment.');
+    await tx.order.update({
+      where: { id: order.id },
+      data: { amountPaid: paid, collectedAmount: paid, version: { increment: 1 } },
+    });
+    await tx.ecommerceOrder.update({ where: { orderId: order.id }, data: { paymentStatus: 'PAID' } });
+    await recordActivity(tx, user, {
+      module: 'orders',
+      action: 'ECOMMERCE_ONLINE_PAYMENT_CAPTURED',
+      entityType: 'Order',
+      entityId: order.id,
+      entityRef: order.code,
+      reason: `${input.provider} payment verified server-side.`,
+      beforeData: { amountPaid: order.amountPaid?.toString() ?? null, collectedAmount: order.collectedAmount?.toString() ?? null },
+      afterData: { amountPaid: paid.toFixed(2), collectedAmount: paid.toFixed(2), provider: input.provider, transactionId: input.transactionId },
+    });
+    await recalculateOrderProfitLoss(tx, order.id);
+  };
+
+  if (transaction) await apply(transaction);
+  else await withTransaction(apply);
 }
 
 export async function recordCollectedAmount(user: SessionUser, orderId: string, amount: string, note?: string | null): Promise<void> {

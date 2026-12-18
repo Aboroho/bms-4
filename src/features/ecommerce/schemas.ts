@@ -4,6 +4,7 @@ import { canonicalDistrict, isKnownDistrict, isUpazilaOf } from '@/lib/geo/bd-lo
 import { idempotencyKey, moneyString, optionalMoney, optionalPhoneField, optionalText, phoneField, positiveInt } from '@/lib/validation/primitives';
 
 const nonNegativeMoney = moneyString.refine((value) => value === '' || Number(value) >= 0, 'Amount cannot be negative');
+const requiredNonNegativeMoney = moneyString.refine((value) => value !== '' && Number(value) >= 0, 'Enter a non-negative amount.');
 const siteSlug = z.string().trim().min(2).max(100).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Use lowercase letters, numbers and hyphens.');
 const httpsUrl = z.string().trim().url().max(500).refine((value) => {
   try {
@@ -27,6 +28,13 @@ export const shippingRulesSchema = z.object({
     nonNegativeMoney,
   ).default({}),
   freeShippingThreshold: optionalMoney.optional(),
+}).strict();
+
+export const ecommerceDeliveryRatesPreviewSchema = z.object({
+  defaultDeliveryCharge: nonNegativeMoney,
+  freeShippingThreshold: optionalMoney,
+  shippingRules: shippingRulesSchema,
+  subtotal: requiredNonNegativeMoney,
 }).strict();
 
 export const updateEcommerceSiteSchema = z.object({
@@ -112,7 +120,7 @@ export const ecommerceCartQuoteSchema = z.object({
   deliveryDistrict: z.string().trim().min(2).max(100).transform(canonicalDistrict).refine(isKnownDistrict, 'Choose a valid Bangladesh district.').optional(),
 }).strict();
 
-export const ecommercePlaceOrderSchema = z.object({
+const ecommercePlaceOrderFields = z.object({
   items: cartItems,
   customerName: z.string().trim().min(2).max(150),
   customerPhone: phoneField,
@@ -121,8 +129,46 @@ export const ecommercePlaceOrderSchema = z.object({
   externalOrderId: z.string().trim().min(1).max(120).optional(),
   purchaseEventId: z.string().trim().min(1).max(160).optional(),
   couponCode: z.string().trim().min(1).max(80).optional(),
-  paymentMethod: z.enum(['COD']).default('COD'),
+});
+
+export const ecommercePlaceOrderSchema = ecommercePlaceOrderFields.extend({
+  paymentMethod: z.literal('COD').default('COD'),
 }).strict().superRefine((input, ctx) => validateDeliveryLocation(input, ctx));
+
+export const ecommerceBkashCheckoutSchema = ecommercePlaceOrderFields.extend({
+  paymentMethod: z.literal('BKASH').default('BKASH'),
+  returnUrl: z.string().trim().url().max(500),
+}).strict().superRefine((input, ctx) => validateDeliveryLocation(input, ctx));
+
+export const ecommercePaymentSettingsSchema = z.object({
+  siteId: z.string().min(1),
+  codEnabled: z.boolean(),
+  bkash: z.object({
+    enabled: z.boolean(),
+    environment: z.enum(['SANDBOX', 'PRODUCTION']),
+    appKey: z.string().trim().max(500).optional(),
+    appSecret: z.string().max(2000).optional(),
+    username: z.string().trim().max(500).optional(),
+    password: z.string().max(2000).optional(),
+    clearCredentials: z.boolean().optional(),
+  }).strict(),
+}).strict();
+
+export const ecommercePaymentStatusSchema = z.object({
+  paymentId: z.string().min(1).max(60),
+  paymentToken: z.string().trim().min(20).max(200),
+}).strict();
+
+export const ecommerceAttributionCorrectionSchema = z.object({
+  orderId: z.string().trim().min(1).max(60),
+  targetSiteId: z.string().trim().min(1).max(60),
+  reason: z.string().trim().min(10).max(500),
+}).strict();
+
+export const ecommerceVisitorHeartbeatSchema = z.object({
+  visitorId: z.string().trim().min(16).max(128).regex(/^[A-Za-z0-9_-]+$/),
+  sessionId: z.string().trim().min(16).max(128).regex(/^[A-Za-z0-9_-]+$/),
+}).strict();
 
 export const ecommerceAddressSchema = customerAddressSchema.superRefine((address, ctx) => {
   const district = canonicalDistrict(address.district);
@@ -206,8 +252,8 @@ export const ecommerceGuestTrackingSchema = z.object({
 
 export const ecommerceTrackingPlatformSchema = z.enum(['meta', 'google', 'tiktok']);
 export const ecommerceTrackingEventNameSchema = z.enum([
-  'PageView', 'ViewContent', 'Search', 'AddToCart', 'InitiateCheckout', 'AddPaymentInfo',
-  'Purchase', 'Lead', 'CompleteRegistration',
+  'PageView', 'ViewContent', 'Search', 'AddToCart', 'RemoveFromCart', 'ViewCart',
+  'InitiateCheckout', 'AddPaymentInfo', 'AddShippingInfo', 'Purchase', 'Login', 'Lead', 'CompleteRegistration',
 ]);
 
 export const ecommerceTrackingEventSchema = z.object({
@@ -278,8 +324,11 @@ export const ecommerceIdempotencyKeySchema = idempotencyKey;
 
 export type CreateEcommerceSiteInput = z.infer<typeof createEcommerceSiteSchema>;
 export type UpdateEcommerceSiteInput = z.infer<typeof updateEcommerceSiteSchema>;
+export type EcommerceDeliveryRatesPreviewInput = z.infer<typeof ecommerceDeliveryRatesPreviewSchema>;
 export type EcommerceCartQuoteInput = z.infer<typeof ecommerceCartQuoteSchema>;
 export type EcommercePlaceOrderInput = z.infer<typeof ecommercePlaceOrderSchema>;
+export type EcommerceBkashCheckoutInput = z.infer<typeof ecommerceBkashCheckoutSchema>;
+export type EcommercePaymentSettingsInput = z.infer<typeof ecommercePaymentSettingsSchema>;
 export type EcommerceRegisterInput = z.infer<typeof ecommerceRegisterSchema>;
 export type EcommerceTrackingEventInput = z.infer<typeof ecommerceTrackingEventSchema>;
 export type EcommerceTrackingSettingsInput = z.infer<typeof ecommerceTrackingSettingsSchema>;

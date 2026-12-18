@@ -3,6 +3,7 @@ import 'server-only';
 const PREFLIGHT_ALLOWED_HEADERS = new Set([
   'accept', 'authorization', 'content-type', 'idempotency-key',
   'x-ecommerce-customer-token', 'x-ecommerce-cart-token', 'x-ecommerce-feed-token',
+  'x-ecommerce-public-tracking-key',
 ]);
 const EXPOSED_RESPONSE_HEADERS = ['Content-Disposition', 'Content-Length', 'set-auth-token'];
 const PREFLIGHT_MAX_AGE_SECONDS = '600';
@@ -117,7 +118,7 @@ export function apiCorsPreflight(request: Request, methods: readonly string[]): 
 
   headers.set('Access-Control-Allow-Origin', origin);
   headers.set('Access-Control-Allow-Methods', allowedMethods.join(', '));
-  headers.set('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type, Idempotency-Key, X-Ecommerce-Customer-Token, X-Ecommerce-Cart-Token, X-Ecommerce-Feed-Token');
+  headers.set('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type, Idempotency-Key, X-Ecommerce-Customer-Token, X-Ecommerce-Cart-Token, X-Ecommerce-Feed-Token, X-Ecommerce-Public-Tracking-Key');
   headers.set('Access-Control-Max-Age', PREFLIGHT_MAX_AGE_SECONDS);
   return new Response(null, { status: 204, headers });
 }

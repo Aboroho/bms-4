@@ -192,6 +192,13 @@ describe('Ecommerce tracking mappings', () => {
     expect(tiktok.event.context.user).toEqual({ email: emailHash, phone: phoneHash });
   });
 
+  it('accepts the full supported browser event set and maps GA4 ecommerce names', () => {
+    const event = { platform: 'google' as const, event_name: 'RemoveFromCart' as const, event_id: 'remove-cart-event', value: '1250.00', currency: 'BDT' as const };
+    const payload = tracking.buildTrackingPayload(event, 'Example shop') as { events: Array<{ name: string; params: Record<string, unknown> }> };
+    expect(payload.events[0]?.name).toBe('remove_from_cart');
+    expect(payload.events[0]?.params).toMatchObject({ value: '1250.00', currency: 'BDT' });
+  });
+
   it('keeps Meta mapped personal data hashed once and provider-required fields locked', () => {
     const mapping = {
       meta: {

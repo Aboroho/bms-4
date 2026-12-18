@@ -27,10 +27,18 @@ export async function OPTIONS(request: Request, context: RouteContext) {
         ? ['POST']
         : section === 'inventory' && path[2] === 'bulk'
           ? ['POST']
-          : section === 'tracking' && path[1] === 'events'
+          : section === 'tracking' && (path[1] === 'events' || path[1] === 'heartbeat')
             ? ['POST']
-            : section === 'feeds' || section === 'health' || section === 'catalog' || section === 'shipping' || section === 'payments' || section === 'locations' || section === 'site' || section === 'config' || section === 'openapi.json'
+            : section === 'payments' && path[1] === 'methods'
               ? ['GET']
-              : ['GET', 'POST'];
+              : section === 'payments' && path[1] === 'bkash' && path[2] === 'status'
+                ? ['POST']
+                : section === 'payments' && path[1] === 'bkash' && path[2] === 'callback'
+                  ? ['GET']
+                  : section === 'payments' && path[1] === 'bkash'
+                    ? ['POST']
+                    : section === 'feeds' || section === 'health' || section === 'catalog' || section === 'shipping' || section === 'locations' || section === 'site' || section === 'config' || section === 'openapi.json' || section === 'tracking'
+                      ? ['GET']
+                      : ['GET', 'POST'];
   return apiCorsPreflight(request, methods);
 }

@@ -93,6 +93,8 @@ export type PermissionKey =
   | 'ecommerce.keys.manage'
   | 'ecommerce.tracking.view'
   | 'ecommerce.tracking.retry'
+  | 'ecommerce.analytics.view'
+  | 'ecommerce.attribution.correct'
   | 'price_tags.print'
   | 'invoices.print'
   | 'pos.settings';
@@ -215,6 +217,8 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'ecommerce.keys.manage', label: 'Create and revoke ecommerce API credentials', group: 'Ecommerce', adminOnly: true },
   { key: 'ecommerce.tracking.view', label: 'View ecommerce tracking delivery logs', group: 'Ecommerce', adminOnly: false },
   { key: 'ecommerce.tracking.retry', label: 'Retry ecommerce tracking deliveries', group: 'Ecommerce', adminOnly: true },
+  { key: 'ecommerce.analytics.view', label: 'View site-scoped Ecommerce order and visitor analytics', group: 'Ecommerce', adminOnly: false },
+  { key: 'ecommerce.attribution.correct', label: 'Correct an Ecommerce order site attribution with an audit reason', group: 'Ecommerce', adminOnly: true },
 ];
 
 export const ALL_PERMISSION_KEYS = PERMISSIONS.map((p) => p.key);

@@ -15,7 +15,7 @@ export default async function EcommerceSiteKeysPage({ params }: PageContext) {
   const canManage = user.isAdministrator || user.permissions.has('ecommerce.keys.manage');
   return <div className="space-y-5">
     <PageHeader title={`${site.name} · API keys`} description="Credentials are site-bound, hash-stored, scope-limited and revocable. Live secrets are shown once only; the test playground keeps its test key server-side." breadcrumbs={[{ label: 'Administration' }, { label: 'Ecommerce', href: '/ecommerce' }, { label: site.name, href: `/ecommerce/${site.id}` }, { label: 'API keys' }]} />
-    <EcommerceSiteNav site={site} canManage={user.isAdministrator || user.permissions.has('ecommerce.manage')} canKeys={canManage} canPlayground={user.isAdministrator || user.permissions.has('ecommerce.playground')} canTracking={user.isAdministrator || user.permissions.has('ecommerce.tracking.view')} />
+    <EcommerceSiteNav site={site} canManage={user.isAdministrator || user.permissions.has('ecommerce.manage')} canKeys={canManage} canPlayground={user.isAdministrator || user.permissions.has('ecommerce.playground')} canTracking={user.isAdministrator || user.permissions.has('ecommerce.tracking.view')} canAnalytics={user.isAdministrator || user.permissions.has('ecommerce.analytics.view')} />
     <EcommerceCredentialsPanel siteId={site.id} credentials={site.credentials} canManage={canManage} />
   </div>;
 }

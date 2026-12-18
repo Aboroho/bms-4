@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => {
       calls.push(`platform:${limit}`);
       return { examined: limit, delivered: limit, retrying: 0, failed: 0 };
     }),
+    pruneVisitorSessions: vi.fn(async () => 3),
   };
 });
 
@@ -24,6 +25,7 @@ vi.mock('@/lib/api/cors', () => ({
 }));
 vi.mock('@/features/ecommerce/tracking', () => ({ processEcommerceTrackingRetries: mocks.processWebhooks }));
 vi.mock('@/features/ecommerce/event-tracking', () => ({ processEcommerceTrackingEventRetries: mocks.processPlatformEvents }));
+vi.mock('@/features/ecommerce/analytics', () => ({ pruneEcommerceVisitorSessions: mocks.pruneVisitorSessions }));
 
 import { POST } from '@/app/api/ecommerce/v1/cron/tracking/route';
 
@@ -34,6 +36,7 @@ beforeEach(() => {
   mocks.calls.length = 0;
   mocks.processWebhooks.mockClear();
   mocks.processPlatformEvents.mockClear();
+  mocks.pruneVisitorSessions.mockClear();
 });
 
 afterEach(() => {
@@ -46,7 +49,7 @@ describe('Ecommerce tracking retry cron', () => {
       method: 'POST',
       headers: { authorization: `Bearer ${cronSecret}` },
     }));
-    const payload = await response.json() as { ok: boolean; data: { webhookEvents: { examined: number }; platformEvents: { examined: number } } };
+    const payload = await response.json() as { ok: boolean; data: { webhookEvents: { examined: number }; platformEvents: { examined: number }; expiredVisitorSessionsDeleted: number } };
 
     expect(response.status).toBe(200);
     expect(payload.ok).toBe(true);
@@ -54,6 +57,8 @@ describe('Ecommerce tracking retry cron', () => {
     expect(mocks.calls).toEqual(['webhooks:20', 'platform:20']);
     expect(mocks.processWebhooks).toHaveBeenCalledWith(20);
     expect(mocks.processPlatformEvents).toHaveBeenCalledWith(20);
+    expect(mocks.pruneVisitorSessions).toHaveBeenCalledWith(1000);
+    expect(payload.data.expiredVisitorSessionsDeleted).toBe(3);
   });
 
   it('does not process either queue without a valid cron credential', async () => {

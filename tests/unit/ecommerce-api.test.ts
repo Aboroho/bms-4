@@ -72,6 +72,7 @@ describe('Ecommerce API authentication and credentials', () => {
         createdAt: now, site: boundSite,
       } as never);
       vi.spyOn(ecommercePrisma.ecommerceApiCredential, 'updateMany').mockResolvedValue({ count: 1 });
+      vi.spyOn(ecommercePrisma.ecommerceTrackingConfig, 'findUnique').mockResolvedValue(null);
       const categories = vi.spyOn(ecommercePrisma.category, 'findMany').mockResolvedValue([{
         id: 'category-1', name: 'Shoes', slug: 'shoes', parentId: null, _count: { products: 2 },
       }] as never);

@@ -6,6 +6,7 @@ import { ApiRequestError } from '@/lib/api/http';
 
 const ENCRYPTED_PREFIX = 'bms-ecommerce:v1:';
 const TOKEN_PATTERN = /^ec_(?:live|test)_[A-Za-z0-9_-]{43}$/;
+const PUBLIC_TRACKING_TOKEN_PATTERN = /^ec_track_[A-Za-z0-9_-]{43}$/;
 
 export type EcommerceApiContext = {
   siteId: string;
@@ -106,6 +107,25 @@ export async function authenticateEcommerceFeedRequest(request: Request): Promis
   });
   if (!site || !site.configuration) throw new ApiRequestError(401, 'UNAUTHENTICATED', 'A valid Ecommerce feed token is required.');
   return { siteId: site.id, isTest: false, scopes: new Set(['read']), site };
+}
+
+export async function authenticateEcommercePublicTrackingRequest(request: Request): Promise<EcommerceApiContext> {
+  const token = request.headers.get('x-ecommerce-public-tracking-key')?.trim() ?? '';
+  if (!PUBLIC_TRACKING_TOKEN_PATTERN.test(token)) {
+    throw new ApiRequestError(401, 'UNAUTHENTICATED', 'A valid public Ecommerce tracking key is required.');
+  }
+  const site = await prisma.ecommerceSite.findFirst({
+    where: { isActive: true, analyticsConfig: { is: { publicTokenHash: sha256(token) } } },
+    include: {
+      configuration: true,
+      stores: {
+        include: { store: { select: { id: true, name: true, code: true, type: true, isActive: true } } },
+        orderBy: { store: { name: 'asc' } },
+      },
+    },
+  });
+  if (!site || !site.configuration) throw new ApiRequestError(401, 'UNAUTHENTICATED', 'A valid public Ecommerce tracking key is required.');
+  return { siteId: site.id, isTest: false, scopes: new Set(['read', 'write']), site };
 }
 
 export async function authenticateEcommerceRequest(request: Request): Promise<EcommerceApiContext> {

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 const schema = readFileSync('prisma/schema.prisma', 'utf8');
 const migration = readFileSync('prisma/migrations/20261213160000_postgresql_current_baseline/migration.sql', 'utf8');
 const migrationLock = readFileSync('prisma/migrations/migration_lock.toml', 'utf8');
+const paymentAnalyticsMigration = readFileSync('prisma/migrations/20261213200000_ecommerce_payment_analytics/migration.sql', 'utf8');
 
 describe('PostgreSQL baseline migration', () => {
   it('provides a complete PostgreSQL bootstrap migration for a fresh database', () => {
@@ -29,6 +30,23 @@ describe('PostgreSQL baseline migration', () => {
     expect(migration).toContain('CONSTRAINT "EcommerceSiteProduct_pkey" PRIMARY KEY ("siteId","productId")');
     expect(migration).toContain('CONSTRAINT "EcommerceIdempotencyRecord_pkey" PRIMARY KEY ("siteId","key")');
     expect(migration).toContain('FOREIGN KEY ("accountId", "siteId") REFERENCES "EcommerceCustomerAccount"("id", "siteId")');
+  });
+
+  it('adds site-scoped payment, analytics and privacy-minimized visitor tables after the baseline', () => {
+    for (const table of ['EcommercePaymentConfig', 'EcommerceBkashTokenBudget', 'EcommercePayment', 'EcommerceAnalyticsConfig', 'EcommerceVisitorSession']) {
+      expect(paymentAnalyticsMigration).toContain(`CREATE TABLE "${table}"`);
+    }
+    expect(paymentAnalyticsMigration).toContain('CREATE TYPE "EcommercePaymentMethod" AS ENUM (\'COD\', \'BKASH\')');
+    expect(paymentAnalyticsMigration).toContain('ADD COLUMN "paymentMethod" "EcommercePaymentMethod" NOT NULL DEFAULT \'COD\'');
+    expect(paymentAnalyticsMigration).toContain('ADD COLUMN "paymentStatus" "EcommercePaymentStatus" NOT NULL DEFAULT \'UNPAID\'');
+    expect(paymentAnalyticsMigration).toContain('FOREIGN KEY ("orderId", "siteId") REFERENCES "EcommerceOrder"("orderId", "siteId") ON DELETE RESTRICT');
+    expect(paymentAnalyticsMigration).toContain('CREATE UNIQUE INDEX "EcommercePayment_siteId_orderId_key"');
+    expect(paymentAnalyticsMigration).toContain('"returnOrigin" VARCHAR(500) NOT NULL');
+    expect(paymentAnalyticsMigration).toContain('CONSTRAINT "EcommerceBkashTokenBudget_pkey" PRIMARY KEY ("applicationKeyHash", "environment")');
+    expect(paymentAnalyticsMigration).toContain('"publicTokenHash" CHAR(64)');
+    expect(paymentAnalyticsMigration).toContain('"visitorHash" CHAR(64) NOT NULL');
+    expect(paymentAnalyticsMigration).toContain('"sessionHash" CHAR(64) NOT NULL');
+    expect(paymentAnalyticsMigration).not.toMatch(/DROP TABLE|TRUNCATE|DELETE FROM/i);
   });
 
   it('keeps Ecommerce composite primary keys identical between Prisma and SQL', () => {

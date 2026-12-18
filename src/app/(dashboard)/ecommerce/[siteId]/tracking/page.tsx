@@ -22,7 +22,7 @@ export default async function EcommerceSiteTrackingPage({ params }: PageContext)
   const canRetry = user.isAdministrator || user.permissions.has('ecommerce.tracking.retry');
   return <div className="space-y-5">
     <PageHeader title={`${site.name} · Tracking`} description="Configure Meta, Google and TikTok server events, test mappings, and review site-scoped delivery logs." breadcrumbs={[{ label: 'Administration' }, { label: 'Ecommerce', href: '/ecommerce' }, { label: site.name, href: `/ecommerce/${site.id}` }, { label: 'Tracking' }]} />
-    <EcommerceSiteNav site={site} canManage={canManage} canKeys={user.isAdministrator || user.permissions.has('ecommerce.keys.manage')} canPlayground={user.isAdministrator || user.permissions.has('ecommerce.playground')} canTracking={true} />
+    <EcommerceSiteNav site={site} canManage={canManage} canKeys={user.isAdministrator || user.permissions.has('ecommerce.keys.manage')} canPlayground={user.isAdministrator || user.permissions.has('ecommerce.playground')} canTracking={true} canAnalytics={user.isAdministrator || user.permissions.has('ecommerce.analytics.view')} />
     <EcommerceTrackingAdmin siteId={site.id} settings={settings} events={events} canManage={canManage} canRetry={canRetry} />
     <EcommerceTrackingLogs siteId={site.id} logs={logs} canRetry={canRetry} />
   </div>;

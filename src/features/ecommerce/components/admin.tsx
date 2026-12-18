@@ -12,15 +12,22 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { generateIdempotencyKey } from '@/lib/utils';
+import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/openapi';
+import { getEcommercePlaygroundRoutes } from '@/features/ecommerce/playground-catalog';
 import {
+  correctEcommerceOrderSiteAttributionAction,
   createEcommerceSiteAction,
   issueEcommerceCredentialAction,
   issueEcommerceFeedTokenAction,
+  issueEcommercePublicTrackingTokenAction,
+  previewEcommerceDeliveryRatesAction,
   previewEcommerceTrackingMappingAction,
   retryEcommerceTrackingAction,
   retryEcommerceTrackingEventAction,
   revokeEcommerceCredentialAction,
+  testEcommerceBkashCredentialsAction,
   testEcommerceTrackingProviderAction,
+  updateEcommercePaymentSettingsAction,
   updateEcommerceTrackingSettingsAction,
   updateEcommerceProductsAction,
   updateEcommerceSiteAction,
@@ -41,8 +48,14 @@ type EcommerceTrackingSettingsView = {
   eventToggles: Record<string, boolean>;
   dataMapping: Record<string, unknown>;
   version: number;
+  publicTrackingTokenConfigured: boolean;
 };
 type EcommerceTrackingEventLog = { id: string; platform: string; eventName: string; eventId: string; status: string; attempts: number; nextAttemptAt: string; lastHttpStatus: number | null; lastError: string | null; deliveredAt: string | null; createdAt: string };
+type EcommerceDeliveryPreview = {
+  subtotal: string;
+  currency: 'BDT';
+  rates: Array<{ district: string; deliveryCharge: string; rateSource: 'FREE_SHIPPING_THRESHOLD' | 'DISTRICT_RATE' | 'DEFAULT_RATE' }>;
+};
 type SiteDetail = {
   id: string;
   name: string;
@@ -79,7 +92,15 @@ function SectionCard({ title, description, children }: { title: string; descript
   return <Card><CardHeader><CardTitle className="text-base">{title}</CardTitle>{description ? <CardDescription>{description}</CardDescription> : null}</CardHeader><CardContent>{children}</CardContent></Card>;
 }
 
-export function EcommerceSiteList({ sites, canManage }: { sites: SiteSummary[]; canManage: boolean }) {
+export function EcommerceSiteList({ sites, canManage, query, status, page, pageCount, total }: {
+  sites: SiteSummary[];
+  canManage: boolean;
+  query: string;
+  status: 'all' | 'active' | 'inactive';
+  page: number;
+  pageCount: number;
+  total: number;
+}) {
   const router = useRouter();
   const [pending, startTransition] = React.useTransition();
   const [name, setName] = React.useState('');
@@ -95,16 +116,51 @@ export function EcommerceSiteList({ sites, canManage }: { sites: SiteSummary[]; 
       router.refresh();
     });
   };
+  const pageHref = (targetPage: number) => {
+    const params = new URLSearchParams();
+    if (query) params.set('q', query);
+    if (status !== 'all') params.set('status', status);
+    params.set('page', String(targetPage));
+    return `/ecommerce?${params.toString()}`;
+  };
+  const toggleSite = (site: SiteSummary) => {
+    const confirmation = site.isActive
+      ? `Deactivate "${site.name}"? Storefront API access will stop, but site configuration, credentials, attribution and existing orders will be retained. You can reactivate it later.`
+      : `Reactivate "${site.name}"? Its site-bound API credentials will work again and the public storefront can accept requests.`;
+    if (!window.confirm(confirmation)) return;
+    startTransition(async () => {
+      const result = await updateEcommerceSiteAction({ siteId: site.id, isActive: !site.isActive });
+      if (!result.ok) { toast.error(actionError(result)); return; }
+      toast.success(`Storefront "${site.name}" ${site.isActive ? 'deactivated' : 'reactivated'}.`);
+      router.refresh();
+    });
+  };
 
   return <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
     <div className="space-y-3">
-      {sites.length ? sites.map((site) => <Link href={`/ecommerce/${site.id}`} key={site.id} className="block rounded-xl border bg-card p-4 transition hover:border-primary/50 hover:shadow-sm">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h2 className="font-semibold">{site.name}</h2><Badge variant={site.isActive ? 'default' : 'secondary'}>{site.isActive ? 'Active' : 'Inactive'}</Badge></div><p className="mt-1 text-sm text-muted-foreground">/{site.slug}{site.publicBaseUrl ? ` · ${site.publicBaseUrl}` : ''}</p></div>
-          <span className="text-xs text-muted-foreground">{site.catalogMode === 'SELECTED' ? 'Selected catalogue' : 'All active products'} · COD {site.codEnabled ? 'on' : 'off'}</span>
-        </div>
-        <div className="mt-3 flex flex-wrap gap-4 text-xs text-muted-foreground"><span>{site.storeCount} store(s)</span><span>{site.credentialCount} credential(s)</span><span>Created {new Date(site.createdAt).toLocaleDateString()}</span></div>
-      </Link>) : <div className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">No Ecommerce sites yet. Create a site to start configuring an isolated storefront.</div>}
+      <SectionCard title="Storefront sites" description="Search and filter the site directory. Deactivation is reversible and retains site history.">
+        <form action="/ecommerce" method="get" className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_150px_auto]">
+          <div className="space-y-1"><Label htmlFor="ecommerce-site-search">Search sites</Label><Input id="ecommerce-site-search" name="q" defaultValue={query} maxLength={100} placeholder="Name, slug or storefront URL" /></div>
+          <div className="space-y-1"><Label htmlFor="ecommerce-site-status">Status</Label><select id="ecommerce-site-status" name="status" defaultValue={status} className="h-10 w-full rounded-md border bg-background px-3 text-sm"><option value="all">All sites</option><option value="active">Active</option><option value="inactive">Inactive</option></select></div>
+          <div className="flex items-end"><Button type="submit" variant="outline">Search</Button></div>
+        </form>
+        <p className="mt-3 text-xs text-muted-foreground" aria-live="polite">{total} site(s) · page {page} of {Math.max(pageCount, 1)}</p>
+      </SectionCard>
+      {sites.length ? sites.map((site) => <div key={site.id} className="flex flex-wrap items-start justify-between gap-3 rounded-xl border bg-card p-4 transition hover:border-primary/50 hover:shadow-sm">
+        <Link href={`/ecommerce/${site.id}`} className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h2 className="font-semibold">{site.name}</h2><Badge variant={site.isActive ? 'default' : 'secondary'}>{site.isActive ? 'Active' : 'Inactive'}</Badge></div><p className="mt-1 text-sm text-muted-foreground">/{site.slug}{site.publicBaseUrl ? ` · ${site.publicBaseUrl}` : ''}</p></div>
+            <span className="text-xs text-muted-foreground">{site.catalogMode === 'SELECTED' ? 'Selected catalogue' : 'All active products'} · COD {site.codEnabled ? 'on' : 'off'}</span>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-4 text-xs text-muted-foreground"><span>{site.storeCount} store(s)</span><span>{site.credentialCount} credential(s)</span><span>Created {new Date(site.createdAt).toLocaleDateString()}</span></div>
+        </Link>
+        {canManage ? <Button type="button" size="sm" variant={site.isActive ? 'outline' : 'secondary'} onClick={() => toggleSite(site)} disabled={pending}>{site.isActive ? 'Deactivate' : 'Reactivate'}</Button> : null}
+      </div>) : <div className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">{query || status !== 'all' ? 'No sites match these filters.' : 'No Ecommerce sites yet. Create a site to start configuring an isolated storefront.'}</div>}
+      {pageCount > 1 ? <nav aria-label="Ecommerce site pages" className="flex items-center justify-between gap-3 rounded-xl border p-3">
+        {page > 1 ? <Button asChild variant="outline" size="sm"><Link href={pageHref(page - 1)}>Previous</Link></Button> : <Button variant="outline" size="sm" disabled>Previous</Button>}
+        <span className="text-sm text-muted-foreground">Page {page} of {pageCount}</span>
+        {page < pageCount ? <Button asChild variant="outline" size="sm"><Link href={pageHref(page + 1)}>Next</Link></Button> : <Button variant="outline" size="sm" disabled>Next</Button>}
+      </nav> : null}
     </div>
     {canManage ? <SectionCard title="Create storefront" description="Each storefront has its own API credentials, catalogue rules, fulfilment stores, and shipping configuration.">
       <form onSubmit={create} className="space-y-3">
@@ -117,18 +173,196 @@ export function EcommerceSiteList({ sites, canManage }: { sites: SiteSummary[]; 
   </div>;
 }
 
-export function EcommerceSiteNav({ site, canManage, canKeys, canPlayground, canTracking }: { site: Pick<SiteDetail, 'id' | 'name' | 'isActive'>; canManage: boolean; canKeys: boolean; canPlayground: boolean; canTracking: boolean }) {
+export function EcommerceSiteNav({ site, canManage, canKeys, canPlayground, canTracking, canAnalytics = false }: { site: Pick<SiteDetail, 'id' | 'name' | 'isActive'>; canManage: boolean; canKeys: boolean; canPlayground: boolean; canTracking: boolean; canAnalytics?: boolean }) {
   const base = `/ecommerce/${site.id}`;
   const links: Array<[string, string]> = [['Overview', base]];
-  if (canManage) links.push(['Configuration', `${base}/config`], ['Stores', `${base}/stores`], ['Catalogue', `${base}/catalog`]);
+  if (canManage) links.push(['Configuration', `${base}/config`], ['Delivery', `${base}/delivery`], ['Payments', `${base}/payments`], ['Stores', `${base}/stores`], ['Catalogue', `${base}/catalog`]);
   if (canKeys) links.push(['API keys', `${base}/keys`]);
   if (canPlayground) links.push(['Playground', `${base}/playground`]);
   if (canTracking) links.push(['Tracking', `${base}/tracking`]);
+  if (canAnalytics) links.push(['Analytics', `${base}/analytics`]);
   return <div className="space-y-3">
     <div className="flex flex-wrap items-center gap-2"><Badge variant={site.isActive ? 'default' : 'secondary'}>{site.isActive ? 'Active' : 'Inactive'}</Badge><span className="text-sm text-muted-foreground">{site.name}</span></div>
     <nav aria-label="Ecommerce site sections" className="scrollbar-thin -mx-1 flex gap-1 overflow-x-auto px-1 pb-1"><div className="flex gap-1 rounded-xl border bg-muted/60 p-1">
       {links.map(([label, href]) => <Link key={href} href={href} className="shrink-0 rounded-lg px-3 py-2 text-sm font-medium text-muted-foreground transition hover:bg-card hover:text-foreground">{label}</Link>)}
     </div></nav>
+  </div>;
+}
+
+type PaymentSettings = {
+  siteId: string;
+  codEnabled: boolean;
+  bkash: {
+    enabled: boolean;
+    environment: 'SANDBOX' | 'PRODUCTION';
+    credentialsConfigured: boolean;
+    appKeyConfigured: boolean;
+    appSecretConfigured: boolean;
+    usernameConfigured: boolean;
+    passwordConfigured: boolean;
+  };
+};
+
+export function EcommercePaymentSettingsForm({ settings }: { settings: PaymentSettings }) {
+  const router = useRouter();
+  const [pending, startTransition] = React.useTransition();
+  const [codEnabled, setCodEnabled] = React.useState(settings.codEnabled);
+  const [bkashEnabled, setBkashEnabled] = React.useState(settings.bkash.enabled);
+  const [environment, setEnvironment] = React.useState(settings.bkash.environment);
+  const [appKey, setAppKey] = React.useState('');
+  const [appSecret, setAppSecret] = React.useState('');
+  const [username, setUsername] = React.useState('');
+  const [password, setPassword] = React.useState('');
+  const [clearCredentials, setClearCredentials] = React.useState(false);
+  const [testMessage, setTestMessage] = React.useState('');
+
+  const save = () => startTransition(async () => {
+    const result = await updateEcommercePaymentSettingsAction({
+      siteId: settings.siteId,
+      codEnabled,
+      bkash: {
+        enabled: bkashEnabled,
+        environment,
+        ...(appKey.trim() ? { appKey: appKey.trim() } : {}),
+        ...(appSecret ? { appSecret } : {}),
+        ...(username.trim() ? { username: username.trim() } : {}),
+        ...(password ? { password } : {}),
+        ...(clearCredentials ? { clearCredentials: true } : {}),
+      },
+    });
+    if (!result.ok) { toast.error(actionError(result)); return; }
+    setAppKey(''); setAppSecret(''); setUsername(''); setPassword(''); setClearCredentials(false); setTestMessage('');
+    toast.success('Site payment settings saved. Credentials remain encrypted and are never returned.');
+    router.refresh();
+  });
+
+  const testCredentials = () => startTransition(async () => {
+    const result = await testEcommerceBkashCredentialsAction({ siteId: settings.siteId });
+    if (!result.ok) { toast.error(actionError(result)); setTestMessage(''); return; }
+    setTestMessage(result.data.message);
+    toast.success('bKash credentials verified without creating a payment.');
+  });
+
+  return <div className="space-y-4">
+    <SectionCard title="Payment methods" description="COD and bKash are configured independently for this site. No other payment provider is presented as operational.">
+      <div className="space-y-4">
+        <label className="flex items-start gap-3 rounded-lg border p-3 text-sm"><input type="checkbox" checked={codEnabled} onChange={(event) => setCodEnabled(event.target.checked)} className="mt-1" /><span><strong>Cash on delivery</strong><span className="mt-1 block text-xs text-muted-foreground">Uses BMS’s existing order, collection, reservation, courier and lifecycle policies.</span></span></label>
+        <div className="space-y-4 rounded-lg border p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-semibold">bKash Tokenized Checkout</h3><p className="mt-1 text-xs text-muted-foreground">Redirect-based checkout. Credentials and cached tokens are AES-256-GCM encrypted on the server and never sent to the browser.</p></div><Badge variant={settings.bkash.credentialsConfigured ? 'default' : 'secondary'}>{settings.bkash.credentialsConfigured ? 'Credentials saved' : 'Not configured'}</Badge></div>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={bkashEnabled} onChange={(event) => setBkashEnabled(event.target.checked)} />Enable bKash checkout</label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1"><Label htmlFor="bkash-environment">Environment</Label><select id="bkash-environment" className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={environment} onChange={(event) => setEnvironment(event.target.value as 'SANDBOX' | 'PRODUCTION')}><option value="SANDBOX">Sandbox</option><option value="PRODUCTION">Production</option></select><p className="text-xs text-muted-foreground">Production requires merchant onboarding and production credentials. This application cannot verify merchant approval.</p></div>
+            <div className="rounded-lg bg-muted/50 p-3 text-xs"><strong>Credential status</strong><ul className="mt-2 space-y-1 text-muted-foreground"><li>App key: {settings.bkash.appKeyConfigured ? 'saved' : 'missing'}</li><li>App secret: {settings.bkash.appSecretConfigured ? 'saved' : 'missing'}</li><li>Username: {settings.bkash.usernameConfigured ? 'saved' : 'missing'}</li><li>Password: {settings.bkash.passwordConfigured ? 'saved' : 'missing'}</li></ul></div>
+            <div className="space-y-1"><Label htmlFor="bkash-app-key">App key</Label><Input id="bkash-app-key" autoComplete="off" value={appKey} onChange={(event) => setAppKey(event.target.value)} placeholder={settings.bkash.appKeyConfigured ? 'Saved · enter a replacement only' : 'bKash app key'} maxLength={500} /></div>
+            <div className="space-y-1"><Label htmlFor="bkash-app-secret">App secret</Label><Input id="bkash-app-secret" type="password" autoComplete="new-password" value={appSecret} onChange={(event) => setAppSecret(event.target.value)} placeholder={settings.bkash.appSecretConfigured ? 'Saved · enter a replacement only' : 'bKash app secret'} maxLength={2000} /></div>
+            <div className="space-y-1"><Label htmlFor="bkash-username">Merchant username</Label><Input id="bkash-username" autoComplete="off" value={username} onChange={(event) => setUsername(event.target.value)} placeholder={settings.bkash.usernameConfigured ? 'Saved · enter a replacement only' : 'bKash merchant username'} maxLength={500} /></div>
+            <div className="space-y-1"><Label htmlFor="bkash-password">Merchant password</Label><Input id="bkash-password" type="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder={settings.bkash.passwordConfigured ? 'Saved · enter a replacement only' : 'bKash merchant password'} maxLength={2000} /></div>
+          </div>
+          {settings.bkash.credentialsConfigured ? <label className="flex items-center gap-2 text-xs text-destructive"><input type="checkbox" checked={clearCredentials} onChange={(event) => { setClearCredentials(event.target.checked); if (event.target.checked) setBkashEnabled(false); }} />Clear all saved bKash credentials and cached tokens</label> : null}
+          <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={testCredentials} disabled={pending || !settings.bkash.credentialsConfigured || clearCredentials}>{pending ? 'Working…' : 'Verify credentials'}</Button><Button type="button" onClick={save} disabled={pending}>{pending ? 'Saving…' : 'Save payment settings'}</Button></div>
+          {testMessage ? <p className="rounded-md border border-emerald-600/30 bg-emerald-600/5 p-3 text-sm" role="status">{testMessage}</p> : null}
+        </div>
+      </div>
+    </SectionCard>
+    <SectionCard title="Verification and payment safety">
+      <ul className="list-disc space-y-2 pl-5 text-sm leading-relaxed text-muted-foreground"><li>Only a server-verified bKash Execute/Query response with matching payment ID, invoice, BDT amount and completed transaction status marks an order paid.</li><li>Timeouts and incomplete callbacks remain pending or require review; the system does not blindly create a second provider payment.</li><li>Credential verification performs a bKash token grant/refresh only. It does not create a payment or charge a customer.</li><li>Refunds, other providers, production merchant onboarding, and live provider certification are not implemented here.</li></ul>
+    </SectionCard>
+  </div>;
+}
+
+export function EcommerceDeliverySettingsForm({ site }: { site: SiteDetail }) {
+  const router = useRouter();
+  const [pending, startTransition] = React.useTransition();
+  const config = site.configuration;
+  const rules = config?.shippingRules && typeof config.shippingRules === 'object' && !Array.isArray(config.shippingRules)
+    ? config.shippingRules as { defaultCharge?: string | number; districtCharges?: Record<string, string | number>; freeShippingThreshold?: string | number | null }
+    : {};
+  const [defaultCharge, setDefaultCharge] = React.useState(String(rules.defaultCharge ?? config?.defaultDeliveryCharge ?? '0.00'));
+  const [freeThreshold, setFreeThreshold] = React.useState(String(rules.freeShippingThreshold ?? config?.freeShippingThreshold ?? ''));
+  const [districtCharges, setDistrictCharges] = React.useState(JSON.stringify(rules.districtCharges ?? {}, null, 2));
+  const [previewSubtotal, setPreviewSubtotal] = React.useState('1000.00');
+  const [preview, setPreview] = React.useState<EcommerceDeliveryPreview | null>(null);
+  const previewRates = () => {
+    let parsed: unknown;
+    try { parsed = JSON.parse(districtCharges || '{}'); } catch { return toast.error('District charges must be valid JSON.'); }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return toast.error('District charges must be a JSON object.');
+    startTransition(async () => {
+      const result = await previewEcommerceDeliveryRatesAction({
+        defaultDeliveryCharge: defaultCharge,
+        freeShippingThreshold: freeThreshold || null,
+        shippingRules: { defaultCharge, districtCharges: parsed as Record<string, string | number>, freeShippingThreshold: freeThreshold || null },
+        subtotal: previewSubtotal,
+      });
+      if (!result.ok) { toast.error(actionError(result)); return; }
+      setPreview(result.data);
+    });
+  };
+  const save = () => {
+    let parsed: unknown;
+    try { parsed = JSON.parse(districtCharges || '{}'); } catch { return toast.error('District charges must be valid JSON.'); }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return toast.error('District charges must be a JSON object.');
+    startTransition(async () => {
+      const result = await updateEcommerceSiteAction({
+        siteId: site.id,
+        defaultDeliveryCharge: defaultCharge,
+        freeShippingThreshold: freeThreshold || null,
+        shippingRules: { defaultCharge, districtCharges: parsed as Record<string, string | number>, freeShippingThreshold: freeThreshold || null },
+      });
+      if (!result.ok) { toast.error(actionError(result)); return; }
+      toast.success('Site delivery rules saved. Checkout charges remain server-calculated.');
+      router.refresh();
+    });
+  };
+  return <SectionCard title="Bangladesh district delivery rules" description="Rates belong to this storefront. The client cannot submit a trusted delivery price; quotes and final order totals are calculated by the server.">
+    <div className="grid gap-3 sm:grid-cols-2">
+      <div className="space-y-1"><Label htmlFor="delivery-default-charge">Default delivery charge (BDT)</Label><Input id="delivery-default-charge" inputMode="decimal" value={defaultCharge} onChange={(event) => { setDefaultCharge(event.target.value); setPreview(null); }} /></div>
+      <div className="space-y-1"><Label htmlFor="delivery-free-threshold">Free delivery from subtotal (optional, BDT)</Label><Input id="delivery-free-threshold" inputMode="decimal" value={freeThreshold} onChange={(event) => { setFreeThreshold(event.target.value); setPreview(null); }} /></div>
+      <div className="space-y-1 sm:col-span-2"><Label htmlFor="delivery-district-charges">District-specific charges (JSON)</Label><Textarea id="delivery-district-charges" rows={10} spellCheck={false} className="font-mono text-xs" value={districtCharges} onChange={(event) => { setDistrictCharges(event.target.value); setPreview(null); }} placeholder={'{\n  "Dhaka": "80.00",\n  "Chattogram": "120.00"\n}'} /><p className="text-xs text-muted-foreground">Use official Bangladesh district names. Unknown districts and negative amounts are rejected.</p></div>
+      <div className="flex flex-wrap items-end gap-2 sm:col-span-2">
+        <div className="w-full space-y-1 sm:max-w-xs"><Label htmlFor="delivery-preview-subtotal">Preview subtotal (BDT)</Label><Input id="delivery-preview-subtotal" inputMode="decimal" value={previewSubtotal} onChange={(event) => { setPreviewSubtotal(event.target.value); setPreview(null); }} /></div>
+        <Button type="button" variant="outline" onClick={previewRates} disabled={pending}>{pending ? 'Working…' : 'Preview all district rates'}</Button>
+        <Button type="button" onClick={save} disabled={pending}>{pending ? 'Saving…' : 'Save delivery rules'}</Button>
+      </div>
+      {preview ? <div className="space-y-2 sm:col-span-2">
+        <p className="text-xs text-muted-foreground">Effective charges at a BDT {preview.subtotal} subtotal. This is a preview only; checkout recalculates from the saved server settings.</p>
+        <div className="max-h-80 overflow-auto rounded-lg border">
+          <table className="w-full text-left text-xs">
+            <thead className="sticky top-0 bg-muted"><tr><th className="p-2">District</th><th className="p-2">Delivery charge</th><th className="p-2">Applied rule</th></tr></thead>
+            <tbody>{preview.rates.map((rate) => <tr key={rate.district} className="border-t"><td className="p-2">{rate.district}</td><td className="p-2">{preview.currency} {rate.deliveryCharge}</td><td className="p-2">{rate.rateSource === 'FREE_SHIPPING_THRESHOLD' ? 'Free-shipping threshold' : rate.rateSource === 'DISTRICT_RATE' ? 'District rate' : 'Default rate'}</td></tr>)}</tbody>
+          </table>
+        </div>
+      </div> : null}
+    </div>
+  </SectionCard>;
+}
+
+export function EcommerceAttributionCorrectionForm({ sites }: { sites: Array<{ id: string; name: string }> }) {
+  const router = useRouter();
+  const [pending, startTransition] = React.useTransition();
+  const [orderId, setOrderId] = React.useState('');
+  const [targetSiteId, setTargetSiteId] = React.useState('');
+  const [reason, setReason] = React.useState('');
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!window.confirm('Correct this Ecommerce order’s site attribution? The change is audited and some linked records make an order ineligible.')) return;
+    startTransition(async () => {
+      const result = await correctEcommerceOrderSiteAttributionAction({ orderId, targetSiteId, reason });
+      if (!result.ok) { toast.error(actionError(result)); return; }
+      toast.success(`Order ${result.data.orderCode} was re-attributed and the correction was audited.`);
+      setOrderId(''); setReason('');
+      router.refresh();
+    });
+  };
+  return <div className="space-y-4">
+    <SectionCard title="Authorized site attribution correction" description="Attribution is immutable through normal storefront requests. Only administrators with the correction permission may move an eligible order, and every change records the source, target, actor and reason.">
+      <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
+        <div className="space-y-1"><Label htmlFor="attribution-order-id">Internal order ID</Label><Input id="attribution-order-id" value={orderId} onChange={(event) => setOrderId(event.target.value)} required maxLength={60} /></div>
+        <div className="space-y-1"><Label htmlFor="attribution-target-site">Target site</Label><select id="attribution-target-site" className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={targetSiteId} onChange={(event) => setTargetSiteId(event.target.value)} required><option value="">Choose target site</option>{sites.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}</select></div>
+        <div className="space-y-1 sm:col-span-2"><Label htmlFor="attribution-reason">Correction reason</Label><Textarea id="attribution-reason" value={reason} onChange={(event) => setReason(event.target.value)} required minLength={10} maxLength={500} rows={3} /></div>
+        <div className="sm:col-span-2"><Button type="submit" disabled={pending || !orderId.trim() || !targetSiteId || reason.trim().length < 10}>{pending ? 'Correcting…' : 'Correct site attribution'}</Button></div>
+      </form>
+    </SectionCard>
+    <SectionCard title="Eligibility and customer isolation"><ul className="list-disc space-y-2 pl-5 text-sm leading-relaxed text-muted-foreground"><li>Corrections are blocked after a payment attempt or tracking delivery record exists, to avoid changing payment or event ownership.</li><li>If the order belongs to a customer account, the same canonical Customer must already have a target-site account association. Phone numbers alone are never used to merge customers.</li><li>Conflicting external order references or idempotency keys are rejected; inventory, reservations, order lifecycle, and the core Order record are not recreated or changed.</li></ul></SectionCard>
   </div>;
 }
 
@@ -143,8 +377,6 @@ export function EcommerceConfigForm({ site }: { site: SiteDetail }) {
   const [allowLowStockOrders, setAllowLowStockOrders] = React.useState(config?.allowLowStockOrders ?? true);
   const [codEnabled, setCodEnabled] = React.useState(config?.codEnabled ?? true);
   const [guestCheckoutEnabled, setGuestCheckoutEnabled] = React.useState(config?.guestCheckoutEnabled ?? true);
-  const [defaultDeliveryCharge, setDefaultDeliveryCharge] = React.useState(config?.defaultDeliveryCharge ?? '0.00');
-  const [freeShippingThreshold, setFreeShippingThreshold] = React.useState(config?.freeShippingThreshold ?? '');
   const [catalogMode, setCatalogMode] = React.useState(config?.catalogMode ?? 'ALL_ACTIVE');
   const [metaFeedEnabled, setMetaFeedEnabled] = React.useState(config?.metaFeedEnabled ?? false);
   const [metaFeedTitle, setMetaFeedTitle] = React.useState(config?.metaFeedTitle ?? '');
@@ -152,22 +384,16 @@ export function EcommerceConfigForm({ site }: { site: SiteDetail }) {
   const [trackingWebhookUrl, setTrackingWebhookUrl] = React.useState(config?.trackingWebhookUrl ?? '');
   const [trackingWebhookSecret, setTrackingWebhookSecret] = React.useState('');
   const [clearTrackingSecret, setClearTrackingSecret] = React.useState(false);
-  const initialRules = config?.shippingRules && typeof config.shippingRules === 'object' ? (config.shippingRules as { districtCharges?: unknown }).districtCharges : {};
-  const [districtCharges, setDistrictCharges] = React.useState(JSON.stringify(initialRules ?? {}, null, 2));
 
   const save = (event: React.FormEvent) => {
     event.preventDefault();
-    let parsedDistrictCharges: unknown;
-    try { parsedDistrictCharges = JSON.parse(districtCharges || '{}'); } catch { return toast.error('District charges must be valid JSON.'); }
-    if (!parsedDistrictCharges || typeof parsedDistrictCharges !== 'object' || Array.isArray(parsedDistrictCharges)) return toast.error('District charges must be a JSON object of district names and amounts.');
     startTransition(async () => {
       const payload = {
         siteId: site.id, name, publicBaseUrl: baseUrl || null, isActive,
         orderStoreId: orderStoreId || null, allowLowStockOrders, currency: 'BDT', codEnabled, guestCheckoutEnabled,
-        defaultDeliveryCharge, freeShippingThreshold: freeShippingThreshold || null, catalogMode, metaFeedEnabled,
+        catalogMode, metaFeedEnabled,
         metaFeedTitle: metaFeedTitle || null, metaFeedDescription: metaFeedDescription || null,
         trackingWebhookUrl: trackingWebhookUrl || null,
-        shippingRules: { districtCharges: parsedDistrictCharges as Record<string, string> },
         ...(trackingWebhookSecret ? { trackingWebhookSecret } : clearTrackingSecret ? { trackingWebhookSecret: '' } : {}),
       };
       const result = await updateEcommerceSiteAction(payload);
@@ -188,16 +414,13 @@ export function EcommerceConfigForm({ site }: { site: SiteDetail }) {
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={isActive} onChange={(event) => setIsActive(event.target.checked)} />Site active</label>
       </div>
     </SectionCard>
-    <SectionCard title="Checkout and shipping" description="Shipping rules are site-specific. Checkout prices are read from the current catalogue; payment method is COD only.">
+    <SectionCard title="Storefront and order policy" description="Order placement continues to use the established BMS store, inventory and order lifecycle. Configure district rates on the dedicated Delivery page.">
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1"><Label htmlFor="ecommerce-order-store">Order-creation store</Label><select id="ecommerce-order-store" className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={orderStoreId} onChange={(event) => setOrderStoreId(event.target.value)}><option value="">Not configured — orders are blocked</option>{site.stores.filter((store) => store.isActive).map((store) => <option key={store.storeId} value={store.storeId}>{store.name} ({store.code})</option>)}</select><p className="text-xs text-muted-foreground">Exactly one associated store is used for every new order. Existing orders are unchanged.</p></div>
-        <div className="space-y-1"><Label htmlFor="ecommerce-delivery-charge">Default delivery charge</Label><Input id="ecommerce-delivery-charge" inputMode="decimal" value={defaultDeliveryCharge} onChange={(event) => setDefaultDeliveryCharge(event.target.value)} /></div>
-        <div className="space-y-1"><Label htmlFor="ecommerce-free-shipping">Free-shipping threshold (optional)</Label><Input id="ecommerce-free-shipping" inputMode="decimal" value={freeShippingThreshold} onChange={(event) => setFreeShippingThreshold(event.target.value)} /></div>
         <div className="space-y-1"><Label htmlFor="ecommerce-catalog-mode">Catalogue mode</Label><select id="ecommerce-catalog-mode" className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={catalogMode} onChange={(event) => setCatalogMode(event.target.value as 'ALL_ACTIVE' | 'SELECTED')}><option value="ALL_ACTIVE">All active products (with site exclusions)</option><option value="SELECTED">Only selected products</option></select></div>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={codEnabled} onChange={(event) => setCodEnabled(event.target.checked)} />Cash on delivery enabled</label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={guestCheckoutEnabled} onChange={(event) => setGuestCheckoutEnabled(event.target.checked)} />Guest checkout enabled</label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={allowLowStockOrders} onChange={(event) => setAllowLowStockOrders(event.target.checked)} />Allow orders below aggregate Available stock</label>
-        <div className="space-y-1 sm:col-span-2"><Label htmlFor="ecommerce-district-charges">District delivery charges (JSON object)</Label><Textarea id="ecommerce-district-charges" value={districtCharges} onChange={(event) => setDistrictCharges(event.target.value)} rows={5} spellCheck={false} className="font-mono text-xs" placeholder={'{\n  "Dhaka": "80.00",\n  "Chattogram": "120.00"\n}'} /><p className="text-xs text-muted-foreground">Example: {'{ "Dhaka": "80.00" }'}. District names are canonicalized and amounts must be non-negative.</p></div>
       </div>
     </SectionCard>
     <SectionCard title="Meta product feed" description="The feed emits a Meta Commerce-compatible CSV. Generate a dedicated one-time feed token below; its URL is a secret.">
@@ -341,25 +564,20 @@ export function EcommerceCredentialsPanel({ siteId, credentials, canManage }: { 
   </div>;
 }
 
-const PLAYGROUND_ROUTES = [
-  { label: 'Read site config', method: 'GET', path: 'site', body: '' },
-  { label: 'List categories', method: 'GET', path: 'catalog/categories', body: '' },
-  { label: 'List products', method: 'GET', path: 'catalog/products?page=1&pageSize=20', body: '' },
-  { label: 'Read aggregate inventory by SKU', method: 'GET', path: 'inventory/availability?sku=REPLACE-SKU', body: '' },
-  { label: 'Quote cart', method: 'POST', path: 'cart/quote', body: '{\n  "items": [{ "stockItemId": "REPLACE-STOCK-ITEM-ID", "quantity": 1 }],\n  "deliveryDistrict": "Dhaka"\n}' },
-  { label: 'Register customer', method: 'POST', path: 'customers/register', body: '{\n  "name": "Playground Customer",\n  "email": "customer@example.test",\n  "phone": "01712345678",\n  "password": "ChangeThisPassword123"\n}' },
-  { label: 'Customer login', method: 'POST', path: 'customers/login', body: '{\n  "login": "customer@example.test",\n  "password": "ChangeThisPassword123"\n}' },
-  { label: 'Place an order', method: 'POST', path: 'orders', body: '{\n  "items": [{ "stockItemId": "REPLACE-STOCK-ITEM-ID", "quantity": 1 }],\n  "customerName": "Playground Customer",\n  "customerPhone": "01712345678",\n  "deliveryAddress": "House 1, Road 1",\n  "deliveryDistrict": "Dhaka",\n  "paymentMethod": "COD"\n}' },
-  { label: 'Customer profile', method: 'GET', path: 'customers/me', body: '' },
-  { label: 'Record a tracking event', method: 'POST', path: 'tracking/events', body: '{\n  "platform": "meta",\n  "event_name": "PageView",\n  "event_id": "browser-generated-shared-event-id",\n  "page_url": "https://shop.example.test/"\n}' },
-] as const;
+const PLAYGROUND_ROUTES = getEcommercePlaygroundRoutes();
 
 export function EcommercePlayground({ siteId }: { siteId: string }) {
   const [pending, startTransition] = React.useTransition();
-  const [selected, setSelected] = React.useState(0);
-  const [method, setMethod] = React.useState<string>(PLAYGROUND_ROUTES[0].method);
-  const [path, setPath] = React.useState<string>(PLAYGROUND_ROUTES[0].path);
-  const [body, setBody] = React.useState<string>(PLAYGROUND_ROUTES[0].body);
+  const [selected, setSelected] = React.useState<string>(PLAYGROUND_ROUTES[0]?.id ?? '');
+  const [search, setSearch] = React.useState('');
+  const [method, setMethod] = React.useState<string>(PLAYGROUND_ROUTES[0]?.method ?? 'GET');
+  const [path, setPath] = React.useState<string>(PLAYGROUND_ROUTES[0]?.path ?? '');
+  const [body, setBody] = React.useState<string>(PLAYGROUND_ROUTES[0]?.body ?? '');
+  const [publicTrackingKey, setPublicTrackingKey] = React.useState('');
+  const [feedToken, setFeedToken] = React.useState('');
+  const [storefrontOrigin, setStorefrontOrigin] = React.useState('');
+  const [requestHeaders, setRequestHeaders] = React.useState('{}');
+  const [curlCommand, setCurlCommand] = React.useState('');
   const [result, setResult] = React.useState<string>('');
   const [idempotencyKey, setIdempotencyKey] = React.useState('');
   const [apiKey, setApiKey] = React.useState('');
@@ -367,32 +585,77 @@ export function EcommercePlayground({ siteId }: { siteId: string }) {
   const [customerToken, setCustomerToken] = React.useState('');
   const [showCustomerToken, setShowCustomerToken] = React.useState(false);
   const [customerSessionActive, setCustomerSessionActive] = React.useState(false);
-  const choose = (value: string) => {
-    const index = Number(value);
-    setSelected(index);
-    const route = PLAYGROUND_ROUTES[index];
+  const choose = (routeId: string) => {
+    const route = PLAYGROUND_ROUTES.find((candidate) => candidate.id === routeId);
+    if (!route) return;
+    setSelected(route.id);
     setMethod(route.method);
     setPath(route.path);
     setBody(route.body);
     setResult('');
   };
+  const selectedRoute = PLAYGROUND_ROUTES.find((route) => route.id === selected);
+  const filteredRoutes = PLAYGROUND_ROUTES.filter((route) => `${route.tag} ${route.method} ${route.path} ${route.summary}`.toLowerCase().includes(search.toLowerCase()));
+  const groupedRoutes = filteredRoutes.reduce<Record<string, typeof PLAYGROUND_ROUTES>>((groups, route) => {
+    (groups[route.tag] ??= []).push(route);
+    return groups;
+  }, {});
   const run = () => {
     const routePath = path.split('?')[0];
     const isOrderCreate = ['orders', 'checkout'].includes(routePath) && method === 'POST';
+    const isBkashCreate = routePath === 'payments/bkash' && method === 'POST';
+    const hasIdempotency = selectedRoute?.parameters.some((parameter) => parameter.in === 'header' && parameter.name.toLowerCase() === 'idempotency-key') ?? false;
     const usesTemporaryTestKey = !apiKey.trim();
-    if (method !== 'GET') {
-      const message = isOrderCreate
-        ? usesTemporaryTestKey
-          ? 'This creates a TEST order using a short-lived site test credential. The order is marked as test data but uses the real configured order store and reservation policy. Continue?'
-          : 'This request uses the pasted API key. If it is a live key, this can create a live order and affect real inventory. Continue?'
-        : `Send this ${method} write to the real site-bound API? Customer or catalogue writes are not sandboxed.${usesTemporaryTestKey ? ' A short-lived test API key will be used.' : ''}`;
+    const usesTestApiKey = usesTemporaryTestKey || apiKey.trim().startsWith('ec_test_');
+    if (isBkashCreate && usesTestApiKey) {
+      toast.error('bKash checkout cannot use a temporary or site TEST API key. Paste a site LIVE API key and use bKash sandbox credentials with a test wallet unless a live charge is intended.');
+      return;
+    }
+    const confirmationRequired = method !== 'GET' || Boolean(selectedRoute?.requiresConfirmation);
+    if (confirmationRequired) {
+      const message = isBkashCreate
+        ? 'This uses the pasted site API key and starts a real bKash provider checkout in its configured environment. It can create an order and charge a customer. Use only sandbox credentials/test wallet unless a live charge is intended. Continue?'
+        : selectedRoute?.requiresConfirmation
+          ? 'This provider callback can execute or query bKash and settle or update a real payment. Continue only when deliberately replaying a valid callback against the configured environment.'
+          : isOrderCreate
+            ? usesTemporaryTestKey
+              ? 'This creates a TEST order using a short-lived site test credential. The order is marked as test data but uses the real configured order store and reservation policy. Continue?'
+              : 'This request uses the pasted API key. If it is a live key, this can create a live order and affect real inventory. Continue?'
+            : `Send this ${method} write to the real site-bound API? Customer or catalogue writes are not sandboxed.${usesTemporaryTestKey ? ' A short-lived test API key will be used.' : ''}`;
       if (!window.confirm(message)) return;
     }
     let parsedBody: unknown;
     if (body.trim()) {
       try { parsedBody = JSON.parse(body); } catch { return toast.error('Request body must be valid JSON.'); }
     }
-    const key = isOrderCreate ? (idempotencyKey || `playground-${generateIdempotencyKey()}`) : undefined;
+    const key = hasIdempotency ? (idempotencyKey || `playground-${generateIdempotencyKey()}`) : undefined;
+    let customHeaders: Record<string, string>;
+    try { customHeaders = JSON.parse(requestHeaders) as Record<string, string>; } catch { return toast.error('Additional headers must be a valid JSON object.'); }
+    if (!customHeaders || Array.isArray(customHeaders) || typeof customHeaders !== 'object' || Object.entries(customHeaders).some(([name, value]) => !['if-match', 'if-none-match', 'accept-language', 'x-requested-with'].includes(name.toLowerCase()) || typeof value !== 'string')) return toast.error('Only If-Match, If-None-Match, Accept-Language and X-Requested-With additional headers are allowed.');
+    const redactBody = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(redactBody);
+      if (!value || typeof value !== 'object') return value;
+      return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([name, item]) => [
+        name,
+        /token|password|secret|authorization|api.?key|phone|email|address|customer|visitor|session|page.?url|referrer/i.test(name) ? '<REDACTED>' : redactBody(item),
+      ]));
+    };
+    const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+    const curlHeaders = ['Authorization: Bearer <API_KEY>'];
+    if (customerToken.trim()) curlHeaders.push('X-Ecommerce-Customer-Token: <CUSTOMER_TOKEN>');
+    if (publicTrackingKey.trim()) curlHeaders.push('X-Ecommerce-Public-Tracking-Key: <PUBLIC_TRACKING_KEY>');
+    if (feedToken.trim()) curlHeaders.push('X-Ecommerce-Feed-Token: <FEED_TOKEN>');
+    if (storefrontOrigin.trim()) curlHeaders.push(`Origin: ${storefrontOrigin.trim()}`);
+    if (key) curlHeaders.push('Idempotency-Key: <IDEMPOTENCY_KEY>');
+    for (const [name, value] of Object.entries(customHeaders)) curlHeaders.push(`${name}: ${value}`);
+    if (body.trim()) curlHeaders.push('Content-Type: application/json');
+    const curlUrl = new URL(`/api/ecommerce/v1/${path}`, window.location.origin);
+    for (const name of new Set(curlUrl.searchParams.keys())) {
+      if (/phone|token|signature|^state$|order.?code/i.test(name)) curlUrl.searchParams.set(name, '<REDACTED>');
+    }
+    const curlLines = [`curl -i -X ${method} ${shellQuote(curlUrl.toString())}`, ...curlHeaders.map((header) => `  -H ${shellQuote(header)}`)];
+    if (parsedBody !== undefined) curlLines.push(`  --data ${shellQuote(JSON.stringify(redactBody(parsedBody)))}`);
+    setCurlCommand(curlLines.join(' \\\n'));
     if (key) setIdempotencyKey(key);
     startTransition(async () => {
       const response = await fetch('/api/ecommerce/v1/admin/playground', {
@@ -402,10 +665,14 @@ export function EcommercePlayground({ siteId }: { siteId: string }) {
           siteId, path, method, body: parsedBody, idempotencyKey: key,
           apiKey: apiKey.trim() || undefined,
           customerToken: customerToken.trim() || undefined,
-          confirmedWrite: method !== 'GET',
+          publicTrackingKey: publicTrackingKey.trim() || undefined,
+          feedToken: feedToken.trim() || undefined,
+          storefrontOrigin: storefrontOrigin.trim() || undefined,
+          headers: customHeaders,
+          confirmedWrite: confirmationRequired,
         }),
       });
-      const payload = await response.json() as { ok?: boolean; data?: { status?: number; body?: unknown; customerToken?: string | null; customerSessionActive?: boolean; usedTemporaryTestCredential?: boolean }; error?: { message?: string } };
+      const payload = await response.json() as { ok?: boolean; data?: { status?: number; headers?: Record<string, string | null>; body?: unknown; customerToken?: string | null; customerSessionActive?: boolean; usedTemporaryTestCredential?: boolean }; error?: { message?: string } };
       if (!response.ok || !payload.ok) {
         setResult(JSON.stringify(payload, null, 2));
         toast.error(payload.error?.message ?? 'Playground request failed.');
@@ -422,6 +689,7 @@ export function EcommercePlayground({ siteId }: { siteId: string }) {
       }
       setResult(JSON.stringify({
         status: payload.data?.status,
+        headers: payload.data?.headers,
         usedTemporaryTestCredential: payload.data?.usedTemporaryTestCredential,
         customerSessionActive: payload.data?.customerSessionActive,
         body: payload.data?.body,
@@ -435,12 +703,17 @@ export function EcommercePlayground({ siteId }: { siteId: string }) {
       <div className="space-y-3">
         <div className="space-y-1"><Label htmlFor="playground-api-key">API key (optional)</Label><div className="flex gap-2"><Input id="playground-api-key" type={showApiKey ? 'text' : 'password'} autoComplete="off" spellCheck={false} value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="Blank = short-lived site test key" className="font-mono text-xs" /><Button type="button" variant="outline" onClick={() => setShowApiKey((value) => !value)}>{showApiKey ? 'Mask' : 'Show'}</Button></div><p className="text-xs text-muted-foreground">Never saved, logged, copied into cURL, or returned by the proxy.</p></div>
         <div className="space-y-1"><Label htmlFor="playground-customer-token">Customer token (optional)</Label><div className="flex gap-2"><Input id="playground-customer-token" type={showCustomerToken ? 'text' : 'password'} autoComplete="off" spellCheck={false} value={customerToken} onChange={(event) => { setCustomerToken(event.target.value); setCustomerSessionActive(Boolean(event.target.value)); }} placeholder="Register/login can populate this field" className="font-mono text-xs" /><Button type="button" variant="outline" onClick={() => setShowCustomerToken((value) => !value)}>{showCustomerToken ? 'Mask' : 'Show'}</Button></div><p className="text-xs text-muted-foreground">{customerSessionActive ? 'Customer session active in page memory.' : 'No customer session supplied.'}</p></div>
-        <div className="space-y-1"><Label htmlFor="playground-example">Example operation</Label><select id="playground-example" className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={String(selected)} onChange={(event) => choose(event.target.value)}>{PLAYGROUND_ROUTES.map((route, index) => <option key={`${route.method}-${route.path}`} value={index}>{route.method} /{route.path.split('?')[0]} — {route.label}</option>)}</select></div>
+        <div className="space-y-1"><Label htmlFor="playground-search">Search documented operations</Label><Input id="playground-search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search route, method, tag, or description" /></div>
+        <div className="space-y-1"><Label htmlFor="playground-example">OpenAPI operation catalog ({PLAYGROUND_ROUTES.length} operations)</Label><select id="playground-example" className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={selected} onChange={(event) => choose(event.target.value)}>{Object.entries(groupedRoutes).map(([tag, routes]) => <optgroup key={tag} label={tag}>{routes.map((route) => <option key={route.id} value={route.id}>{route.method} /{route.path} — {route.summary}</option>)}</optgroup>)}</select>{filteredRoutes.length === 0 ? <p className="text-xs text-muted-foreground">No operations match this search.</p> : null}</div>
         <div className="grid gap-3 sm:grid-cols-[120px_1fr]"><div className="space-y-1"><Label htmlFor="playground-method">Method</Label><select id="playground-method" className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={method} onChange={(event) => setMethod(event.target.value)}>{['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((value) => <option key={value}>{value}</option>)}</select></div><div className="space-y-1"><Label htmlFor="playground-path">API path (relative to v1)</Label><Input id="playground-path" value={path} onChange={(event) => setPath(event.target.value)} spellCheck={false} className="font-mono text-xs" /></div></div>
         <div className="space-y-1"><Label htmlFor="playground-body">JSON body</Label><Textarea id="playground-body" value={body} onChange={(event) => setBody(event.target.value)} rows={10} spellCheck={false} className="font-mono text-xs" placeholder="{}" /></div>
-        {method === 'POST' && ['orders', 'checkout'].includes(path.split('?')[0]) ? <div className="space-y-1"><Label htmlFor="playground-idempotency">Idempotency-Key</Label><Input id="playground-idempotency" value={idempotencyKey} onChange={(event) => setIdempotencyKey(event.target.value)} placeholder="Generated for each new test request" /></div> : null}
-        <div className="flex flex-wrap gap-2"><Button onClick={run} disabled={pending}><Play className="mr-2 size-4" />{pending ? 'Calling API…' : 'Send request'}</Button><Button type="button" variant="outline" onClick={() => { setResult(''); setIdempotencyKey(''); setApiKey(''); setCustomerToken(''); setCustomerSessionActive(false); }}><RefreshCw className="mr-2 size-4" />Clear result and credentials</Button></div>
-        <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs leading-relaxed text-muted-foreground"><strong className="text-foreground">Safety:</strong> every write requires confirmation. Blank-key orders use a short-lived test credential and are marked test; they still follow real order/store/inventory policy. Pasted keys use their real authorization and may create live orders. Request history and cURL snippets are not retained or generated.</div>
+        {selectedRoute?.parameters.some((parameter) => parameter.in === 'header' && parameter.name.toLowerCase() === 'idempotency-key') ? <div className="space-y-1"><Label htmlFor="playground-idempotency">Idempotency-Key</Label><Input id="playground-idempotency" value={idempotencyKey} onChange={(event) => setIdempotencyKey(event.target.value)} placeholder="Generated for each new request" /></div> : null}
+        <div className="grid gap-3 sm:grid-cols-2"><div className="space-y-1"><Label htmlFor="playground-public-tracking-key">Public tracking key (optional)</Label><Input id="playground-public-tracking-key" type="password" autoComplete="off" value={publicTrackingKey} onChange={(event) => setPublicTrackingKey(event.target.value)} /></div><div className="space-y-1"><Label htmlFor="playground-feed-token">Feed token (optional)</Label><Input id="playground-feed-token" type="password" autoComplete="off" value={feedToken} onChange={(event) => setFeedToken(event.target.value)} /></div></div>
+        <div className="space-y-1"><Label htmlFor="playground-storefront-origin">Storefront Origin (for public browser routes)</Label><Input id="playground-storefront-origin" type="url" value={storefrontOrigin} onChange={(event) => setStorefrontOrigin(event.target.value)} placeholder="https://shop.example.com" /></div>
+        <div className="space-y-1"><Label htmlFor="playground-extra-headers">Additional request headers (JSON)</Label><Textarea id="playground-extra-headers" value={requestHeaders} onChange={(event) => setRequestHeaders(event.target.value)} rows={2} spellCheck={false} className="font-mono text-xs" /><p className="text-xs text-muted-foreground">Allowed: If-Match, If-None-Match, Accept-Language and X-Requested-With. Auth and capability headers have dedicated masked fields.</p></div>
+        <div className="flex flex-wrap gap-2"><Button onClick={run} disabled={pending}><Play className="mr-2 size-4" />{pending ? 'Calling API…' : 'Send request'}</Button><Button type="button" variant="outline" onClick={() => { setResult(''); setCurlCommand(''); setIdempotencyKey(''); setApiKey(''); setCustomerToken(''); setPublicTrackingKey(''); setFeedToken(''); setCustomerSessionActive(false); }}><RefreshCw className="mr-2 size-4" />Clear result and credentials</Button></div>
+        {curlCommand ? <div className="space-y-1"><Label>Safe cURL template</Label><div className="flex gap-2"><Textarea readOnly value={curlCommand} rows={4} className="font-mono text-xs" /><Button type="button" variant="outline" onClick={() => { void navigator.clipboard.writeText(curlCommand); toast.success('Copied safe cURL template. Replace placeholders locally; no session credentials were copied.'); }}><Copy className="mr-1 size-4" />Copy</Button></div></div> : null}
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs leading-relaxed text-muted-foreground"><strong className="text-foreground">Safety:</strong> every write requires confirmation. Blank-key COD orders use a short-lived test credential and are marked test; they still follow real order/store/inventory policy. bKash requires a pasted site LIVE API key and makes a real request to the configured bKash environment; use sandbox merchant credentials and a test wallet unless a live charge is intended. Request history is not retained. The cURL template uses placeholders and redacts passwords/tokens.</div>
       </div>
     </SectionCard>
     <SectionCard title="Response" description="Secrets are removed from response JSON. Customer tokens from login/register are placed only into the page-memory token field.">
@@ -469,7 +742,7 @@ export function EcommerceTrackingLogs({ siteId, logs, canRetry }: { siteId: stri
   </SectionCard>;
 }
 
-const TRACKING_EVENTS = ['PageView', 'ViewContent', 'Search', 'AddToCart', 'InitiateCheckout', 'AddPaymentInfo', 'Purchase', 'Lead', 'CompleteRegistration'] as const;
+const TRACKING_EVENTS = ['PageView', 'ViewContent', 'Search', 'AddToCart', 'RemoveFromCart', 'ViewCart', 'InitiateCheckout', 'AddPaymentInfo', 'AddShippingInfo', 'Purchase', 'Login', 'Lead', 'CompleteRegistration'] as const;
 const TRACKING_PLATFORMS = ['meta', 'google', 'tiktok'] as const;
 
 export function EcommerceTrackingAdmin({ siteId, settings, events, canManage, canRetry }: {
@@ -501,6 +774,15 @@ export function EcommerceTrackingAdmin({ siteId, settings, events, canManage, ca
   const [preview, setPreview] = React.useState('');
   const [testCode, setTestCode] = React.useState('');
   const [pendingEvent, setPendingEvent] = React.useState<string | null>(null);
+  const [issuedPublicTrackingToken, setIssuedPublicTrackingToken] = React.useState<string | null>(null);
+
+  const rotatePublicTrackingToken = () => startTransition(async () => {
+    const result = await issueEcommercePublicTrackingTokenAction({ siteId });
+    if (!result.ok) { toast.error(actionError(result)); return; }
+    setIssuedPublicTrackingToken(result.data.token);
+    toast.success('Public browser tracking key rotated. Copy it now; plaintext is not stored.');
+    router.refresh();
+  });
 
   const save = () => {
     let mapping: unknown;
@@ -552,6 +834,14 @@ export function EcommerceTrackingAdmin({ siteId, settings, events, canManage, ca
   };
 
   return <div className="space-y-4">
+    <SectionCard title="Browser tracking key and privacy" description="The publishable key is site-bound and only accepts browser tracking/heartbeat requests from the configured storefront origin. It is not a provider secret.">
+      <div className="space-y-3 text-sm text-muted-foreground">
+        <p>Configured: <strong className="text-foreground">{settings.publicTrackingTokenConfigured ? 'Yes' : 'No'}</strong>. Rotating immediately invalidates the previous key.</p>
+        <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={!canManage || pending} onClick={rotatePublicTrackingToken}>{pending ? 'Rotating…' : 'Rotate browser tracking key'}</Button></div>
+        {issuedPublicTrackingToken ? <div className="rounded-lg border border-amber-500/50 bg-amber-500/5 p-3" role="alert"><p className="font-semibold text-foreground">Copy once — the plaintext key will not be shown again.</p><div className="mt-2 flex flex-wrap gap-2"><code className="min-w-0 flex-1 break-all rounded bg-background p-2 text-xs">{issuedPublicTrackingToken}</code><Button type="button" size="sm" variant="outline" onClick={() => { void navigator.clipboard.writeText(issuedPublicTrackingToken); toast.success('Copied to clipboard.'); }}><Copy className="mr-1 size-3" />Copy</Button><Button type="button" size="sm" variant="ghost" onClick={() => setIssuedPublicTrackingToken(null)}>Hide</Button></div></div> : null}
+        <p className="text-xs">Use this key only in the storefront client. Visitor and session identifiers are random, browser-session scoped, hashed before persistence, and expire after five inactive minutes. IP address, full URL, and user-agent data are not retained by live-visitor analytics.</p>
+      </div>
+    </SectionCard>
     <SectionCard title="Meta, Google and TikTok tracking" description="Credentials are encrypted at rest, masked in this page and replace-only. Required provider event fields are locked; updates are audited.">
       <div className="space-y-5">
         <div className="grid gap-4 lg:grid-cols-3">
@@ -610,35 +900,16 @@ export function EcommerceTrackingAdmin({ siteId, settings, events, canManage, ca
 }
 
 export function EcommerceApiDocs() {
-  const routes: Array<{ group: string; method: string; path: string; description: string }> = [
-    { group: 'System and storefront', method: 'GET', path: '/health · /site · /config', description: 'Credential-bound health and public checkout configuration; /config is an alias for /site.' },
-    { group: 'System and storefront', method: 'GET', path: '/locations?district=…', description: 'Bangladesh divisions, districts and upazilas.' },
-    { group: 'Catalogue', method: 'GET', path: '/catalog/categories · /catalog/brands', description: 'Site-published categories and brands.' },
-    { group: 'Catalogue', method: 'GET', path: '/catalog/products', description: 'Paged catalogue with query, category, brand, featured, stock, price and sort filters.' },
-    { group: 'Catalogue', method: 'GET', path: '/catalog/products/{id-or-slug} · /related', description: 'Product detail and related published products.' },
-    { group: 'Catalogue', method: 'GET', path: '/catalog/search/suggestions?q=…', description: 'Site-scoped product suggestions.' },
-    { group: 'Inventory', method: 'GET', path: '/inventory/availability?sku=…', description: 'Aggregate AVAILABLE quantity for one published variant.' },
-    { group: 'Inventory', method: 'POST', path: '/inventory/availability/bulk', description: 'Aggregate availability for up to 100 stock item IDs or SKUs.' },
-    { group: 'Carts and checkout', method: 'POST', path: '/carts', description: 'Create a site cart and one-time cart token.' },
-    { group: 'Carts and checkout', method: 'GET · PATCH · DELETE', path: '/carts/{cartId}', description: 'Read, update or delete a cart; send X-Ecommerce-Cart-Token.' },
-    { group: 'Carts and checkout', method: 'POST', path: '/carts/{cartId}/validate · /coupon', description: 'Revalidate current prices/stock or apply a valid coupon.' },
-    { group: 'Carts and checkout', method: 'DELETE', path: '/carts/{cartId}/coupon', description: 'Remove a cart coupon.' },
-    { group: 'Carts and checkout', method: 'POST', path: '/carts/{cartId}/merge', description: 'Merge a guest cart into the signed-in customer cart; customer and cart tokens required.' },
-    { group: 'Carts and checkout', method: 'POST', path: '/cart/quote · /checkout/quote · /checkout/validate', description: 'Reprice current items, aggregate stock, shipping and coupons.' },
-    { group: 'Carts and checkout', method: 'GET · POST', path: '/coupons · /coupons/validate', description: 'List public coupons and validate a code against a subtotal.' },
-    { group: 'Shipping and payment', method: 'GET · POST', path: '/shipping/methods · /shipping/quote', description: 'Read shipping rules or quote a Bangladesh district.' },
-    { group: 'Shipping and payment', method: 'GET', path: '/payments/methods', description: 'List enabled methods (currently COD only).' },
-    { group: 'Orders', method: 'POST', path: '/orders · /checkout', description: 'Create an idempotent Website order; the order store is selected by site configuration.' },
-    { group: 'Orders', method: 'GET', path: '/orders · /orders/{orderId}', description: 'List/read orders belonging to the authenticated site customer.' },
-    { group: 'Orders', method: 'POST · GET', path: '/orders/{orderId}/cancel · /tracking', description: 'Request cancellation under BMS transitions or read customer tracking.' },
-    { group: 'Orders', method: 'GET', path: '/orders/track · /tracking/guest · /tracking/orders/{code}', description: 'Guest order tracking by order code and customer phone.' },
-    { group: 'Customer accounts', method: 'POST', path: '/customers/register · /login · /logout', description: 'Site-scoped account registration and session management; /customers/auth/register and /login are aliases.' },
-    { group: 'Customer accounts', method: 'GET · PATCH', path: '/customers/me', description: 'Read or update the signed-in customer profile.' },
-    { group: 'Customer accounts', method: 'POST · GET · PUT · DELETE', path: '/customers/me/password · /addresses', description: 'Change password and manage up to ten owned addresses.' },
-    { group: 'Tracking', method: 'POST', path: '/tracking/events · /tracking/events/batch', description: 'Queue deduplicated Meta, Google or TikTok events; batch accepts up to 100.' },
-    { group: 'Meta feed', method: 'GET', path: '/feeds/meta', description: 'Download CSV using the dedicated feed token in ?token=… or X-Ecommerce-Feed-Token.' },
-    { group: 'Reference', method: 'GET', path: '/openapi.json', description: 'Public OpenAPI 3.1 contract; no API key required.' },
-  ];
+  type OperationSummary = { summary?: string; tags?: string[]; security?: unknown; parameters?: unknown[]; requestBody?: unknown; responses?: unknown };
+  const pathDefinitions = ECOMMERCE_OPENAPI.paths as unknown as Record<string, Record<string, OperationSummary>>;
+  const routes: Array<{ group: string; method: string; path: string; description: string; operation: OperationSummary }> = Object.entries(pathDefinitions)
+    .flatMap(([path, operations]) => Object.entries(operations).map(([method, operation]) => ({
+      group: operation.tags?.[0] ?? 'Reference',
+      method: method.toUpperCase(),
+      path,
+      description: operation.summary ?? 'See the OpenAPI schema for request and response details.',
+      operation,
+    })));
 
   return <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
     <div className="space-y-4">
@@ -652,8 +923,11 @@ export function EcommerceApiDocs() {
       </SectionCard>
       <SectionCard title="Versioned route catalog" description="All routes are under /api/ecommerce/v1. The OpenAPI JSON is the machine-readable reference.">
         <div className="space-y-2">{routes.map((route) => <div key={`${route.group}-${route.method}-${route.path}`} className="grid gap-1 rounded-md border-b pb-2 text-sm sm:grid-cols-[145px_150px_minmax(0,1fr)]">
-          <span className="text-xs font-medium text-muted-foreground">{route.group}</span><code className="text-xs font-semibold">{route.method}</code><div><code className="break-words text-primary">{route.path}</code><p className="mt-1 text-xs text-muted-foreground">{route.description}</p></div>
+          <span className="text-xs font-medium text-muted-foreground">{route.group}</span><code className="text-xs font-semibold">{route.method}</code><div><code className="break-words text-primary">{route.path}</code><p className="mt-1 text-xs text-muted-foreground">{route.description}</p><details className="mt-2"><summary className="cursor-pointer text-xs text-primary">Authentication, parameters and schemas</summary><pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs">{JSON.stringify({ security: route.operation.security ?? ECOMMERCE_OPENAPI.security, parameters: route.operation.parameters ?? [], requestBody: route.operation.requestBody ?? null, responses: route.operation.responses ?? {} }, null, 2)}</pre></details></div>
         </div>)}</div>
+      </SectionCard>
+      <SectionCard title="Reusable OpenAPI schemas" description="Expand shared security, parameter and request/response schema definitions referenced by the route catalog.">
+        <div className="space-y-3"><details><summary className="cursor-pointer text-sm font-medium">Security schemes</summary><pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs">{JSON.stringify(ECOMMERCE_OPENAPI.components.securitySchemes, null, 2)}</pre></details><details><summary className="cursor-pointer text-sm font-medium">Parameters</summary><pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs">{JSON.stringify(ECOMMERCE_OPENAPI.components.parameters, null, 2)}</pre></details><details><summary className="cursor-pointer text-sm font-medium">JSON schemas</summary><pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs">{JSON.stringify(ECOMMERCE_OPENAPI.components.schemas, null, 2)}</pre></details></div>
       </SectionCard>
       <SectionCard title="Order request example" description="The server derives prices, shipping, aggregate availability and the configured order store.">
         <pre className="overflow-auto rounded-lg bg-muted p-3 text-xs">{`POST /api/ecommerce/v1/orders
@@ -675,7 +949,7 @@ Content-Type: application/json
           <li>Public availability is the sum of the <code>AVAILABLE</code> bucket across active stores associated with the site. No store IDs, per-store balances, booked stock, costs or ledger movements are returned.</li>
           <li>Every new order uses the one configured active order-creation store. Changing that store or the availability-store set affects future orders only; existing orders are unchanged.</li>
           <li>With <strong>Allow orders below aggregate Available stock</strong> turned off, checkout rejects quantities that exceed aggregate availability. When enabled, BMS’s existing order service decides reservation/Pre-order status; Ecommerce never writes inventory balances or bypasses stock policy. Customer responses map internal <code>PRE_ORDER</code> to <code>PROCESSING</code>.</li>
-          <li>Catalogue prices and order totals are BDT. Shipping is configured by Bangladesh district, COD is the only payment method, and the API ignores no client-supplied price or store selection because those fields are rejected.</li>
+          <li>Catalogue prices and order totals are BDT. Shipping is configured by Bangladesh district; COD and bKash are the only supported payment methods, and bKash is listed only when enabled with complete credentials. Client-supplied prices and order-store selection are rejected.</li>
           <li>Idempotency is site-scoped and request-hash checked. Reusing a key with a different order request returns a conflict.</li>
         </ul>
       </SectionCard>
