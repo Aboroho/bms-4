@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { PageHeader } from '@/components/shared/page-header';
-import { EcommerceCredentialsPanel, EcommerceSiteNav } from '@/features/ecommerce/ui/components//admin';
+import { EcommerceCredentialsPanel } from '@/features/ecommerce/ui/components//credentials-panel';
+import { EcommerceSiteNav } from '@/features/ecommerce/ui/components//site-nav';
 import { getEcommerceSiteAdmin } from '@/features/ecommerce/server';
 import { requirePermission } from '@/lib/auth/session';
 

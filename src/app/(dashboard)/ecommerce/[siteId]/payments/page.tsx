@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { PageHeader } from '@/components/shared/page-header';
-import { EcommercePaymentSettingsForm, EcommerceSiteNav } from '@/features/ecommerce/ui/components//admin';
+import { EcommercePaymentSettingsForm } from '@/features/ecommerce/ui/components//site-settings-forms';
+import { EcommerceSiteNav } from '@/features/ecommerce/ui/components//site-nav';
 import { getEcommercePaymentSettings } from '@/features/ecommerce/server';
 import { getEcommerceSiteAdmin } from '@/features/ecommerce/server';
 import { requirePermission } from '@/lib/auth/session';

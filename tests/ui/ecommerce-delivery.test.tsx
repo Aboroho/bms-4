@@ -31,7 +31,7 @@ vi.mock('@/features/ecommerce/server/actions', () => ({
   updateEcommerceStoresAction: vi.fn(),
 }));
 
-import { EcommerceDeliverySettingsForm } from '@/features/ecommerce/ui/components//admin';
+import { EcommerceDeliverySettingsForm } from '@/features/ecommerce/ui/components//site-settings-forms';
 
 afterEach(() => {
   cleanup();

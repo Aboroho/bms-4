@@ -10,4 +10,5 @@ export * from './domain/status';
 export * from './schemas/orders.schema';
 export * from './ui/forms/order-form-schema';
 export * from './ui/hooks/use-order-form';
+export * from './ui/hooks/use-order-product-picker';
 export * from './ui/view-models/order-list-card-data';

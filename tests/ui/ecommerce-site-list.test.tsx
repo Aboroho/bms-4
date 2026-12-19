@@ -30,7 +30,7 @@ vi.mock('@/features/ecommerce/server/actions', () => ({
   updateEcommerceStoresAction: vi.fn(),
 }));
 
-import { EcommerceSiteList } from '@/features/ecommerce/ui/components//admin';
+import { EcommerceSiteList } from '@/features/ecommerce/ui/components//site-list';
 
 afterEach(() => {
   cleanup();

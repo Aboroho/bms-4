@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { PageHeader } from '@/components/shared/page-header';
-import { EcommerceSiteNav, EcommerceTrackingAdmin, EcommerceTrackingLogs } from '@/features/ecommerce/ui/components//admin';
+import { EcommerceSiteNav } from '@/features/ecommerce/ui/components//site-nav';
+import { EcommerceTrackingAdmin, EcommerceTrackingLogs } from '@/features/ecommerce/ui/components//tracking';
 import { getEcommerceSiteAdmin, listEcommerceTrackingLogs } from '@/features/ecommerce/server';
 import { getEcommerceTrackingSettings, listEcommerceTrackingEventLogs } from '@/features/ecommerce/server';
 import { requirePermission } from '@/lib/auth/session';

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { PageHeader } from '@/components/shared/page-header';
-import { EcommerceAttributionCorrectionForm } from '@/features/ecommerce/ui/components//admin';
+import { EcommerceAttributionCorrectionForm } from '@/features/ecommerce/ui/components//site-settings-forms';
 import { listEcommerceSites } from '@/features/ecommerce/server';
 import { requirePermission } from '@/lib/auth/session';
 
