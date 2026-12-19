@@ -30,6 +30,7 @@ export function FullScreenDialog({
   description,
   children,
   className,
+  hideMobileHeader = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -38,6 +39,8 @@ export function FullScreenDialog({
   children: React.ReactNode;
   /** Extra classes for the frame; the viewport rules above always win for size. */
   className?: string;
+  /** Let a mobile scroll container include its own non-sticky title. */
+  hideMobileHeader?: boolean;
 }) {
   const isMobile = useIsMobile();
 
@@ -57,15 +60,17 @@ export function FullScreenDialog({
           className,
         )}
       >
-        <DialogHeader
-          className={cn(
-            'shrink-0 border-b px-4 pb-3 pr-12 text-left md:px-6',
-            isMobile ? 'pt-[max(0.75rem,env(safe-area-inset-top))]' : 'pt-3',
-          )}
-        >
-          <DialogTitle>{title}</DialogTitle>
-          {description ? <DialogDescription className="text-xs">{description}</DialogDescription> : null}
-        </DialogHeader>
+        {!(isMobile && hideMobileHeader) ? (
+          <DialogHeader
+            className={cn(
+              'shrink-0 border-b px-4 pb-3 pr-12 text-left md:px-6',
+              isMobile ? 'pt-[max(0.75rem,env(safe-area-inset-top))]' : 'pt-3',
+            )}
+          >
+            <DialogTitle>{title}</DialogTitle>
+            {description ? <DialogDescription className="text-xs">{description}</DialogDescription> : null}
+          </DialogHeader>
+        ) : null}
         {children}
       </DialogContent>
     </Dialog>

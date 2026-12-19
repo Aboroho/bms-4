@@ -46,6 +46,9 @@ export type PickerProduct = {
   brandName: string | null;
   /** Cheapest–dearest unit price across variants, for the list row. */
   priceRange: { min: string; max: string } | null;
+  /** Product attributes and their configured active values, including non-selectable metadata. */
+  attributes: PickerAxis[];
+  /** Attributes that participate in resolving a selectable variant. */
   axes: PickerAxis[];
   variants: PickerVariant[];
 };
@@ -162,6 +165,20 @@ function mapProduct(product: PickerRow): PickerProduct {
     prices.length > 0
       ? { min: Math.min(...prices).toFixed(2), max: Math.max(...prices).toFixed(2) }
       : { min: product.sellingPrice.toString(), max: product.sellingPrice.toString() };
+  const axes = product.attributes.map((attribute) => ({
+    attributeId: attribute.attributeId,
+    name: attribute.attribute.name,
+    values: attribute.attribute.values,
+  }));
+  // The picker cards need every value configured for THIS product, including
+  // descriptive attributes that are not used to resolve a variant.
+  const attributes = product.attributes.map((attribute) => ({
+    attributeId: attribute.attributeId,
+    name: attribute.attribute.name,
+    values: attribute.attribute.values.filter((value) =>
+      attribute.values.some(({ attributeValueId }) => attributeValueId === value.id),
+    ),
+  }));
 
   return {
     id: product.id,
@@ -171,21 +188,19 @@ function mapProduct(product: PickerRow): PickerProduct {
     categoryName: product.category.name,
     brandName: product.brand?.name ?? null,
     priceRange,
-    // Axes only make sense when variants actually vary by them.
-    axes:
-      product.attributes.length > 0 && variants.length > 1
-        ? product.attributes.map((attribute) => ({
-            attributeId: attribute.attributeId,
-            name: attribute.attribute.name,
-            values: attribute.attribute.values,
-          }))
-        : [],
+    attributes,
+    // Axes only make sense when variants actually vary by them. Keep the
+    // established all-active-value axis data for selection; `attributes` above
+    // is the product-specific list rendered on the mobile card.
+    axes: axes.length > 0 && variants.length > 1 ? axes : [],
     variants,
   };
 }
 
 export async function listOrderPickerProducts(params: {
   q?: string;
+  /** Mobile picker searches all active SKUs without matching product names. */
+  skuOnly?: boolean;
   categoryId?: string;
   brandId?: string;
   availability?: 'IN_STOCK' | 'OUT_OF_STOCK';
@@ -199,7 +214,17 @@ export async function listOrderPickerProducts(params: {
     // A product is sellable when it has an active stock item either through a
     // variant (VARIANT products) or directly (REGULAR products).
     stockItems: { some: { isActive: true } },
-    ...(params.q ? { OR: [{ title: { contains: params.q, mode: 'insensitive' } }, { baseSku: { contains: params.q, mode: 'insensitive' } }] } : {}),
+    ...(params.q
+      ? {
+          OR: params.skuOnly
+            ? [
+                { baseSku: { contains: params.q, mode: 'insensitive' } },
+                { variants: { some: { isActive: true, sku: { contains: params.q, mode: 'insensitive' } } } },
+                { stockItems: { some: { isActive: true, sku: { contains: params.q, mode: 'insensitive' } } } },
+              ]
+            : [{ title: { contains: params.q, mode: 'insensitive' } }, { baseSku: { contains: params.q, mode: 'insensitive' } }],
+        }
+      : {}),
     ...(params.categoryId ? { categoryId: params.categoryId } : {}),
     ...(params.brandId ? { brandId: params.brandId } : {}),
   };
