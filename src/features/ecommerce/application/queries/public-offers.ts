@@ -1,0 +1,129 @@
+import 'server-only';
+import { Prisma } from '@prisma/client';
+import { prisma, type Tx } from '@/lib/db';
+import { ValidationError } from '@/lib/errors';
+import type { SessionUser } from '@/lib/auth/session';
+import { canonicalDistrict, isKnownDistrict } from '@/lib/geo/bd-locations';
+import { dec } from '@/lib/money';
+import { findConfiguredOrderStore, isAggregateStockSufficient } from '@/features/ecommerce/domain/policies/store.policy';
+import { calculateEcommerceDeliveryCharge, previewEcommerceDistrictDeliveryRates } from '@/features/ecommerce/domain/policies/delivery.policy';
+import { priceOrder } from '@/features/orders/domain/pricing';
+import { type EcommerceApiContext } from '@/features/ecommerce/infrastructure/credentials';
+import type { EcommerceCartQuoteInput, EcommerceDeliveryRatesPreviewInput } from '@/features/ecommerce/schemas/ecommerce.schema';
+import { assertPermission } from './site-admin-queries';
+import { getAggregatedAvailability, inventoryStores, productsForSiteWhere, requireSiteConfig } from './public-catalogue';
+
+export async function quoteEcommerceCart(context: EcommerceApiContext, input: EcommerceCartQuoteInput) {
+  const config = requireSiteConfig(context);
+  const items = await getPurchasableItems(prisma, context, input.items);
+  const availability = await getAggregatedAvailability(prisma, context, items.map((item) => item.stockItemId));
+  const stockSufficient = isAggregateStockSufficient(items, availability);
+  const orderStoreConfigured = Boolean(findConfiguredOrderStore(config.orderStoreId, inventoryStores(context)));
+  const linePricing = items.map((item) => ({ quantity: item.quantity, unitPrice: item.unitPrice }));
+  const subtotal = priceOrder({ lines: linePricing });
+  const coupon = input.couponCode ? await resolveEcommerceCoupon(prisma, context, input.couponCode, subtotal.customerCollectable) : null;
+  const discounted = priceOrder({ lines: linePricing, orderDiscountType: coupon?.discountType, orderDiscountValue: coupon?.discountValue });
+  const deliveryCharge = shippingCharge(context, discounted.customerCollectable.toString(), input.deliveryDistrict);
+  const finalTotals = priceOrder({ lines: linePricing, orderDiscountType: coupon?.discountType, orderDiscountValue: coupon?.discountValue, deliveryCharge });
+  return {
+    currency: config.currency,
+    items: items.map((item) => ({
+      stockItemId: item.stockItemId,
+      title: item.title,
+      quantity: item.quantity,
+      unitPrice: item.unitPrice,
+      available: availability.get(item.stockItemId) ?? 0,
+      inStock: (availability.get(item.stockItemId) ?? 0) > 0,
+    })),
+    stockSufficient,
+    orderStoreConfigured,
+    canPlaceOrder: config.codEnabled && orderStoreConfigured && (config.allowLowStockOrders || stockSufficient),
+    subtotal: subtotal.customerCollectable.toFixed(2),
+    discount: finalTotals.orderDiscountAmount.toFixed(2),
+    couponCode: coupon?.code ?? null,
+    deliveryCharge: finalTotals.deliveryCharge.toFixed(2),
+    customerCollectable: finalTotals.customerCollectable.toFixed(2),
+    codAvailable: config.codEnabled,
+  };
+}
+
+export async function getEcommerceShippingQuote(context: EcommerceApiContext, input: { subtotal: string | number; district: string }) {
+  const district = canonicalDistrict(input.district);
+  if (!isKnownDistrict(district)) throw new ValidationError('Choose a valid Bangladesh district.');
+  const charge = shippingCharge(context, input.subtotal, district);
+  return { district, currency: requireSiteConfig(context).currency, deliveryCharge: charge };
+}
+
+export async function previewEcommerceDeliveryRates(user: SessionUser, input: EcommerceDeliveryRatesPreviewInput) {
+  assertPermission(user, 'ecommerce.manage');
+  const config = {
+    defaultDeliveryCharge: dec(input.defaultDeliveryCharge),
+    freeShippingThreshold: input.freeShippingThreshold === null ? null : dec(input.freeShippingThreshold),
+    shippingRules: input.shippingRules,
+  };
+  return {
+    subtotal: dec(input.subtotal).toFixed(2),
+    currency: 'BDT' as const,
+    rates: previewEcommerceDistrictDeliveryRates(config, input.subtotal),
+  };
+}
+
+export async function listPublicEcommerceCoupons(context: EcommerceApiContext) {
+  const now = new Date();
+  return prisma.ecommerceCoupon.findMany({
+    where: { siteId: context.siteId, isActive: true, OR: [{ startsAt: null }, { startsAt: { lte: now } }], AND: [{ OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }] },
+    orderBy: { code: 'asc' },
+    select: { code: true, discountType: true, discountValue: true, minSubtotal: true, expiresAt: true },
+  }).then((coupons) => coupons.map((coupon) => ({ ...coupon, discountValue: String(coupon.discountValue), minSubtotal: String(coupon.minSubtotal), expiresAt: coupon.expiresAt?.toISOString() ?? null })));
+}
+
+export async function validatePublicEcommerceCoupon(context: EcommerceApiContext, input: { code: string; subtotal: string | number }) {
+  const coupon = await resolveEcommerceCoupon(prisma, context, input.code, input.subtotal);
+  const preview = priceOrder({ lines: [{ quantity: 1, unitPrice: input.subtotal }], orderDiscountType: coupon.discountType, orderDiscountValue: coupon.discountValue });
+  return { valid: true, code: coupon.code, discountType: coupon.discountType, discountValue: coupon.discountValue, estimatedDiscount: preview.orderDiscountAmount.toFixed(2), currency: requireSiteConfig(context).currency };
+}
+
+export function shippingCharge(context: EcommerceApiContext, subtotal: string | number, district?: string | null): string {
+  const config = requireSiteConfig(context);
+  return calculateEcommerceDeliveryCharge({
+    defaultDeliveryCharge: String(config.defaultDeliveryCharge ?? '0'),
+    freeShippingThreshold: config.freeShippingThreshold === null || config.freeShippingThreshold === undefined
+      ? null
+      : String(config.freeShippingThreshold),
+    shippingRules: config.shippingRules,
+  }, subtotal, district);
+}
+
+export async function getPurchasableItems(tx: Pick<Tx, 'stockItem'>, context: EcommerceApiContext, input: Array<{ stockItemId: string; quantity: number }>) {
+  const where: Prisma.StockItemWhereInput = {
+    id: { in: input.map((item) => item.stockItemId) },
+    isActive: true,
+    product: productsForSiteWhere(context),
+  };
+  const items = await tx.stockItem.findMany({ where, select: { id: true, sku: true, sellingPrice: true, discountPrice: true, product: { select: { title: true } } } });
+  if (items.length !== input.length) throw new ValidationError('One or more items are not published for this storefront.');
+  return input.map((requested) => {
+    const item = items.find((candidate) => candidate.id === requested.stockItemId)!;
+    return { stockItemId: item.id, quantity: requested.quantity, unitPrice: String(item.discountPrice ?? item.sellingPrice), title: item.product.title };
+  });
+}
+
+export async function resolveEcommerceCoupon(
+  db: Pick<Tx, 'ecommerceCoupon'>,
+  context: EcommerceApiContext,
+  code: string,
+  subtotal: Prisma.Decimal | string | number,
+) {
+  const normalizedCode = code.trim().toUpperCase();
+  const coupon = await db.ecommerceCoupon.findFirst({
+    where: { siteId: context.siteId, code: normalizedCode, isActive: true },
+    select: { id: true, code: true, discountType: true, discountValue: true, minSubtotal: true, startsAt: true, expiresAt: true, maxUses: true, usageCount: true },
+  });
+  const now = new Date();
+  if (!coupon || (coupon.startsAt && coupon.startsAt > now) || (coupon.expiresAt && coupon.expiresAt <= now) || (coupon.maxUses !== null && coupon.usageCount >= coupon.maxUses)) {
+    throw new ValidationError('This coupon code is not valid for this storefront.');
+  }
+  if (dec(String(subtotal)).lessThan(coupon.minSubtotal)) throw new ValidationError('The cart subtotal does not meet this coupon’s minimum.');
+  if (coupon.discountType !== 'FIXED' && coupon.discountType !== 'PERCENT') throw new ValidationError('This coupon is not configured correctly.');
+  return { ...coupon, discountType: coupon.discountType as 'FIXED' | 'PERCENT', discountValue: String(coupon.discountValue) };
+}

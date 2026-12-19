@@ -1,0 +1,291 @@
+import 'server-only';
+import { createHash } from 'node:crypto';
+import { Prisma } from '@prisma/client';
+import { prisma, type Tx } from '@/lib/db';
+import { withTransaction, isUniqueConstraintError } from '@/lib/db-utils';
+import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
+import type { SessionUser } from '@/lib/auth/session';
+import type { PermissionKey } from '@/lib/permissions';
+import { canonicalDistrict } from '@/lib/geo/bd-locations';
+import { findConfiguredOrderStore, isAggregateStockSufficient, storefrontOrderStatus } from '@/features/ecommerce/domain/policies/store.policy';
+import { priceOrder } from '@/features/orders/domain/pricing';
+import { createOrder, type EcommerceOrderCreateContext } from '@/features/orders/service';
+import { sha256, type EcommerceApiContext } from '@/features/ecommerce/infrastructure/credentials';
+import type { EcommerceBkashCheckoutInput, EcommercePlaceOrderInput } from '@/features/ecommerce/schemas/ecommerce.schema';
+import { stableEcommercePurchaseEventId } from '../../domain/purchase-event';
+import { EcommerceStoreBinding, getAggregatedAvailability, inventoryStores, requireSiteConfig } from '../queries/public-catalogue';
+import type { EcommerceCustomerIdentity } from '../commands/cart';
+import { getPurchasableItems, resolveEcommerceCoupon, shippingCharge } from '../queries/public-offers';
+
+export async function placeEcommerceOrder(
+  context: EcommerceApiContext,
+  input: EcommercePlaceOrderInput | Omit<EcommerceBkashCheckoutInput, 'returnUrl'>,
+  idempotencyKey: string,
+  customer?: EcommerceCustomerIdentity | null,
+  options: { allowPendingBkash?: boolean; deferPurchaseTracking?: boolean } = {},
+) {
+  const paymentMethod = input.paymentMethod ?? 'COD';
+  if (paymentMethod === 'BKASH' && !options.allowPendingBkash) {
+    throw new ValidationError('Use POST /payments/bkash to start a bKash checkout.');
+  }
+  if (paymentMethod === 'BKASH' && context.isTest) {
+    throw new ValidationError('bKash payments cannot be started with a temporary test credential.');
+  }
+  const normalizedInput = {
+    ...input,
+    deliveryDistrict: canonicalDistrict(input.deliveryDistrict),
+  };
+  const requestHash = requestDigest({ order: normalizedInput, customerAccountId: customer?.accountId ?? null });
+  const scopedKey = scopedOrderIdempotencyKey(context.siteId, idempotencyKey);
+
+  const createOrReplay = async () => withTransaction(async (tx) => {
+    const existing = await tx.ecommerceIdempotencyRecord.findUnique({ where: { siteId_key: { siteId: context.siteId, key: idempotencyKey } } });
+    if (existing) {
+      if (existing.requestHash !== requestHash) throw new ConflictError('This Idempotency-Key was already used with a different order request.');
+      if (!existing.orderId) throw new ConflictError('The original order request is still being processed. Retry shortly.');
+      const order = await tx.order.findFirst({
+        where: { id: existing.orderId, ecommerceOrder: { siteId: context.siteId, customerAccountId: customer?.accountId ?? null } },
+        select: { id: true, code: true, status: true, courierStatus: true, customerCollectable: true, deliveryCharge: true, createdAt: true, lines: { select: { id: true, productTitle: true, variantLabel: true, sku: true, quantity: true, unitPrice: true, lineTotal: true, status: true }, orderBy: { position: 'asc' } }, consignment: { select: { provider: true, trackingCode: true, trackingUrl: true } }, ecommerceOrder: { select: { paymentMethod: true, paymentStatus: true } } },
+      });
+      if (!order) throw new NotFoundError('Order');
+      const replayCurrency = context.site.configuration?.currency ?? 'BDT';
+      return formatOrderFromTransaction(order, replayCurrency, input.purchaseEventId ?? stableEcommercePurchaseEventId(order.id));
+    }
+
+    const config = requireSiteConfig(context);
+    if (paymentMethod === 'COD' && !config.codEnabled) throw new ValidationError('Cash on delivery is not enabled for this storefront.');
+    if (!customer && !config.guestCheckoutEnabled) throw new ValidationError('Sign in to a customer account before checking out.');
+    const binding = configuredOrderStore(context);
+    const actor = apiActor(context.site, [binding.storeId], customer?.accountId, customer?.name);
+
+    await tx.ecommerceIdempotencyRecord.create({ data: { siteId: context.siteId, key: idempotencyKey, requestHash } });
+    const purchased = await getPurchasableItems(tx, context, input.items);
+    const aggregateAvailability = await getAggregatedAvailability(tx, context, purchased.map((item) => item.stockItemId));
+    if (!config.allowLowStockOrders && !isAggregateStockSufficient(purchased, aggregateAvailability)) {
+      throw new ValidationError('One or more items do not have enough aggregate Available stock for this storefront.', {
+        items: ['Low-aggregate-stock orders are disabled for this site'],
+      });
+    }
+    const linePricing = purchased.map((item) => ({ quantity: item.quantity, unitPrice: item.unitPrice }));
+    const subtotal = priceOrder({ lines: linePricing });
+    const coupon = input.couponCode ? await resolveEcommerceCoupon(tx, context, input.couponCode, subtotal.customerCollectable) : null;
+    const discounted = priceOrder({ lines: linePricing, orderDiscountType: coupon?.discountType, orderDiscountValue: coupon?.discountValue });
+    const deliveryCharge = shippingCharge(context, discounted.customerCollectable.toString(), normalizedInput.deliveryDistrict);
+    const stockItems = purchased.map((item) => ({ stockItemId: item.stockItemId, quantity: item.quantity, unitPrice: item.unitPrice }));
+    const createInput = {
+      storeId: binding.storeId,
+      channel: 'WEBSITE' as const,
+      orderDate: '',
+      customerId: customer?.customerId ?? null,
+      customerName: customer?.name ?? input.customerName,
+      customerPhone: customer?.phone ?? input.customerPhone,
+      customerAltPhone: customer?.altPhone ?? input.customerAltPhone ?? null,
+      deliveryAddress: input.deliveryAddress,
+      deliveryDistrict: normalizedInput.deliveryDistrict,
+      deliveryUpazila: input.deliveryUpazila ?? null,
+      deliveryNote: input.deliveryNote ?? null,
+      saveCustomer: false,
+      internalNote: null,
+      courierNote: null,
+      lines: stockItems.map((item) => ({ stockItemId: item.stockItemId, quantity: item.quantity, unitPrice: item.unitPrice, discountType: null, discountValue: null })),
+      initialStatus: 'PENDING' as const,
+      deliveryCharge,
+      orderDiscountType: coupon?.discountType ?? null,
+      orderDiscountValue: coupon?.discountValue ?? null,
+      amountPaid: null,
+      idempotencyKey: scopedKey,
+    };
+    const ecommerceContext: EcommerceOrderCreateContext = {
+      siteId: context.siteId,
+      customerAccountId: customer?.accountId ?? null,
+      requestHash,
+      externalOrderId: input.externalOrderId ?? null,
+      isTest: context.isTest,
+      paymentMethod,
+      paymentStatus: paymentMethod === 'BKASH' ? 'PENDING' : 'UNPAID',
+    };
+    const created = await createOrder(actor, createInput, tx, ecommerceContext);
+    if (coupon) await consumeEcommerceCoupon(tx, context, coupon);
+    const order = await tx.order.findUniqueOrThrow({
+      where: { id: created.id },
+      select: { id: true, code: true, status: true, courierStatus: true, customerCollectable: true, deliveryCharge: true, createdAt: true, lines: { select: { id: true, productTitle: true, variantLabel: true, sku: true, quantity: true, unitPrice: true, lineTotal: true, status: true }, orderBy: { position: 'asc' } }, consignment: { select: { provider: true, trackingCode: true, trackingUrl: true } }, ecommerceOrder: { select: { paymentMethod: true, paymentStatus: true } } },
+    });
+    await tx.ecommerceIdempotencyRecord.update({ where: { siteId_key: { siteId: context.siteId, key: idempotencyKey } }, data: { orderId: created.id } });
+    return formatOrderFromTransaction(order, config.currency, input.purchaseEventId ?? stableEcommercePurchaseEventId(order.id));
+  });
+
+  let result: Awaited<ReturnType<typeof createOrReplay>>;
+  try {
+    result = await createOrReplay();
+  } catch (error) {
+    if (!isUniqueConstraintError(error)) throw error;
+    const existing = await prisma.ecommerceIdempotencyRecord.findUnique({ where: { siteId_key: { siteId: context.siteId, key: idempotencyKey } } });
+    if (existing) {
+      if (existing.requestHash !== requestHash) throw new ConflictError('This Idempotency-Key was already used with a different order request.');
+      if (existing.orderId) {
+        const order = await getSafeOrder(existing.orderId, context.siteId, customer?.accountId);
+        return { ...order, purchaseEventId: input.purchaseEventId ?? stableEcommercePurchaseEventId(existing.orderId) };
+      }
+    }
+    throw error;
+  }
+
+  // Server-side Purchase delivery is best-effort and isolated from the order
+  // transaction. Playground/test credentials never emit live provider events.
+  if (!context.isTest && paymentMethod === 'COD' && !options.deferPurchaseTracking) {
+    try {
+      const { enqueueEcommercePurchaseEvent } = await import('@/features/ecommerce/application/event-tracking');
+      await enqueueEcommercePurchaseEvent(context, result.id, result.purchaseEventId);
+    } catch (error) {
+      console.error('[ecommerce-tracking] Purchase mapping/enqueue failed', error instanceof Error ? error.name : 'UnknownError');
+    }
+  }
+  return result;
+}
+
+export function apiActor(site: { id: string; name: string }, stores: string[], actorId?: string | null, actorName?: string): SessionUser {
+  return {
+    id: actorId ?? `ecommerce:${site.id}`.slice(0, 60),
+    name: (actorName ?? `${site.name} Ecommerce API`).slice(0, 150),
+    email: '',
+    username: 'ecommerce-api',
+    phone: null,
+    image: null,
+    roleId: 'ecommerce-api',
+    roleName: 'Ecommerce API',
+    isAdministrator: false,
+    permissions: new Set<PermissionKey>(['orders.cancel', 'customers.create', 'customers.edit']),
+    storeIds: stores,
+    primaryStoreId: stores[0] ?? null,
+    mustChangePassword: false,
+    themePreference: null,
+  };
+}
+
+function configuredOrderStore(context: EcommerceApiContext): EcommerceStoreBinding {
+  const config = requireSiteConfig(context);
+  if (!config.orderStoreId) {
+    throw new ValidationError('An order-creation store must be configured before this storefront can accept orders.', {
+      orderStoreId: ['Choose one associated order-creation store'],
+    });
+  }
+  const binding = findConfiguredOrderStore(config.orderStoreId, inventoryStores(context));
+  if (!binding) {
+    throw new ValidationError('The configured order-creation store is no longer associated with this storefront.', {
+      orderStoreId: ['Choose an active store associated with this site'],
+    });
+  }
+  return binding;
+}
+
+export const publicOrderStatus = storefrontOrderStatus;
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const object = value as Record<string, unknown>;
+  return `{${Object.keys(object).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key])}`).join(',')}}`;
+}
+
+function requestDigest(value: unknown): string {
+  return createHash('sha256').update(canonicalJson(value)).digest('hex');
+}
+
+function scopedOrderIdempotencyKey(siteId: string, clientKey: string): string {
+  return `ec_${sha256(`${siteId}\0${clientKey}`).slice(0, 60)}`;
+}
+
+export function publicOrderShape(order: {
+  id: string;
+  code: string;
+  status: string;
+  courierStatus: string;
+  customerCollectable: Prisma.Decimal | string | number;
+  deliveryCharge: Prisma.Decimal | string | number;
+  createdAt: Date;
+  ecommerceOrder?: { paymentMethod: string; paymentStatus: string } | null;
+  lines: Array<{ id: string; productTitle: string; variantLabel: string | null; sku: string; quantity: number; unitPrice: Prisma.Decimal | string | number; lineTotal: Prisma.Decimal | string | number; status?: string }>;
+  consignment?: { provider: string; trackingCode: string | null; trackingUrl: string | null } | null;
+}) {
+  return {
+    id: order.id,
+    code: order.code,
+    status: publicOrderStatus(order.status),
+    courierStatus: order.courierStatus,
+    paymentMethod: order.ecommerceOrder?.paymentMethod ?? 'COD',
+    paymentStatus: order.ecommerceOrder?.paymentStatus ?? 'UNPAID',
+    customerCollectable: String(order.customerCollectable),
+    deliveryCharge: String(order.deliveryCharge),
+    createdAt: order.createdAt.toISOString(),
+    items: order.lines.map((line) => ({
+      id: line.id,
+      title: line.productTitle,
+      variant: line.variantLabel,
+      sku: line.sku,
+      quantity: line.quantity,
+      unitPrice: String(line.unitPrice),
+      lineTotal: String(line.lineTotal),
+      ...(line.status ? { status: publicOrderStatus(line.status) } : {}),
+    })),
+    ...(order.consignment ? { tracking: { provider: order.consignment.provider, trackingCode: order.consignment.trackingCode, trackingUrl: order.consignment.trackingUrl } } : {}),
+  };
+}
+
+export async function getSafeOrder(orderId: string, siteId: string, customerAccountId?: string) {
+  const order = await prisma.order.findFirst({
+    where: {
+      id: orderId,
+      ecommerceOrder: {
+        siteId,
+        ...(customerAccountId ? { customerAccountId } : {}),
+      },
+    },
+    select: {
+      id: true,
+      code: true,
+      status: true,
+      courierStatus: true,
+      customerCollectable: true,
+      deliveryCharge: true,
+      createdAt: true,
+      lines: { select: { id: true, productTitle: true, variantLabel: true, sku: true, quantity: true, unitPrice: true, lineTotal: true, status: true }, orderBy: { position: 'asc' } },
+      consignment: { select: { provider: true, trackingCode: true, trackingUrl: true } },
+      ecommerceOrder: { select: { paymentMethod: true, paymentStatus: true } },
+    },
+  });
+  if (!order) throw new NotFoundError('Order');
+  return publicOrderShape(order);
+}
+
+async function consumeEcommerceCoupon(tx: Tx, context: EcommerceApiContext, coupon: { id: string; maxUses: number | null }) {
+  const now = new Date();
+  const result = await tx.ecommerceCoupon.updateMany({
+    where: {
+      id: coupon.id,
+      siteId: context.siteId,
+      isActive: true,
+      ...(coupon.maxUses === null ? {} : { usageCount: { lt: coupon.maxUses } }),
+      AND: [
+        { OR: [{ startsAt: null }, { startsAt: { lte: now } }] },
+        { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+      ],
+    },
+    data: { usageCount: { increment: 1 } },
+  });
+  if (result.count !== 1) throw new ConflictError('This coupon is no longer available.');
+}
+
+function formatOrderFromTransaction(order: {
+  id: string;
+  code: string;
+  status: string;
+  courierStatus: string;
+  customerCollectable: Prisma.Decimal;
+  deliveryCharge: Prisma.Decimal;
+  createdAt: Date;
+  lines: Array<{ id: string; productTitle: string; variantLabel: string | null; sku: string; quantity: number; unitPrice: Prisma.Decimal; lineTotal: Prisma.Decimal; status: string }>;
+  consignment: { provider: string; trackingCode: string | null; trackingUrl: string | null } | null;
+  ecommerceOrder?: { paymentMethod: string; paymentStatus: string } | null;
+}, currency: string, purchaseEventId: string, paymentMethod: 'COD' | 'BKASH' = 'COD', paymentStatus: 'UNPAID' | 'PENDING' = 'UNPAID') {
+  return { ...publicOrderShape({ ...order, ecommerceOrder: order.ecommerceOrder ?? { paymentMethod, paymentStatus } }), currency, purchaseEventId };
+}

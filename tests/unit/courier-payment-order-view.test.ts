@@ -3,9 +3,19 @@ import { describe, expect, it } from 'vitest';
 
 const page = readFileSync('src/app/(dashboard)/payments/[id]/page.tsx', 'utf8');
 const orderPage = readFileSync('src/app/(dashboard)/orders/[id]/page.tsx', 'utf8');
-const service = readFileSync('src/features/payments/service.ts', 'utf8');
+// The payments service split into layered modules; concatenate them so the
+// source-level assertions still cover the whole payments backend surface.
+const service = [
+  'application/commands/payment-allocation.ts',
+  'application/commands/payment-sync.ts',
+  'application/queries/payment-list.ts',
+  'application/queries/payment-summary.ts',
+  'application/queries/payment-reconciliation.ts',
+]
+  .map((file) => readFileSync(`src/features/payments/${file}`, 'utf8'))
+  .join('\n');
 const orderTable = page.slice(page.indexOf('function PaymentOrdersTable'), page.indexOf('function ReconciliationCard'));
-const paymentDetailQuery = service.slice(service.indexOf('export async function getCourierPayment'), service.indexOf('export async function paymentProviders'));
+const paymentDetailQuery = service.slice(service.indexOf('export async function getCourierPayment'));
 
 describe('courier payment associated-order details', () => {
   it('shows the order code and exact consignment ID, without a tracking identifier', () => {
