@@ -1,0 +1,15 @@
+{
+  "CustomerMatch": "application/queries.ts",
+  "findCustomersByPhone": "application/queries.ts",
+  "getCustomer": "application/queries.ts",
+  "listCustomers": "application/queries.ts",
+  "searchCustomers": "application/queries.ts",
+  "PendingOrderMatch": "application/queries.ts",
+  "pendingOrdersForPhone": "application/queries.ts",
+  "createCustomer": "application/commands.ts",
+  "updateCustomer": "application/commands.ts",
+  "archiveCustomer": "application/commands.ts",
+  "bulkSetCustomerStatus": "application/commands.ts",
+  "restoreCustomer": "application/commands.ts",
+  "deleteCustomer": "application/commands.ts"
+}

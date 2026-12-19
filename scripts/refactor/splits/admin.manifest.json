@@ -1,0 +1,13 @@
+{
+  "listUsers": "application/queries.ts",
+  "listRoles": "application/queries.ts",
+  "listStores": "application/queries.ts",
+  "listEmployees": "application/queries.ts",
+  "createUser": "application/commands.ts",
+  "updateUser": "application/commands.ts",
+  "resetUserPassword": "application/commands.ts",
+  "createRole": "application/commands.ts",
+  "updateRole": "application/commands.ts",
+  "saveEmployee": "application/commands.ts",
+  "toggleEmployee": "application/commands.ts"
+}

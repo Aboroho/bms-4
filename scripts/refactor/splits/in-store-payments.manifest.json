@@ -1,0 +1,12 @@
+{
+  "listInStorePayments": "application/queries.ts",
+  "listEligibleInStoreOrders": "application/queries.ts",
+  "getInStorePayment": "application/queries.ts",
+  "ORDER_FINANCIAL_SELECT": "application/queries.ts",
+  "OrderFinancialRow": "application/queries.ts",
+  "requireInStorePermission": "application/queries.ts",
+  "snapshotOrder": "application/queries.ts",
+  "createInStorePayment": "application/commands.ts",
+  "addOrdersToInStorePayment": "application/commands.ts",
+  "removeOrdersFromInStorePayment": "application/commands.ts"
+}

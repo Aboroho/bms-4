@@ -1,0 +1,51 @@
+[
+  {
+    "feature": "accounting-batches", "source": "service.ts",
+    "groups": [
+      { "path": "application/queries.ts", "exports": ["listAccountingBatches", "listAccountingBatchCandidates", "getAccountingBatch"] },
+      { "path": "application/commands.ts", "exports": ["createAccountingBatch", "finalizeAccountingBatch", "reverseAccountingBatch", "deleteAccountingBatch"] }
+    ]
+  },
+  {
+    "feature": "admin", "source": "service.ts",
+    "groups": [
+      { "path": "application/queries.ts", "exports": ["listUsers", "listRoles", "listStores", "listEmployees"] },
+      { "path": "application/commands.ts", "exports": ["createUser", "updateUser", "resetUserPassword", "createRole", "updateRole", "saveEmployee", "toggleEmployee"] }
+    ]
+  },
+  {
+    "feature": "customers", "source": "service.ts",
+    "groups": [
+      { "path": "application/queries.ts", "exports": ["CustomerMatch", "findCustomersByPhone", "getCustomer", "listCustomers", "searchCustomers", "PendingOrderMatch", "pendingOrdersForPhone"] },
+      { "path": "application/commands.ts", "exports": ["createCustomer", "updateCustomer", "archiveCustomer", "bulkSetCustomerStatus", "restoreCustomer", "deleteCustomer"] }
+    ]
+  },
+  {
+    "feature": "expenses", "source": "service.ts",
+    "groups": [
+      { "path": "application/queries.ts", "exports": ["listExpenses", "listExpenseSalaryUsers"] },
+      { "path": "application/commands.ts", "exports": ["createExpense", "updateExpense", "deleteExpense"] }
+    ]
+  },
+  {
+    "feature": "in-store-payments", "source": "service.ts",
+    "groups": [
+      { "path": "application/queries.ts", "exports": ["listInStorePayments", "listEligibleInStoreOrders", "getInStorePayment"] },
+      { "path": "application/commands.ts", "exports": ["createInStorePayment", "addOrdersToInStorePayment", "removeOrdersFromInStorePayment"] }
+    ]
+  },
+  {
+    "feature": "settings", "source": "service.ts",
+    "groups": [
+      { "path": "application/queries.ts", "exports": ["listCatalogueSettings"] },
+      { "path": "application/commands.ts", "exports": ["createCategory", "updateCategory", "createBrand", "updateBrand", "createAttribute", "addAttributeValue", "setAttributeActive", "setAttributeValueActive", "saveGeneralSettings"] }
+    ]
+  },
+  {
+    "feature": "suppliers", "source": "service.ts",
+    "groups": [
+      { "path": "application/queries.ts", "exports": ["SupplierRow", "listSuppliers", "activeSupplierOptions", "getSupplier"] },
+      { "path": "application/commands.ts", "exports": ["createSupplier", "updateSupplier", "setSupplierActive", "deleteSupplier"] }
+    ]
+  }
+]

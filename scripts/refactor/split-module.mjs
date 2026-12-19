@@ -208,8 +208,17 @@ for (const g of groups) {
 const keepInShim = new Set(spec.keepInShim ?? []);
 const helperOverride = spec.helpers ?? {};
 
+function promoteExport(text) {
+  const declLine = text.split('\n').find((l) => /^(async )?(function|const|let|var|class|type|interface|enum|abstract)\b/.test(l)) ?? '';
+  if (/^export\b/.test(declLine)) return text;
+  return text.replace(
+    /^((?:async )?(?:function|const|let|var|class|type|interface|enum|abstract)\b)/m,
+    'export $1',
+  );
+}
+
 const unassigned = [];
-const helperItems = [];
+let helperItems = [];
 for (const item of items) {
   if (item.kind === 'reexport') {
     const targets = item.exported.filter((n) => keepInShim.has(n));
@@ -244,6 +253,29 @@ if (unassigned.length) {
 }
 
 // ---------------------------------------------------------------------------
+// Forced placement of non-exported statements (`include` in the spec): pin a
+// helper into a specific group and promote it so other groups can import it.
+// ---------------------------------------------------------------------------
+for (const g of groups) {
+  for (const name of g.include ?? []) {
+    const idx = helperItems.findIndex((i) => i.defined.includes(name));
+    if (idx === -1) {
+      const known = items.find((i) => i.defined.includes(name));
+      console.error(known ? `include '${name}' is not assignable (kind=${known.kind}); use group exports` : `include '${name}' not found`);
+      process.exit(1);
+    }
+    const [item] = helperItems.splice(idx, 1);
+    item.text = promoteExport(item.text);
+    item.exported.push(name);
+    item.exportedKinds[name] = item.kind;
+    item.promoted = true;
+    if (!g.stmts.includes(item)) g.stmts.push(item);
+    g.exports.push(name);
+    nameToGroup.set(name, g.path);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Helper placement (reference-graph fixpoint).
 //
 // groupSet(H) = every group whose statements reference H, propagated through
@@ -253,14 +285,6 @@ if (unassigned.length) {
 // several groups promote it to an export so the others can import it.
 // Explicit `helpers` overrides pin the home group.
 // ---------------------------------------------------------------------------
-function promoteExport(text) {
-  const declLine = text.split('\n').find((l) => /^(async )?(function|const|let|var|class|type|interface|enum|abstract)\b/.test(l)) ?? '';
-  if (/^export\b/.test(declLine)) return text;
-  return text.replace(
-    /^((?:async )?(?:function|const|let|var|class|type|interface|enum|abstract)\b)/m,
-    'export $1',
-  );
-}
 
 const helperByName = new Map(helperItems.map((i) => [i.defined[0], i]));
 const groupSet = new Map(helperItems.map((i) => [i.defined[0], new Set()]));
@@ -381,6 +405,16 @@ function renderImport(decl, keep) {
 // keep unused imports alive.
 const stripComments = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/g, '$1');
 
+// Identifier-use test that ignores comments and object/type property keys
+// (`money: true`, `money?: boolean`) so property-name matches don't force
+// unused imports.
+function mentions(text, name) {
+  let t = stripComments(text);
+  t = t.replace(new RegExp(`[{,]\\s*${name}\\s*:\\??`, 'g'), ' ');
+  t = t.replace(new RegExp(`^\\s*${name}\\s*:\\??`, 'gm'), ' ');
+  return new RegExp(`\\b${name}\\b`).test(t);
+}
+
 // Figure out which specifiers each group needs (based on the final statement
 // assignment, which is already done).
 for (const decl of importDecls) {
@@ -393,9 +427,7 @@ for (const decl of importDecls) {
   const keptBy = new Map(); // group -> Set(local names)
   for (const spec of specifiers) {
     const local = spec.kind === 'named' ? spec.local : spec.text;
-    const users = groups.filter((g) =>
-      new RegExp(`\\b${local}\\b`).test(stripComments(g.stmts.map((s) => s.text).join("\n"))),
-    );
+    const users = groups.filter((g) => mentions(g.stmts.map((s) => s.text).join("\n"), local));
     if (users.length === 0) {
       console.log(`  (dropped unused import '${local}' from ${decl.stmt.moduleSpecifier.text})`);
       continue;
@@ -430,7 +462,7 @@ for (const g of groups) {
   for (const [name, targetPath] of nameToGroup) {
     if (targetPath === g.path) continue;
     if (keepInShim.has(name)) continue;
-    if (!new RegExp(`\\b${name}\\b`).test(text)) continue;
+    if (!mentions(text, name)) continue;
     // skip when locally defined/imported already
     const locallyDefined = g.stmts.some((s) => s.defined.includes(name));
     if (locallyDefined) continue;
