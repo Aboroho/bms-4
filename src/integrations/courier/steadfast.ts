@@ -99,6 +99,10 @@ function steadfastPaymentId(row: SteadfastBody, fallback?: string): string | nul
   return displayId ? normalizeSteadfastPaymentId(displayId) : candidates[0] ?? fallback ?? null;
 }
 
+function steadfastPaymentStatus(row: SteadfastBody): string | null {
+  return asString(row.payment_status) ?? asString(row.status_label) ?? (typeof row.status === 'string' ? asString(row.status) : null);
+}
+
 function responseRows(body: SteadfastBody | null, keys: string[] = ['data', 'payments']): SteadfastBody[] {
   if (!body) return [];
   for (const key of keys) {
@@ -682,6 +686,7 @@ export const steadfastProvider: SteadfastProvider = {
     };
   },
 
+  // Steadfast's payout API uses singular routes: `/payment/list` and `/payment/{id}`.
   async listPayments(credentials: CourierCredentials, options: CourierPaymentListOptions = {}): Promise<CourierPaymentSummary[]> {
     const payments: CourierPaymentSummary[] = [];
     const requestedPerPage = Number.isInteger(options.perPage) ? options.perPage! : 100;
@@ -693,7 +698,7 @@ export const steadfastProvider: SteadfastProvider = {
       ...(options.endDate ? { end_date: options.endDate } : {}),
     };
     for (let page = firstPage; page <= (singlePage ? firstPage : 100); page += 1) {
-      const response = await callJson(credentials, '/payments', 'GET', undefined, {
+      const response = await callJson(credentials, '/payment/list', 'GET', undefined, {
         query: { ...dateQuery, page: String(page), per_page: String(perPage), sort: 'desc' },
       });
       const rows = responseRows(response, ['data', 'payments', 'results']);
@@ -703,7 +708,7 @@ export const steadfastProvider: SteadfastProvider = {
         // entire sync atomically instead of silently importing only some batches.
         payments.push({
           paymentId: rawPaymentId ?? '',
-          status: asString(row.status) ?? asString(row.status_label) ?? 'unknown',
+          status: steadfastPaymentStatus(row) ?? 'unknown',
           statusLabel: asString(row.status_label),
           method: asString(row.method),
           createdAt: asString(row.created_at),
@@ -728,7 +733,7 @@ export const steadfastProvider: SteadfastProvider = {
 
   async fetchPayment(credentials: CourierCredentials, paymentId: string): Promise<CourierPaymentSnapshot> {
     const canonicalId = normalizeSteadfastPaymentId(paymentId);
-    const response = await callJson(credentials, `/payments/${encodeURIComponent(canonicalId)}`, 'GET');
+    const response = await callJson(credentials, `/payment/${encodeURIComponent(canonicalId)}`, 'GET');
     const body = unwrapObject(response);
     if (!body) throw new CourierIntegrationError('steadfast', 'Steadfast returned an empty payment response.');
     const rowKeys = ['consignments', 'parcels', 'orders', 'data'];
@@ -779,7 +784,7 @@ export const steadfastProvider: SteadfastProvider = {
     if (totalReceived === null) throw new CourierIntegrationError('steadfast', 'Steadfast payment detail did not include a documented total received.');
     return {
       paymentId: normalizeSteadfastPaymentId(resolvedPaymentId),
-      status: asString(body.status) ?? asString(body.status_label) ?? 'unknown',
+      status: steadfastPaymentStatus(body) ?? 'unknown',
       statusLabel: asString(body.status_label),
       method: asString(body.method),
       createdAt: asString(body.created_at),

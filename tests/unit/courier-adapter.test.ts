@@ -231,8 +231,8 @@ describe('Steadfast payment adapter', () => {
     expect(result[0]).toMatchObject({ paymentId: 'SFC-101', status: 'paid', amount: null });
     expect(result[1]).toMatchObject({ paymentId: '102', amount: '120.00' });
     expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
-      'https://steadfast.example/api/v1/payments?start_date=2026-04-01&end_date=2026-04-30&page=1&per_page=1&sort=desc',
-      'https://steadfast.example/api/v1/payments?start_date=2026-04-01&end_date=2026-04-30&page=2&per_page=1&sort=desc',
+      'https://steadfast.example/api/v1/payment/list?start_date=2026-04-01&end_date=2026-04-30&page=1&per_page=1&sort=desc',
+      'https://steadfast.example/api/v1/payment/list?start_date=2026-04-01&end_date=2026-04-30&page=2&per_page=1&sort=desc',
     ]);
   });
 
@@ -243,7 +243,7 @@ describe('Steadfast payment adapter', () => {
     vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: { id: 'SFC-123', payment_id: '123', status: 'paid', total_received: '120.00', consignments: [] } }));
     const snapshot = await steadfastProvider.fetchPayment(credentials, 'SFC-123');
     expect(snapshot.paymentId).toBe('SFC-123');
-    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe('https://steadfast.example/api/v1/payments/SFC-123');
+    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe('https://steadfast.example/api/v1/payment/SFC-123');
 
     vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: { id: 'SFC-123', payment_id: '123', status: 'paid', consignments: [] } }));
     await expect(steadfastProvider.fetchPayment(credentials, 'SFC-123')).rejects.toMatchObject({
@@ -259,7 +259,7 @@ describe('Steadfast payment adapter', () => {
     } }));
     const alphanumeric = await steadfastProvider.fetchPayment(credentials, 'SFC-AB12-X9');
     expect(alphanumeric.paymentId).toBe('SFC-AB12-X9');
-    expect(vi.mocked(fetch).mock.calls[2]?.[0]).toBe('https://steadfast.example/api/v1/payments/SFC-AB12-X9');
+    expect(vi.mocked(fetch).mock.calls[2]?.[0]).toBe('https://steadfast.example/api/v1/payment/SFC-AB12-X9');
 
     vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({
       data: [{ id: 'SFC-AB12-X9', payment_id: '123', status: 'paid', amount: '88.00' }],
@@ -280,6 +280,40 @@ describe('Steadfast payment adapter', () => {
     await expect(steadfastProvider.fetchPayment(credentials, '101')).rejects.toMatchObject({
       name: 'CourierIntegrationError',
       message: expect.stringContaining('did not include a documented total received'),
+    });
+  });
+
+  it('reads the documented singular payment-detail endpoint and top-level response shape', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({
+      status: 200,
+      id: 101,
+      amount: '25400.00',
+      created_at: '2026-09-10T10:00:00.000Z',
+      consignments: [{
+        consignment_id: 1424107,
+        invoice: 'ECO26091619',
+        cod_amount: 1060,
+        delivery_charge: 60,
+        cod_charge: 10.6,
+      }],
+    }));
+
+    const snapshot = await steadfastProvider.fetchPayment(credentials, '101');
+    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe('https://steadfast.example/api/v1/payment/101');
+    expect(snapshot).toMatchObject({
+      paymentId: '101',
+      status: 'unknown',
+      amount: '25400.00',
+      totalReceived: '25400.00',
+      totalOrderCount: 1,
+      consignments: [{
+        consignmentId: '1424107',
+        reference: 'ECO26091619',
+        invoice: 'ECO26091619',
+        codAmount: '1060.00',
+        deliveryCharge: '60.00',
+        codCharge: '10.60',
+      }],
     });
   });
 
@@ -311,7 +345,7 @@ describe('Steadfast payment adapter', () => {
     } }));
 
     const snapshot = await steadfastProvider.fetchPayment(credentials, 'SFC-AB12-X9');
-    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe('https://steadfast.example/api/v1/payments/SFC-AB12-X9');
+    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe('https://steadfast.example/api/v1/payment/SFC-AB12-X9');
     expect(snapshot.paymentId).toBe('SFC-AB12-X9');
     expect(snapshot.consignments[0]).toMatchObject({
       consignmentId: 'CID-AB12-X9',
