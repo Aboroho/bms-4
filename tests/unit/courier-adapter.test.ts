@@ -391,7 +391,7 @@ describe('Steadfast payment adapter', () => {
     });
   });
 
-  it('maps Steadfast collection and payout fields when only amount and COD values are returned', async () => {
+  it('maps batch collection and charge fields without treating consignment COD as collected', async () => {
     vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: {
       payment_id: 'SFC-1100',
       status: 'paid',
@@ -415,7 +415,7 @@ describe('Steadfast payment adapter', () => {
     expect(snapshot.codCharge).toBeNull();
     expect(snapshot.consignments[0]).toMatchObject({
       codAmount: '1100.00',
-      collectedAmount: '1100.00',
+      collectedAmount: null,
       deliveryCharge: '50.00',
       codCharge: '10.00',
     });

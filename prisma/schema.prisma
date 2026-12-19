@@ -2006,7 +2006,7 @@ model CourierPayment {
   paidAt              DateTime? @db.Timestamptz(3)
   /// Received total used for reconciliation; API payments mirror the latest courier snapshot, while manual-only entries use the entered amount.
   amount              Decimal                   @db.Decimal(14, 2)
-  /// Original payment-level total collected reported by the courier; never derived from individual order rows.
+  /// Latest collected total from the courier, or the sum of complete courier-reported consignment amounts if omitted.
   apiTotalCollected   Decimal?                  @db.Decimal(14, 2)
   /// Legacy override data retained for history. Current application code does not read or write this field.
   totalCollectedOverride Decimal?               @db.Decimal(14, 2)

@@ -799,13 +799,11 @@ export const steadfastProvider: SteadfastProvider = {
         note: asString(row.note) ?? asString(row.tracking_message) ?? asString(row.trackingMessage) ?? asString(row.message),
         createdAt: asString(row.created_at) ?? asString(row.createdAt),
         updatedAt: asString(row.updated_at) ?? asString(row.updatedAt),
-        // Payment-detail rows contain collected COD amounts when a distinct
-        // collection field is omitted; prefer explicit collection fields first.
+        // Keep COD due distinct from collection; only explicit collection or received fields count here.
         collectedAmount: paymentMoney(row, [
           'collected_amount', 'collectedAmount', 'total_collected', 'totalCollected',
           'total_collection', 'totalCollection', 'collection_amount', 'collectionAmount',
           'amount_collected', 'amountCollected', 'received_amount', 'receivedAmount',
-          'cod_amount', 'codAmount',
         ]),
         deliveryCharge: paymentMoney(row, ['delivery_charge', 'deliveryCharge', 'delivery_fee', 'deliveryFee']),
         codCharge: paymentMoney(row, ['cod_charge', 'codCharge', 'cod_fee', 'codFee']),
