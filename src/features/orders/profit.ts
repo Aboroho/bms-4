@@ -7,8 +7,10 @@ type ProfitOrderLine = {
   productCostSnapshot: Prisma.Decimal | null;
 };
 
-type ProfitOrder = {
+export type ProfitOrder = {
   channel: string;
+  isExchange?: boolean;
+  originalOrderId?: string | null;
   collectedAmount: Prisma.Decimal | null;
   amountPaid: Prisma.Decimal | null;
   courierDeductionDelivery: Prisma.Decimal | null;
@@ -55,10 +57,11 @@ const FINAL_LINE_STATUSES = new Set([
  * `amountPaid` to it would count that money twice. `amountPaid` is only a fallback
  * for older rows where the total collection was not stored.
  *
- * P/L = Total Collected + Exchange Item Cost - COD Charge - Courier Delivery
- * Charge - Refunds - Historical cost of qualifying delivered quantities.
- * Missing or non-applicable fields are zero. Partial delivery is supported
- * because each line row carries the quantity in its single current status.
+ * P/L = Total Collected - COD Charge - Courier Delivery Charge - historical
+ * cost of Delivered, Exchanged, and Exchange Processing quantities. Linked
+ * exchange orders also add the historical exchange-item cost captured at
+ * initiation. Missing or non-applicable fields are zero. Partial outcomes use
+ * each split line's actual quantity and historical product-cost snapshot.
  */
 export function computeOrderProfitSnapshot(order: ProfitOrder): OrderProfitSnapshot {
   const isInStore = order.channel === 'IN_STORE';
@@ -75,9 +78,11 @@ export function computeOrderProfitSnapshot(order: ProfitOrder): OrderProfitSnaps
   }, dec(0)));
   const resolved = order.lines.length > 0 && order.lines.every((line) => FINAL_LINE_STATUSES.has(line.status));
 
-  // An exchange cost is a historical snapshot captured at exchange initiation;
-  // regular orders and sources without that field contribute zero.
-  const exchangeItemCost = money(dec(order.exchangeItemCost ?? 0));
+  // The replacement cost is read only from the persisted exchange header snapshot.
+  // It is not recomputed from the exchange order's current line items.
+  const exchangeItemCost = order.isExchange && order.originalOrderId
+    ? money(dec(order.exchangeItemCost ?? 0))
+    : dec(0);
   const courierDeliveryCharge = isInStore ? dec(0) : money(dec(order.courierDeductionDelivery ?? 0));
   const codCharge = isInStore ? dec(0) : money(dec(order.courierDeductionCod ?? 0));
   const refundedAmount = money(dec(order.refundedAmount ?? 0));
@@ -86,7 +91,6 @@ export function computeOrderProfitSnapshot(order: ProfitOrder): OrderProfitSnaps
       .plus(exchangeItemCost)
       .minus(codCharge)
       .minus(courierDeliveryCharge)
-      .minus(refundedAmount)
       .minus(resolvedLineItemCost),
   );
 

@@ -24,6 +24,14 @@ export const unallocatePaymentSchema = z.object({
   confirmed: z.literal(true),
 });
 
+export const setPaymentOrderIncludedSchema = z.object({
+  paymentId: z.string().min(1),
+  associationId: z.string().min(1),
+  isIncluded: z.boolean(),
+  reason: reasonField,
+  confirmed: z.literal(true),
+});
+
 export const resyncPaymentSchema = z.object({
   paymentId: z.string().min(1),
 });

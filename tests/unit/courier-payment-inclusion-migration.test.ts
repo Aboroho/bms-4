@@ -1,0 +1,31 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+const migration = readFileSync('prisma/migrations/20261213192000_courier_payment_inclusion_and_api_fields/migration.sql', 'utf8');
+
+describe('courier payment inclusion migration', () => {
+  it('backfills legacy removals as audited exclusions without discarding their exact match', () => {
+    expect(migration).toContain('ADD COLUMN "isIncluded" BOOLEAN NOT NULL DEFAULT TRUE');
+    expect(migration).toContain('"inclusionReason" = COALESCE("replacedReason", \'Previously removed from courier payment\')');
+    expect(migration).toContain('"inclusionActorId" = "actorId"');
+    expect(migration).toContain('"inclusionActorName" = "actorName"');
+    expect(migration).toContain('ROW_NUMBER() OVER (');
+    expect(migration).toContain('AND NOT EXISTS (');
+    expect(migration).toContain('"isActive" = TRUE');
+    expect(migration).toContain('"activeOrderId" = removable."orderId"');
+  });
+
+  it('restores the order projection for reactivated excluded matches and protects payment counts', () => {
+    expect(migration).toContain('"settlementStatus" = \'SETTLED\'');
+    expect(migration).toContain('"collectedAmount" = COALESCE(target_order."amountPaid", 0) + reactivated."amount"');
+    expect(migration).toContain('"courierDeductionDelivery" = reactivated."allocatedDelivery"');
+    expect(migration).toContain('"courierDeductionCod" = reactivated."allocatedCod"');
+    expect(migration).toContain('"profitLossAmount" = COALESCE(target_order."amountPaid", 0) + reactivated."amount"');
+    expect(migration).toContain('"resolvedLineItemCost" = COALESCE((');
+    expect(migration).toContain('"matchedOrderCount" = (');
+    expect(migration).toContain('"removedOrderCount" = (');
+    expect(migration).toContain('"isIncluded" = TRUE');
+    expect(migration).toContain('"isIncluded" = FALSE');
+    expect(migration).toContain('"accountingStatus" <> \'ACCOUNTED\' OR "accountingBatchId" IS NOT NULL');
+  });
+});

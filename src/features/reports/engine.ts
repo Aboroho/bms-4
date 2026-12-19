@@ -14,7 +14,7 @@ import { computeOrderProfitSnapshot } from '@/features/orders/profit';
  * Reports are computed from persisted documents and snapshots. Net-sales reports
  * show delivered/exchanged line value; they are distinct from the shared order
  * profit/loss calculation below, which uses collected funds, captured exchange
- * item cost, courier charges, refunds, and qualifying historical item cost.
+ * item cost, courier charges, separately tracked refunds, and qualifying historical item cost.
  */
 
 export type ReportRange = { from: string; to: string };
@@ -1249,6 +1249,7 @@ async function paymentReconciliation(filters: ReportFilters, range: ReportRange)
   const associations = await prisma.orderPaymentAssociation.findMany({
     where: {
       isActive: true,
+      isIncluded: true,
       courierPaymentId: { not: null },
       createdAt: { gte: start, lte: end },
       ...(filters.storeIds ? { order: { storeId: { in: filters.storeIds } } } : {}),
@@ -1476,6 +1477,8 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
       orderDate: true,
       channel: true,
       status: true,
+      isExchange: true,
+      originalOrderId: true,
       amountPaid: true,
       collectedAmount: true,
       courierDeductionDelivery: true,

@@ -731,7 +731,10 @@ export const steadfastProvider: SteadfastProvider = {
           paidAt: asString(row.paid_at),
           amount: moneyString(row.total_received) ?? moneyString(row.total) ?? moneyString(row.amount),
           total: moneyString(row.total),
-          totalCollected: moneyString(row.total_collected) ?? moneyString(row.amount),
+          // A generic `amount` is ambiguous in Steadfast payout rows (and can be
+          // the net payout, not customer collections); only explicit collection
+          // fields belong in Courier Collected.
+          totalCollected: moneyString(row.total_collected) ?? moneyString(row.total_amount),
           totalReceived: moneyString(row.total_received) ?? moneyString(row.total) ?? moneyString(row.amount),
           totalOrderCount: asFiniteNumber(row.total_order_count ?? row.total_orders ?? row.consignment_count),
           dueBills: asFiniteNumber(row.due_bill_count ?? row.due_bills_count),
@@ -784,7 +787,8 @@ export const steadfastProvider: SteadfastProvider = {
         note: asString(row.note) ?? asString(row.tracking_message) ?? asString(row.message),
         createdAt: asString(row.created_at) ?? asString(row.createdAt),
         updatedAt: asString(row.updated_at) ?? asString(row.updatedAt),
-        collectedAmount: moneyString(row.collected_amount) ?? moneyString(row.total_collected) ?? moneyString(row.cod_amount),
+        // COD amount is a booking/customer collectible, not proof of what the courier collected.
+        collectedAmount: moneyString(row.collected_amount) ?? moneyString(row.total_collected),
         deliveryCharge: moneyString(row.delivery_charge),
         codCharge: moneyString(row.cod_charge),
         otherCharge: moneyString(row.other_charge),
@@ -813,13 +817,17 @@ export const steadfastProvider: SteadfastProvider = {
       paidAt: asString(body.paid_at),
       amount: totalReceived,
       total: moneyString(body.total),
-      totalCollected: moneyString(body.total_collected) ?? moneyString(body.total_amount) ?? moneyString(body.amount),
+      // `amount` can represent the payable/net payout. Do not present it as
+      // customer collections unless the API explicitly names a collected total.
+      totalCollected: moneyString(body.total_collected) ?? moneyString(body.total_amount),
       totalReceived,
       totalOrderCount: asFiniteNumber(body.total_order_count ?? body.total_orders ?? body.consignment_count) ?? parcelRows.length,
       dueBills: asFiniteNumber(body.due_bill_count ?? body.due_bills_count),
       paidBills: asFiniteNumber(body.paid_bill_count ?? body.paid_bills_count),
-      deliveryCharge: moneyString(body.delivery_charge) ?? moneyString(body.due_bills),
-      codCharge: moneyString(body.cod_charge) ?? moneyString(body.charges),
+      // Only explicit charge names are classified; generic `due_bills` and
+      // `charges` may be counts or aggregate totals, not these charge buckets.
+      deliveryCharge: moneyString(body.delivery_charge),
+      codCharge: moneyString(body.cod_charge),
       otherCharge: moneyString(body.other_charge),
       returnCharge: moneyString(body.return_charge),
       consignments,

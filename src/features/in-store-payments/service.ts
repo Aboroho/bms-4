@@ -33,6 +33,8 @@ const ORDER_FINANCIAL_SELECT = {
   orderDate: true,
   channel: true,
   status: true,
+  isExchange: true,
+  originalOrderId: true,
   customerName: true,
   customerCollectable: true,
   collectedAmount: true,

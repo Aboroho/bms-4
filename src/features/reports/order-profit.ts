@@ -27,6 +27,8 @@ export async function orderProfitDetail(orderId: string) {
       channel: true,
       status: true,
       courierStatus: true,
+      isExchange: true,
+      originalOrderId: true,
       store: { select: { name: true } },
       customerCollectable: true,
       amountPaid: true,
@@ -102,7 +104,7 @@ export async function orderProfitDetail(orderId: string) {
       resolved: snapshot.resolved,
       marginOnCollected: snapshot.totalCollected.isZero() ? null : Number(profit.div(snapshot.totalCollected).times(100).toFixed(1)),
     },
-    formula: 'Total collected (pre-collected amount counted once) + captured exchange item cost − COD charge − courier delivery charge − recorded refunds − historical cost of Delivered, Exchanged, and Exchange Processing quantities',
+    formula: 'Total collected (pre-collected amount counted once) + captured linked exchange item cost − COD charge − courier delivery charge − historical cost of Delivered, Exchanged, and Exchange Processing quantities',
   };
 }
 

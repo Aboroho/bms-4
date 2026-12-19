@@ -5,9 +5,11 @@ import type { Tx } from '@/lib/db';
 import { computeOrderProfitSnapshot } from '@/features/orders/profit';
 import { dec, money } from '@/lib/money';
 
-const ORDER_FINANCIAL_SELECT = {
+export const ORDER_FINANCIAL_SELECT = {
   id: true,
   channel: true,
+  isExchange: true,
+  originalOrderId: true,
   collectedAmount: true,
   amountPaid: true,
   courierDeductionDelivery: true,
@@ -108,7 +110,7 @@ export async function refreshInStorePaymentSummary(tx: Tx, paymentId: string, op
       accountingStatus: true,
       accountingBatchId: true,
       associations: {
-        where: { isActive: true },
+        where: { isActive: true, isIncluded: true },
         select: { order: { select: ORDER_FINANCIAL_SELECT } },
       },
     },
@@ -140,7 +142,7 @@ export async function refreshCourierPaymentSummary(tx: Tx, paymentId: string, op
       accountingStatus: true,
       accountingBatchId: true,
       associations: {
-        where: { isActive: true },
+        where: { isActive: true, isIncluded: true },
         select: { order: { select: ORDER_FINANCIAL_SELECT } },
       },
     },

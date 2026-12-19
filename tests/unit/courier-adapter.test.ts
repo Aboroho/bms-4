@@ -248,6 +248,7 @@ describe('Steadfast payment adapter', () => {
         payment_id: 'SFC-110',
         status_label: 'paid',
         amount: '150.00',
+        total_collected: '150.00',
         due_bills: '20.00',
         charges: '10.00',
         total: '120.00',
@@ -257,7 +258,7 @@ describe('Steadfast payment adapter', () => {
     const result = await steadfastProvider.listPayments(credentials);
     expect(result).toHaveLength(11);
     expect(result[0]).toMatchObject({ paymentId: 'SFC-100', status: 'paid', amount: null });
-    expect(result[1]).toMatchObject({ paymentId: 'SFC-101', amount: '120.00', totalCollected: '150.00', totalReceived: '120.00' });
+    expect(result[1]).toMatchObject({ paymentId: 'SFC-101', amount: '120.00', totalCollected: null, totalReceived: '120.00' });
     expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
       'https://steadfast.example/api/v1/payments',
       'https://steadfast.example/api/v1/payments?page=2',
@@ -333,8 +334,11 @@ describe('Steadfast payment adapter', () => {
       payment: {
         payment_id: 'SFC-88213',
         amount: '50250.00',
+        total_collected: '50250.00',
         due_bills: '8025.00',
         charges: '423.00',
+        delivery_charge: '120.00',
+        cod_charge: '8.00',
         total: '41802.00',
         status_label: 'paid',
         created_at: '2026-09-10T10:00:00.000Z',
@@ -358,8 +362,8 @@ describe('Steadfast payment adapter', () => {
       totalCollected: '50250.00',
       totalReceived: '41802.00',
       totalOrderCount: 1,
-      deliveryCharge: '8025.00',
-      codCharge: '423.00',
+      deliveryCharge: '120.00',
+      codCharge: '8.00',
       otherCharge: null,
       dueBills: null,
       paidBills: null,
@@ -370,11 +374,37 @@ describe('Steadfast payment adapter', () => {
         reference: 'ECO26091619',
         invoice: 'ECO26091619',
         codAmount: '1060.00',
-        collectedAmount: '1060.00',
+        collectedAmount: null,
         deliveryCharge: null,
         codCharge: null,
         status: 'delivered',
       }],
+    });
+  });
+
+  it('does not mistake the payout amount or a consignment COD amount for courier collections', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: {
+      payment_id: 'SFC-1100',
+      status: 'paid',
+      amount: '1100.00',
+      total: '1040.00',
+      due_bills: '1100.00',
+      charges: '60.00',
+      consignments: [{
+        consignment_id: 'CID-1100',
+        invoice: 'ORD-1100',
+        cod_amount: '1100.00',
+      }],
+    } }));
+
+    const snapshot = await steadfastProvider.fetchPayment(credentials, 'SFC-1100');
+    expect(snapshot.totalReceived).toBe('1040.00');
+    expect(snapshot.totalCollected).toBeNull();
+    expect(snapshot.deliveryCharge).toBeNull();
+    expect(snapshot.codCharge).toBeNull();
+    expect(snapshot.consignments[0]).toMatchObject({
+      codAmount: '1100.00',
+      collectedAmount: null,
     });
   });
 

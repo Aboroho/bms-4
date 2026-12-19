@@ -1988,7 +1988,14 @@ model CourierPayment {
   id                  String                    @id @default(cuid())
   provider            String                    @db.VarChar(40)
   paymentId           String                    @db.VarChar(80)
+  /// Normalized record status for filters; the raw provider status is stored separately below.
   status              PaymentStatus             @default(PAID)
+  /// Exact status and optional display label reported by the courier API.
+  apiStatus           String?                   @db.VarChar(80)
+  apiStatusLabel      String?                   @db.VarChar(120)
+  /// Provider timestamps; createdAt below remains the local record creation timestamp.
+  apiCreatedAt        DateTime?                 @db.Timestamptz(3)
+  apiReadyAt          DateTime?                 @db.Timestamptz(3)
   /// Free-text method the courier used, e.g. bank transfer or cash.
   method              String?                   @db.VarChar(40)
   /// Bills the courier reported as due/paid in this batch, when it supplies them.
@@ -2009,8 +2016,9 @@ model CourierPayment {
   totalReceivedOverride Decimal?                @db.Decimal(14, 2)
   /// Total order rows reported in the latest complete payment detail response.
   totalOrderCount     Int?
-  /// Matched/unmatched counts from the latest API reconciliation. Unmatched row details are transient only.
+  /// Included exact matches, intentionally removed matches, and unmatched rows from the latest reconciliation.
   matchedOrderCount   Int?
+  removedOrderCount   Int?
   unmatchedOrderCount Int?
   /// Batch-level courier delivery deductions; this is not a customer's order deliveryCharge.
   deliveryCharge      Decimal?                  @db.Decimal(14, 2)
@@ -2061,7 +2069,13 @@ model OrderPaymentAssociation {
   courierReference   String?        @db.VarChar(80)
   allocationNote     String?        @db.VarChar(500)
   isActive           Boolean        @default(true)
-  /// Explicit manual removals/replacements must not be recreated by the next API resync.
+  /// Inclusion in this payment's financial reconciliation; matching remains active when false.
+  isIncluded         Boolean        @default(true)
+  inclusionChangedAt DateTime?      @db.Timestamptz(3)
+  inclusionReason    String?        @db.VarChar(500)
+  inclusionActorId   String?
+  inclusionActorName String?        @db.VarChar(150)
+  /// Legacy flag retained for historical rows; new inclusion changes do not suppress matching.
   suppressAutomaticMatch Boolean    @default(false)
   replacedAt         DateTime? @db.Timestamptz(3)
   replacedReason     String?        @db.VarChar(500)

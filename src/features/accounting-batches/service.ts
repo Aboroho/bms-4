@@ -42,7 +42,7 @@ const ELIGIBLE_COURIER_SELECT = {
   matchedOrderCount: true,
   unmatchedOrderCount: true,
   createdAt: true,
-  _count: { select: { associations: { where: { isActive: true } } } },
+  _count: { select: { associations: { where: { isActive: true, isIncluded: true } } } },
 } satisfies Prisma.CourierPaymentSelect;
 
 const ELIGIBLE_IN_STORE_SELECT = {
@@ -235,7 +235,7 @@ export async function getAccountingBatch(user: SessionUser, rawBatchId: unknown)
           profitLossAmount: true,
           accountingStatus: true,
           associations: {
-            where: { isActive: true },
+            where: { isActive: true, isIncluded: true },
             select: { order: { select: { id: true, code: true } } },
           },
         },

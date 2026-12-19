@@ -16,7 +16,7 @@ import { StatusBadge } from '@/components/shared/status-badge';
 export const metadata: Metadata = { title: 'Order profit' };
 
 /**
- * Order P/L detail presents the shared calculation: total collected, captured exchange item cost, COD and courier delivery charges, refunds, and qualifying historical item cost. Needs reports.profit.
+ * Order P/L detail presents the shared calculation: total collected, captured linked exchange item cost, COD and courier delivery charges, and qualifying historical item cost. Refunds remain separately visible. Needs reports.profit.
  */
 export default async function OrderProfitPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('reports.profit');
@@ -83,8 +83,8 @@ export default async function OrderProfitPage({ params }: { params: Promise<{ id
               <Line label="− COD charge" value={formatMoney(totals.codCharge)} />
             </>
           ) : null}
-          <Line label="− Recorded refunds" value={formatMoney(totals.refunds)} />
           <Line label="− Qualifying historical item cost" value={formatMoney(totals.productCost)} />
+          {totals.refunds.greaterThan(0) ? <Line label="Refunds tracked separately (not deducted in this P/L)" value={formatMoney(totals.refunds)} /> : null}
           {totals.customerDeliveryCharge.greaterThan(0) ? <Line label="Customer-billed delivery charge (not deducted)" value={formatMoney(totals.customerDeliveryCharge)} /> : null}
           <div className="mt-2 flex items-center justify-between border-t pt-2 font-semibold">
             <span>{isProfit ? 'Profit' : 'Loss'}</span>
@@ -144,7 +144,7 @@ export default async function OrderProfitPage({ params }: { params: Promise<{ id
       {refunds.length > 0 ? (
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Refunds counted</CardTitle>
+            <CardTitle className="text-base">Refunds tracked separately</CardTitle>
           </CardHeader>
           <CardContent className="space-y-1.5 text-sm">
             {refunds.map((refund) => (

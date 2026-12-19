@@ -151,8 +151,19 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
         return <span className="tabular-nums text-muted-foreground">{charges > 0 ? formatMoney(charges) : '—'}</span>;
       },
     },
-    { key: 'status', header: 'Status', cell: (row) => <StatusBadge status={row.status} /> },
-    { key: 'created', header: 'Created date', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="text-xs">{formatDate(row.createdAt)}</span> },
+    {
+      key: 'status',
+      header: 'API / accounting status',
+      cell: (row) => (
+        <div className="space-y-1">
+          <StatusBadge status={row.apiStatus} label={row.apiStatusLabel ?? row.apiStatus ?? 'Not reported'} />
+          <Badge variant="outline" className="text-[10px]">{row.accountingStatus === 'ACCOUNTED' ? 'Accounted' : 'Not Accounted'}</Badge>
+          <p className="text-[10px] text-muted-foreground">Record: {row.status.toLowerCase().replaceAll('_', ' ')}</p>
+        </div>
+      ),
+    },
+    { key: 'created', header: 'API created date', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="text-xs">{row.apiCreatedAt ? formatDate(row.apiCreatedAt) : '—'}</span> },
+    { key: 'ready', header: 'Ready date', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="text-xs">{row.apiReadyAt ? formatDate(row.apiReadyAt) : '—'}</span> },
     { key: 'paid', header: 'Paid date', hideOnMobile: true, hideInCompact: true, cell: (row) => <span className="text-xs">{row.paidAt ? formatDate(row.paidAt) : '—'}</span> },
     {
       key: 'orders',
@@ -161,6 +172,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
       cell: (row) => (
         <div className="text-right tabular-nums">
           <span>{row.matchedOrderCount ?? row._count.associations} / {row.totalOrderCount ?? row._count.associations}</span>
+          {(row.removedOrderCount ?? 0) > 0 ? <span className="block text-[10px] text-muted-foreground">{row.removedOrderCount} removed</span> : null}
           {(row.unmatchedOrderCount ?? 0) > 0 ? <span className="block text-[10px] text-warning">{row.unmatchedOrderCount} unmatched</span> : null}
         </div>
       ),
@@ -347,13 +359,22 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
                   <p className="text-[10px] text-muted-foreground">{receivedSource}</p>
                   <p className="mt-1 text-xs tabular-nums text-muted-foreground">Collected {totalCollected === null ? '—' : formatMoney(totalCollected)}</p>
                   <p className="text-[10px] text-muted-foreground">{collectedSource}</p>
-                  <div className="mt-1"><StatusBadge status={row.status} /></div>
+                  <div className="mt-1 space-y-1">
+                    <StatusBadge status={row.apiStatus} label={row.apiStatusLabel ?? row.apiStatus ?? 'Not reported'} />
+                    <Badge variant="outline" className="ml-1">{row.accountingStatus === 'ACCOUNTED' ? 'Accounted' : 'Not Accounted'}</Badge>
+                    <p className="text-[10px] text-muted-foreground">Record: {row.status.toLowerCase().replaceAll('_', ' ')}</p>
+                  </div>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                <span>{row.matchedOrderCount ?? row._count.associations}/{row.totalOrderCount ?? row._count.associations} matched/total</span>
+                <span>{row.totalOrderCount ?? row._count.associations} total consignments</span>
+                <span>{row.matchedOrderCount ?? row._count.associations} matched</span>
+                {(row.removedOrderCount ?? 0) > 0 ? <span>{row.removedOrderCount} removed</span> : null}
                 {(row.unmatchedOrderCount ?? 0) > 0 ? <span>{row.unmatchedOrderCount} unmatched</span> : null}
-                <span>{formatDate(row.createdAt)}</span>
+                {row.apiCreatedAt ? <span>API created {formatDate(row.apiCreatedAt)}</span> : null}
+                {row.apiReadyAt ? <span>Ready {formatDate(row.apiReadyAt)}</span> : null}
+                {row.paidAt ? <span>Paid {formatDate(row.paidAt)}</span> : null}
+                <span>Record created {formatDate(row.createdAt)}</span>
                 {row.method ? <span>{row.method}</span> : null}
               </div>
               {warnings.length > 0 ? <PaymentWarningChips warnings={warnings} /> : null}

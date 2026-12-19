@@ -453,6 +453,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const codDue = payableAfterAdvance({ customerCollectable: order.customerCollectable, amountPaid: order.amountPaid });
   const profitSnapshot = computeOrderProfitSnapshot({
     channel: order.channel,
+    isExchange: order.isExchange,
+    originalOrderId: order.originalOrderId,
     collectedAmount: order.collectedAmount,
     amountPaid: order.amountPaid,
     courierDeductionDelivery: order.courierDeductionDelivery,
@@ -1195,10 +1197,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   </div>
                   <div className="space-y-1.5 rounded-md bg-muted/30 p-3 text-xs text-muted-foreground">
                     <p className="font-medium text-foreground/80">Calculation</p>
-                    <p>Total collected + Exchange item cost − COD charge − Courier delivery charge − Refunds − qualifying historical item cost</p>
+                    <p>Total collected + linked exchange item cost − COD charge − Courier delivery charge − qualifying historical item cost</p>
                     <p className="tabular-nums text-foreground/80">
-                      {formatMoney(profitSnapshot.totalCollected)} + {formatMoney(profitSnapshot.exchangeItemCost)} − {formatMoney(profitSnapshot.codCharge)} − {formatMoney(profitSnapshot.courierDeliveryCharge)} − {formatMoney(profitSnapshot.refundedAmount)} − {formatMoney(profitSnapshot.resolvedLineItemCost)}
+                      {formatMoney(profitSnapshot.totalCollected)} + {formatMoney(profitSnapshot.exchangeItemCost)} − {formatMoney(profitSnapshot.codCharge)} − {formatMoney(profitSnapshot.courierDeliveryCharge)} − {formatMoney(profitSnapshot.resolvedLineItemCost)}
                     </p>
+                    {profitSnapshot.refundedAmount.greaterThan(0) ? (
+                      <p className="text-[11px]">Recorded refunds are tracked separately and are not included in this order P/L formula.</p>
+                    ) : null}
                   </div>
                 </CardContent>
               </Card>
