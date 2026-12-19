@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { correctEcommerceOrderSiteAttributionAction, issueEcommerceFeedTokenAction, previewEcommerceDeliveryRatesAction, testEcommerceBkashCredentialsAction, updateEcommercePaymentSettingsAction, updateEcommerceProductsAction, updateEcommerceSiteAction, updateEcommerceStoresAction } from '@/features/ecommerce/server/actions';
-import type { StoreOption, SiteStore, ProductOption, Credential, EcommerceDeliveryPreview, EcommerceDeliveryTemplateInput, SiteDetail } from '@/features/ecommerce/ui/components/admin-shared';
+import type { StoreOption, SiteStore, ProductOption, EcommerceDeliveryPreview, EcommerceDeliveryTemplateInput, SiteDetail } from '@/features/ecommerce/ui/components/admin-shared';
 import { actionError, parseDeliveryRulesJson, SectionCard } from '@/features/ecommerce/ui/components/admin-shared';
 
 /** Site settings forms: payments, delivery, attribution, config, stores, catalog. */
