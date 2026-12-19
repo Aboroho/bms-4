@@ -1,0 +1,82 @@
+import 'server-only';
+import { Prisma } from '@prisma/client';
+import { prisma, type Tx } from '@/lib/db';
+import { PRODUCT_ATTRIBUTE_IMAGE_SELECT } from '@/features/catalogue/domain/image-inheritance';
+import { NotFoundError } from '@/lib/errors';
+import { DEFAULT_VARIANT_LABEL } from '@/features/catalogue/domain/constants';
+import type { SessionUser } from '@/lib/auth/session';
+import type { PermissionSet } from '@/lib/permissions';
+import { redactCosts, requiresCostVisibility } from '../../domain/policies/cost-visibility.policy';
+
+export type ProductDetail = Prisma.ProductGetPayload<{ select: typeof productSelect }>;
+
+export async function getProductDetail(id: string, user: Actor): Promise<ProductDetail> {
+  const product = await prisma.product.findUnique({ where: { id }, select: productSelect });
+  if (!product) throw new NotFoundError('Product');
+  return redactCosts(product, requiresCostVisibility(user));
+}
+
+export async function buildVariantLabel(
+  tx: Tx | typeof prisma,
+  attributeValueIds: string[],
+): Promise<{ label: string; map: Record<string, string> }> {
+  if (attributeValueIds.length === 0) return { label: DEFAULT_VARIANT_LABEL, map: {} };
+  const values = await prisma.attributeValue.findMany({
+    where: { id: { in: attributeValueIds } },
+    select: { id: true, value: true, attributeId: true },
+  });
+  const map = Object.fromEntries(values.map((value) => [value.attributeId, value.id]));
+  const label = values.map((value) => value.value).join(' / ') || DEFAULT_VARIANT_LABEL;
+  return { label, map };
+}
+
+const productSelect = {
+  id: true,
+  title: true,
+  slug: true,
+  baseSku: true,
+  productType: true,
+  status: true,
+  sellingPrice: true,
+  discountPrice: true,
+  primaryImage: true,
+  lowStockThreshold: true,
+  isFeatured: true,
+  description: true,
+  seoTitle: true,
+  seoDescription: true,
+  archivedAt: true,
+  version: true,
+  createdAt: true,
+  updatedAt: true,
+  category: { select: { id: true, name: true } },
+  brand: { select: { id: true, name: true } },
+  attributes: {
+    orderBy: { attribute: { position: 'asc' } },
+    select: PRODUCT_ATTRIBUTE_IMAGE_SELECT,
+  },
+  images: { select: { id: true, url: true, alt: true, position: true }, orderBy: { position: 'asc' } },
+  variants: {
+    select: {
+      id: true,
+      sku: true,
+      barcode: true,
+      label: true,
+      sellingPrice: true,
+      discountPrice: true,
+      cost: true,
+      imageUrl: true,
+      isActive: true,
+      position: true,
+      stockItem: { select: { id: true, sku: true } },
+      attributes: {
+        orderBy: { attributeValue: { attribute: { position: 'asc' } } },
+        select: { attributeId: true, attributeValueId: true },
+      },
+    },
+    orderBy: { position: 'asc' },
+  },
+  stockItems: { select: { id: true, sku: true, barcode: true, variantId: true, isActive: true, listPrice: true, sellingPrice: true, discountPrice: true, imageUrl: true } },
+} satisfies Prisma.ProductSelect;
+
+export type Actor = Pick<SessionUser, 'id' | 'name' | 'isAdministrator'> & { permissions?: PermissionSet };
