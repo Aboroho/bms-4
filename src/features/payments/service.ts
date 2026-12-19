@@ -12,7 +12,7 @@ import type { SessionUser } from '@/lib/auth/session';
 import type { CourierPaymentInput } from '@/features/payments/schemas';
 import { getProvider, providerCredentials, providerSupportsPayments } from '@/integrations/courier';
 import { fetchCourierPayment as fetchPaymentFromAdapter, listCourierPaymentSummaries, normalizeCourierPaymentId } from '@/integrations/courier/service';
-import type { CourierCredentials, CourierPaymentConsignment, CourierPaymentSnapshot, CourierPaymentSummary, CourierProvider } from '@/integrations/courier/types';
+import type { CourierCredentials, CourierPaymentConsignment, CourierPaymentSnapshot, CourierPaymentSummary, CourierPaymentUnmatchedRow, CourierProvider } from '@/integrations/courier/types';
 import { recalculateOrderProfitLoss } from '@/features/orders/line-service';
 
 /**
@@ -592,6 +592,11 @@ function normalizedIdentifier(value: unknown): string | null {
   return null;
 }
 
+function normalizedOptionalDate(value: unknown): string | null {
+  const date = normalizedIdentifier(value);
+  return date && Number.isFinite(new Date(date).getTime()) ? date : null;
+}
+
 function normalizedMoney(value: unknown, field: string, allowNull = true): string | null {
   if (value === null || value === undefined || value === '') {
     if (allowNull) return null;
@@ -606,6 +611,16 @@ function normalizedMoney(value: unknown, field: string, allowNull = true): strin
     throw new DomainError(`Courier payment detail is incomplete: ${field} cannot be negative. Nothing was changed.`, 'PAYMENT_SNAPSHOT_INCOMPLETE');
   }
   return money(parsed).toFixed(2);
+}
+
+/** Invalid display-only COD amounts must not block an otherwise complete payment sync. */
+function normalizedOptionalMoney(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  try {
+    return normalizedMoney(value, 'consignment COD amount');
+  } catch {
+    return null;
+  }
 }
 
 /** Validate the whole API response before opening a write transaction. */
@@ -642,11 +657,25 @@ function validatePaymentSnapshot(
     if (!reference || reference.length > 80) {
       throw new DomainError(`Courier payment order row ${index + 1} has no usable reference. Nothing was changed.`, 'PAYMENT_SNAPSHOT_INCOMPLETE');
     }
+    const rawTotalLot = normalizedIdentifier(entry.totalLot);
+    const parsedTotalLot = rawTotalLot === null ? null : Number(rawTotalLot);
+    const totalLot = parsedTotalLot !== null && Number.isInteger(parsedTotalLot) && parsedTotalLot > 0 ? parsedTotalLot : null;
     return {
       consignmentId,
       reference,
       invoice,
       trackingCode,
+      trackingLink: normalizedIdentifier(entry.trackingLink),
+      recipientName: normalizedIdentifier(entry.recipientName),
+      recipientPhone: normalizedIdentifier(entry.recipientPhone),
+      recipientAddress: normalizedIdentifier(entry.recipientAddress),
+      totalLot,
+      codAmount: normalizedOptionalMoney(entry.codAmount),
+      exchange: normalizedIdentifier(entry.exchange),
+      status: normalizedIdentifier(entry.status),
+      note: normalizedIdentifier(entry.note),
+      createdAt: normalizedOptionalDate(entry.createdAt),
+      updatedAt: normalizedOptionalDate(entry.updatedAt),
       collectedAmount: normalizedMoney(entry.collectedAmount, `order row ${index + 1} collected amount`),
       deliveryCharge: normalizedMoney(entry.deliveryCharge, `order row ${index + 1} courier delivery charge`),
       codCharge: normalizedMoney(entry.codCharge, `order row ${index + 1} COD charge`),
@@ -968,14 +997,7 @@ export async function getCourierPaymentReconciliationDetails(paymentId: string):
       requestedId,
     );
     const match = await previewConsignmentMatches({ id: stored.id, provider: stored.provider }, snapshot.consignments);
-    const unmatchedRows = match.unmatched.map(({ consignment, reason }) => ({
-      reference: consignment.reference,
-      consignmentId: consignment.consignmentId,
-      invoice: consignment.invoice,
-      trackingCode: consignment.trackingCode,
-      reason,
-      canManualMatch: isValidCourierConsignmentId(consignment.consignmentId),
-    }));
+    const unmatchedRows = match.unmatched.map(({ consignment, reason }) => toUnmatchedPaymentReference(consignment, reason));
     return {
       matchedCount: match.matched.length,
       totalOrderCount: snapshot.totalOrderCount ?? snapshot.consignments.length,
@@ -1065,14 +1087,33 @@ export type SyncPaymentsResult = {
   applied: boolean;
 };
 
-type UnmatchedPaymentReference = {
-  reference: string;
-  consignmentId: string | null;
-  invoice: string | null;
-  trackingCode: string | null;
-  reason: string;
-  canManualMatch: boolean;
-};
+type UnmatchedPaymentReference = CourierPaymentUnmatchedRow;
+
+function toUnmatchedPaymentReference(consignment: CourierPaymentConsignment, reason: string): UnmatchedPaymentReference {
+  return {
+    reference: consignment.reference,
+    consignmentId: consignment.consignmentId,
+    invoice: consignment.invoice,
+    trackingCode: consignment.trackingCode,
+    trackingLink: consignment.trackingLink ?? null,
+    recipientName: consignment.recipientName ?? null,
+    recipientPhone: consignment.recipientPhone ?? null,
+    recipientAddress: consignment.recipientAddress ?? null,
+    totalLot: consignment.totalLot ?? null,
+    codAmount: consignment.codAmount ?? null,
+    exchange: consignment.exchange ?? null,
+    status: consignment.status ?? null,
+    note: consignment.note ?? null,
+    createdAt: consignment.createdAt ?? null,
+    updatedAt: consignment.updatedAt ?? null,
+    reason,
+    canManualMatch: isValidCourierConsignmentId(consignment.consignmentId) && ![
+      'No system order has this courier consignment ID.',
+      'More than one system order has this courier consignment ID.',
+      'Order is not eligible for courier settlement.',
+    ].includes(reason),
+  };
+}
 
 type SnapshotApplyResult = {
   id: string;
@@ -1134,14 +1175,7 @@ async function applyProviderSnapshot(
     data: { matchedOrderCount: match.matched.length, unmatchedOrderCount: match.unmatched.length },
   });
   await recomputePaymentTotals(tx, payment.id);
-  const unmatchedRows = match.unmatched.map(({ consignment, reason }) => ({
-    reference: consignment.reference,
-    consignmentId: consignment.consignmentId,
-    invoice: consignment.invoice,
-    trackingCode: consignment.trackingCode,
-    reason,
-    canManualMatch: isValidCourierConsignmentId(consignment.consignmentId),
-  }));
+  const unmatchedRows = match.unmatched.map(({ consignment, reason }) => toUnmatchedPaymentReference(consignment, reason));
   return {
     id: payment.id,
     created: !existing,
@@ -1572,6 +1606,16 @@ export async function addOrderToPayment(
         order.consignment.consignmentId !== unmatchedConsignmentId
       )) {
         throw new ConflictError('Only the system order with the exact courier consignment ID can be linked to this reference.');
+      }
+      if (input.unmatchedReference && unmatchedConsignmentId) {
+        const matchingOrders = await tx.order.findMany({
+          where: { consignment: { is: { provider: payment.provider, consignmentId: unmatchedConsignmentId } } },
+          take: 2,
+          select: { id: true },
+        });
+        if (matchingOrders.length !== 1 || matchingOrders[0]?.id !== order.id) {
+          throw new ConflictError('This courier consignment ID is not unique across system orders and cannot be linked safely.');
+        }
       }
       if (order.channel === 'IN_STORE') {
         throw new DomainError('In-store orders are settled at the counter and cannot be added to courier payments.', 'NOT_APPLICABLE');

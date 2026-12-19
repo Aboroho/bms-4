@@ -741,11 +741,24 @@ export const steadfastProvider: SteadfastProvider = {
       const invoice = asString(row.invoice);
       const trackingCode = asString(row.tracking_code) ?? asString(row.trackingCode);
       const reference = invoice ?? consignmentId ?? trackingCode ?? asString(row.reference) ?? '';
+      const totalLot = asFiniteNumber(row.total_lot ?? row.totalLot);
+      const exchange = typeof row.exchange === 'boolean' ? (row.exchange ? 'Yes' : 'No') : asString(row.exchange);
       return {
         consignmentId,
         reference,
         invoice,
         trackingCode,
+        trackingLink: asString(row.tracking_link) ?? asString(row.tracking_url) ?? asString(row.trackingUrl),
+        recipientName: asString(row.recipient_name) ?? asString(row.recipientName),
+        recipientPhone: asString(row.recipient_phone) ?? asString(row.recipientPhone),
+        recipientAddress: asString(row.recipient_address) ?? asString(row.recipientAddress),
+        totalLot,
+        codAmount: moneyString(row.cod_amount),
+        exchange,
+        status: asString(row.delivery_status) ?? asString(row.parcel_status) ?? asString(row.status),
+        note: asString(row.note) ?? asString(row.tracking_message) ?? asString(row.message),
+        createdAt: asString(row.created_at) ?? asString(row.createdAt),
+        updatedAt: asString(row.updated_at) ?? asString(row.updatedAt),
         collectedAmount: moneyString(row.collected_amount) ?? moneyString(row.total_collected),
         deliveryCharge: moneyString(row.delivery_charge),
         codCharge: moneyString(row.cod_charge),

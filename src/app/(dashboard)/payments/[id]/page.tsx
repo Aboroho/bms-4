@@ -98,6 +98,7 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
         </div>
       ) : null}
 
+      <h2 className="text-sm font-semibold">Payment Summary</h2>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
         <Card>
           <CardHeader className="pb-1"><CardTitle className="text-xs font-medium uppercase text-muted-foreground">Total collected</CardTitle></CardHeader>
@@ -161,8 +162,8 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
 
       <Tabs id="match" defaultValue="matched" className="space-y-3">
         <TabsList aria-label="Courier payment orders">
-          <TabsTrigger value="matched">Matched ({matchedCount})</TabsTrigger>
-          <TabsTrigger value="unmatched">Unmatched ({unmatchedCount})</TabsTrigger>
+          <TabsTrigger value="matched">Matched Orders ({matchedCount})</TabsTrigger>
+          <TabsTrigger value="unmatched">Unmatched Orders ({unmatchedCount})</TabsTrigger>
         </TabsList>
 
         <TabsContent value="matched">
@@ -286,13 +287,34 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
                 <div className="space-y-1.5">
                   {reconciliation.unmatchedRows.map((record) => (
                     <div key={record.reference} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs">
-                      <div className="min-w-0">
+                      <div className="min-w-0 space-y-0.5">
                         <p className="font-mono font-medium">{record.reference}</p>
                         <p className="break-all text-muted-foreground">
                           {record.consignmentId ? `Consignment ${record.consignmentId}` : 'No consignment ID'}
                           {record.invoice ? ` · invoice ${record.invoice}` : ''}
                           {record.trackingCode ? ` · tracking ${record.trackingCode}` : ''}
                         </p>
+                        {record.recipientName || record.recipientPhone ? (
+                          <p className="break-words text-muted-foreground">
+                            {[record.recipientName, record.recipientPhone].filter(Boolean).join(' · ')}
+                          </p>
+                        ) : null}
+                        {record.recipientAddress ? <p className="break-words text-muted-foreground">{record.recipientAddress}</p> : null}
+                        <p className="flex flex-wrap gap-x-2 text-muted-foreground">
+                          {record.status ? <span>Status: {record.status.toLowerCase().replaceAll('_', ' ')}</span> : null}
+                          {record.totalLot !== null && record.totalLot !== undefined ? <span>Pieces: {record.totalLot}</span> : null}
+                          {record.codAmount !== null && record.codAmount !== undefined ? <span>COD: {formatMoney(record.codAmount)}</span> : null}
+                          {record.exchange ? <span>Exchange: {record.exchange}</span> : null}
+                        </p>
+                        {record.trackingLink ? <p className="break-all text-muted-foreground">Tracking link: {record.trackingLink}</p> : null}
+                        {record.note ? <p className="break-words text-muted-foreground">Note: {record.note}</p> : null}
+                        {record.createdAt || record.updatedAt ? (
+                          <p className="text-[11px] text-muted-foreground">
+                            {record.createdAt ? `Created ${formatDateTime(record.createdAt)}` : ''}
+                            {record.createdAt && record.updatedAt ? ' · ' : ''}
+                            {record.updatedAt ? `Updated ${formatDateTime(record.updatedAt)}` : ''}
+                          </p>
+                        ) : null}
                         <p className="text-muted-foreground">{record.reason}</p>
                       </div>
                       {canMatch && record.canManualMatch ? (

@@ -283,6 +283,58 @@ describe('Steadfast payment adapter', () => {
     });
   });
 
+  it('maps reviewable consignment details from the payment-detail response without coercing IDs', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: {
+      payment_id: 'SFC-AB12-X9',
+      status: 'paid',
+      total_received: '88.00',
+      total_order_count: 1,
+      consignments: [{
+        consignment_id: 'CID-AB12-X9',
+        invoice: 'ORD-2026-0042',
+        tracking_code: 'TRK-AB12-X9',
+        tracking_link: 'https://track.example.test/TRK-AB12-X9',
+        recipient_name: 'Test Receiver',
+        recipient_phone: '01712345678',
+        recipient_address: '14 Courier Lane, Bogura',
+        total_lot: 2,
+        cod_amount: '1200.50',
+        exchange: true,
+        delivery_status: 'delivered',
+        note: 'Leave at reception',
+        created_at: '2026-12-01T10:00:00.000Z',
+        updated_at: '2026-12-02T10:00:00.000Z',
+        collected_amount: '1200.50',
+        delivery_charge: '60.00',
+        cod_charge: '15.00',
+      }],
+    } }));
+
+    const snapshot = await steadfastProvider.fetchPayment(credentials, 'SFC-AB12-X9');
+    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe('https://steadfast.example/api/v1/payments/SFC-AB12-X9');
+    expect(snapshot.paymentId).toBe('SFC-AB12-X9');
+    expect(snapshot.consignments[0]).toMatchObject({
+      consignmentId: 'CID-AB12-X9',
+      reference: 'ORD-2026-0042',
+      invoice: 'ORD-2026-0042',
+      trackingCode: 'TRK-AB12-X9',
+      trackingLink: 'https://track.example.test/TRK-AB12-X9',
+      recipientName: 'Test Receiver',
+      recipientPhone: '01712345678',
+      recipientAddress: '14 Courier Lane, Bogura',
+      totalLot: 2,
+      codAmount: '1200.50',
+      exchange: 'Yes',
+      status: 'delivered',
+      note: 'Leave at reception',
+      createdAt: '2026-12-01T10:00:00.000Z',
+      updatedAt: '2026-12-02T10:00:00.000Z',
+      collectedAmount: '1200.50',
+      deliveryCharge: '60.00',
+      codCharge: '15.00',
+    });
+  });
+
   it('preserves a payment-list row without an ID so the sync can fail atomically', async () => {
     vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: [{ status: 'paid', amount: '100.00' }] }));
     const result = await steadfastProvider.listPayments(credentials);

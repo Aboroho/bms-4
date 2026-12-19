@@ -155,6 +155,18 @@ export type CourierPaymentConsignment = {
   reference: string;
   invoice: string | null;
   trackingCode: string | null;
+  trackingLink?: string | null;
+  recipientName?: string | null;
+  recipientPhone?: string | null;
+  recipientAddress?: string | null;
+  totalLot?: number | null;
+  /** Courier-reported COD value for display only; matched-order financials use the system order. */
+  codAmount?: string | null;
+  exchange?: string | null;
+  status?: string | null;
+  note?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
   collectedAmount: string | null;
   /** Courier-reported delivery deduction, not the customer's order delivery charge. */
   deliveryCharge: string | null;
@@ -162,6 +174,29 @@ export type CourierPaymentConsignment = {
   otherCharge: string | null;
   returnCharge: string | null;
   responsePayload?: unknown;
+};
+
+/** A live-only unmatched row. These details are never written as local orders or records. */
+export type CourierPaymentUnmatchedRow = Pick<
+  CourierPaymentConsignment,
+  | 'reference'
+  | 'consignmentId'
+  | 'invoice'
+  | 'trackingCode'
+  | 'trackingLink'
+  | 'recipientName'
+  | 'recipientPhone'
+  | 'recipientAddress'
+  | 'totalLot'
+  | 'codAmount'
+  | 'exchange'
+  | 'status'
+  | 'note'
+  | 'createdAt'
+  | 'updatedAt'
+> & {
+  reason: string;
+  canManualMatch: boolean;
 };
 
 export type CourierPaymentSnapshot = {
