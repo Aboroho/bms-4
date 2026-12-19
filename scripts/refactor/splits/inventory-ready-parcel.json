@@ -1,0 +1,25 @@
+{
+  "feature": "inventory",
+  "source": "application/ready-parcel.ts",
+  "groups": [
+    {
+      "path": "application/queries/ready-parcel-page.ts",
+      "exports": ["getReadyParcelPageData"]
+    },
+    {
+      "path": "application/workflows/ready-parcel.ts",
+      "exports": [
+        "startReadyParcelBatch",
+        "setReadyParcelDecision",
+        "skipReadyParcelOrder",
+        "refreshReadyParcelSuggestion",
+        "resetReadyParcelAllocation",
+        "navigateReadyParcelBatch",
+        "pauseReadyParcelBatch",
+        "resumeReadyParcelBatch",
+        "discardReadyParcelBatch",
+        "confirmReadyParcelBatch"
+      ]
+    }
+  ]
+}

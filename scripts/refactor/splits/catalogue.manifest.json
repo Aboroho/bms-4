@@ -1,0 +1,13 @@
+{
+  "redactCosts": "domain/policies/cost-visibility.policy.ts",
+  "costVisible": "domain/policies/cost-visibility.policy.ts",
+  "ProductDetail": "application/queries/product-detail.ts",
+  "getProductDetail": "application/queries/product-detail.ts",
+  "buildVariantLabel": "application/queries/product-detail.ts",
+  "createProduct": "application/commands/create-product.ts",
+  "updateProduct": "application/commands/update-product.ts",
+  "setVariantCost": "application/commands/set-variant-cost.ts",
+  "archiveProduct": "application/commands/product-lifecycle.ts",
+  "restoreProduct": "application/commands/product-lifecycle.ts",
+  "recordIdempotencyResult": "__shim__/service.ts"
+}

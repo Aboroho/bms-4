@@ -1,0 +1,30 @@
+{
+  "feature": "inventory",
+  "source": "application/adjustments.ts",
+  "groups": [
+    {
+      "path": "domain/policies/adjustment.policy.ts",
+      "exports": ["adjustmentTypeOf", "canOverrideWorkflowBuckets"]
+    },
+    {
+      "path": "application/commands/adjustments.ts",
+      "exports": [
+        "AdjustmentLineInput",
+        "AdjustmentInput",
+        "AdjustmentType",
+        "createAdjustment",
+        "postAdjustmentTx",
+        "updateAdjustmentDraft",
+        "deleteAdjustmentDraft",
+        "approveAdjustment",
+        "postAdjustment",
+        "reverseAdjustment"
+      ]
+    },
+    {
+      "path": "application/queries/adjustment-queries.ts",
+      "exports": ["listAdjustments", "getAdjustment"]
+    }
+  ],
+  "keepInShim": ["BUCKET_LABELS", "InventoryBucket"]
+}

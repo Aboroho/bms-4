@@ -43,9 +43,37 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const APPLY = process.argv.includes('--apply');
 const specPath = process.argv[2];
 if (!specPath) {
-  console.error('usage: split-module.mjs <spec.json> [--apply]');
+  console.error('usage: split-module.mjs <spec.json> [--apply] | --exports <feature>/<source>');
   process.exit(2);
 }
+
+// --exports mode: list top-level exported names of a module (spec writing aid)
+if (specPath === '--exports') {
+  const target = process.argv[3];
+  const abs = path.join(ROOT, 'src/features', target);
+  const text = fs.readFileSync(abs, 'utf8');
+  const sf = ts.createSourceFile(abs, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  for (const stmt of sf.statements) {
+    const mods = ts.canHaveModifiers(stmt) ? ts.getModifiers(stmt) ?? [] : [];
+    const isExport = mods.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+    if (ts.isExportDeclaration(stmt) && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+      for (const el of stmt.exportClause.elements) console.log(`reexport\t${el.name.text}`);
+      continue;
+    }
+    if (!isExport) continue;
+    if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt) || ts.isEnumDeclaration(stmt)) && stmt.name) {
+      const kind = ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt) ? 'type' : ts.isFunctionDeclaration(stmt) ? 'function' : 'other';
+      const async = ts.isFunctionDeclaration(stmt) && stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ? ' async' : '';
+      console.log(`${kind}\t${stmt.name.text}${async}\tL${sf.getLineAndCharacterOfPosition(stmt.getStart(sf)).line + 1}`);
+    } else if (ts.isVariableStatement(stmt)) {
+      for (const d of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(d.name)) console.log(`var\t${d.name.text}\tL${sf.getLineAndCharacterOfPosition(stmt.getStart(sf)).line + 1}`);
+      }
+    }
+  }
+  process.exit(0);
+}
+
 const spec = JSON.parse(fs.readFileSync(path.resolve(ROOT, specPath), 'utf8'));
 const featureDir = path.join(ROOT, 'src/features', spec.feature);
 const sourcePath = path.join(featureDir, spec.source);
@@ -471,7 +499,14 @@ const shimLines = [
   ` * Remove once nothing imports this path any more.`,
   ` */`,
 ];
-for (const g of groups) shimLines.push(`export * from './${g.path.replace(/\.tsx?$/, '')}';`);
+// shim re-export paths are relative to the SHIM's own directory (the source
+// may live at the feature root or inside application/).
+const shimDir = path.dirname(spec.source);
+for (const g of groups) {
+  let rel = path.relative(shimDir, g.path).replaceAll(path.sep, '/').replace(/\.tsx?$/, '');
+  if (!rel.startsWith('.')) rel = './' + rel;
+  shimLines.push(`export * from '${rel}';`);
+}
 for (const item of items) {
   if (item.kind === 'reexport') {
     const kept = item.exported.filter((n) => keepInShim.has(n));
@@ -492,5 +527,13 @@ if (APPLY) {
     fs.writeFileSync(o.path, o.content);
   }
   fs.writeFileSync(sourcePath, shimContent);
-  console.log('[split] written');
+  // Manifest: exported name -> owning module (used by the reroute phase to
+  // rewrite remaining importers of this source without going through shims).
+  const manifest = {};
+  for (const g of groups) for (const name of g.exports) manifest[name] = g.path;
+  for (const name of keepInShim) manifest[name] = `__shim__/${spec.source}`;
+  const manifestPath = path.join(ROOT, 'scripts/refactor/splits', `${spec.feature}.manifest.json`);
+  const existing = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : {};
+  fs.writeFileSync(manifestPath, JSON.stringify({ ...existing, ...manifest }, null, 2) + '\n');
+  console.log(`[split] written (manifest: ${path.relative(ROOT, manifestPath)})`);
 }
