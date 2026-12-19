@@ -1120,7 +1120,7 @@ describe('payment sync (spec 12.2)', () => {
     expect(detail.financialSummary.ordersCollected.toFixed(2)).toBe('201.00');
   });
 
-  it('keeps collection unknown when the normalized provider row omits a collected amount', async () => {
+  it('shows matched-order collection when the normalized provider row omits collected and charge amounts', async () => {
     const order = await deliveredOrder(1, '200.00');
     const { payment, snapshot, consignmentId } = await automaticallyMatchDemoPaymentForOrder(order, {
       consignmentCollectedAmount: '500.00',
@@ -1146,6 +1146,19 @@ describe('payment sync (spec 12.2)', () => {
     expect(current.collectedAmount?.toFixed(2)).toBe(Number(order.collectable).toFixed(2));
     expect(current.collectedAmount?.toFixed(2)).not.toBe('9999.00');
     expect(current.collectedAmount?.toFixed(2)).not.toBe('7777.00');
+
+    const detail = await getCourierPayment(payment.id);
+    const display = detail.associations[0]!.reconciliationDisplay;
+    expect(display.courierCollected.toFixed(2)).toBe((Number(order.collectable) - 200).toFixed(2));
+    expect(display.deliveryCharge.toFixed(2)).toBe('0.00');
+    expect(display.codCharge.toFixed(2)).toBe('0.00');
+    expect(display.receivedFromCourier.toFixed(2)).toBe((Number(order.collectable) - 200).toFixed(2));
+    expect(display).toMatchObject({
+      collectionSource: 'MATCHED_ORDER',
+      deliverySource: 'MATCHED_ORDER',
+      codSource: 'MATCHED_ORDER',
+      receivedSource: 'MATCHED_ORDER',
+    });
   });
 
   it('derives payment collection and charge totals from complete courier rows when batch totals are omitted', async () => {

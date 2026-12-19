@@ -24,7 +24,7 @@ import { getReturnContext, exchangeCoverage, returnsAndExchanges } from '@/featu
 import { CancelExchangeOrderButton } from '@/features/returns/components/cancel-exchange-order-button';
 import { getOrderDetail, stockShortagesFor } from '@/features/orders/service';
 import { DomainError } from '@/lib/errors';
-import { formatMoney, dec } from '@/lib/money';
+import { formatMoney, dec, money } from '@/lib/money';
 import { computeOrderProfitSnapshot } from '@/features/orders/profit';
 import { OrderLineEditor } from '@/features/orders/components/order-line-editor';
 import { LineOutcomesPanel } from '@/features/orders/components/line-outcomes-panel';
@@ -1139,14 +1139,17 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                     <div className="space-y-1.5 border-t pt-2">
                       <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Payment records</p>
                       {order.paymentAssociations.map((association) => {
-                        const receivedFromCourier = association.courierCollectedAmount === null
+                        const courierReportedReceived = association.courierCollectedAmount === null
                           || association.courierCollectedAmount === undefined
                           || association.allocatedDelivery === null
                           || association.allocatedDelivery === undefined
                           || association.allocatedCod === null
                           || association.allocatedCod === undefined
                           ? null
-                          : dec(association.courierCollectedAmount).minus(association.allocatedDelivery).minus(association.allocatedCod);
+                          : money(dec(association.courierCollectedAmount).minus(association.allocatedDelivery).minus(association.allocatedCod));
+                        const receivedFromCourier = courierReportedReceived
+                          ?? money(profitSnapshot.courierCollected.minus(profitSnapshot.courierDeliveryCharge).minus(profitSnapshot.codCharge));
+                        const receivedSource = courierReportedReceived === null ? 'Matched order projection' : 'Courier API';
                         return (
                           <div key={association.id} className="text-[11px]">
                             <p className="flex items-center justify-between gap-2">
@@ -1165,7 +1168,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                             </p>
                             {association.courierPayment ? (
                               <p className="text-muted-foreground">
-                                Received from courier: {receivedFromCourier === null ? 'Not reported' : formatMoney(receivedFromCourier)}
+                                Received from courier: {formatMoney(receivedFromCourier)} · {receivedSource}
                               </p>
                             ) : null}
                           </div>

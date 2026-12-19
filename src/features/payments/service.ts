@@ -456,15 +456,32 @@ export async function getCourierPayment(id: string) {
   });
   if (!payment) throw new NotFoundError('Courier payment');
 
-  const associations = payment.associations.map((association) => ({
-    ...association,
-    receivedFromCourier: association.courierCollectedAmount === null
-      || association.allocatedDelivery === null
-      || association.allocatedCod === null
-      ? null
-      : money(association.courierCollectedAmount.minus(association.allocatedDelivery).minus(association.allocatedCod)),
-    financials: computeOrderProfitSnapshot(association.order),
-  }));
+  const associations = payment.associations.map((association) => {
+    const financials = computeOrderProfitSnapshot(association.order);
+    const hasCourierReportedComponents = association.courierCollectedAmount !== null
+      && association.allocatedDelivery !== null
+      && association.allocatedCod !== null;
+    const displayCollected = association.courierCollectedAmount ?? financials.courierCollected;
+    const displayDelivery = association.allocatedDelivery ?? financials.courierDeliveryCharge;
+    const displayCod = association.allocatedCod ?? financials.codCharge;
+    return {
+      ...association,
+      receivedFromCourier: hasCourierReportedComponents
+        ? money(association.courierCollectedAmount!.minus(association.allocatedDelivery!).minus(association.allocatedCod!))
+        : null,
+      reconciliationDisplay: {
+        courierCollected: displayCollected,
+        deliveryCharge: displayDelivery,
+        codCharge: displayCod,
+        receivedFromCourier: money(displayCollected.minus(displayDelivery).minus(displayCod)),
+        collectionSource: association.courierCollectedAmount === null ? 'MATCHED_ORDER' as const : 'COURIER_API' as const,
+        deliverySource: association.allocatedDelivery === null ? 'MATCHED_ORDER' as const : 'COURIER_API' as const,
+        codSource: association.allocatedCod === null ? 'MATCHED_ORDER' as const : 'COURIER_API' as const,
+        receivedSource: hasCourierReportedComponents ? 'COURIER_API' as const : 'MATCHED_ORDER' as const,
+      },
+      financials,
+    };
+  });
   const includedAssociations = associations.filter((association) => association.isIncluded);
   const ordersCollected = money(sum(includedAssociations.map((association) => association.financials.totalCollected)));
   const ordersReceived = money(sum(includedAssociations.map((association) => association.amount)));

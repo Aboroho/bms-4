@@ -43,20 +43,39 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
   const canResync = (user.isAdministrator || user.permissions.has('payments.sync'))
     && payment.accountingStatus !== 'ACCOUNTED';
 
-  const deductions = money(sumMoney([
-    payment.deliveryCharge,
-    payment.codCharge,
-    payment.otherCharge,
-    payment.returnCharge,
-  ]));
-  const warnings = paymentWarnings({ ...payment, unmatchedOrderCount: unmatchedCount });
-  const apiReceived = payment.apiTotalReceived
-    ?? (!payment.isVerified && dec(payment.amount).greaterThan(0) ? payment.amount : null);
+  const matchedOrderProjection = matchedAssociations.length === 0 ? null : {
+    collected: money(sumMoney(matchedAssociations.map((association) => association.reconciliationDisplay.courierCollected))),
+    received: money(sumMoney(matchedAssociations.map((association) => association.reconciliationDisplay.receivedFromCourier))),
+    deliveryCharge: money(sumMoney(matchedAssociations.map((association) => association.reconciliationDisplay.deliveryCharge))),
+    codCharge: money(sumMoney(matchedAssociations.map((association) => association.reconciliationDisplay.codCharge))),
+    otherCharge: money(sumMoney(matchedAssociations.map((association) => association.allocatedOther ?? association.order.courierDeductionOther))),
+    returnCharge: money(sumMoney(matchedAssociations.map((association) => association.allocatedReturn ?? association.order.courierDeductionReturn))),
+  };
+  const displayedCollected = payment.apiTotalCollected ?? matchedOrderProjection?.collected ?? null;
+  const collectedSource = payment.apiTotalCollected !== null
+    ? 'Courier API · read-only'
+    : matchedOrderProjection
+      ? 'Matched order projection · read-only'
+      : 'Not reported by API';
+  const recordedReceived = !payment.isVerified && dec(payment.amount).greaterThan(0) ? payment.amount : null;
+  const apiReceived = payment.apiTotalReceived ?? recordedReceived ?? matchedOrderProjection?.received ?? null;
   const apiReceivedSource = payment.apiTotalReceived !== null
     ? 'Courier API'
-    : apiReceived !== null
+    : recordedReceived !== null
       ? 'Recorded amount'
-      : 'Not reported';
+      : matchedOrderProjection
+        ? 'Matched order projection'
+        : 'Not reported';
+  const displayedCharges = {
+    deliveryCharge: payment.deliveryCharge ?? matchedOrderProjection?.deliveryCharge ?? null,
+    codCharge: payment.codCharge ?? matchedOrderProjection?.codCharge ?? null,
+    otherCharge: payment.otherCharge ?? matchedOrderProjection?.otherCharge ?? null,
+    returnCharge: payment.returnCharge ?? matchedOrderProjection?.returnCharge ?? null,
+  };
+  const deductions = money(sumMoney(Object.values(displayedCharges)));
+  const chargeSource = (reported: Decimal | null, projected: Decimal | null) =>
+    reported !== null ? 'Courier API' : projected !== null ? 'Matched order' : 'Not reported';
+  const warnings = paymentWarnings({ ...payment, unmatchedOrderCount: unmatchedCount });
 
   return (
     <div className="space-y-5">
@@ -114,9 +133,9 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
           title="Collected reconciliation"
           courierLabel="Courier Collected"
           ordersLabel="Orders Collected"
-          courierValue={payment.apiTotalCollected}
+          courierValue={displayedCollected}
           ordersValue={payment.financialSummary.ordersCollected}
-          courierSource={payment.apiTotalCollected === null ? 'Not reported by API' : 'Courier API · read-only'}
+          courierSource={collectedSource}
         />
         <ReconciliationCard
           title="Received reconciliation"
@@ -127,23 +146,26 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
           courierSource={apiReceivedSource}
         />
         <Card>
-          <CardHeader className="pb-1"><CardTitle className="text-xs font-medium uppercase text-muted-foreground">Courier charges · API</CardTitle></CardHeader>
+          <CardHeader className="pb-1"><CardTitle className="text-xs font-medium uppercase text-muted-foreground">Courier charges</CardTitle></CardHeader>
           <CardContent className="space-y-1 text-xs">
-            {[
-              ['Delivery charge', payment.deliveryCharge],
-              ['COD charge', payment.codCharge],
-              ['Other charge', payment.otherCharge],
-              ['Return charge', payment.returnCharge],
-            ].map(([label, value]) => (
-              <p key={String(label)} className="flex justify-between gap-2">
-                <span className="text-muted-foreground">{String(label)}</span>
-                <span className="tabular-nums">{formatMoney((value ?? 0) as number)}</span>
+            {([
+              ['Delivery charge', displayedCharges.deliveryCharge, payment.deliveryCharge, matchedOrderProjection?.deliveryCharge ?? null],
+              ['COD charge', displayedCharges.codCharge, payment.codCharge, matchedOrderProjection?.codCharge ?? null],
+              ['Other charge', displayedCharges.otherCharge, payment.otherCharge, matchedOrderProjection?.otherCharge ?? null],
+              ['Return charge', displayedCharges.returnCharge, payment.returnCharge, matchedOrderProjection?.returnCharge ?? null],
+            ] as Array<[string, Decimal | null, Decimal | null, Decimal | null]>).map(([label, value, reported, projected]) => (
+              <p key={label} className="flex justify-between gap-2">
+                <span className="text-muted-foreground">
+                  {label}
+                  <span className="block text-[10px]">{chargeSource(reported, projected)}</span>
+                </span>
+                <span className="tabular-nums">{value === null ? 'Not reported' : formatMoney(value)}</span>
               </p>
             ))}
             <p className="flex justify-between border-t pt-1 font-medium">
               <span>Total</span><span className="tabular-nums">{formatMoney(deductions)}</span>
             </p>
-            <p className="text-[10px] text-muted-foreground">API-derived amounts are read-only and change only on synchronization.</p>
+            <p className="text-[10px] text-muted-foreground">Missing API totals use the included matched-order projection; unmatched rows remain excluded.</p>
           </CardContent>
         </Card>
         <Card>
@@ -338,6 +360,7 @@ function PaymentOrdersTable({
         <TableBody>
           {associations.map((association) => {
             const profit = association.financials.profitLossAmount;
+            const reconciliationDisplay = association.reconciliationDisplay;
             return (
               <TableRow key={association.id}>
                 <TableCell className="pl-6">
@@ -371,24 +394,28 @@ function PaymentOrdersTable({
                 </TableCell>
                 <TableCell className="text-right tabular-nums">{formatMoney(association.order.amountPaid ?? 0)}</TableCell>
                 <TableCell className="text-right tabular-nums">
-                  {association.courierCollectedAmount === null
-                    ? <span className="text-muted-foreground">Not reported</span>
-                    : formatMoney(association.courierCollectedAmount)}
+                  {formatMoney(reconciliationDisplay.courierCollected)}
+                  <p className="text-[10px] text-muted-foreground">
+                    {reconciliationDisplay.collectionSource === 'COURIER_API' ? 'Courier API' : 'Matched order'}
+                  </p>
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
-                  {association.allocatedDelivery === null
-                    ? <span className="text-muted-foreground">Not reported</span>
-                    : formatMoney(association.allocatedDelivery)}
+                  {formatMoney(reconciliationDisplay.deliveryCharge)}
+                  <p className="text-[10px] text-muted-foreground">
+                    {reconciliationDisplay.deliverySource === 'COURIER_API' ? 'Courier API' : 'Matched order'}
+                  </p>
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
-                  {association.allocatedCod === null
-                    ? <span className="text-muted-foreground">Not reported</span>
-                    : formatMoney(association.allocatedCod)}
+                  {formatMoney(reconciliationDisplay.codCharge)}
+                  <p className="text-[10px] text-muted-foreground">
+                    {reconciliationDisplay.codSource === 'COURIER_API' ? 'Courier API' : 'Matched order'}
+                  </p>
                 </TableCell>
                 <TableCell className="text-right font-medium tabular-nums">
-                  {association.receivedFromCourier === null
-                    ? <span className="text-muted-foreground">Not reported</span>
-                    : formatMoney(association.receivedFromCourier)}
+                  {formatMoney(reconciliationDisplay.receivedFromCourier)}
+                  <p className="text-[10px] font-normal text-muted-foreground">
+                    {reconciliationDisplay.receivedSource === 'COURIER_API' ? 'Courier API' : 'Matched order'}
+                  </p>
                 </TableCell>
                 <TableCell className={`pr-6 text-right font-medium tabular-nums ${profit.lessThan(0) ? 'text-destructive' : ''}`}>
                   {formatMoney(profit)}
@@ -411,7 +438,7 @@ function PaymentOrdersTable({
         </TableBody>
       </Table>
       <p className="px-6 py-2 text-[11px] text-muted-foreground">
-        Received from courier = courier collected − courier delivery charge − courier COD charge. It is not shown when any component was not reported.
+        Missing courier-row values use the matched order projection and are labelled “Matched order”. Received from courier = collected − delivery charge − COD charge.
       </p>
     </div>
   );
