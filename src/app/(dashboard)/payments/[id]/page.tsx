@@ -351,11 +351,12 @@ function PaymentOrdersTable({
       <Table>
         <TableHeader>
           <TableRow className="bg-muted/40 hover:bg-muted/40">
-            <TableHead className="pl-6">System order</TableHead>
+            <TableHead className="pl-6">Order ID / code</TableHead>
             <TableHead>Customer</TableHead>
-            <TableHead>Order payment status</TableHead>
-            <TableHead className="text-right">Order collected</TableHead>
-            <TableHead className="text-right">Order received</TableHead>
+            <TableHead>Payment status</TableHead>
+            <TableHead>Order status</TableHead>
+            <TableHead className="text-right">Pre-collected</TableHead>
+            <TableHead className="text-right">Courier collected</TableHead>
             <TableHead className="text-right">Courier delivery</TableHead>
             <TableHead className="text-right">Courier COD</TableHead>
             <TableHead className="pr-6 text-right">Individual P/L</TableHead>
@@ -373,7 +374,6 @@ function PaymentOrdersTable({
                   </Link>
                   <p className="break-all text-[11px] text-muted-foreground">
                     Consignment {association.order.consignment?.consignmentId ?? 'ID unavailable'}
-                    {association.order.consignment?.trackingCode ? ` · tracking ${association.order.consignment.trackingCode}` : ''}
                   </p>
                   {!included && association.inclusionReason ? (
                     <p className="mt-1 max-w-sm text-[11px] text-muted-foreground">
@@ -383,17 +383,36 @@ function PaymentOrdersTable({
                     </p>
                   ) : null}
                 </TableCell>
-                <TableCell className="text-sm">{association.order.customerName}</TableCell>
-                <TableCell className="text-xs">
-                  <StatusBadge status={association.order.settlementStatus} />
-                  <p className="mt-1 text-[11px] text-muted-foreground">
-                    Courier delivery: {association.order.courierStatus.toLowerCase().replaceAll('_', ' ')}
+                <TableCell className="text-sm">
+                  <p>{association.order.customerName}</p>
+                  <p className="text-[11px] text-muted-foreground">{association.order.customerPhone ?? 'Phone not recorded'}</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {association.order.deliveryDistrict ? `District: ${association.order.deliveryDistrict}` : 'District not recorded'}
                   </p>
                 </TableCell>
-                <TableCell className="text-right tabular-nums">{formatMoney(association.financials.totalCollected)}</TableCell>
-                <TableCell className="text-right tabular-nums">{formatMoney(association.amount)}</TableCell>
-                <TableCell className="text-right tabular-nums">{formatMoney(association.financials.courierDeliveryCharge)}</TableCell>
-                <TableCell className="text-right tabular-nums">{formatMoney(association.financials.codCharge)}</TableCell>
+                <TableCell><StatusBadge status={association.order.settlementStatus} /></TableCell>
+                <TableCell>
+                  <StatusBadge status={association.order.status} />
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    Courier: {association.order.courierStatus.toLowerCase().replaceAll('_', ' ')}
+                  </p>
+                </TableCell>
+                <TableCell className="text-right tabular-nums">{formatMoney(association.order.amountPaid ?? 0)}</TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {association.courierCollectedAmount === null
+                    ? <span className="text-muted-foreground">Not reported</span>
+                    : formatMoney(association.courierCollectedAmount)}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {association.allocatedDelivery === null
+                    ? <span className="text-muted-foreground">Not reported</span>
+                    : formatMoney(association.allocatedDelivery)}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {association.allocatedCod === null
+                    ? <span className="text-muted-foreground">Not reported</span>
+                    : formatMoney(association.allocatedCod)}
+                </TableCell>
                 <TableCell className={`pr-6 text-right font-medium tabular-nums ${profit.lessThan(0) ? 'text-destructive' : ''}`}>
                   {formatMoney(profit)}
                   <p className="text-[10px] font-normal text-muted-foreground">

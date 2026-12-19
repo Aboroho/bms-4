@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const migration = readFileSync('prisma/migrations/20261213192000_courier_payment_inclusion_and_api_fields/migration.sql', 'utf8');
+const collectionMigration = readFileSync('prisma/migrations/20261213193000_courier_association_collected_amount/migration.sql', 'utf8');
 
 describe('courier payment inclusion migration', () => {
   it('backfills legacy removals as audited exclusions without discarding their exact match', () => {
@@ -13,6 +14,12 @@ describe('courier payment inclusion migration', () => {
     expect(migration).toContain('AND NOT EXISTS (');
     expect(migration).toContain('"isActive" = TRUE');
     expect(migration).toContain('"activeOrderId" = removable."orderId"');
+  });
+
+  it('stores only explicit per-consignment collection and leaves historical values unknown', () => {
+    expect(collectionMigration).toContain('ADD COLUMN "courierCollectedAmount" DECIMAL(14, 2)');
+    expect(collectionMigration).not.toContain('UPDATE "OrderPaymentAssociation"');
+    expect(collectionMigration).toContain('never backfill this field from an order balance or a COD value');
   });
 
   it('restores the order projection for reactivated excluded matches and protects payment counts', () => {

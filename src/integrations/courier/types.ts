@@ -169,6 +169,7 @@ export type CourierPaymentConsignment = {
   note?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;
+  /** Explicit per-consignment collection by the courier; null when the provider omits it. */
   collectedAmount: string | null;
   /** Courier-reported delivery deduction, not the customer's order delivery charge. */
   deliveryCharge: string | null;

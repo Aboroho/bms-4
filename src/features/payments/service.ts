@@ -441,6 +441,7 @@ export async function getCourierPayment(id: string) {
         select: {
           id: true,
           amount: true,
+          courierCollectedAmount: true,
           isIncluded: true,
           inclusionChangedAt: true,
           inclusionReason: true,
@@ -460,12 +461,15 @@ export async function getCourierPayment(id: string) {
               ...ORDER_FINANCIAL_SELECT,
               code: true,
               customerName: true,
+              customerPhone: true,
+              deliveryDistrict: true,
               customerCollectable: true,
               courierDeductionOther: true,
               courierDeductionReturn: true,
+              status: true,
               courierStatus: true,
               settlementStatus: true,
-              consignment: { select: { consignmentId: true, trackingCode: true } },
+              consignment: { select: { consignmentId: true } },
             },
           },
         },
@@ -878,12 +882,15 @@ async function matchConsignments(
       }
     }
 
-    // Per-order amounts come from our order ledger, not the courier row.
+    // The reconciliation amount remains system-calculated. Store the courier's
+    // explicit per-consignment collection separately; never derive it from the
+    // payout total, COD value, or order balance.
     const amount = amountDueToCourier(order.customerCollectable, order.amountPaid);
     const associationData = {
       activeOrderId: order.id,
       isActive: true,
       amount,
+      courierCollectedAmount: consignment.collectedAmount === null ? null : dec(consignment.collectedAmount),
       matchedBy: 'AUTOMATIC',
       courierReference: reference,
       allocatedDelivery: consignment.deliveryCharge === null ? null : dec(consignment.deliveryCharge),
@@ -1086,6 +1093,7 @@ async function syncOrderSettlement(tx: Tx, orderId: string): Promise<void> {
     where: { orderId, isActive: true },
     select: {
       amount: true,
+      courierCollectedAmount: true,
       courierPaymentId: true,
       allocatedDeduction: true,
       allocatedDelivery: true,
@@ -1112,7 +1120,10 @@ async function syncOrderSettlement(tx: Tx, orderId: string): Promise<void> {
   }
 
   const advance = money(dec(order.amountPaid ?? 0));
-  const courierCollected = money(dec(association?.amount ?? 0));
+  // Prefer the latest explicit per-consignment collection for order financials.
+  // When the courier omits it, retain the existing ledger-based settlement
+  // projection without presenting that estimate as a courier-reported amount.
+  const courierCollected = money(dec(association?.courierCollectedAmount ?? association?.amount ?? 0));
   const totalCollected = money(advance.plus(courierCollected));
   const collectable = money(dec(order.customerCollectable));
   // Exact consignment matching is the system's settlement event; do not infer

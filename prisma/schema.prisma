@@ -2055,7 +2055,10 @@ model OrderPaymentAssociation {
   inStorePayment         InStorePayment? @relation(fields: [inStorePaymentId], references: [id])
   /// Shared nullable uniqueness key: populated iff active, enforcing one payment of either type per order.
   activeOrderId      String?        @unique @db.VarChar(191)
+  /// System-calculated matched order balance after pre-collection; not a courier-reported amount.
   amount             Decimal        @db.Decimal(14, 2)
+  /// Explicit per-consignment courier collection; never inferred from the order balance or COD value.
+  courierCollectedAmount Decimal?   @db.Decimal(14, 2)
   /// Per-order courier delivery deduction; never the customer's Order.deliveryCharge.
   allocatedDelivery  Decimal?       @db.Decimal(14, 2)
   allocatedCod       Decimal?       @db.Decimal(14, 2)
