@@ -236,7 +236,7 @@ describe('Steadfast webhook authentication and parsing', () => {
 });
 
 describe('Steadfast payment adapter', () => {
-  it('paginates the documented /payments list and maps payout amounts without inventing values', async () => {
+  it('paginates the documented /payments list and maps collected and received totals', async () => {
     const firstPage = Array.from({ length: 10 }, (_, index) => ({
       payment_id: `SFC-${100 + index}`,
       status_label: 'paid',
@@ -258,7 +258,7 @@ describe('Steadfast payment adapter', () => {
     const result = await steadfastProvider.listPayments(credentials);
     expect(result).toHaveLength(11);
     expect(result[0]).toMatchObject({ paymentId: 'SFC-100', status: 'paid', amount: null });
-    expect(result[1]).toMatchObject({ paymentId: 'SFC-101', amount: '120.00', totalCollected: null, totalReceived: '120.00' });
+    expect(result[1]).toMatchObject({ paymentId: 'SFC-101', amount: '120.00', totalCollected: '150.00', totalReceived: '120.00' });
     expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
       'https://steadfast.example/api/v1/payments',
       'https://steadfast.example/api/v1/payments?page=2',
@@ -391,7 +391,7 @@ describe('Steadfast payment adapter', () => {
     });
   });
 
-  it('does not mistake the payout amount or a consignment COD amount for courier collections', async () => {
+  it('maps Steadfast collection and payout fields when only amount and COD values are returned', async () => {
     vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: {
       payment_id: 'SFC-1100',
       status: 'paid',
@@ -403,17 +403,61 @@ describe('Steadfast payment adapter', () => {
         consignment_id: 'CID-1100',
         invoice: 'ORD-1100',
         cod_amount: '1100.00',
+        delivery_charge: '50.00',
+        cod_charge: '10.00',
       }],
     } }));
 
     const snapshot = await steadfastProvider.fetchPayment(credentials, 'SFC-1100');
     expect(snapshot.totalReceived).toBe('1040.00');
-    expect(snapshot.totalCollected).toBeNull();
+    expect(snapshot.totalCollected).toBe('1100.00');
     expect(snapshot.deliveryCharge).toBeNull();
     expect(snapshot.codCharge).toBeNull();
     expect(snapshot.consignments[0]).toMatchObject({
       codAmount: '1100.00',
-      collectedAmount: null,
+      collectedAmount: '1100.00',
+      deliveryCharge: '50.00',
+      codCharge: '10.00',
+    });
+  });
+
+  it('maps camelCase payout totals and per-consignment charges inside a nested payment response', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: { payment: {
+      payment_id: 'SFC-88214',
+      status: 'paid',
+      amount: '50250.00',
+      total: '41802.00',
+      deliveryCharge: '120.00',
+      codCharge: '8.00',
+      totalOrderCount: 1,
+      orders: [{
+        consignmentId: '1424108',
+        invoice: 'ECO26091620',
+        codAmount: '1060.00',
+        collectedAmount: '1060.00',
+        deliveryCharge: '60.00',
+        codCharge: '8.00',
+        otherCharge: '2.00',
+        returnCharge: '1.00',
+      }],
+    } } }));
+
+    const snapshot = await steadfastProvider.fetchPayment(credentials, 'SFC-88214');
+    expect(snapshot).toMatchObject({
+      paymentId: 'SFC-88214',
+      totalCollected: '50250.00',
+      totalReceived: '41802.00',
+      deliveryCharge: '120.00',
+      codCharge: '8.00',
+      totalOrderCount: 1,
+      consignments: [{
+        consignmentId: '1424108',
+        collectedAmount: '1060.00',
+        deliveryCharge: '60.00',
+        codCharge: '8.00',
+        otherCharge: '2.00',
+        returnCharge: '1.00',
+      }],
     });
   });
 

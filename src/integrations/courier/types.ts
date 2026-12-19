@@ -169,7 +169,7 @@ export type CourierPaymentConsignment = {
   note?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;
-  /** Explicit per-consignment collection by the courier; null when the provider omits it. */
+  /** Provider-reported per-consignment collection amount; null when no usable collection value is available. */
   collectedAmount: string | null;
   /** Courier-reported delivery deduction, not the customer's order delivery charge. */
   deliveryCharge: string | null;
@@ -205,7 +205,7 @@ export type CourierPaymentSnapshot = {
   /** Legacy provider amount field, normalized as total received. */
   amount: string;
   total?: string | null;
-  /** Payment-level total reported by the API; never derived from consignment rows. */
+  /** Payment-level collection total; payment sync may sum complete row-level amounts when omitted. */
   totalCollected?: string | null;
   totalReceived?: string | null;
   totalOrderCount?: number | null;
@@ -230,7 +230,7 @@ export type CourierPaymentSummary = {
   paidAt: string | null;
   amount: string | null;
   total?: string | null;
-  /** Payment-level total reported by the API; never derived from consignment rows. */
+  /** Payment-level total reported by the API payment list. */
   totalCollected?: string | null;
   totalReceived?: string | null;
   totalOrderCount?: number | null;

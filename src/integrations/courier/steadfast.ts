@@ -92,10 +92,22 @@ const moneyString = (value: unknown): string | null => {
   return number === null ? null : number.toFixed(2);
 };
 
+function paymentMoney(row: SteadfastBody, keys: string[]): string | null {
+  const sources = [row, asObject(row.payment), asObject(row.amounts), asObject(row.charges), asObject(row.settlement)]
+    .filter((source): source is SteadfastBody => source !== null);
+  for (const key of keys) {
+    for (const source of sources) {
+      const amount = moneyString(source[key]);
+      if (amount !== null) return amount;
+    }
+  }
+  return null;
+}
+
 const asRows = (value: unknown): SteadfastBody[] => (Array.isArray(value) ? value.map(asObject).filter((row): row is SteadfastBody => row !== null) : []);
 
 function steadfastPaymentId(row: SteadfastBody, fallback?: string): string | null {
-  const candidates = [asString(row.payment_id), asString(row.id)].filter((value): value is string => Boolean(value));
+  const candidates = [asString(row.payment_id), asString(row.paymentId), asString(row.id)].filter((value): value is string => Boolean(value));
   const displayId = candidates.find((value) => /^SFC[-_ ]?[A-Za-z0-9][A-Za-z0-9._/-]*$/i.test(value));
   return displayId ? normalizeSteadfastPaymentId(displayId) : candidates[0] ?? fallback ?? null;
 }
@@ -108,7 +120,8 @@ function steadfastPaymentRequestId(value: string): string {
 }
 
 function steadfastPaymentStatus(row: SteadfastBody): string | null {
-  return asString(row.payment_status) ?? asString(row.status_label) ?? (typeof row.status === 'string' ? asString(row.status) : null);
+  return asString(row.payment_status) ?? asString(row.paymentStatus) ?? asString(row.status_label) ?? asString(row.statusLabel)
+    ?? (typeof row.status === 'string' ? asString(row.status) : null);
 }
 
 function responseRows(body: SteadfastBody | null, keys: string[] = ['data', 'payments']): SteadfastBody[] {
@@ -729,16 +742,15 @@ export const steadfastProvider: SteadfastProvider = {
           createdAt: asString(row.created_at),
           readyAt: asString(row.ready_at),
           paidAt: asString(row.paid_at),
-          amount: moneyString(row.total_received) ?? moneyString(row.total) ?? moneyString(row.amount),
-          total: moneyString(row.total),
-          // A generic `amount` is ambiguous in Steadfast payout rows (and can be
-          // the net payout, not customer collections); only explicit collection
-          // fields belong in Courier Collected.
-          totalCollected: moneyString(row.total_collected) ?? moneyString(row.total_amount),
-          totalReceived: moneyString(row.total_received) ?? moneyString(row.total) ?? moneyString(row.amount),
-          totalOrderCount: asFiniteNumber(row.total_order_count ?? row.total_orders ?? row.consignment_count),
-          dueBills: asFiniteNumber(row.due_bill_count ?? row.due_bills_count),
-          paidBills: asFiniteNumber(row.paid_bill_count ?? row.paid_bills_count),
+          amount: paymentMoney(row, ['total_received', 'totalReceived', 'received_amount', 'receivedAmount', 'total', 'amount']),
+          total: paymentMoney(row, ['total']),
+          // Steadfast uses `amount` for collected value when the batch response
+          // also separates the net payout as `total`.
+          totalCollected: paymentMoney(row, ['total_collected', 'totalCollected', 'total_collection', 'totalCollection', 'total_amount', 'totalAmount', 'collected_amount', 'collectedAmount', 'amount_collected', 'amountCollected', 'amount']),
+          totalReceived: paymentMoney(row, ['total_received', 'totalReceived', 'received_amount', 'receivedAmount', 'total', 'amount']),
+          totalOrderCount: asFiniteNumber(row.total_order_count ?? row.totalOrderCount ?? row.total_orders ?? row.totalOrders ?? row.consignment_count ?? row.consignmentCount),
+          dueBills: asFiniteNumber(row.due_bill_count ?? row.dueBillCount ?? row.due_bills_count ?? row.dueBillsCount),
+          paidBills: asFiniteNumber(row.paid_bill_count ?? row.paidBillCount ?? row.paid_bills_count ?? row.paidBillsCount),
           responsePayload: row,
         });
       }
@@ -781,18 +793,24 @@ export const steadfastProvider: SteadfastProvider = {
         recipientPhone: asString(row.recipient_phone) ?? asString(row.recipientPhone),
         recipientAddress: asString(row.recipient_address) ?? asString(row.recipientAddress),
         totalLot,
-        codAmount: moneyString(row.cod_amount),
+        codAmount: paymentMoney(row, ['cod_amount', 'codAmount']),
         exchange,
-        status: asString(row.delivery_status) ?? asString(row.parcel_status) ?? asString(row.status),
-        note: asString(row.note) ?? asString(row.tracking_message) ?? asString(row.message),
+        status: asString(row.delivery_status) ?? asString(row.deliveryStatus) ?? asString(row.parcel_status) ?? asString(row.parcelStatus) ?? asString(row.status),
+        note: asString(row.note) ?? asString(row.tracking_message) ?? asString(row.trackingMessage) ?? asString(row.message),
         createdAt: asString(row.created_at) ?? asString(row.createdAt),
         updatedAt: asString(row.updated_at) ?? asString(row.updatedAt),
-        // COD amount is a booking/customer collectible, not proof of what the courier collected.
-        collectedAmount: moneyString(row.collected_amount) ?? moneyString(row.total_collected),
-        deliveryCharge: moneyString(row.delivery_charge),
-        codCharge: moneyString(row.cod_charge),
-        otherCharge: moneyString(row.other_charge),
-        returnCharge: moneyString(row.return_charge),
+        // Payment-detail rows contain collected COD amounts when a distinct
+        // collection field is omitted; prefer explicit collection fields first.
+        collectedAmount: paymentMoney(row, [
+          'collected_amount', 'collectedAmount', 'total_collected', 'totalCollected',
+          'total_collection', 'totalCollection', 'collection_amount', 'collectionAmount',
+          'amount_collected', 'amountCollected', 'received_amount', 'receivedAmount',
+          'cod_amount', 'codAmount',
+        ]),
+        deliveryCharge: paymentMoney(row, ['delivery_charge', 'deliveryCharge', 'delivery_fee', 'deliveryFee']),
+        codCharge: paymentMoney(row, ['cod_charge', 'codCharge', 'cod_fee', 'codFee']),
+        otherCharge: paymentMoney(row, ['other_charge', 'otherCharge', 'additional_charge', 'additionalCharge']),
+        returnCharge: paymentMoney(row, ['return_charge', 'returnCharge']),
         responsePayload: row,
       };
     });
@@ -801,35 +819,34 @@ export const steadfastProvider: SteadfastProvider = {
     }
 
     const resolvedPaymentId = steadfastPaymentId(body, canonicalId) ?? canonicalId;
-    const totalReceived =
-      moneyString(body.total_received) ??
-      moneyString(body.received_amount) ??
-      moneyString(body.total) ??
-      moneyString(body.amount);
+    const totalReceived = paymentMoney(body, ['total_received', 'totalReceived', 'received_amount', 'receivedAmount', 'total', 'amount']);
     if (totalReceived === null) throw new CourierIntegrationError('steadfast', 'Steadfast payment detail did not include a documented total received.');
     return {
       paymentId: normalizeSteadfastPaymentId(resolvedPaymentId),
       status: steadfastPaymentStatus(body) ?? 'unknown',
-      statusLabel: asString(body.status_label),
-      method: asString(body.method),
-      createdAt: asString(body.created_at),
-      readyAt: asString(body.ready_at),
-      paidAt: asString(body.paid_at),
+      statusLabel: asString(body.status_label) ?? asString(body.statusLabel),
+      method: asString(body.method) ?? asString(body.payment_method) ?? asString(body.paymentMethod),
+      createdAt: asString(body.created_at) ?? asString(body.createdAt),
+      readyAt: asString(body.ready_at) ?? asString(body.readyAt),
+      paidAt: asString(body.paid_at) ?? asString(body.paidAt),
       amount: totalReceived,
-      total: moneyString(body.total),
-      // `amount` can represent the payable/net payout. Do not present it as
-      // customer collections unless the API explicitly names a collected total.
-      totalCollected: moneyString(body.total_collected) ?? moneyString(body.total_amount),
+      total: paymentMoney(body, ['total']),
+      // Steadfast's `amount` is the collected total when `total` separately
+      // reports the net payout; explicitly named collection fields take priority.
+      totalCollected: paymentMoney(body, [
+        'total_collected', 'totalCollected', 'total_collection', 'totalCollection',
+        'total_amount', 'totalAmount', 'collected_amount', 'collectedAmount',
+        'amount_collected', 'amountCollected', 'amount',
+      ]),
       totalReceived,
-      totalOrderCount: asFiniteNumber(body.total_order_count ?? body.total_orders ?? body.consignment_count) ?? parcelRows.length,
-      dueBills: asFiniteNumber(body.due_bill_count ?? body.due_bills_count),
-      paidBills: asFiniteNumber(body.paid_bill_count ?? body.paid_bills_count),
-      // Only explicit charge names are classified; generic `due_bills` and
-      // `charges` may be counts or aggregate totals, not these charge buckets.
-      deliveryCharge: moneyString(body.delivery_charge),
-      codCharge: moneyString(body.cod_charge),
-      otherCharge: moneyString(body.other_charge),
-      returnCharge: moneyString(body.return_charge),
+      totalOrderCount: asFiniteNumber(body.total_order_count ?? body.totalOrderCount ?? body.total_orders ?? body.totalOrders ?? body.consignment_count ?? body.consignmentCount) ?? parcelRows.length,
+      dueBills: asFiniteNumber(body.due_bill_count ?? body.dueBillCount ?? body.due_bills_count ?? body.dueBillsCount),
+      paidBills: asFiniteNumber(body.paid_bill_count ?? body.paidBillCount ?? body.paid_bills_count ?? body.paidBillsCount),
+      // Generic `due_bills` and `charges` are not mapped to specific fee buckets.
+      deliveryCharge: paymentMoney(body, ['delivery_charge', 'deliveryCharge', 'delivery_fee', 'deliveryFee']),
+      codCharge: paymentMoney(body, ['cod_charge', 'codCharge', 'cod_fee', 'codFee']),
+      otherCharge: paymentMoney(body, ['other_charge', 'otherCharge', 'additional_charge', 'additionalCharge']),
+      returnCharge: paymentMoney(body, ['return_charge', 'returnCharge']),
       consignments,
       responsePayload: response,
     };

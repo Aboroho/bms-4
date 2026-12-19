@@ -762,11 +762,29 @@ function validatePaymentSnapshot(
   };
 }
 
+type ConsignmentMoneyField = 'collectedAmount' | 'deliveryCharge' | 'codCharge' | 'otherCharge' | 'returnCharge';
+
+function consignmentMoneyTotal(
+  consignments: CourierPaymentConsignment[],
+  field: ConsignmentMoneyField,
+): Prisma.Decimal | null {
+  if (consignments.length === 0 || consignments.some((row) => row[field] === null)) return null;
+  return money(sum(consignments.map((row) => dec(row[field]))));
+}
+
 function apiPaymentLevelCollectedTotal(snapshot: CourierPaymentSnapshot): Prisma.Decimal | null {
-  // Never derive a system payment total from courier-reported per-order figures.
   return snapshot.totalCollected === null || snapshot.totalCollected === undefined
-    ? null
+    ? consignmentMoneyTotal(snapshot.consignments, 'collectedAmount')
     : money(dec(snapshot.totalCollected));
+}
+
+function apiPaymentLevelChargeTotal(
+  snapshot: CourierPaymentSnapshot,
+  field: Exclude<ConsignmentMoneyField, 'collectedAmount'>,
+): Prisma.Decimal | null {
+  return snapshot[field] === null || snapshot[field] === undefined
+    ? consignmentMoneyTotal(snapshot.consignments, field)
+    : money(dec(snapshot[field]));
 }
 
 /**
@@ -783,6 +801,28 @@ async function matchConsignments(
   const unmatched: UnmatchedConsignment[] = [];
   const seenOrderIds = new Set<string>();
   const expectedOrderIds = new Set<string>();
+  const consignmentIds = [...new Set(consignments
+    .map((consignment) => isValidCourierConsignmentId(consignment.consignmentId) ? consignment.consignmentId!.trim() : null)
+    .filter((consignmentId): consignmentId is string => consignmentId !== null))];
+  const matchingOrders = consignmentIds.length === 0 ? [] : await tx.order.findMany({
+    where: { consignment: { is: { provider: payment.provider, consignmentId: { in: consignmentIds } } } },
+    select: {
+      id: true,
+      code: true,
+      storeId: true,
+      customerCollectable: true,
+      amountPaid: true,
+      channel: true,
+      settlementStatus: true,
+      consignment: { select: { consignmentId: true } },
+    },
+  });
+  const ordersByConsignmentId = new Map<string, typeof matchingOrders>();
+  for (const order of matchingOrders) {
+    const consignmentId = order.consignment?.consignmentId;
+    if (!consignmentId) continue;
+    ordersByConsignmentId.set(consignmentId, [...(ordersByConsignmentId.get(consignmentId) ?? []), order]);
+  }
 
   for (const consignment of consignments) {
     const reference = consignment.reference.trim();
@@ -792,19 +832,7 @@ async function matchConsignments(
       continue;
     }
 
-    const orders = await tx.order.findMany({
-      where: { consignment: { is: { provider: payment.provider, consignmentId } } },
-      take: 2,
-      select: {
-        id: true,
-        code: true,
-        storeId: true,
-        customerCollectable: true,
-        amountPaid: true,
-        channel: true,
-        settlementStatus: true,
-      },
-    });
+    const orders = ordersByConsignmentId.get(consignmentId) ?? [];
     if (orders.length > 1) {
       throw new DomainError(`Courier consignment ID ${consignmentId} belongs to more than one order. Nothing was changed.`, 'PAYMENT_SNAPSHOT_INCOMPLETE');
     }
@@ -857,9 +885,8 @@ async function matchConsignments(
       }
     }
 
-    // The reconciliation amount remains system-calculated. Store the courier's
-    // explicit per-consignment collection separately; never derive it from the
-    // payout total, COD value, or order balance.
+    // The reconciliation amount remains system-calculated. Store the provider's
+    // normalized per-consignment collection separately from the order balance.
     const amount = amountDueToCourier(order.customerCollectable, order.amountPaid);
     const associationData = {
       activeOrderId: order.id,
@@ -995,9 +1022,9 @@ async function syncOrderSettlement(tx: Tx, orderId: string): Promise<void> {
   }
 
   const advance = money(dec(order.amountPaid ?? 0));
-  // Prefer the latest explicit per-consignment collection for order financials.
-  // When the courier omits it, retain the existing ledger-based settlement
-  // projection without presenting that estimate as a courier-reported amount.
+  // Prefer the latest normalized per-consignment collection for the order
+  // projection. If no collection value is available, retain the order-balance
+  // fallback without presenting that estimate as courier-collected.
   const courierCollected = money(dec(association?.courierCollectedAmount ?? association?.amount ?? 0));
   const totalCollected = money(advance.plus(courierCollected));
   const collectable = money(dec(order.customerCollectable));
@@ -1171,10 +1198,10 @@ async function applyProviderSnapshot(
     apiTotalCollected,
     apiTotalReceived,
     totalOrderCount: snapshot.totalOrderCount ?? snapshot.consignments.length,
-    deliveryCharge: snapshot.deliveryCharge === null ? null : dec(snapshot.deliveryCharge),
-    codCharge: snapshot.codCharge === null ? null : dec(snapshot.codCharge),
-    otherCharge: snapshot.otherCharge === null ? null : dec(snapshot.otherCharge),
-    returnCharge: snapshot.returnCharge === null ? null : dec(snapshot.returnCharge),
+    deliveryCharge: apiPaymentLevelChargeTotal(snapshot, 'deliveryCharge'),
+    codCharge: apiPaymentLevelChargeTotal(snapshot, 'codCharge'),
+    otherCharge: apiPaymentLevelChargeTotal(snapshot, 'otherCharge'),
+    returnCharge: apiPaymentLevelChargeTotal(snapshot, 'returnCharge'),
     paidBills: snapshot.paidBills,
     dueBills: snapshot.dueBills ?? null,
     isVerified: true,
