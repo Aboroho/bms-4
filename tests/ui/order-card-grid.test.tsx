@@ -21,6 +21,9 @@ function cardData(id: string, code: string): OrderListCardData {
     code,
     orderHref: `/orders/${id}`,
     orderDate: '13 Dec 2026',
+    createdAtLabel: '13 Dec 2026, 06:00 PM',
+    creatorName: 'Order creator',
+    dispatchedAtLabel: null,
     labels: [],
     storeName: 'Dhanmondi store',
     status: 'PENDING',
@@ -74,17 +77,26 @@ describe('order card grid', () => {
     );
 
     const article = screen.getByRole('article');
+    const main = article.querySelector('[data-order-card-main]')!;
     const toggle = screen.getByRole('button', { name: 'Show details for ORD-001' });
     expect(article).toHaveClass('w-full', 'min-w-0');
     expect(article).not.toHaveClass('overflow-x-auto');
+    expect(main).toHaveClass('grid-cols-2');
+    expect(main.children).toHaveLength(4);
+    expect(Array.from(main.children).map((child) => child.getAttribute('data-order-card-section')))
+      .toEqual(['order', 'courier-payment', 'customer', 'actions']);
+    expect(article.children[1]).toBe(toggle);
     expect(article.lastElementChild).toBe(toggle);
     expect(toggle).toHaveClass('w-full');
+    expect(screen.getByText('13 Dec 2026, 06:00 PM')).toBeVisible();
     expect(screen.getByText('CONSIGNMENT-IDENTIFIER-THAT-IS-VERY-LONG-001')).toHaveClass('break-all');
     expect(screen.getByText('An exceptionally long delivery location that wraps rather than overflows')).toHaveClass('break-words');
-    expect(screen.getByText('Hold until')).toBeVisible();
-    expect(screen.getByText('30 Dec 2099')).toBeVisible();
+    expect(screen.getByText(/Hold until/)).toBeVisible();
+    expect(screen.getByText(/30 Dec 2099/)).toBeVisible();
     expect(screen.getByText('Handle with care: extra-long label that should wrap on narrow screens')).toHaveClass('whitespace-normal', 'break-words');
+    expect(screen.queryByText(/Dispatched /)).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'View' })).toBeVisible();
+    expect(screen.getByRole('link', { name: 'View' })).toHaveClass('max-w-full', 'whitespace-normal');
 
     toggle.focus();
     await user.keyboard('{Enter}');
@@ -93,29 +105,58 @@ describe('order card grid', () => {
     expect(details).toHaveTextContent('Expanded order details');
     expect(details).toHaveTextContent('Complete order line and delivery snapshot');
     expect(details).toHaveClass('border-t-2', 'border-dashed');
-    expect(article.lastElementChild).toBe(toggle);
+    expect(article.children[1]).toBe(toggle);
+    expect(article.children[2]).toBe(details);
+    expect(article.lastElementChild).toBe(details);
   });
 
-  it('uses the two-column desktop card at wide widths', async () => {
+  it('uses four aligned desktop columns at wide widths', async () => {
     mockDesktopBreakpoint(true);
     render(
       <OrderCardGrid
         items={[{
           id: 'order-2',
-          data: cardData('order-2', 'ORD-002'),
+          data: { ...cardData('order-2', 'ORD-002'), dispatchedAtLabel: '13 Dec 2026' },
           details: <p>Desktop expanded data</p>,
         }]}
       />,
     );
 
     const article = await waitFor(() => screen.getByRole('article'));
+    const main = article.querySelector('[data-order-card-main]')!;
     expect(article).toHaveAttribute('data-order-list-card-ui', 'desktop');
     expect(article).toHaveClass('w-full', 'min-w-0');
-    expect(article.firstElementChild).toHaveClass('grid-cols-2');
+    expect(main).toHaveClass('grid-cols-4');
+    expect(main.children).toHaveLength(4);
+    expect(Array.from(main.children).map((child) => child.getAttribute('data-order-card-section')))
+      .toEqual(['order', 'customer', 'courier-payment', 'actions']);
+    expect(article.children[1]).toBe(screen.getByRole('button', { name: 'Show details for ORD-002' }));
     expect(article).not.toHaveClass('overflow-x-auto');
-    expect(screen.getByRole('button', { name: 'Show details for ORD-002' })).toBeInTheDocument();
-    expect(screen.queryByText('Hold until')).not.toBeInTheDocument();
+    expect(screen.getByText('Regular')).toBeVisible();
+    expect(screen.getByText(/Dispatched 13 Dec 2026/)).toBeVisible();
+    expect(screen.queryByText(/Hold until/)).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Order labels')).not.toBeInTheDocument();
+  });
+
+  it('uses a dash for a missing consignment and shows no dispatch date before dispatch', () => {
+    mockDesktopBreakpoint(false);
+    const { container } = render(
+      <OrderCardGrid
+        items={[{
+          id: 'order-3',
+          data: {
+            ...cardData('order-3', 'ORD-003'),
+            consignmentId: null,
+            trackingCode: null,
+            dispatchedAtLabel: null,
+          },
+          details: <p>Missing courier reference</p>,
+        }]}
+      />,
+    );
+
+    expect(container.querySelector('[aria-label="Consignment ID for ORD-003"]')).toHaveTextContent('-');
+    expect(screen.queryByText(/Dispatched /)).not.toBeInTheDocument();
   });
 
   it('keeps one card expanded at a time and keeps summary controls separate', async () => {

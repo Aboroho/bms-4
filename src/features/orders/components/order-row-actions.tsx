@@ -13,6 +13,7 @@ import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { changeOrderStatusAction } from '@/features/orders/actions';
 import { ORDER_STATUS_LABELS, STATUS_TONE_CLASSES, statusTone, type StatusTone } from '@/features/orders/status-rules';
 import { formatMoney } from '@/lib/money';
+import { cn } from '@/lib/utils';
 import type { OrderStatus } from '@prisma/client';
 
 export type RowActionTarget = {
@@ -40,6 +41,7 @@ export function OrderRowActions({
   total,
   targets,
   warnings,
+  compact = false,
 }: {
   orderId: string;
   code: string;
@@ -49,6 +51,8 @@ export function OrderRowActions({
   targets: RowActionTarget[];
   /** Row-level alarms already computed for the list (courier conflict, etc.). */
   warnings: string[];
+  /** Allow labels to wrap when actions live in a narrow order-card column. */
+  compact?: boolean;
 }) {
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
@@ -100,9 +104,15 @@ export function OrderRowActions({
   };
 
   return (
-    <div className="flex flex-wrap items-center justify-end gap-1">
+    <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
       {targets.length > 0 ? (
-        <Button type="button" size="sm" variant="success" className="h-8 min-h-9 gap-1 px-2 text-[11px] leading-none sm:h-8 sm:min-h-0 sm:px-2.5 sm:text-xs" onClick={() => openFor(targets[0]!.status)}>
+        <Button
+          type="button"
+          size="sm"
+          variant="success"
+          className={cn('h-8 min-h-9 gap-1 px-2 text-[11px] leading-none sm:h-8 sm:min-h-0 sm:px-2.5 sm:text-xs', compact && 'max-w-full whitespace-normal break-words')}
+          onClick={() => openFor(targets[0]!.status)}
+        >
           <Check className="size-3 sm:size-3.5" /> {ORDER_STATUS_LABELS[targets[0]!.status]}
         </Button>
       ) : null}
@@ -122,7 +132,12 @@ export function OrderRowActions({
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
-      <Button asChild size="sm" variant="outline" className="h-8 min-h-9 gap-1 px-2 text-[11px] leading-none sm:h-8 sm:min-h-0 sm:px-2.5 sm:text-xs">
+      <Button
+        asChild
+        size="sm"
+        variant="outline"
+        className={cn('h-8 min-h-9 gap-1 px-2 text-[11px] leading-none sm:h-8 sm:min-h-0 sm:px-2.5 sm:text-xs', compact && 'max-w-full whitespace-normal break-words')}
+      >
         <Link href={`/orders/${orderId}`}>
           <ExternalLink className="size-3 sm:size-3.5" /> View
         </Link>

@@ -286,19 +286,19 @@ describe('responsive layout', () => {
     expect(desktopUi).toContain('Expanded order details');
     expect(mobileUi).toContain('border-t-2 border-dashed');
     expect(desktopUi).toContain('border-t-2 border-dashed');
-    expect(expanded).toContain('Order Details');
-    expect(expanded).toContain('Order and Customer');
-    expect(expanded).toContain('lg:grid-cols-2');
+    expect(expanded).toContain('Line items');
+    expect(expanded).toContain('Store / Channel');
+    expect(expanded).toContain('xl:grid-cols-2');
     expect(expanded).toContain('order.createdByName');
     expect(read('src/features/orders/service.ts')).toContain('createdByName: true');
     expect(expanded).not.toContain('truncate');
     expect(expanded).not.toContain('order.settlementStatus');
     expect(expanded).not.toContain('order.collectedAmount');
     expect(expanded).not.toContain('Recent activity');
-    expect(expanded).not.toContain('StatusBadge status={line.status}');
+    expect(expanded).toContain('LINE_STATUS_LABELS[line.status]');
   });
 
-  it('uses full-width mobile and desktop cards with at most two columns', () => {
+  it('uses compact two-column mobile and four-column desktop order cards', () => {
     const page = read('src/app/(dashboard)/orders/page.tsx');
     const grid = read('src/features/orders/components/order-card-grid.tsx');
     const filters = read('src/features/orders/components/order-filters.tsx');
@@ -314,9 +314,9 @@ describe('responsive layout', () => {
     expect(mobileUi).toContain('data-order-list-card-ui="mobile"');
     expect(desktopUi).toContain('data-order-list-card-ui="desktop"');
     expect(mobileUi).toContain('grid-cols-2');
-    expect(desktopUi).toContain('grid-cols-2');
-    expect(expanded).toContain('grid-cols-2 items-start');
-    expect(ui).not.toMatch(/grid-cols-(?:3|4|5|6)/);
+    expect(desktopUi).toContain('grid-cols-4');
+    expect(expanded).toContain('xl:grid-cols-2');
+    expect(ui).not.toMatch(/grid-cols-(?:3|5|6)/);
     expect(ui).not.toContain('overflow-x-auto');
     expect(ui).not.toContain('min-w-[54rem]');
     expect(ui).not.toContain('truncate');
@@ -348,7 +348,7 @@ describe('responsive layout', () => {
     expect(cardUi).toContain('href={data.originalOrderHref}');
     expect(cardUi).toContain('<UserRound');
     expect(cardUi).toContain('<Phone');
-    expect(cardUi).toContain('Customer pays');
+    expect(cardUi).toContain('COD');
     expect(cardData).toContain('row.customerCollectable');
     expect(cardData).not.toContain('row.settlementStatus');
     expect(cardData).not.toContain('row.collectedAmount');

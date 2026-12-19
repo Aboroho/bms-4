@@ -3,7 +3,7 @@ import type { RowActionTarget } from '@/features/orders/components/order-row-act
 import { fromPrismaOrderLabelType } from '@/features/orders/order-labels';
 import type { OrderLabelDisplay } from '@/features/orders/components/order-label-badges';
 import { quantityOutcomeSummary, rowWarnings } from '@/features/orders/components/order-list-card';
-import { formatDate } from '@/lib/dates';
+import { formatDate, formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 import { formatPhone } from '@/lib/validation/phone';
 
@@ -13,6 +13,9 @@ export type OrderListCardData = {
   code: string;
   orderHref: string;
   orderDate: string;
+  createdAtLabel: string;
+  creatorName: string;
+  dispatchedAtLabel: string | null;
   holdUntil?: string;
   labels: OrderLabelDisplay[];
   storeName: string;
@@ -56,6 +59,9 @@ export function buildOrderListCardData(
     code: row.code,
     orderHref: `/orders/${row.id}`,
     orderDate: formatDate(row.orderDate),
+    createdAtLabel: formatDateTime(row.createdAt),
+    creatorName: row.createdByName || 'Not recorded',
+    dispatchedAtLabel: row.dispatchedAt ? formatDate(row.dispatchedAt) : null,
     holdUntil: row.holdUntil ? formatDate(row.holdUntil) : undefined,
     labels: row.labels.map((label) => ({
       id: label.id,
@@ -71,7 +77,7 @@ export function buildOrderListCardData(
     customerName: row.customerName || 'Walk-in customer',
     customerPhone: row.customerPhone,
     customerPhoneLabel: row.customerPhone ? formatPhone(row.customerPhone) : 'No phone',
-    location: [row.deliveryUpazila, row.deliveryDistrict].filter(Boolean).join(', '),
+    location: [row.deliveryDistrict, row.deliveryUpazila].filter(Boolean).join(', '),
     collectableLabel: formatMoney(row.customerCollectable),
     actionTotal: row.customerCollectable.toString(),
     quantityOutcomes: quantityOutcomeSummary(row),
