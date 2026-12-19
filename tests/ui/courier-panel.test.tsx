@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('next/navigation', () => ({ useRouter: () => mocks.router }));
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
-vi.mock('@/features/courier/actions', () => ({
+vi.mock('@/features/courier/server/actions', () => ({
   bookConsignmentAction: mocks.actions.book,
   cancelConsignmentAction: mocks.actions.cancel,
   resumeBookedOrderAction: mocks.actions.resume,
@@ -26,9 +26,9 @@ vi.mock('@/features/courier/actions', () => ({
   simulateDemoTickAction: mocks.actions.demoTick,
   syncCourierStatusAction: mocks.actions.sync,
 }));
-vi.mock('@/features/orders/actions', () => ({ markOrderDispatchedAction: mocks.actions.dispatch }));
+vi.mock('@/features/orders/server/actions', () => ({ markOrderDispatchedAction: mocks.actions.dispatch }));
 
-import { CourierPanel } from '@/features/courier/components/courier-panel';
+import { CourierPanel } from '@/features/courier/ui/components//courier-panel';
 
 afterEach(() => {
   cleanup();

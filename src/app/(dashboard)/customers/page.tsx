@@ -11,7 +11,7 @@ import { filterInputClass } from '@/components/shared/filters-bar';
 import { Button } from '@/components/ui/button';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { listCustomers } from '@/features/customers/service';
-import { CustomerBulkBar } from '@/features/customers/components/customer-bulk-bar';
+import { CustomerBulkBar } from '@/features/customers/ui/components//customer-bulk-bar';
 import { formatPhone } from '@/lib/validation/phone';
 import { formatDate } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';

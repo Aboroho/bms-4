@@ -18,7 +18,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { ThemeToggle } from '@/components/theme-toggle';
 import { cn, initials } from '@/lib/utils';
 import type { ShellStore, ShellUser } from '@/components/layout/app-shell';
-import { signOutAction } from '@/features/auth/actions';
+import { signOutAction } from '@/features/auth/server/actions';
 
 /**
  * The store switcher.

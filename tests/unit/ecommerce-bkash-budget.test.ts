@@ -56,13 +56,13 @@ vi.mock('@/lib/db', () => ({ prisma: mocks.prisma }));
 vi.mock('@/lib/db-utils', () => ({
   withTransaction: vi.fn(async (callback: (tx: typeof mocks.tx) => Promise<unknown>) => callback(mocks.tx)),
 }));
-vi.mock('@/features/ecommerce/credentials', () => ({
+vi.mock('@/features/ecommerce/infrastructure/credentials', () => ({
   decryptEcommerceSecret: (value: string) => value,
   encryptEcommerceSecret: (value: string) => `encrypted:${value}`,
   sha256: (value: string) => `sha256:${value}`,
 }));
 
-import { BkashProviderError, createBkashProviderPayment, testBkashCredentials } from '@/features/ecommerce/bkash';
+import { BkashProviderError, createBkashProviderPayment, testBkashCredentials } from '@/features/ecommerce/infrastructure/bkash';
 
 function makeConfig(siteId: string, environment: TestConfig['bkashEnvironment'] = 'SANDBOX', appKey = 'shared-app-key'): TestConfig {
   return {

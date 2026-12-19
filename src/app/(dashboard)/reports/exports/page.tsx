@@ -8,8 +8,8 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatDateTime } from '@/lib/dates';
-import { listExports } from '@/features/reports/export-jobs';
-import { ProcessQueueButton } from '@/features/reports/components/process-queue-button';
+import { listExports } from '@/features/reports/application/export-jobs';
+import { ProcessQueueButton } from '@/features/reports/ui/components//process-queue-button';
 
 export const metadata: Metadata = { title: 'Report exports' };
 

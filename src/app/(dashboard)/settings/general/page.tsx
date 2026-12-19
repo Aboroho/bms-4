@@ -3,7 +3,7 @@ import { requirePermission } from '@/lib/auth/session';
 import { getSettings } from '@/lib/settings';
 import { PageHeader } from '@/components/shared/page-header';
 import { SectionTabs } from '@/components/shared/section-tabs';
-import { GeneralSettingsForm } from '@/features/settings/components/general-settings-form';
+import { GeneralSettingsForm } from '@/features/settings/ui/components//general-settings-form';
 
 export const metadata: Metadata = { title: 'General settings' };
 

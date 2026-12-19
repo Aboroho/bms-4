@@ -7,9 +7,9 @@ import { withTransaction } from '@/lib/db-utils';
 import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { money } from '@/lib/money';
-import { payableAfterAdvance } from '@/features/orders/pricing';
+import { payableAfterAdvance } from '@/features/orders/domain/pricing';
 import { applyCourierDeliveryPolicy, assertOrderNotCancelledExchange, moveLinesToReady, setCourierStatusFromProvider, stockShortagesFor } from '@/features/orders/service';
-import { canTransitionCourier } from '@/features/orders/status';
+import { canTransitionCourier } from '@/features/orders/domain/status';
 import {
   courierConfigurationSummary,
   getProvider,

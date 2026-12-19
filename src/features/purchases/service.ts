@@ -11,9 +11,9 @@ import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
 import { lineAmount, dec } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
-import { applyMovements, reverseMovements, validateMovements } from '@/features/inventory/service';
-import type { BucketName, MovementInput } from '@/features/inventory/types';
-import { PRODUCT_ATTRIBUTE_IMAGE_SELECT } from '@/features/catalogue/image-inheritance';
+import { applyMovements, reverseMovements, validateMovements } from '@/features/inventory/application/movement.service';
+import type { BucketName, MovementInput } from '@/features/inventory/domain/types';
+import { PRODUCT_ATTRIBUTE_IMAGE_SELECT } from '@/features/catalogue/domain/image-inheritance';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import type {
   DeletePurchaseReceiptInput,
@@ -22,7 +22,7 @@ import type {
   PurchaseHeaderInput,
   PurchaseInput,
   ReceivePurchaseInput,
-} from '@/features/purchases/schemas';
+} from '@/features/purchases/schemas/purchases.schema';
 
 /**
  * Purchase management (policy §3).

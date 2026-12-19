@@ -3,7 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createPurchaseMovementReference, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { applyMovements, getAvailability } from '@/features/inventory/service';
+import { applyMovements, getAvailability } from '@/features/inventory/application/movement.service';
 import { bookConsignment, resumeBookedOrder } from '@/features/courier/service';
 import { DomainError } from '@/lib/errors';
 import { withTransaction } from '@/lib/db-utils';
@@ -18,9 +18,9 @@ import {
   recordLineStatusChanges,
   updateOrder,
 } from '@/features/orders/service';
-import { allowedLineTransitions, deriveOrderStatus, POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/status';
+import { allowedLineTransitions, deriveOrderStatus, POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/domain/status';
 import { getReturnContext } from '@/features/returns/service';
-import { orderProfitDetail } from '@/features/reports/order-profit';
+import { orderProfitDetail } from '@/features/reports/application/queries/order-profit';
 
 /*
  * Dispatch policy (2026-12-14).

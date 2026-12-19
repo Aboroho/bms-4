@@ -23,9 +23,9 @@ vi.mock('@/lib/api/http', () => ({
 vi.mock('@/lib/api/cors', () => ({
   withApiCors: (handler: (request: Request) => Promise<Response>) => handler,
 }));
-vi.mock('@/features/ecommerce/tracking', () => ({ processEcommerceTrackingRetries: mocks.processWebhooks }));
-vi.mock('@/features/ecommerce/event-tracking', () => ({ processEcommerceTrackingEventRetries: mocks.processPlatformEvents }));
-vi.mock('@/features/ecommerce/analytics', () => ({ pruneEcommerceVisitorSessions: mocks.pruneVisitorSessions }));
+vi.mock('@/features/ecommerce/infrastructure/tracking', () => ({ processEcommerceTrackingRetries: mocks.processWebhooks }));
+vi.mock('@/features/ecommerce/application/event-tracking', () => ({ processEcommerceTrackingEventRetries: mocks.processPlatformEvents }));
+vi.mock('@/features/ecommerce/application/queries/analytics', () => ({ pruneEcommerceVisitorSessions: mocks.pruneVisitorSessions }));
 
 import { POST } from '@/app/api/ecommerce/v1/cron/tracking/route';
 

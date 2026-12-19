@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { getSessionUser } from '@/lib/auth/session';
-import { LoginForm } from '@/features/auth/components/login-form';
+import { LoginForm } from '@/features/auth/ui/components//login-form';
 
 export const metadata: Metadata = { title: 'Sign in' };
 

@@ -2,8 +2,8 @@ import { NextResponse } from 'next/server';
 import { apiCorsPreflight, withApiCors } from '@/lib/api/cors';
 import { requirePermission } from '@/lib/auth/session';
 import { toActionResult } from '@/lib/errors';
-import { getExportForDownload } from '@/features/reports/export-jobs';
-import { contentTypeOf } from '@/features/reports/export';
+import { getExportForDownload } from '@/features/reports/application/export-jobs';
+import { contentTypeOf } from '@/features/reports/server/report-export';
 
 /** Streams a finished background export (spec 3). Owned by the requester. */
 async function getReportDownload(request: Request) {

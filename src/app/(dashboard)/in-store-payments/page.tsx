@@ -3,7 +3,7 @@ import { CreditCard } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
 import { requirePermission } from '@/lib/auth/session';
 import { listEligibleInStoreOrders, listInStorePayments } from '@/features/in-store-payments/service';
-import { InStorePaymentsWorkspace } from '@/features/in-store-payments/components/in-store-payments-workspace';
+import { InStorePaymentsWorkspace } from '@/features/in-store-payments/ui/components//in-store-payments-workspace';
 
 export const metadata: Metadata = { title: 'In-Store Payments' };
 

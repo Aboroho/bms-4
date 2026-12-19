@@ -10,8 +10,8 @@ import { filterInputClass } from '@/components/shared/filters-bar';
 import { Pagination } from '@/components/shared/pagination';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
-import { InventoryTable } from '@/features/inventory/components/inventory-table';
-import { getInventoryOverview } from '@/features/inventory/stock-list';
+import { InventoryTable } from '@/features/inventory/ui/components//inventory-table';
+import { getInventoryOverview } from '@/features/inventory/application/queries/stock-list';
 import { formatMoney } from '@/lib/money';
 import { cn } from '@/lib/utils';
 

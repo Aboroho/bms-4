@@ -10,7 +10,7 @@ import { filterInputClass } from '@/components/shared/filters-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { AddPaymentDialog, PaymentWarningChips, SyncPaymentsDialog } from '@/features/payments/components/payment-sync-dialogs';
+import { AddPaymentDialog, PaymentWarningChips, SyncPaymentsDialog } from '@/features/payments/ui/components//payment-sync-dialogs';
 import { listCourierPayments, paymentProviders, paymentQuickCounts, paymentWarnings, type PaymentRow } from '@/features/payments/service';
 import { availableProviders, providerSupportsPayments } from '@/integrations/courier';
 import { formatMoney } from '@/lib/money';

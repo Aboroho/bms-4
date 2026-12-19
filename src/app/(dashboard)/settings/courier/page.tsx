@@ -3,9 +3,9 @@ import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { SectionTabs } from '@/components/shared/section-tabs';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { CourierSettings } from '@/features/courier/components/courier-settings';
-import { DemoSimulator } from '@/features/courier/components/demo-simulator';
-import { CourierEventList } from '@/features/courier/components/courier-event-list';
+import { CourierSettings } from '@/features/courier/ui/components//courier-settings';
+import { DemoSimulator } from '@/features/courier/ui/components//demo-simulator';
+import { CourierEventList } from '@/features/courier/ui/components//courier-event-list';
 import { demoParcelsAwaitingEvent, getCourierSettings, recentCourierEvents } from '@/features/courier/service';
 
 export const metadata: Metadata = { title: 'Courier settings' };

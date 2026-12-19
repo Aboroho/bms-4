@@ -5,7 +5,7 @@ import {
   virtualRackQuantities,
   type ReadyParcelAllocation,
   type ReadyParcelRackStock,
-} from '@/features/inventory/ready-parcel-policy';
+} from '@/features/inventory/domain/policies/ready-parcel.policy';
 
 const stock: ReadyParcelRackStock[] = [
   { rackId: 'rack-1', rackNumber: 1, stockItemId: 'item-a', quantity: 5, version: 2 },

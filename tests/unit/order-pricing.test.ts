@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertCollectedWithinCollectable, lineShare, payableAfterAdvance, priceOrder, priceOrderLine } from '@/features/orders/pricing';
+import { assertCollectedWithinCollectable, lineShare, payableAfterAdvance, priceOrder, priceOrderLine } from '@/features/orders/domain/pricing';
 
 describe('order pricing', () => {
   it('prices lines with quantity and line discounts', () => {

@@ -200,8 +200,8 @@ async function main() {
    * and the large centred dialog above it. The picker renders client-side, so the
    * proof is in its source — a Sheet import creeping back in is the regression.
    */
-  const pickerSource = readFileSync('src/features/orders/components/order-product-picker.tsx', 'utf8');
-  const purchasePickerSource = readFileSync('src/features/purchases/components/purchase-product-picker.tsx', 'utf8');
+  const pickerSource = readFileSync('src/features/orders/ui/components//order-product-picker.tsx', 'utf8');
+  const purchasePickerSource = readFileSync('src/features/purchases/ui/components//purchase-product-picker.tsx', 'utf8');
   const shellSource = readFileSync('src/components/shared/fullscreen-dialog.tsx', 'utf8');
   check('product picker no longer uses a bottom sheet', !/Sheet(Content|Header|Title|Description)?[,\s]/.test(pickerSource));
   /*
@@ -245,9 +245,9 @@ async function main() {
    * attribute photos + the inheritance ladder + a shared picker that takes both
    * an upload and a URL.
    */
-  const productFormSource = readFileSync('src/features/catalogue/components/product-form.tsx', 'utf8');
-  const matrixSource = readFileSync('src/features/catalogue/components/variant-matrix.tsx', 'utf8');
-  const inheritSource = readFileSync('src/features/catalogue/image-inheritance.ts', 'utf8');
+  const productFormSource = readFileSync('src/features/catalogue/ui/components//product-form.tsx', 'utf8');
+  const matrixSource = readFileSync('src/features/catalogue/ui/components//variant-matrix.tsx', 'utf8');
+  const inheritSource = readFileSync('src/features/catalogue/domain/image-inheritance.ts', 'utf8');
   const imagePickerSource = readFileSync('src/components/shared/image-picker.tsx', 'utf8');
   check('product form can attach a photo to an attribute', productFormSource.includes('Attribute images'));
   check('attribute photos are sent with the product', productFormSource.includes('attributeImages'));

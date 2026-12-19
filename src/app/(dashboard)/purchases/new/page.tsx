@@ -1,10 +1,10 @@
 import type { Metadata } from 'next';
 import { requirePermission, getStoreContext, requireStoreAccess } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
-import { PurchaseForm } from '@/features/purchases/components/purchase-form';
+import { PurchaseForm } from '@/features/purchases/ui/components//purchase-form';
 import { getSettings } from '@/lib/settings';
 import { activeSupplierOptions } from '@/features/suppliers/service';
-import { purchasePickerFilters } from '@/features/purchases/picker';
+import { purchasePickerFilters } from '@/features/purchases/application/queries/picker';
 
 export const metadata: Metadata = { title: 'New purchase' };
 

@@ -11,11 +11,11 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
-import { AdjustmentForm } from '@/features/inventory/components/adjustment-form';
-import { AdjustmentActions } from '@/features/inventory/components/adjustment-actions';
-import { ADJUSTMENT_REASON_LABELS } from '@/features/inventory/adjustment-constants';
-import { BUCKET_LABELS } from '@/features/inventory/types';
-import { listAdjustments } from '@/features/inventory/adjustments';
+import { AdjustmentForm } from '@/features/inventory/ui/components//adjustment-form';
+import { AdjustmentActions } from '@/features/inventory/ui/components//adjustment-actions';
+import { ADJUSTMENT_REASON_LABELS } from '@/features/inventory/domain/adjustment.constants';
+import { BUCKET_LABELS } from '@/features/inventory/domain/types';
+import { listAdjustments } from '@/features/inventory/application/adjustments';
 import { formatDateTime } from '@/lib/dates';
 import type { AdjustmentReasonKind, InventoryBucket } from '@prisma/client';
 

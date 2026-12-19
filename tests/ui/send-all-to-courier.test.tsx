@@ -13,12 +13,12 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('next/navigation', () => ({ useRouter: () => mocks.router }));
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
-vi.mock('@/features/orders/actions', () => ({
+vi.mock('@/features/orders/server/actions', () => ({
   bulkBookAllConfirmedAction: mocks.actions.bookAll,
   bulkCourierBookingCandidatesAction: mocks.actions.candidates,
 }));
 
-import { SendAllToCourier } from '@/features/orders/components/send-all-to-courier';
+import { SendAllToCourier } from '@/features/orders/ui/components//send-all-to-courier';
 
 afterEach(() => {
   cleanup();

@@ -12,13 +12,13 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/components/shared/responsive-dialog', () => ({ useIsMobile: () => mocks.mobile }));
-vi.mock('@/features/orders/picker-actions', () => ({
+vi.mock('@/features/orders/server/picker.actions', () => ({
   searchOrderProductsAction: (...args: unknown[]) => mocks.searchProducts(...args),
   orderPickerAvailabilityAction: (...args: unknown[]) => mocks.availability(...args),
 }));
 vi.mock('sonner', () => ({ toast: { error: mocks.toastError, warning: mocks.toastWarning } }));
 
-import { OrderProductPicker } from '@/features/orders/components/order-product-picker';
+import { OrderProductPicker } from '@/features/orders/ui/components//order-product-picker';
 
 const color = {
   attributeId: 'color',

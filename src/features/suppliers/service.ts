@@ -5,7 +5,7 @@ import { withTransaction } from '@/lib/db-utils';
 import { DomainError, NotFoundError } from '@/lib/errors';
 import { nextDocumentNumber } from '@/lib/documents';
 import { recordActivity } from '@/lib/activity';
-import type { SupplierInput } from '@/features/suppliers/schemas';
+import type { SupplierInput } from '@/features/suppliers/schemas/suppliers.schema';
 import type { SessionUser } from '@/lib/auth/session';
 
 /**

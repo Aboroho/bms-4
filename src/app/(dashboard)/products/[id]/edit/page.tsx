@@ -1,8 +1,8 @@
 import type { Metadata } from 'next';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
-import { ProductForm } from '@/features/catalogue/components/product-form';
-import { getCatalogueOptions } from '@/features/catalogue/queries';
+import { ProductForm } from '@/features/catalogue/ui/components//product-form';
+import { getCatalogueOptions } from '@/features/catalogue/application/queries';
 import { getProductDetail, costVisible } from '@/features/catalogue/service';
 import { prisma } from '@/lib/db';
 import { loadOr404 } from '@/lib/not-found';

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getEcommercePlaygroundRoutes } from '@/features/ecommerce/playground-catalog';
+import { getEcommercePlaygroundRoutes } from '@/features/ecommerce/domain/playground-catalog';
 
 const mocks = vi.hoisted(() => {
   class TestApiRequestError extends Error {

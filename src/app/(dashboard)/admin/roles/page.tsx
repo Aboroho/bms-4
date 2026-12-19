@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { SectionTabs } from '@/components/shared/section-tabs';
-import { RoleEditor } from '@/features/admin/components/role-editor';
+import { RoleEditor } from '@/features/admin/ui/components//role-editor';
 import { listRoles } from '@/features/admin/service';
 import { PERMISSIONS } from '@/lib/permissions';
 

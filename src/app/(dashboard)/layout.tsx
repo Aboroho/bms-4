@@ -2,7 +2,7 @@ import { requireUser, getStoreContext } from '@/lib/auth/session';
 import { getSettings } from '@/lib/settings';
 import { prisma } from '@/lib/db';
 import { AppShell } from '@/components/layout/app-shell';
-import { visibleGroups } from '@/features/auth/navigation';
+import { visibleGroups } from '@/features/auth/ui/navigation';
 import { notificationVisibilityWhere } from '@/lib/notifications';
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {

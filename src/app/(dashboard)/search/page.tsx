@@ -6,9 +6,9 @@ import { PageHeader } from '@/components/shared/page-header';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { EmptyState } from '@/components/ui/empty-state';
-import { searchGlobalExact } from '@/features/search/service';
-import { OrderSearchCard } from '@/features/search/components/order-search-card';
-import { MobileProductCard } from '@/features/inventory/components/inventory-table';
+import { searchGlobalExact } from '@/features/search/application/queries/search';
+import { OrderSearchCard } from '@/features/search/ui/components//order-search-card';
+import { MobileProductCard } from '@/features/inventory/ui/components//inventory-table';
 
 export const metadata: Metadata = { title: 'Search' };
 

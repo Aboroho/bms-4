@@ -3,9 +3,9 @@ import { ArrowLeftRight } from 'lucide-react';
 import { requireUser, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { EmptyState } from '@/components/ui/empty-state';
-import { getRackStoreSelection, listRackOptions, listRackTransferItems, parseRackPageNumber } from '@/features/inventory/rack-queries';
-import { RackTransferWorkspace } from '@/features/inventory/components/rack-transfer-workspace';
-import type { RackSectionKey } from '@/features/inventory/components/rack-page-header';
+import { getRackStoreSelection, listRackOptions, listRackTransferItems, parseRackPageNumber } from '@/features/inventory/application/queries/rack-queries';
+import { RackTransferWorkspace } from '@/features/inventory/ui/components//rack-transfer-workspace';
+import type { RackSectionKey } from '@/features/inventory/ui/components//rack-page-header';
 
 export const metadata: Metadata = { title: 'Rack transfer' };
 const PAGE_SIZE = 20;

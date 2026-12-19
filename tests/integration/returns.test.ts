@@ -3,8 +3,8 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { getAvailability } from '@/features/inventory/service';
-import { bulkChangeStatus, previewBulkStatus } from '@/features/orders/bulk';
+import { getAvailability } from '@/features/inventory/application/movement.service';
+import { bulkChangeStatus, previewBulkStatus } from '@/features/orders/application/commands/order-bulk';
 import {
   assertOrderEditable,
   changeOrderStatus,
@@ -32,7 +32,7 @@ import {
   recordReturnAwareLineChanges,
   returnsAndExchanges,
 } from '@/features/returns/service';
-import type { CreateExchangeOrderInput } from '@/features/returns/schemas';
+import type { CreateExchangeOrderInput } from '@/features/returns/schemas/returns.schema';
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;

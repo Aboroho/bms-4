@@ -6,7 +6,7 @@ import { usePathname } from 'next/navigation';
 import { Package2, UserRound } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { NavIcon } from '@/components/layout/nav-icon';
-import type { NavGroup } from '@/features/auth/navigation';
+import type { NavGroup } from '@/features/auth/ui/navigation';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { initials } from '@/lib/utils';

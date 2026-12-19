@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { ItemPicker } from '@/features/purchases/components/item-picker';
+import { ItemPicker } from '@/features/purchases/ui/components//item-picker';
 
 /*
  * The adjustment line's product selector used to flicker: the parent passed a
@@ -13,7 +13,7 @@ import { ItemPicker } from '@/features/purchases/components/item-picker';
  */
 
 const { searchStockItemsAction } = vi.hoisted(() => ({ searchStockItemsAction: vi.fn() }));
-vi.mock('@/features/catalogue/picker-actions', () => ({
+vi.mock('@/features/catalogue/server/picker.actions', () => ({
   searchStockItemsAction: (...args: unknown[]) => searchStockItemsAction(...args),
 }));
 

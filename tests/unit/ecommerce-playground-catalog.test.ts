@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/openapi';
-import { getEcommercePlaygroundRoutes } from '@/features/ecommerce/playground-catalog';
+import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/server/openapi';
+import { getEcommercePlaygroundRoutes } from '@/features/ecommerce/domain/playground-catalog';
 
 describe('Ecommerce OpenAPI-driven playground catalog', () => {
   it('includes every documented path and HTTP operation exactly once', () => {

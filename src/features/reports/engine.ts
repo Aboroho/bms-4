@@ -5,8 +5,8 @@ import { prisma } from '@/lib/db';
 import { dec, money } from '@/lib/money';
 import { businessDateKey, businessDayRange } from '@/lib/dates';
 import type { SessionUser } from '@/lib/auth/session';
-import { reportBySlug, type ReportDefinition, type ReportFrequency } from '@/features/reports/catalogue';
-import { computeOrderProfitSnapshot } from '@/features/orders/profit';
+import { reportBySlug, type ReportDefinition, type ReportFrequency } from '@/features/reports/domain/report-catalogue';
+import { computeOrderProfitSnapshot } from '@/features/orders/domain/profit';
 
 /**
  * The report engine (spec 3).

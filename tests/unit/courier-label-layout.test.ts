@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_INVOICE_SETTINGS, invoiceSettingsSchema, parseInvoiceSettings } from '@/features/pos/invoice-settings';
+import { DEFAULT_INVOICE_SETTINGS, invoiceSettingsSchema, parseInvoiceSettings } from '@/features/pos/schemas/invoice-settings.schema';
 import {
   COURIER_LABEL_MIN_FONT_PT,
   formatCourierLabelItem,
   layoutCourierLabelItems,
   wrappedCourierTextLines,
   type CourierLabelItem,
-} from '@/features/pos/courier-label-layout';
+} from '@/features/pos/domain/courier-label-layout';
 
 const measure = (text: string, fontSizePt: number) => text.length * fontSizePt * 0.55;
 

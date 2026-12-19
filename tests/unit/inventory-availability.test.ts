@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { onHandOf, sellableOf } from '@/features/inventory/availability';
+import { onHandOf, sellableOf } from '@/features/inventory/domain/availability';
 
 describe('inventory availability buckets', () => {
   it('derives physical on-hand from stored Available and Booked balances', () => {

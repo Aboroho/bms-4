@@ -1,9 +1,9 @@
 import type { Metadata } from 'next';
 import { notFound, redirect } from 'next/navigation';
 import { getSessionUser } from '@/lib/auth/session';
-import { buildOrderInvoiceViewModel } from '@/features/pos/invoice';
-import { getInvoiceSettings } from '@/features/pos/queries';
-import { InvoicePrintView } from '@/features/pos/components/invoice-print-view';
+import { buildOrderInvoiceViewModel } from '@/features/pos/application/queries/invoice';
+import { getInvoiceSettings } from '@/features/pos/application/queries';
+import { InvoicePrintView } from '@/features/pos/ui/components//invoice-print-view';
 
 export const metadata: Metadata = { title: 'Print invoice' };
 

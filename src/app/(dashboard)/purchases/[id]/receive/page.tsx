@@ -6,9 +6,9 @@ import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
-import { ReceiveForm } from '@/features/purchases/components/receive-form';
+import { ReceiveForm } from '@/features/purchases/ui/components//receive-form';
 import { getPurchaseDetail } from '@/features/purchases/service';
-import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
+import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/domain/image-inheritance';
 import { toDateInputValue } from '@/lib/dates';
 import { loadOr404 } from '@/lib/not-found';
 

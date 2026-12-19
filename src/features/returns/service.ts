@@ -10,22 +10,22 @@ import { recordActivity } from '@/lib/activity';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { nextDocumentNumber } from '@/lib/documents';
 import { dec, money } from '@/lib/money';
-import { reverseMovements } from '@/features/inventory/service';
+import { reverseMovements } from '@/features/inventory/application/movement.service';
 import { parseBusinessDate } from '@/lib/dates';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import type { PermissionKey } from '@/lib/permissions';
 import { assertOrderNotCancelledExchange, recordLineStatusChangesTx, recalculateOrderTotals, type LineStatusChange } from '@/features/orders/service';
-import { rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/line-service';
-import { lockCourierPaymentRow, lockInStorePaymentRow, lockOrderRow, recalculateOrderFinancials } from '@/features/financials/recalculation';
-import { applyLineTransitions } from '@/features/orders/line-service';
-import { canTransitionLine, LINE_STATUS_LABELS } from '@/features/orders/status';
-import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/status-rules';
+import { rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/application/commands/order-lines';
+import { lockCourierPaymentRow, lockInStorePaymentRow, lockOrderRow, recalculateOrderFinancials } from '@/features/financials/application/workflows/recalculation';
+import { applyLineTransitions } from '@/features/orders/application/commands/order-lines';
+import { canTransitionLine, LINE_STATUS_LABELS } from '@/features/orders/domain/status';
+import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/domain/policies/order-status.policy';
 import type {
   CreateExchangeOrderInput,
   CreateReturnInput,
   ReceiveExchangeGoodsInput,
   RecordRefundInput,
-} from '@/features/returns/schemas';
+} from '@/features/returns/schemas/returns.schema';
 
 /**
  * Returns, exchanges and refunds (policy §9).

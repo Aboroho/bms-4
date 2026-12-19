@@ -2,13 +2,13 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { requireUser, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
-import { OrderForm, type OrderFormInitial } from '@/features/orders/components/order-form';
+import { OrderForm, type OrderFormInitial } from '@/features/orders/ui/components//order-form';
 import { assertOrderEditable, getOrderDetail } from '@/features/orders/service';
-import { purchasePickerFilters } from '@/features/purchases/picker';
-import { getAvailability } from '@/features/inventory/service';
+import { purchasePickerFilters } from '@/features/purchases/application/queries/picker';
+import { getAvailability } from '@/features/inventory/application/movement.service';
 import { dec } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
-import { lineStatusHoldsReservation } from '@/features/orders/status';
+import { lineStatusHoldsReservation } from '@/features/orders/domain/status';
 import { isDomainError } from '@/lib/errors';
 
 export const metadata: Metadata = { title: 'Edit order' };

@@ -4,7 +4,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
-import { ChangePasswordForm } from '@/features/auth/components/change-password-form';
+import { ChangePasswordForm } from '@/features/auth/ui/components//change-password-form';
 import { THEME } from '@/lib/theme';
 import { permissionLabel } from '@/lib/permissions';
 

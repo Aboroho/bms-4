@@ -31,22 +31,22 @@ vi.mock('sonner', () => ({
   toast: Object.assign(vi.fn(), { success: toastSuccess, error: toastError, warning: vi.fn(), message: vi.fn() }),
 }));
 
-vi.mock('@/features/orders/actions', () => ({
+vi.mock('@/features/orders/server/actions', () => ({
   createOrderAction: (...args: unknown[]) => createOrderAction(...args),
   updateOrderAction: (...args: unknown[]) => updateOrderAction(...args),
 }));
 
-vi.mock('@/features/orders/picker-actions', () => ({
+vi.mock('@/features/orders/server/picker.actions', () => ({
   orderPickerAvailabilityAction: vi.fn(async () => ({ ok: true, data: {} })),
 }));
 
-vi.mock('@/features/customers/actions', () => ({
+vi.mock('@/features/customers/server/actions', () => ({
   pendingOrdersAction: async () => ({ ok: true, data: [] }),
   lookupCustomersAction: async () => ({ ok: true, data: [] }),
   searchCustomersAction: async () => ({ ok: true, data: [] }),
 }));
 
-vi.mock('@/features/returns/actions', () => ({
+vi.mock('@/features/returns/server/actions', () => ({
   createExchangeOrderAction: (...args: unknown[]) => createExchangeOrderAction(...args),
 }));
 
@@ -55,7 +55,7 @@ vi.mock('@/features/returns/actions', () => ({
  * Replacing it with a single button keeps this test about the submit path —
  * everything from the customer fields to the server call is the real component.
  */
-vi.mock('@/features/orders/components/order-product-picker', () => ({
+vi.mock('@/features/orders/ui/components//order-product-picker', () => ({
   OrderProductPicker: ({ onLinesChange, lines }: { onLinesChange: (lines: unknown[]) => void; lines: unknown[] }) => (
     <button
       type="button"
@@ -82,7 +82,7 @@ vi.mock('@/features/orders/components/order-product-picker', () => ({
   ),
 }));
 
-import { OrderForm } from '@/features/orders/components/order-form';
+import { OrderForm } from '@/features/orders/ui/components//order-form';
 
 const stores = [{ id: 'store-1', name: 'Main Store' }];
 

@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { Layers } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
 import { requirePermission } from '@/lib/auth/session';
-import { AccountingBatchesWorkspace } from '@/features/accounting-batches/components/accounting-batches-workspace';
+import { AccountingBatchesWorkspace } from '@/features/accounting-batches/ui/components//accounting-batches-workspace';
 import { listAccountingBatchCandidates, listAccountingBatches } from '@/features/accounting-batches/service';
 import { businessDateKey } from '@/lib/dates';
 

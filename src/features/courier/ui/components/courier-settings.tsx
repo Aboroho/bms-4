@@ -1,0 +1,252 @@
+'use client';
+
+import * as React from 'react';
+import { useRouter } from 'next/navigation';
+import { toast } from 'sonner';
+import { FlaskConical, PlugZap, Save, Trash2, Webhook } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { clearCourierAccountAction, saveCourierAccountAction, testCourierConnectionAction } from '@/features/courier/server/actions';
+
+type CredentialField = {
+  key: string;
+  label: string;
+  hint?: string;
+  placeholder?: string;
+  secret?: boolean;
+  required?: boolean;
+  inputType?: 'text' | 'password' | 'url';
+  maxLength?: number;
+};
+
+type ProviderInfo = {
+  id: string;
+  name: string;
+  docsUrl: string | null;
+  description: string;
+  credentialFields: CredentialField[];
+  capabilities: string[];
+};
+
+type AccountView = {
+  provider: string;
+  isActive: boolean;
+  isDefault: boolean;
+  webhookUrl: string | null;
+  fields: Record<string, string | null>;
+} | null;
+
+type ProviderState = {
+  provider: ProviderInfo;
+  account: AccountView;
+  configured: boolean;
+  effective: boolean;
+  isActive: boolean;
+  isDefault: boolean;
+  webhookConfigured: boolean;
+  supportsPayments: boolean;
+};
+
+/** Provider-neutral settings for every adapter registered in code. */
+export function CourierSettings({
+  providers,
+  effective,
+  demoAllowed,
+  webhookPath,
+}: {
+  providers: ProviderState[];
+  effective: { provider: string; name: string; source: string } | null;
+  demoAllowed: boolean;
+  webhookPath: string;
+}) {
+  const needsSetup = !effective || effective.source === 'demo';
+  return (
+    <div className="space-y-4">
+      <Card className={needsSetup ? 'border-warning/40 bg-warning/5' : 'border-success/30 bg-success/5'}>
+        <CardContent className="flex flex-wrap items-start gap-3 p-4 text-sm">
+          <Webhook className="mt-0.5 size-4 shrink-0" />
+          <div className="min-w-0 flex-1 space-y-1">
+            {effective ? (
+              <p>
+                New orders use <strong>{effective.name}</strong>
+                {effective.source === 'demo' ? ' — the development simulator, because no live provider is configured.' : '.'}
+              </p>
+            ) : (
+              <p>No courier is configured and the simulator is disabled, so booking an order will be refused.</p>
+            )}
+            {needsSetup ? (
+              <p className="text-xs text-muted-foreground">
+                Configure one or more registered providers below, then choose the default for new bookings.
+                {demoAllowed ? ' Development builds can fall back to the simulator.' : ''}
+              </p>
+            ) : null}
+            <p className="font-mono text-[11px] text-muted-foreground">Webhook endpoint pattern: {webhookPath}/&lt;provider&gt;</p>
+          </div>
+        </CardContent>
+      </Card>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        {providers.map((state) => (
+          <ProviderCard key={state.provider.id} state={state} demoAllowed={demoAllowed} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const CORE_FIELDS = new Set(['apiKey', 'secretKey', 'baseUrl', 'webhookSecret', 'paymentApiPath']);
+const LEGACY_SECRET_FIELDS = new Set(['apiKey', 'secretKey', 'webhookSecret']);
+
+function ProviderCard({ state, demoAllowed }: { state: ProviderState; demoAllowed: boolean }) {
+  const router = useRouter();
+  const { provider, account } = state;
+  const isDemo = provider.id === 'demo';
+  const disabled = isDemo && !demoAllowed;
+  const canBook = provider.capabilities.includes('booking');
+  const [isActive, setIsActive] = React.useState(state.isActive);
+  const [isDefault, setIsDefault] = React.useState(state.isDefault);
+  const [fieldValues, setFieldValues] = React.useState<Record<string, string>>({});
+  const [pending, startTransition] = React.useTransition();
+  const [testing, setTesting] = React.useState(false);
+
+  React.useEffect(() => {
+    setIsActive(state.isActive);
+    setIsDefault(state.isDefault);
+    setFieldValues({});
+  }, [state.isActive, state.isDefault, state.account]);
+
+  const save = (event: React.FormEvent) => {
+    event.preventDefault();
+    const entered = Object.fromEntries(provider.credentialFields.map((field) => [
+      field.key,
+      fieldValues[field.key] ?? (field.secret || LEGACY_SECRET_FIELDS.has(field.key) ? '' : account?.fields[field.key] ?? ''),
+    ]));
+    startTransition(async () => {
+      const result = await saveCourierAccountAction({
+        provider: provider.id,
+        isActive,
+        isDefault,
+        apiKey: entered.apiKey,
+        secretKey: entered.secretKey,
+        baseUrl: entered.baseUrl,
+        webhookSecret: entered.webhookSecret,
+        paymentApiPath: entered.paymentApiPath,
+        webhookUrl: account?.webhookUrl ?? null,
+        providerFields: Object.fromEntries(Object.entries(entered).filter(([key]) => !CORE_FIELDS.has(key))),
+      });
+      if (result.ok) {
+        toast.success(`${provider.name} settings saved.`);
+        setFieldValues({});
+        router.refresh();
+      } else {
+        toast.error(result.fieldErrors ? Object.values(result.fieldErrors).flat()[0] ?? result.error : result.error);
+      }
+    });
+  };
+
+  const clear = () => {
+    startTransition(async () => {
+      const result = await clearCourierAccountAction({ provider: provider.id });
+      if (result.ok) {
+        toast.success(`${provider.name} account removed.`);
+        setIsActive(false);
+        setIsDefault(false);
+        setFieldValues({});
+        router.refresh();
+      } else {
+        toast.error(result.error);
+      }
+    });
+  };
+
+  const testConnection = () => {
+    setTesting(true);
+    startTransition(async () => {
+      const result = await testCourierConnectionAction({ provider: provider.id });
+      if (result.ok) toast.success(result.data.message);
+      else toast.error(result.error);
+      setTesting(false);
+      router.refresh();
+    });
+  };
+
+  return (
+    <Card className={state.effective ? 'border-primary/40' : undefined}>
+      <CardHeader className="pb-3">
+        <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+          {isDemo ? <FlaskConical className="size-4" /> : null}
+          {provider.name}
+          {state.effective ? <Badge variant="success">In use</Badge> : null}
+          {disabled ? <Badge variant="muted">Development only</Badge> : null}
+          {account && !state.configured && isActive ? <Badge variant="warning">Incomplete</Badge> : null}
+          {provider.capabilities.includes('webhooks') && !state.webhookConfigured ? <Badge variant="warning">Webhook not configured</Badge> : null}
+        </CardTitle>
+        <CardDescription>{provider.description}</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form onSubmit={save} className="space-y-3">
+          {provider.credentialFields.map((field) => (
+            <div key={field.key} className="space-y-1.5">
+              <Label htmlFor={`${provider.id}-${field.key}`} className="text-xs">
+                {field.label}{field.required ? ' *' : ''}
+              </Label>
+              <Input
+                id={`${provider.id}-${field.key}`}
+                type={field.secret || LEGACY_SECRET_FIELDS.has(field.key) ? 'password' : field.inputType ?? 'text'}
+                value={fieldValues[field.key] ?? (field.secret || LEGACY_SECRET_FIELDS.has(field.key) ? '' : account?.fields[field.key] ?? '')}
+                onChange={(event) => setFieldValues((current) => ({ ...current, [field.key]: event.target.value }))}
+                disabled={disabled || pending || testing}
+                placeholder={account?.fields[field.key] ?? field.placeholder ?? (field.secret ? 'Stored securely; leave blank to keep the current value' : field.hint ?? 'Optional')}
+                maxLength={field.maxLength}
+                autoComplete="off"
+              />
+              {field.hint ? <p className="text-[11px] text-muted-foreground">{field.hint}</p> : null}
+            </div>
+          ))}
+
+          {state.supportsPayments ? (
+            <div className="rounded-md border bg-muted/30 p-2 text-[11px] text-muted-foreground">
+              This provider exposes payment statements to the existing reconciliation workflow.
+            </div>
+          ) : null}
+
+          {!canBook ? <p className="text-[11px] text-muted-foreground">This provider cannot create courier bookings. Record external/manual parcels from the order instead.</p> : null}
+          <div className="flex flex-wrap items-center gap-4 pt-1">
+            <label className="flex items-center gap-2 text-xs">
+              <Checkbox checked={isActive} onCheckedChange={(checked) => {
+                const active = checked === true;
+                setIsActive(active);
+                if (!active) setIsDefault(false);
+              }} disabled={disabled || pending || testing || !canBook} />
+              Active
+            </label>
+            <label className="flex items-center gap-2 text-xs">
+              <Checkbox checked={isDefault} onCheckedChange={(checked) => setIsDefault(checked === true)} disabled={disabled || pending || testing || !canBook || !isActive} />
+              Default for new bookings
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <Button type="submit" size="sm" loading={pending && !testing} disabled={disabled || pending || testing}>
+              <Save className="size-3.5" /> Save
+            </Button>
+            {provider.capabilities.includes('connectionTest') ? (
+              <Button type="button" size="sm" variant="outline" onClick={testConnection} loading={testing} disabled={disabled || pending || testing || !state.configured}>
+                <PlugZap className="size-3.5" /> Test connection
+              </Button>
+            ) : null}
+            {account ? (
+              <Button type="button" size="sm" variant="ghost" onClick={clear} disabled={pending || testing}>
+                <Trash2 className="size-3.5" /> Remove
+              </Button>
+            ) : null}
+          </div>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}

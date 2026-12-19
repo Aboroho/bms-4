@@ -3,7 +3,7 @@ import { apiFailure, apiSuccess, ApiRequestError, requireApiPermission, requireA
 import { withApiCors } from '@/lib/api/cors';
 import { handleEcommerceApiRequest } from '@/lib/ecommerce/api';
 import { createShortLivedPlaygroundCredential, deleteShortLivedPlaygroundCredential } from '@/features/ecommerce/service';
-import { getEcommercePlaygroundRoutes } from '@/features/ecommerce/playground-catalog';
+import { getEcommercePlaygroundRoutes } from '@/features/ecommerce/domain/playground-catalog';
 
 export const dynamic = 'force-dynamic';
 

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { PageHeader } from '@/components/shared/page-header';
-import { EcommerceApiDocs } from '@/features/ecommerce/components/admin';
+import { EcommerceApiDocs } from '@/features/ecommerce/ui/components//admin';
 import { requirePermission } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Ecommerce API documentation' };

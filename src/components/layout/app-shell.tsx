@@ -11,8 +11,8 @@ import { SidebarNav } from "@/components/layout/sidebar";
 import { NavIcon } from "@/components/layout/nav-icon";
 import { NavigationProgress } from "@/components/shared/navigation-progress";
 import { StoreSelect, Topbar } from "@/components/layout/topbar";
-import type { NavGroup } from "@/features/auth/navigation";
-import { setActiveStoreAction } from "@/features/auth/store-actions";
+import type { NavGroup } from "@/features/auth/ui/navigation";
+import { setActiveStoreAction } from "@/features/auth/server/store.actions";
 import { toast } from "sonner";
 
 export type ShellUser = {

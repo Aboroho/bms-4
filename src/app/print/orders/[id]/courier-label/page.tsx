@@ -1,9 +1,9 @@
 import type { Metadata } from 'next';
 import { notFound, redirect } from 'next/navigation';
 import { getSessionUser } from '@/lib/auth/session';
-import { getInvoiceSettings } from '@/features/pos/queries';
-import { loadSingleCourierInvoicePrintRow } from '@/features/pos/courier-invoice';
-import { CourierInvoicePrintView } from '@/features/pos/components/courier-invoice-label';
+import { getInvoiceSettings } from '@/features/pos/application/queries';
+import { loadSingleCourierInvoicePrintRow } from '@/features/pos/application/queries/courier-invoice';
+import { CourierInvoicePrintView } from '@/features/pos/ui/components//courier-invoice-label';
 
 export const metadata: Metadata = { title: 'Print courier label' };
 

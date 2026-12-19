@@ -3,10 +3,10 @@ import { apiCorsPreflight, withApiCors } from '@/lib/api/cors';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { defaultReportRange } from '@/lib/dates';
 import { toActionResult } from '@/lib/errors';
-import { reportBySlug } from '@/features/reports/catalogue';
+import { reportBySlug } from '@/features/reports/domain/report-catalogue';
 import { runReport, type ReportFilters } from '@/features/reports/engine';
-import { contentTypeOf, exportBytes, needsBackgroundExport, reportFileName, type ExportFormat } from '@/features/reports/export';
-import { enqueueExport, parseFilters } from '@/features/reports/export-jobs';
+import { contentTypeOf, exportBytes, needsBackgroundExport, reportFileName, type ExportFormat } from '@/features/reports/server/report-export';
+import { enqueueExport, parseFilters } from '@/features/reports/application/export-jobs';
 
 /**
  * Report export (spec 3). Re-checks permissions here because route handlers

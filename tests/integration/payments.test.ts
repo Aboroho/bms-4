@@ -4,7 +4,7 @@ import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { createOrder, setCourierStatusFromProvider } from '@/features/orders/service';
-import { computeOrderProfitSnapshot } from '@/features/orders/profit';
+import { computeOrderProfitSnapshot } from '@/features/orders/domain/profit';
 import {
   getCourierPayment,
   getCourierPaymentReconciliationDetails,

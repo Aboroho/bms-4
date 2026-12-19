@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DISTRICTS } from '@/lib/geo/bd-locations';
-import { calculateEcommerceDeliveryCharge, previewEcommerceDistrictDeliveryRates } from '@/features/ecommerce/delivery-policy';
+import { calculateEcommerceDeliveryCharge, previewEcommerceDistrictDeliveryRates } from '@/features/ecommerce/domain/policies/delivery.policy';
 
 const config = {
   defaultDeliveryCharge: '100.00',

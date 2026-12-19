@@ -11,8 +11,8 @@ import {
   authenticateEcommerceRequest,
   requireEcommerceScope,
   type EcommerceApiContext,
-} from '@/features/ecommerce/credentials';
-import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/openapi';
+} from '@/features/ecommerce/infrastructure/credentials';
+import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/server/openapi';
 import {
   ecommerceAddressSchema,
   ecommerceBkashCheckoutSchema,
@@ -34,7 +34,7 @@ import {
   ecommerceRegisterSchema,
   ecommerceTrackingBatchSchema,
   ecommerceTrackingEventSchema,
-} from '@/features/ecommerce/schemas';
+} from '@/features/ecommerce/schemas/ecommerce.schema';
 import { DISTRICTS, DIVISIONS, upazilasOf } from '@/lib/geo/bd-locations';
 import {
   addEcommerceCustomerAddress,
@@ -73,9 +73,9 @@ import {
   validateEcommerceCart,
   validatePublicEcommerceCoupon,
 } from '@/features/ecommerce/service';
-import { getPublicEcommerceTrackingConfig, storeEcommerceTrackingEvent, storeEcommerceTrackingEvents } from '@/features/ecommerce/event-tracking';
-import { assertEcommerceStorefrontOrigin, recordEcommerceVisitorHeartbeat } from '@/features/ecommerce/analytics';
-import { completeEcommerceBkashCallback, getEcommerceBkashPaymentStatus, listEcommercePaymentMethods, startEcommerceBkashCheckout } from '@/features/ecommerce/payments';
+import { getPublicEcommerceTrackingConfig, storeEcommerceTrackingEvent, storeEcommerceTrackingEvents } from '@/features/ecommerce/application/event-tracking';
+import { assertEcommerceStorefrontOrigin, recordEcommerceVisitorHeartbeat } from '@/features/ecommerce/application/queries/analytics';
+import { completeEcommerceBkashCallback, getEcommerceBkashPaymentStatus, listEcommercePaymentMethods, startEcommerceBkashCheckout } from '@/features/ecommerce/application/payments';
 import { recordRuntimeOperation } from '@/lib/db-query-profiler';
 
 const MAX_JSON_BYTES = 1_048_576;

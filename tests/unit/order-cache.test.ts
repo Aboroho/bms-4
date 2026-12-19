@@ -13,7 +13,7 @@ import {
   type OrderDetailCacheInvalidation,
   type OrderDetailCacheStore,
   type OrderDetailCacheWrite,
-} from '@/features/orders/order-cache-core';
+} from '@/features/orders/infrastructure/cache/order-cache-core';
 
 const secret = 'order-cache-test-secret-that-is-long-enough';
 const prefix = 'unit';

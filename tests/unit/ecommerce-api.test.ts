@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 let handleEcommerceApiRequest: (request: Request, path: string[]) => Promise<Response>;
-let cryptoHelpers: typeof import('@/features/ecommerce/credentials');
+let cryptoHelpers: typeof import('@/features/ecommerce/infrastructure/credentials');
 let ecommercePrisma: typeof import('@/lib/db')['prisma'];
 
 beforeAll(async () => {
@@ -9,7 +9,7 @@ beforeAll(async () => {
   process.env.DATABASE_URL ??= 'postgresql://unit:unit@127.0.0.1:5432/bms_unit_test';
   process.env.ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY = '4d70a2c9f85b3e61d4c02a78ef9b51364a7c0d2e5f9183b6a4c07d9e2f5b8163';
   const api = await import('@/lib/ecommerce/api');
-  cryptoHelpers = await import('@/features/ecommerce/credentials');
+  cryptoHelpers = await import('@/features/ecommerce/infrastructure/credentials');
   ecommercePrisma = (await import('@/lib/db')).prisma;
   handleEcommerceApiRequest = api.handleEcommerceApiRequest;
   if (oldDatabaseUrl === undefined) delete process.env.DATABASE_URL;

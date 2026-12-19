@@ -14,20 +14,20 @@ import type { SessionUser } from '@/lib/auth/session';
 import type { PermissionKey } from '@/lib/permissions';
 import { canonicalDistrict, isKnownDistrict } from '@/lib/geo/bd-locations';
 import { dec } from '@/lib/money';
-import { buildAssociatedAvailabilityMap, findConfiguredOrderStore, isAggregateStockSufficient, storefrontOrderStatus } from '@/features/ecommerce/store-policy';
-import { calculateEcommerceDeliveryCharge, parseEcommerceShippingRules, previewEcommerceDistrictDeliveryRates } from '@/features/ecommerce/delivery-policy';
-import { priceOrder } from '@/features/orders/pricing';
+import { buildAssociatedAvailabilityMap, findConfiguredOrderStore, isAggregateStockSufficient, storefrontOrderStatus } from '@/features/ecommerce/domain/policies/store.policy';
+import { calculateEcommerceDeliveryCharge, parseEcommerceShippingRules, previewEcommerceDistrictDeliveryRates } from '@/features/ecommerce/domain/policies/delivery.policy';
+import { priceOrder } from '@/features/orders/domain/pricing';
 import { recordActivity } from '@/lib/activity';
 import { createCustomer, updateCustomer } from '@/features/customers/service';
-import type { CustomerInput } from '@/features/customers/schemas';
+import type { CustomerInput } from '@/features/customers/schemas/customers.schema';
 import { changeOrderStatus, createOrder, type EcommerceOrderCreateContext } from '@/features/orders/service';
 import {
   createApiCredentialSecret,
   encryptEcommerceSecret,
   sha256,
   type EcommerceApiContext,
-} from '@/features/ecommerce/credentials';
-import { assertHttpsPublicWebhookUrl } from '@/features/ecommerce/webhook-security';
+} from '@/features/ecommerce/infrastructure/credentials';
+import { assertHttpsPublicWebhookUrl } from '@/features/ecommerce/infrastructure/webhook-security';
 import type {
   CreateEcommerceSiteInput,
   EcommerceBkashCheckoutInput,
@@ -36,7 +36,7 @@ import type {
   EcommercePlaceOrderInput,
   EcommerceRegisterInput,
   UpdateEcommerceSiteInput,
-} from '@/features/ecommerce/schemas';
+} from '@/features/ecommerce/schemas/ecommerce.schema';
 
 const CUSTOMER_SESSION_DAYS = 30;
 const MAX_FEED_ITEMS = 5000;
@@ -1460,7 +1460,7 @@ export async function placeEcommerceOrder(
   // transaction. Playground/test credentials never emit live provider events.
   if (!context.isTest && paymentMethod === 'COD' && !options.deferPurchaseTracking) {
     try {
-      const { enqueueEcommercePurchaseEvent } = await import('@/features/ecommerce/event-tracking');
+      const { enqueueEcommercePurchaseEvent } = await import('@/features/ecommerce/application/event-tracking');
       await enqueueEcommercePurchaseEvent(context, result.id, result.purchaseEventId);
     } catch (error) {
       console.error('[ecommerce-tracking] Purchase mapping/enqueue failed', error instanceof Error ? error.name : 'UnknownError');

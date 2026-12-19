@@ -11,15 +11,17 @@ import fs from 'node:fs';
 const protectedFiles = new Map([
   // Reviewed Ready Parcel lifecycle: Packaged remains a Booked reservation,
   // is system-assigned only, and supports dispatch plus pre-dispatch release paths.
-  ['src/features/orders/status-rules.ts', '9ff2b3b9da7bcc689ebfd6df96070289e3461528e4c7180e000de0ea5bd92cd3'],
+  ['src/features/orders/domain/policies/order-status.policy.ts', '9ff2b3b9da7bcc689ebfd6df96070289e3461528e4c7180e000de0ea5bd92cd3'],
   // Ready Parcel changes rack stock without posting a ledger movement. Dispatch
   // posts the movement once and suppresses only the duplicate pending rack-out.
-  ['src/features/orders/line-service.ts', 'ef75b7dd99eb2b0ad986ea472a9c164364582e965af69ebae40855feaf5ebcb6'],
-  ['src/features/orders/pricing.ts', '80b2429eb93374fec6022efe08f8481c052f0626ed151e33c15bae64316253f7'],
+  // 2026-12 restructure: moved from src/features/orders/line-service.ts; import-specifier-only change (verified), baseline refreshed.
+  ['src/features/orders/application/commands/order-lines.ts', 'c5b759854b785a6600f39b1070f64a792e3666cb972157f5bb81b2259232b361'],
+  ['src/features/orders/domain/pricing.ts', '80b2429eb93374fec6022efe08f8481c052f0626ed151e33c15bae64316253f7'],
   // Pinned inventory policy includes the reviewed PostgreSQL implementation
   // and Ready Parcel's no-duplicate-pending-rack-out dispatch exception.
-  ['src/features/inventory/service.ts', 'aec8d4c87b8a44acb5e596623454f043a96afceb714639d1cd0b865a4d899646'],
-  ['src/features/inventory/availability.ts', 'cb9e314317af54ea8a45a6748039afad2465e579a92615ebe68e68e341f13e4a'],
+  // 2026-12 restructure: moved from src/features/inventory/service.ts; import-specifier-only change (verified), baseline refreshed.
+  ['src/features/inventory/application/movement.service.ts', 'e7f6d347de4f5e506e68f7ac3b2b2f4f27047ccd06d8420e5880fe88f1ea6214'],
+  ['src/features/inventory/domain/availability.ts', 'cb9e314317af54ea8a45a6748039afad2465e579a92615ebe68e68e341f13e4a'],
 ]);
 
 const changed = [];

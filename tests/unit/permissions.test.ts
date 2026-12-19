@@ -8,8 +8,8 @@ import {
   permissionLabel,
   type PermissionKey,
 } from '@/lib/permissions';
-import { canResolveDeliveryAttention } from '@/features/orders/permissions';
-import { visibleGroups } from '@/features/auth/navigation';
+import { canResolveDeliveryAttention } from '@/features/orders/domain/permissions';
+import { visibleGroups } from '@/features/auth/ui/navigation';
 
 const REQUIRED_ADMIN_ONLY = [
   'inventory.override',

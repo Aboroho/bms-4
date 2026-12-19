@@ -4,11 +4,11 @@ import { createTestClient } from './setup';
 import { createAttribute, createCategory, createPurchaseMovementReference, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct, getProductDetail, updateProduct } from '@/features/catalogue/service';
 import { withTransaction } from '@/lib/db-utils';
-import { applyMovements } from '@/features/inventory/service';
-import { orderPickerProduct } from '@/features/orders/picker';
-import { listPurchasePickerProducts, purchasePickerProduct } from '@/features/purchases/picker';
-import { searchStockItems } from '@/features/catalogue/queries';
-import type { CreateProductInput } from '@/features/catalogue/schemas';
+import { applyMovements } from '@/features/inventory/application/movement.service';
+import { orderPickerProduct } from '@/features/orders/application/queries/picker';
+import { listPurchasePickerProducts, purchasePickerProduct } from '@/features/purchases/application/queries/picker';
+import { searchStockItems } from '@/features/catalogue/application/queries';
+import type { CreateProductInput } from '@/features/catalogue/schemas/catalogue.schema';
 
 let prisma: PrismaClient;
 let user: Awaited<ReturnType<typeof createUserContext>>;

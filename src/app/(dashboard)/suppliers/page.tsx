@@ -9,8 +9,8 @@ import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-f
 import { filterInputClass } from '@/components/shared/filters-bar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { SupplierDialog } from '@/features/suppliers/components/supplier-dialog';
-import { SupplierRowActions } from '@/features/suppliers/components/supplier-actions';
+import { SupplierDialog } from '@/features/suppliers/ui/components//supplier-dialog';
+import { SupplierRowActions } from '@/features/suppliers/ui/components//supplier-actions';
 import { listSuppliers } from '@/features/suppliers/service';
 import { formatPhone } from '@/lib/validation/phone';
 

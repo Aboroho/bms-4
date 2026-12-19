@@ -9,12 +9,12 @@ import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { dec, money, sum } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 import type { SessionUser } from '@/lib/auth/session';
-import type { CourierPaymentInput } from '@/features/payments/schemas';
+import type { CourierPaymentInput } from '@/features/payments/schemas/payments.schema';
 import { getProvider, providerCredentials, providerSupportsPayments } from '@/integrations/courier';
 import { fetchCourierPayment as fetchPaymentFromAdapter, listCourierPaymentSummaries, normalizeCourierPaymentId } from '@/integrations/courier/service';
 import type { CourierCredentials, CourierPaymentConsignment, CourierPaymentSnapshot, CourierPaymentSummary, CourierPaymentUnmatchedRow, CourierProvider } from '@/integrations/courier/types';
-import { ORDER_FINANCIAL_SELECT, lockCourierPaymentRow, lockOrderRow, recalculateOrderFinancials, refreshCourierPaymentSummary } from '@/features/financials/recalculation';
-import { computeOrderProfitSnapshot } from '@/features/orders/profit';
+import { ORDER_FINANCIAL_SELECT, lockCourierPaymentRow, lockOrderRow, recalculateOrderFinancials, refreshCourierPaymentSummary } from '@/features/financials/application/workflows/recalculation';
+import { computeOrderProfitSnapshot } from '@/features/orders/domain/profit';
 
 /**
  * Courier settlement.

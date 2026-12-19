@@ -88,13 +88,13 @@ function isEligible(record: TestRecord, alternatives: EligibilityCondition[]): b
 }
 
 vi.mock('@/lib/db', () => ({ prisma: mocks.prisma }));
-vi.mock('@/features/ecommerce/credentials', () => ({ decryptEcommerceSecret: (secret: string) => secret }));
-vi.mock('@/features/ecommerce/webhook-security', () => ({
+vi.mock('@/features/ecommerce/infrastructure/credentials', () => ({ decryptEcommerceSecret: (secret: string) => secret }));
+vi.mock('@/features/ecommerce/infrastructure/webhook-security', () => ({
   resolveSafeEcommerceWebhookTarget: async (value: string) => ({ url: new URL(value), address: '8.8.8.8', family: 4 }),
   postEcommerceWebhook: async () => { mocks.deliveries += 1; return 204; },
 }));
 
-import { processEcommerceTrackingRetries } from '@/features/ecommerce/tracking';
+import { processEcommerceTrackingRetries } from '@/features/ecommerce/infrastructure/tracking';
 
 function makeRecord(overrides: Partial<TestRecord> = {}): TestRecord {
   return {

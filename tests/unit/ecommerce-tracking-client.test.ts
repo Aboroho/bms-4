@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createEcommerceTrackingClient, type PublicEcommerceTrackingConfig } from '@/features/ecommerce/tracking-client';
+import { createEcommerceTrackingClient, type PublicEcommerceTrackingConfig } from '@/features/ecommerce/ui/tracking-client';
 
 afterEach(() => {
   vi.unstubAllGlobals();

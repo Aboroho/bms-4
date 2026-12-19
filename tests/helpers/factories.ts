@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import type { PrismaClient } from '@prisma/client';
 import type { SessionUser } from '@/lib/auth/session';
-import { applyMovements } from '@/features/inventory/service';
+import { applyMovements } from '@/features/inventory/application/movement.service';
 
 /** Factories for integration tests. Every row uses unique suffixes. */
 let counter = 0;

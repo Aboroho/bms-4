@@ -6,7 +6,7 @@ import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { saveSettings, type SettingsMap } from '@/lib/settings';
 import type { SessionUser } from '@/lib/auth/session';
-import { slugify } from '@/features/settings/schemas';
+import { slugify } from '@/features/settings/schemas/settings.schema';
 
 /**
  * Catalogue vocabulary management (categories, brands, attributes).

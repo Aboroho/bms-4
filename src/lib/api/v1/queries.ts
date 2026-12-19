@@ -5,28 +5,28 @@ import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { getStoreContext, requireActiveStore, requireStoreAccess, type SessionUser } from '@/lib/auth/session';
 import { canSeeProfit, runReport, type ReportFilters } from '@/features/reports/engine';
-import { REPORTS, REPORT_CATEGORIES, REPORT_RANGE_PRESETS, REPORT_STOCK_STATUS_OPTIONS, reportBySlug } from '@/features/reports/catalogue';
-import { parseFilters, listExports } from '@/features/reports/export-jobs';
-import { LINE_STATUS_FILTERS, STATUS_ORDER } from '@/features/orders/status-rules';
-import { PURCHASE_STATUS_FILTERS } from '@/features/purchases/status';
+import { REPORTS, REPORT_CATEGORIES, REPORT_RANGE_PRESETS, REPORT_STOCK_STATUS_OPTIONS, reportBySlug } from '@/features/reports/domain/report-catalogue';
+import { parseFilters, listExports } from '@/features/reports/application/export-jobs';
+import { LINE_STATUS_FILTERS, STATUS_ORDER } from '@/features/orders/domain/policies/order-status.policy';
+import { PURCHASE_STATUS_FILTERS } from '@/features/purchases/domain/status';
 import { defaultReportRange } from '@/lib/dates';
-import { getInventoryOverview } from '@/features/inventory/stock-list';
-import { getAvailability } from '@/features/inventory/service';
-import { getAdjustment, listAdjustments } from '@/features/inventory/adjustments';
-import { recentMovements } from '@/features/inventory/movements';
+import { getInventoryOverview } from '@/features/inventory/application/queries/stock-list';
+import { getAvailability } from '@/features/inventory/application/movement.service';
+import { getAdjustment, listAdjustments } from '@/features/inventory/application/adjustments';
+import { recentMovements } from '@/features/inventory/application/queries/movements';
 import {
   getTransferDetail,
   listTransfers,
   transferAvailability,
   transferStoreOptions,
-} from '@/features/inventory/transfers';
-import { listProducts, getCatalogueOptions } from '@/features/catalogue/queries';
+} from '@/features/inventory/application/transfers';
+import { listProducts, getCatalogueOptions } from '@/features/catalogue/application/queries';
 import { getProductDetail } from '@/features/catalogue/service';
-import { orderProfitDetail } from '@/features/reports/order-profit';
+import { orderProfitDetail } from '@/features/reports/application/queries/order-profit';
 import { listOrders, orderStatusCountsFor, getOrderDetail } from '@/features/orders/service';
 import { getReturnContext, getExchangeDraft, listReturns } from '@/features/returns/service';
 import { listPurchases, getPurchaseDetail } from '@/features/purchases/service';
-import { purchasePickerFilters } from '@/features/purchases/picker';
+import { purchasePickerFilters } from '@/features/purchases/application/queries/picker';
 import { listCustomers, getCustomer } from '@/features/customers/service';
 import { listSuppliers, activeSupplierOptions, getSupplier } from '@/features/suppliers/service';
 import {
@@ -43,7 +43,7 @@ import { getSettings } from '@/lib/settings';
 import { listNotifications } from '@/lib/notifications';
 import { getOrderWarnings, getInventoryWarnings } from '@/lib/warnings';
 import { needsCourierSetup } from '@/integrations/courier';
-import { INTERNAL_STATUS_LABELS } from '@/features/orders/status';
+import { INTERNAL_STATUS_LABELS } from '@/features/orders/domain/status';
 import { requireApiPermission, requireAnyApiPermission } from '@/lib/api/http';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
 

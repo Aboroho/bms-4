@@ -3,9 +3,9 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createAttribute, createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { applyMovements } from '@/features/inventory/service';
+import { applyMovements } from '@/features/inventory/application/movement.service';
 import { cancelPurchase, completePurchase, correctPurchaseReceipt, createPurchase, deletePurchaseReceipt, editPurchase, editPurchaseReceipt, getPurchaseDetail, listPurchases, pendingOf, receivePurchase, recordExtraReceived, updatePurchase } from '@/features/purchases/service';
-import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/image-inheritance';
+import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/domain/image-inheritance';
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;

@@ -8,8 +8,8 @@ import { isUniqueConstraintError } from '@/lib/db-utils';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { hasPermission, type PermissionKey } from '@/lib/permissions';
-import { refreshAccountingBatchSummary } from '@/features/financials/recalculation';
-import { deleteExpenseSchema, validatedCreateExpenseSchema, validatedUpdateExpenseSchema } from './schemas';
+import { refreshAccountingBatchSummary } from '@/features/financials/application/workflows/recalculation';
+import { deleteExpenseSchema, validatedCreateExpenseSchema, validatedUpdateExpenseSchema } from '@/features/expenses/schemas/expenses.schema';
 
 const EXPENSE_SELECT = {
   id: true,

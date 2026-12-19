@@ -14,13 +14,13 @@ import {
   refreshAccountingBatchSummary,
   refreshCourierPaymentSummary,
   refreshInStorePaymentSummary,
-} from '@/features/financials/recalculation';
+} from '@/features/financials/application/workflows/recalculation';
 import {
   accountingBatchIdSchema,
   createAccountingBatchSchema,
   deleteAccountingBatchSchema,
   reverseAccountingBatchSchema,
-} from './schemas';
+} from '@/features/accounting-batches/schemas/accounting-batches.schema';
 
 function requireBatchPermission(user: SessionUser, permission: 'accounting_batches.view' | 'accounting_batches.create' | 'accounting_batches.finalize' | 'accounting_batches.revert' | 'accounting_batches.delete') {
   if (!user.isAdministrator && !user.permissions.has(permission)) {

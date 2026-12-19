@@ -3,8 +3,8 @@ import Link from 'next/link';
 import { PageHeader } from '@/components/shared/page-header';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { EcommerceSiteNav } from '@/features/ecommerce/components/admin';
-import { getEcommerceSiteAnalytics } from '@/features/ecommerce/analytics';
+import { EcommerceSiteNav } from '@/features/ecommerce/ui/components//admin';
+import { getEcommerceSiteAnalytics } from '@/features/ecommerce/application/queries/analytics';
 import { getEcommerceSiteAdmin } from '@/features/ecommerce/service';
 import { requirePermission } from '@/lib/auth/session';
 

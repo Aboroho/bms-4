@@ -3,9 +3,9 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { getAvailability } from '@/features/inventory/service';
-import { createAdjustment, deleteAdjustmentDraft, getAdjustment, listAdjustments, reverseAdjustment, updateAdjustmentDraft } from '@/features/inventory/adjustments';
-import { createTransfer, getTransferDetail, listTransfers, reverseTransfer } from '@/features/inventory/transfers';
+import { getAvailability } from '@/features/inventory/application/movement.service';
+import { createAdjustment, deleteAdjustmentDraft, getAdjustment, listAdjustments, reverseAdjustment, updateAdjustmentDraft } from '@/features/inventory/application/adjustments';
+import { createTransfer, getTransferDetail, listTransfers, reverseTransfer } from '@/features/inventory/application/transfers';
 
 /*
  * Store transfers (§4) and inventory adjustments (§5).
@@ -264,7 +264,7 @@ describe('inventory adjustments', () => {
       permissions: ['inventory.adjust', 'inventory.override'],
       storeIds: [storeA],
     });
-    const { approveAdjustment } = await import('@/features/inventory/adjustments');
+    const { approveAdjustment } = await import('@/features/inventory/application/adjustments');
     const draft = await createAdjustment(supervisor, adjustment({
       reasonKind: 'OTHER',
       reason: 'Operations corrected the booking by hand',
@@ -290,7 +290,7 @@ describe('inventory adjustments', () => {
       storeIds: [storeA],
     });
     const draft = await createAdjustment(adjuster, adjustment({ post: false }));
-    const { approveAdjustment } = await import('@/features/inventory/adjustments');
+    const { approveAdjustment } = await import('@/features/inventory/application/adjustments');
     await expect(approveAdjustment(adjuster, draft.id)).rejects.toMatchObject({ code: 'SELF_APPROVAL' });
 
     // A colleague posts it and is recorded as the approver.
@@ -313,7 +313,7 @@ describe('inventory adjustments', () => {
       reason: 'Monthly count found a shortfall',
       lines: [{ stockItemId, sourceBucket: 'AVAILABLE', destinationBucket: 'NULL', quantity: 12 }],
     }));
-    const { postAdjustment } = await import('@/features/inventory/adjustments');
+    const { postAdjustment } = await import('@/features/inventory/application/adjustments');
     await expect(postAdjustment(admin, draft.id)).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });
     expect(await balance(storeA)).toMatchObject({ onHand: 10 });
     expect((await getAdjustment(draft.id)).status).toBe('DRAFT');

@@ -8,7 +8,7 @@ import {
   ecommerceInventoryQuerySchema,
   shippingRulesSchema,
   updateEcommerceSiteSchema,
-} from '@/features/ecommerce/schemas';
+} from '@/features/ecommerce/schemas/ecommerce.schema';
 
 describe('Ecommerce request schemas', () => {
   it('validates site identity and requires an HTTPS public URL', () => {

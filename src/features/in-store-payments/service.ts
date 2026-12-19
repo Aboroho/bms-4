@@ -8,9 +8,9 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@
 import { recordActivity } from '@/lib/activity';
 import { nextDocumentNumber } from '@/lib/documents';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
-import { computeOrderProfitSnapshot } from '@/features/orders/profit';
-import { lockInStorePaymentRow, lockOrderRow, refreshInStorePaymentSummary } from '@/features/financials/recalculation';
-import { addInStorePaymentOrdersSchema, createInStorePaymentSchema, removeInStorePaymentOrdersSchema } from './schemas';
+import { computeOrderProfitSnapshot } from '@/features/orders/domain/profit';
+import { lockInStorePaymentRow, lockOrderRow, refreshInStorePaymentSummary } from '@/features/financials/application/workflows/recalculation';
+import { addInStorePaymentOrdersSchema, createInStorePaymentSchema, removeInStorePaymentOrdersSchema } from '@/features/in-store-payments/schemas/in-store-payments.schema';
 
 const PAYMENT_SELECT = {
   id: true,

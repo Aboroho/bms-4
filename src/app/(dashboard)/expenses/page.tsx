@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { Receipt } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
 import { requirePermission } from '@/lib/auth/session';
-import { ExpensesWorkspace } from '@/features/expenses/components/expenses-workspace';
+import { ExpensesWorkspace } from '@/features/expenses/ui/components//expenses-workspace';
 import { listExpenseSalaryUsers, listExpenses } from '@/features/expenses/service';
 
 export const metadata: Metadata = { title: 'Expenses' };

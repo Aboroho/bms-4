@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
-import { CustomerForm } from '@/features/customers/components/customer-form';
+import { CustomerForm } from '@/features/customers/ui/components//customer-form';
 import { getCustomer } from '@/features/customers/service';
 import { loadOr404 } from '@/lib/not-found';
 

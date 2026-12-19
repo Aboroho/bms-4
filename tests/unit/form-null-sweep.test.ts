@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { createProductSchema, updateProductSchema } from '@/features/catalogue/schemas';
-import { customerSchema } from '@/features/customers/schemas';
-import { createAdjustmentSchema } from '@/features/inventory/schemas';
-import { createTransferSchema, reverseTransferSchema } from '@/features/inventory/transfer-schemas';
-import { completePurchaseSchema, purchaseSchema, purchaseHeaderSchema, receivePurchaseSchema } from '@/features/purchases/schemas';
-import { attributeValueSchema, brandSchema, categorySchema } from '@/features/settings/schemas';
+import { createProductSchema, updateProductSchema } from '@/features/catalogue/schemas/catalogue.schema';
+import { customerSchema } from '@/features/customers/schemas/customers.schema';
+import { createAdjustmentSchema } from '@/features/inventory/schemas/inventory.schema';
+import { createTransferSchema, reverseTransferSchema } from '@/features/inventory/schemas/transfer.schema';
+import { completePurchaseSchema, purchaseSchema, purchaseHeaderSchema, receivePurchaseSchema } from '@/features/purchases/schemas/purchases.schema';
+import { attributeValueSchema, brandSchema, categorySchema } from '@/features/settings/schemas/settings.schema';
 
 /**
  * A cleared input reaches the server action as `null`, not as a missing key:

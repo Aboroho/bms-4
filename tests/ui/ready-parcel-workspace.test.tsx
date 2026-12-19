@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('next/navigation', () => ({ useRouter: () => mocks.router }));
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
-vi.mock('@/features/inventory/ready-parcel-actions', () => ({
+vi.mock('@/features/inventory/server/ready-parcel.actions', () => ({
   confirmReadyParcelBatchAction: mocks.actions.confirm,
   discardReadyParcelBatchAction: mocks.actions.discard,
   navigateReadyParcelBatchAction: mocks.actions.navigate,
@@ -33,10 +33,10 @@ vi.mock('@/features/inventory/ready-parcel-actions', () => ({
   startReadyParcelBatchAction: mocks.actions.start,
 }));
 
-import { ReadyParcelWorkspace } from '@/features/inventory/components/ready-parcel-workspace';
-import { lineStatusSummary, rowTargets } from '@/features/orders/components/order-list-card';
+import { ReadyParcelWorkspace } from '@/features/inventory/ui/components//ready-parcel-workspace';
+import { lineStatusSummary, rowTargets } from '@/features/orders/ui/components//order-list-card';
 import type { OrderListRow } from '@/features/orders/service';
-import type { ReadyParcelEntryView, ReadyParcelPageData } from '@/features/inventory/ready-parcel-types';
+import type { ReadyParcelEntryView, ReadyParcelPageData } from '@/features/inventory/domain/ready-parcel.types';
 
 afterEach(() => {
   cleanup();

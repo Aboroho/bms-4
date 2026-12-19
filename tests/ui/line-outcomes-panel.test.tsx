@@ -10,10 +10,10 @@ const { receiveAction, refreshRouter, changeLineAction } = vi.hoisted(() => ({
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: refreshRouter }) }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-vi.mock('@/features/returns/actions', () => ({ receiveExchangeGoodsAction: receiveAction }));
-vi.mock('@/features/orders/actions', () => ({ changeOrderLineAllocationAction: changeLineAction }));
+vi.mock('@/features/returns/server/actions', () => ({ receiveExchangeGoodsAction: receiveAction }));
+vi.mock('@/features/orders/server/actions', () => ({ changeOrderLineAllocationAction: changeLineAction }));
 
-import { LineOutcomesPanel } from '@/features/orders/components/line-outcomes-panel';
+import { LineOutcomesPanel } from '@/features/orders/ui/components//line-outcomes-panel';
 
 const exchangeReceipt = {
   exchangeLinkId: 'exchange-link-1',

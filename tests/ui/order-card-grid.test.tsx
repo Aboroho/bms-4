@@ -2,13 +2,13 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { OrderCardGrid } from '@/features/orders/components/order-card-grid';
-import type { OrderListCardData } from '@/features/orders/components/order-list-card-data';
+import { OrderCardGrid } from '@/features/orders/ui/components//order-card-grid';
+import type { OrderListCardData } from '@/features/orders/ui/view-models/order-list-card-data';
 
 const mocks = vi.hoisted(() => ({ router: { refresh: vi.fn() } }));
 
 vi.mock('next/navigation', () => ({ useRouter: () => mocks.router }));
-vi.mock('@/features/orders/actions', () => ({ changeOrderStatusAction: vi.fn() }));
+vi.mock('@/features/orders/server/actions', () => ({ changeOrderStatusAction: vi.fn() }));
 
 afterEach(() => {
   cleanup();

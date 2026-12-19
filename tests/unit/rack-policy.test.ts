@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { planRackPick, rackPendingDeltas, stageRackTransferMove, type RackBoundaryMovement } from '@/features/inventory/rack-policy';
+import { planRackPick, rackPendingDeltas, stageRackTransferMove, type RackBoundaryMovement } from '@/features/inventory/domain/policies/rack.policy';
 
 const movement = (input: Partial<RackBoundaryMovement> & Pick<RackBoundaryMovement, 'sourceBucket' | 'destinationBucket'>): RackBoundaryMovement => ({
   stockItemId: 'item-1',

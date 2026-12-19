@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { requirePermission } from '@/lib/auth/session';
 import { NotFoundError } from '@/lib/errors';
-import { AccountingBatchDetailWorkspace } from '@/features/accounting-batches/components/accounting-batch-detail-workspace';
+import { AccountingBatchDetailWorkspace } from '@/features/accounting-batches/ui/components//accounting-batch-detail-workspace';
 import { getAccountingBatch } from '@/features/accounting-batches/service';
 
 export const metadata: Metadata = { title: 'Accounting Batch' };

@@ -5,7 +5,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Button } from '@/components/ui/button';
 import { ArrowLeftRight } from 'lucide-react';
-import { TransferForm } from '@/features/inventory/components/transfer-form';
+import { TransferForm } from '@/features/inventory/ui/components//transfer-form';
 
 export const metadata: Metadata = { title: 'New transfer' };
 

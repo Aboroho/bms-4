@@ -11,7 +11,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { getCustomer } from '@/features/customers/service';
-import { CustomerStatusActions } from '@/features/customers/components/customer-status-actions';
+import { CustomerStatusActions } from '@/features/customers/ui/components//customer-status-actions';
 import { DomainError } from '@/lib/errors';
 import { formatPhone } from '@/lib/validation/phone';
 import { formatDateTime } from '@/lib/dates';

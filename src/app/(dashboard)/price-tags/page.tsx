@@ -1,8 +1,8 @@
 import type { Metadata } from 'next';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
-import { getPriceTagSettings } from '@/features/pos/queries';
-import { PriceTagsClient } from '@/features/pos/components/price-tags-client';
+import { getPriceTagSettings } from '@/features/pos/application/queries';
+import { PriceTagsClient } from '@/features/pos/ui/components//price-tags-client';
 
 export const metadata: Metadata = { title: 'Price tags' };
 

@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import { formatRelative } from '@/lib/dates';
 import { BellRing, CheckCircle2 } from 'lucide-react';
-import { NotificationActions } from '@/features/notifications/components/notification-actions';
+import { NotificationActions } from '@/features/notifications/ui/components//notification-actions';
 import { notificationVisibilityWhere } from '@/lib/notifications';
 
 export const metadata: Metadata = { title: 'Notifications' };

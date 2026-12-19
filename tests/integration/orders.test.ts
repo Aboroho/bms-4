@@ -3,8 +3,8 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createPurchaseMovementReference, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { applyMovements, getAvailability } from '@/features/inventory/service';
-import { applyRackTask, createRack } from '@/features/inventory/racks';
+import { applyMovements, getAvailability } from '@/features/inventory/application/movement.service';
+import { applyRackTask, createRack } from '@/features/inventory/application/racks';
 import {
   confirmReadyParcelBatch,
   getReadyParcelPageData,
@@ -15,13 +15,13 @@ import {
   setReadyParcelDecision,
   skipReadyParcelOrder,
   startReadyParcelBatch,
-} from '@/features/inventory/ready-parcel';
+} from '@/features/inventory/application/ready-parcel';
 import { bookConsignment, cancelConsignment } from '@/features/courier/service';
-import { loadCourierInvoicePrintRows, searchCourierInvoiceOrders } from '@/features/pos/courier-invoice';
+import { loadCourierInvoicePrintRows, searchCourierInvoiceOrders } from '@/features/pos/application/queries/courier-invoice';
 import { withTransaction } from '@/lib/db-utils';
 import { businessDateKey, parseBusinessDate } from '@/lib/dates';
-import { bulkChangeStatus, bulkBookCourier, commonTargets, overridePreview, previewBulkStatus } from '@/features/orders/bulk';
-import { canTransitionLine, deriveOrderStatusFromLines, permissionForTransition } from '@/features/orders/status';
+import { bulkChangeStatus, bulkBookCourier, commonTargets, overridePreview, previewBulkStatus } from '@/features/orders/application/commands/order-bulk';
+import { canTransitionLine, deriveOrderStatusFromLines, permissionForTransition } from '@/features/orders/domain/status';
 import {
   addManualOrderLabel,
   assertOrderEditable,

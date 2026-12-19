@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyBaseCost, applyVariantCost, type CostedVariant } from '@/features/purchases/cost-rules';
+import { applyBaseCost, applyVariantCost, type CostedVariant } from '@/features/purchases/domain/cost-rules';
 
 const row = (unitCost: string, costLocked = false): CostedVariant => ({ unitCost, costLocked });
 

@@ -10,7 +10,7 @@ import { Pagination } from '@/components/shared/pagination';
 import { filterInputClass } from '@/components/shared/filters-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
-import { listTransfers, type TransferListRow } from '@/features/inventory/transfers';
+import { listTransfers, type TransferListRow } from '@/features/inventory/application/transfers';
 import { formatDateTime } from '@/lib/dates';
 import { cn } from '@/lib/utils';
 

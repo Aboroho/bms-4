@@ -3,7 +3,7 @@ import { notFound } from 'next/navigation';
 import { requirePermission } from '@/lib/auth/session';
 import { NotFoundError } from '@/lib/errors';
 import { getInStorePayment, listEligibleInStoreOrders } from '@/features/in-store-payments/service';
-import { InStorePaymentDetailWorkspace } from '@/features/in-store-payments/components/in-store-payment-detail-workspace';
+import { InStorePaymentDetailWorkspace } from '@/features/in-store-payments/ui/components//in-store-payment-detail-workspace';
 
 export const metadata: Metadata = { title: 'In-Store Payment' };
 

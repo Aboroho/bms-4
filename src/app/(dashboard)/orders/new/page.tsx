@@ -6,8 +6,8 @@ import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { OrderForm } from '@/features/orders/components/order-form';
-import { purchasePickerFilters } from '@/features/purchases/picker';
+import { OrderForm } from '@/features/orders/ui/components//order-form';
+import { purchasePickerFilters } from '@/features/purchases/application/queries/picker';
 import { getExchangeDraft } from '@/features/returns/service';
 
 export const metadata: Metadata = { title: 'Create order' };

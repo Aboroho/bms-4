@@ -3,7 +3,7 @@ import {
   assertHttpsPublicWebhookUrl,
   isPublicEcommerceWebhookIp,
   resolveSafeEcommerceWebhookTarget,
-} from '@/features/ecommerce/webhook-security';
+} from '@/features/ecommerce/infrastructure/webhook-security';
 
 describe('Ecommerce webhook SSRF protections', () => {
   it('recognizes loopback, private, link-local, reserved and public IP ranges', () => {

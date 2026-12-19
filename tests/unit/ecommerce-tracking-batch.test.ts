@@ -35,16 +35,16 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => ({ prisma: mocks.prisma }));
 vi.mock('@/lib/activity', () => ({ recordActivity: mocks.recordActivity }));
 
-let processRetries: typeof import('@/features/ecommerce/event-tracking').processEcommerceTrackingEventRetries;
-let encryptEcommerceSecret: typeof import('@/features/ecommerce/credentials').encryptEcommerceSecret;
+let processRetries: typeof import('@/features/ecommerce/application/event-tracking').processEcommerceTrackingEventRetries;
+let encryptEcommerceSecret: typeof import('@/features/ecommerce/infrastructure/credentials').encryptEcommerceSecret;
 const originalDatabaseUrl = process.env.DATABASE_URL;
 const originalEncryptionKey = process.env.ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY;
 
 beforeAll(async () => {
   process.env.DATABASE_URL ??= 'postgresql://unit:unit@127.0.0.1:5432/bms_unit_test';
   process.env.ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY = '4d70a2c9f85b3e61d4c02a78ef9b51364a7c0d2e5f9183b6a4c07d9e2f5b8163';
-  ({ encryptEcommerceSecret } = await import('@/features/ecommerce/credentials'));
-  ({ processEcommerceTrackingEventRetries: processRetries } = await import('@/features/ecommerce/event-tracking'));
+  ({ encryptEcommerceSecret } = await import('@/features/ecommerce/infrastructure/credentials'));
+  ({ processEcommerceTrackingEventRetries: processRetries } = await import('@/features/ecommerce/application/event-tracking'));
 });
 
 afterAll(() => {

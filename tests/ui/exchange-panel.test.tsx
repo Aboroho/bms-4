@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
-import { ExchangePanel } from '@/features/returns/components/exchange-panel';
+import { ExchangePanel } from '@/features/returns/ui/components//exchange-panel';
 
 afterEach(() => cleanup());
 

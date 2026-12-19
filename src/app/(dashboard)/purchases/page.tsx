@@ -12,7 +12,7 @@ import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
 import { listPurchases } from '@/features/purchases/service';
-import { PURCHASE_STATUS_FILTERS, type PurchaseStatusFilter } from '@/features/purchases/status';
+import { PURCHASE_STATUS_FILTERS, type PurchaseStatusFilter } from '@/features/purchases/domain/status';
 import { formatMoney } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
 

@@ -10,14 +10,14 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { prisma } from '@/lib/db';
 import { businessDayRange, parseBusinessDate, startOfBusinessDay } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
-import { REPORT_STOCK_STATUS_OPTIONS, reportBySlug, type ReportRangePreset } from '@/features/reports/catalogue';
+import { REPORT_STOCK_STATUS_OPTIONS, reportBySlug, type ReportRangePreset } from '@/features/reports/domain/report-catalogue';
 import { runReport, type ReportFilters } from '@/features/reports/engine';
-import { reportExportQuery } from '@/features/reports/query';
-import { ReportNav } from '@/features/reports/components/report-nav';
-import { ReportFilters as ReportFilterBar, type ActiveFilters, type FilterOptions } from '@/features/reports/components/report-filters';
-import { ReportChart, ReportTable } from '@/features/reports/components/report-table';
-import { ExportMenu } from '@/features/reports/components/export-menu';
-import { INTERNAL_STATUS_LABELS } from '@/features/orders/status';
+import { reportExportQuery } from '@/features/reports/domain/report-query';
+import { ReportNav } from '@/features/reports/ui/components//report-nav';
+import { ReportFilters as ReportFilterBar, type ActiveFilters, type FilterOptions } from '@/features/reports/ui/components//report-filters';
+import { ReportChart, ReportTable } from '@/features/reports/ui/components//report-table';
+import { ExportMenu } from '@/features/reports/ui/components//export-menu';
+import { INTERNAL_STATUS_LABELS } from '@/features/orders/domain/status';
 
 export const metadata: Metadata = { title: 'Reports' };
 

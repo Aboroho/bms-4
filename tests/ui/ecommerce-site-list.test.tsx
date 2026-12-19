@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('next/navigation', () => ({ useRouter: () => mocks.router }));
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
-vi.mock('@/features/ecommerce/actions', () => ({
+vi.mock('@/features/ecommerce/server/actions', () => ({
   correctEcommerceOrderSiteAttributionAction: vi.fn(),
   createEcommerceSiteAction: vi.fn(),
   issueEcommerceCredentialAction: vi.fn(),
@@ -30,7 +30,7 @@ vi.mock('@/features/ecommerce/actions', () => ({
   updateEcommerceStoresAction: vi.fn(),
 }));
 
-import { EcommerceSiteList } from '@/features/ecommerce/components/admin';
+import { EcommerceSiteList } from '@/features/ecommerce/ui/components//admin';
 
 afterEach(() => {
   cleanup();

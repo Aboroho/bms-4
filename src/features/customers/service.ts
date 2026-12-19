@@ -7,7 +7,7 @@ import { DomainError, NotFoundError, ValidationError } from '@/lib/errors';
 import { nextDocumentNumber } from '@/lib/documents';
 import { recordActivity } from '@/lib/activity';
 import { normalizePhone } from '@/lib/validation/phone';
-import type { CustomerInput } from '@/features/customers/schemas';
+import type { CustomerInput } from '@/features/customers/schemas/customers.schema';
 import type { SessionUser } from '@/lib/auth/session';
 
 /**

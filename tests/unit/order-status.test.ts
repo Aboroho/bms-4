@@ -14,8 +14,8 @@ import {
   DISPATCHED_ORDER_STATUSES,
   IN_FLIGHT_LINE_STATUSES,
   POST_DISPATCH_ORDER_STATUSES,
-} from '@/features/orders/status';
-import { LINE_STATUS_FILTERS, RETURN_DELIVERY_TRANSITIONS, canTransitionReturnDelivery } from '@/features/orders/status-rules';
+} from '@/features/orders/domain/status';
+import { LINE_STATUS_FILTERS, RETURN_DELIVERY_TRANSITIONS, canTransitionReturnDelivery } from '@/features/orders/domain/policies/order-status.policy';
 
 /*
  * Order & Line-Item Status Policy (2026-12-14).

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AppShell } from '@/components/layout/app-shell';
-import type { NavGroup } from '@/features/auth/navigation';
+import type { NavGroup } from '@/features/auth/ui/navigation';
 
 const navigationState = vi.hoisted(() => ({ pathname: '/overview' }));
 
@@ -43,7 +43,7 @@ vi.mock('@/components/layout/sidebar', async () => {
 });
 
 vi.mock('@/components/shared/navigation-progress', () => ({ NavigationProgress: () => null }));
-vi.mock('@/features/auth/store-actions', () => ({ setActiveStoreAction: vi.fn() }));
+vi.mock('@/features/auth/server/store.actions', () => ({ setActiveStoreAction: vi.fn() }));
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
 const groups: NavGroup[] = [

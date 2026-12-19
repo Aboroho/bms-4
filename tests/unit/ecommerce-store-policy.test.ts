@@ -5,7 +5,7 @@ import {
   isAggregateStockSufficient,
   storefrontOrderStatus,
   sumAssociatedAvailable,
-} from '@/features/ecommerce/store-policy';
+} from '@/features/ecommerce/domain/policies/store.policy';
 
 describe('Ecommerce store policy', () => {
   it('sums only Available quantities from active associated stores', () => {

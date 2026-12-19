@@ -5,7 +5,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { SectionTabs } from '@/components/shared/section-tabs';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Badge } from '@/components/ui/badge';
-import { EmployeeDialog } from '@/features/admin/components/employee-dialog';
+import { EmployeeDialog } from '@/features/admin/ui/components//employee-dialog';
 import { listEmployees, listUsers } from '@/features/admin/service';
 import { formatDate } from '@/lib/dates';
 

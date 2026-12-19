@@ -3,10 +3,10 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createPurchaseMovementReference, createStore, createUserContext, resetDatabase, stockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { applyMovements, getAvailability, getInAirTotals } from '@/features/inventory/service';
-import { listMovements, movementActors } from '@/features/inventory/movements';
-import { createAdjustment, getAdjustment, listAdjustments, postAdjustment, reverseAdjustment } from '@/features/inventory/adjustments';
-import { getInventoryOverview } from '@/features/inventory/stock-list';
+import { applyMovements, getAvailability, getInAirTotals } from '@/features/inventory/application/movement.service';
+import { listMovements, movementActors } from '@/features/inventory/application/queries/movements';
+import { createAdjustment, getAdjustment, listAdjustments, postAdjustment, reverseAdjustment } from '@/features/inventory/application/adjustments';
+import { getInventoryOverview } from '@/features/inventory/application/queries/stock-list';
 import { withTransaction } from '@/lib/db-utils';
 
 /*

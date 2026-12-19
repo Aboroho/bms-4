@@ -2,10 +2,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createCategory, createPurchaseMovementReference, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
-import { applyMovements } from '@/features/inventory/service';
-import { applyRackOutPlan, applyRackTask, createRack, deleteRack, renumberRack, transferRackStock } from '@/features/inventory/racks';
-import { createRackOutPlan, listRackPage, listRackVariantPage } from '@/features/inventory/rack-queries';
-import { createTransfer } from '@/features/inventory/transfers';
+import { applyMovements } from '@/features/inventory/application/movement.service';
+import { applyRackOutPlan, applyRackTask, createRack, deleteRack, renumberRack, transferRackStock } from '@/features/inventory/application/racks';
+import { createRackOutPlan, listRackPage, listRackVariantPage } from '@/features/inventory/application/queries/rack-queries';
+import { createTransfer } from '@/features/inventory/application/transfers';
 import { withTransaction } from '@/lib/db-utils';
 import { createTestClient } from './setup';
 

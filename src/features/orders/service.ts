@@ -12,13 +12,13 @@ import { recordActivity } from '@/lib/activity';
 import { resolveNotificationTx } from '@/lib/notifications';
 import { dec, money } from '@/lib/money';
 import { businessDateKey, endOfBusinessDay, parseBusinessDate } from '@/lib/dates';
-import { isCalendarDate, isFutureBusinessDate, synchronizeHoldUntilNote } from '@/features/orders/hold-until';
-import { fromPrismaOrderLabelType, normalizeOrderLabelText, toPrismaOrderLabelType, type OrderLabelType } from '@/features/orders/order-labels';
+import { isCalendarDate, isFutureBusinessDate, synchronizeHoldUntilNote } from '@/features/orders/domain/hold-until';
+import { fromPrismaOrderLabelType, normalizeOrderLabelText, toPrismaOrderLabelType, type OrderLabelType } from '@/features/orders/application/queries/order-labels';
 import { normalizePhone } from '@/lib/validation/phone';
 import { canonicalDistrict } from '@/lib/geo/bd-locations';
-import { applyMovements, getAvailability } from '@/features/inventory/service';
-import type { MovementInput } from '@/features/inventory/types';
-import { priceOrder } from '@/features/orders/pricing';
+import { applyMovements, getAvailability } from '@/features/inventory/application/movement.service';
+import type { MovementInput } from '@/features/inventory/domain/types';
+import { priceOrder } from '@/features/orders/domain/pricing';
 import {
   canTransitionOrder,
   deriveOrderStatus,
@@ -30,16 +30,16 @@ import {
   lineStatusHoldsReservation,
   ORDER_STATUS_LABELS,
   permissionForLineTransition,
-} from '@/features/orders/status';
-import { applyLineTransitions, rederiveOrderStatus as rederiveOrderStatusTx, splitLineTx } from '@/features/orders/line-service';
-import { recalculateOrderFinancials } from '@/features/financials/recalculation';
+} from '@/features/orders/domain/status';
+import { applyLineTransitions, rederiveOrderStatus as rederiveOrderStatusTx, splitLineTx } from '@/features/orders/application/commands/order-lines';
+import { recalculateOrderFinancials } from '@/features/financials/application/workflows/recalculation';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
-import { canResolveDeliveryAttention } from '@/features/orders/permissions';
+import { canResolveDeliveryAttention } from '@/features/orders/domain/permissions';
 import { hasOrderStatusOverride } from '@/lib/permissions';
-import type { CreateOrderInput, UpdateOrderInput } from '@/features/orders/schemas';
-import { normalizeDeliveryLocation } from '@/features/orders/schemas';
-import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/tracking';
-import { getCachedOrderIdByCode, getOrderDetailAggregate, loadOrderActivityLogs } from '@/features/orders/order-cache';
+import type { CreateOrderInput, UpdateOrderInput } from '@/features/orders/schemas/orders.schema';
+import { normalizeDeliveryLocation } from '@/features/orders/schemas/orders.schema';
+import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/infrastructure/tracking';
+import { getCachedOrderIdByCode, getOrderDetailAggregate, loadOrderActivityLogs } from '@/features/orders/infrastructure/cache/order-cache';
 
 /**
  * Order lifecycle service (policy §7–§9).
@@ -461,7 +461,7 @@ export async function createOrder(
           }))
         : [];
     if (openingMovements.length > 0) {
-      const { applyMovements } = await import('@/features/inventory/service');
+      const { applyMovements } = await import('@/features/inventory/application/movement.service');
       await applyMovements(tx, openingMovements, { actorId: user.id, actorName: user.name, referenceLabel: order.code });
     }
 

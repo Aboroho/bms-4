@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { SectionTabs } from '@/components/shared/section-tabs';
-import { CatalogueManager } from '@/features/settings/components/catalogue-manager';
+import { CatalogueManager } from '@/features/settings/ui/components//catalogue-manager';
 import { listCatalogueSettings } from '@/features/settings/service';
 
 export const metadata: Metadata = { title: 'Catalogue settings' };

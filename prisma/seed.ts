@@ -60,7 +60,7 @@ async function synchronizeRolePermissions(roleId: string, keys: string[]) {
 }
 
 async function main() {
-  const { applyMovements } = await import('../src/features/inventory/service');
+  const { applyMovements } = await import('../src/features/inventory/application/movement.service');
   console.log('• permissions');
   for (const permission of PERMISSIONS) {
     await prisma.permission.upsert({

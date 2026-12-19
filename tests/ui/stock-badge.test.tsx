@@ -11,7 +11,7 @@ import * as React from 'react';
  * The badge is exercised through the picker's exported behaviour rather than its
  * internals: this renders the same component the picker renders.
  */
-import { StockHint } from '@/features/orders/components/order-product-picker';
+import { StockHint } from '@/features/orders/ui/components//order-product-picker';
 
 describe('stock badge', () => {
   it('says Pre-order with the shortfall only when the request exceeds stock', () => {

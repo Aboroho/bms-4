@@ -85,9 +85,9 @@ describe('responsive layout', () => {
      * shared bar, the only submit button is at the end of a long scroll.
      */
     for (const file of [
-      'src/features/orders/components/order-form.tsx',
-      'src/features/catalogue/components/product-form.tsx',
-      'src/features/purchases/components/purchase-form.tsx',
+      'src/features/orders/ui/components//order-form.tsx',
+      'src/features/catalogue/ui/components//product-form.tsx',
+      'src/features/purchases/ui/components//purchase-form.tsx',
     ]) {
       const source = read(file);
       expect(source, file).toContain('<MobileFormActions>');
@@ -129,7 +129,7 @@ describe('responsive layout', () => {
 
   it('retains the purchase create-another workflow in its compact mobile action bar', () => {
     // A compact icon must not make a distinct action disappear on a phone.
-    const purchase = read('src/features/purchases/components/purchase-form.tsx');
+    const purchase = read('src/features/purchases/ui/components//purchase-form.tsx');
     expect(purchase).toContain('onClick={onSaveAndCreateAnother}');
     expect(purchase).toContain('aria-label="Save and create another purchase"');
   });
@@ -170,10 +170,10 @@ describe('responsive layout', () => {
     expect(sheet).not.toMatch(/initialHeight|scrollableAncestors|touchmove|onPointerDownCapture/);
     expect(sheet).not.toMatch(/sticky|position:\s*sticky/);
     for (const file of [
-      'src/features/admin/components/role-editor.tsx',
-      'src/features/courier/components/courier-panel.tsx',
-      'src/features/returns/components/refunds-panel.tsx',
-      'src/features/orders/components/line-outcomes-panel.tsx',
+      'src/features/admin/ui/components//role-editor.tsx',
+      'src/features/courier/ui/components//courier-panel.tsx',
+      'src/features/returns/ui/components//refunds-panel.tsx',
+      'src/features/orders/ui/components//line-outcomes-panel.tsx',
     ]) {
       const source = read(file);
       expect(source, file).toContain('<ResponsiveDialog');
@@ -182,7 +182,7 @@ describe('responsive layout', () => {
   });
 
   it('puts report date, status and dimension filters in the shared responsive drawer', () => {
-    const reportFilters = read('src/features/reports/components/report-filters.tsx');
+    const reportFilters = read('src/features/reports/ui/components//report-filters.tsx');
     expect(reportFilters).toContain('<ResponsiveFilters');
     expect(reportFilters).toContain('aria-label="Date range"');
     expect(reportFilters).toContain('<FilterField label="From">');
@@ -235,11 +235,11 @@ describe('responsive layout', () => {
     expect(financialSummary).toContain('Profit / loss');
     expect(financialSummary).toContain('<RefundsPanel');
 
-    const exchange = read('src/features/returns/components/exchange-panel.tsx');
+    const exchange = read('src/features/returns/ui/components//exchange-panel.tsx');
     expect(exchange).toContain('SelectExchangeDialog');
     expect(exchange).not.toContain('StatusActions');
     expect(exchange).not.toContain('receiveExchangeGoodsAction');
-    expect(read('src/features/returns/components/exchange-history-tab.tsx')).toContain('Direct parent and direct replacement orders only');
+    expect(read('src/features/returns/ui/components//exchange-history-tab.tsx')).toContain('Direct parent and direct replacement orders only');
   });
 
   it('makes a cancelled exchange read-only in detail and list views while allowing admin deletion', () => {
@@ -255,23 +255,23 @@ describe('responsive layout', () => {
 
     const list = read('src/app/(dashboard)/orders/page.tsx');
     expect(list).toContain("rows.filter((row) => !(row.isExchange && row.status === 'CANCELLED'))");
-    expect(read('src/features/orders/components/order-list-card-data.ts'))
+    expect(read('src/features/orders/ui/view-models/order-list-card-data.ts'))
       .toContain("const canSelectRow = canSelect && !(row.isExchange && row.status === 'CANCELLED');");
-    expect(read('src/features/orders/components/order-list-card.tsx'))
+    expect(read('src/features/orders/ui/components//order-list-card.tsx'))
       .toContain("const canSelectRow = canSelect && !(row.isExchange && row.status === 'CANCELLED');");
 
     const editPage = read('src/app/(dashboard)/orders/[id]/edit/page.tsx');
     expect(editPage).toContain('await assertOrderEditable(user, id)');
     expect(editPage).toContain('requiresEditReason={requiresEditReason}');
-    expect(read('src/features/orders/components/order-form.tsx')).toContain('Reason for restricted edit');
+    expect(read('src/features/orders/ui/components//order-form.tsx')).toContain('Reason for restricted edit');
   });
 
   it('keeps the expanded order snapshot visually distinct and state controlled by the card grid', () => {
     const page = read('src/app/(dashboard)/orders/page.tsx');
-    const grid = read('src/features/orders/components/order-card-grid.tsx');
-    const mobileUi = read('src/features/orders/components/order-list-card-mobile-ui.tsx');
-    const desktopUi = read('src/features/orders/components/order-list-card-desktop-ui.tsx');
-    const expanded = read('src/features/orders/components/order-expanded-row.tsx');
+    const grid = read('src/features/orders/ui/components//order-card-grid.tsx');
+    const mobileUi = read('src/features/orders/ui/components//order-list-card-mobile-ui.tsx');
+    const desktopUi = read('src/features/orders/ui/components//order-list-card-desktop-ui.tsx');
+    const expanded = read('src/features/orders/ui/components//order-expanded-row.tsx');
     expect(page).toContain('<OrderCardGrid label={`Orders, ${rows.length} displayed`} items={orderCards} />');
     expect(page).not.toContain('OrderExpandedRowMobile');
     expect(page).not.toContain('<DataTable');
@@ -302,12 +302,12 @@ describe('responsive layout', () => {
 
   it('uses compact two-column mobile and four-column desktop order cards', () => {
     const page = read('src/app/(dashboard)/orders/page.tsx');
-    const grid = read('src/features/orders/components/order-card-grid.tsx');
-    const filters = read('src/features/orders/components/order-filters.tsx');
+    const grid = read('src/features/orders/ui/components//order-card-grid.tsx');
+    const filters = read('src/features/orders/ui/components//order-filters.tsx');
 
-    const mobileUi = read('src/features/orders/components/order-list-card-mobile-ui.tsx');
-    const desktopUi = read('src/features/orders/components/order-list-card-desktop-ui.tsx');
-    const expanded = read('src/features/orders/components/order-expanded-row.tsx');
+    const mobileUi = read('src/features/orders/ui/components//order-list-card-mobile-ui.tsx');
+    const desktopUi = read('src/features/orders/ui/components//order-list-card-desktop-ui.tsx');
+    const expanded = read('src/features/orders/ui/components//order-expanded-row.tsx');
     const ui = `${mobileUi}\n${desktopUi}\n${expanded}`;
     expect(grid).toContain('w-full min-w-0 space-y-3');
     expect(grid).toContain("'(min-width: 1280px)'");
@@ -329,7 +329,7 @@ describe('responsive layout', () => {
 
   it('limits order-list actions to permitted targets and the active result set', () => {
     const page = read('src/app/(dashboard)/orders/page.tsx');
-    const bulk = read('src/features/orders/components/order-bulk-bar.tsx');
+    const bulk = read('src/features/orders/ui/components//order-bulk-bar.tsx');
 
     expect(page).toContain('rowTargets(row).filter((target) => user.isAdministrator || user.permissions.has(permissionForTransition(target.status)))');
     expect(bulk).toContain('commonTargets.filter((status) => allowedTargets.includes(status))');
@@ -338,11 +338,11 @@ describe('responsive layout', () => {
   });
 
   it('preserves order outcome data, exchange navigation, and the compact payment presentation', () => {
-    const cardData = read('src/features/orders/components/order-list-card-data.ts');
-    const mobileUi = read('src/features/orders/components/order-list-card-mobile-ui.tsx');
-    const desktopUi = read('src/features/orders/components/order-list-card-desktop-ui.tsx');
-    const list = read('src/features/orders/components/order-list-card.tsx');
-    const expanded = read('src/features/orders/components/order-expanded-row.tsx');
+    const cardData = read('src/features/orders/ui/view-models/order-list-card-data.ts');
+    const mobileUi = read('src/features/orders/ui/components//order-list-card-mobile-ui.tsx');
+    const desktopUi = read('src/features/orders/ui/components//order-list-card-desktop-ui.tsx');
+    const list = read('src/features/orders/ui/components//order-list-card.tsx');
+    const expanded = read('src/features/orders/ui/components//order-expanded-row.tsx');
     const cardUi = `${mobileUi}\\n${desktopUi}`;
 
     expect(cardData).toContain('quantityOutcomeSummary(row)');
@@ -378,7 +378,7 @@ describe('responsive layout', () => {
   });
 
   it('wraps full return receipt notes instead of truncating the quantity history', () => {
-    const returns = read('src/features/returns/components/return-delivery-history.tsx');
+    const returns = read('src/features/returns/ui/components//return-delivery-history.tsx');
     expect(returns).toContain('break-words text-muted-foreground');
     expect(returns).not.toContain('truncate');
   });
@@ -402,12 +402,12 @@ describe('responsive layout', () => {
   });
 
   it('renders the inventory and variant tables as cards on small screens', () => {
-    expect(read('src/features/inventory/components/inventory-table.tsx')).toContain('MobileProductCard');
-    expect(read('src/features/catalogue/components/variant-matrix.tsx')).toContain('md:hidden');
+    expect(read('src/features/inventory/ui/components//inventory-table.tsx')).toContain('MobileProductCard');
+    expect(read('src/features/catalogue/ui/components//variant-matrix.tsx')).toContain('md:hidden');
   });
 
   it('gives the order line tables a mobile editor rather than a sideways scroll', () => {
-    expect(read('src/features/orders/components/order-line-table.tsx')).toContain('md:hidden');
+    expect(read('src/features/orders/ui/components//order-line-table.tsx')).toContain('md:hidden');
     // Order detail renders line items as responsive cards (no horizontal-scroll split table).
     expect(read('src/app/(dashboard)/orders/[id]/page.tsx')).toContain('Unit price (after line discount)');
   });
@@ -440,12 +440,12 @@ describe('responsive layout', () => {
     expect(globals).toContain('min-height: 2.75rem');
 
     for (const file of [
-      'src/features/returns/components/exchange-dialogs.tsx',
-      'src/features/catalogue/components/variant-matrix.tsx',
+      'src/features/returns/ui/components//exchange-dialogs.tsx',
+      'src/features/catalogue/ui/components//variant-matrix.tsx',
     ]) {
       expect(read(file), file).toContain('size-11 shrink-0 cursor-pointer');
     }
-    expect(read('src/features/catalogue/components/product-form.tsx')).toContain('size-11 shrink-0 cursor-pointer');
+    expect(read('src/features/catalogue/ui/components//product-form.tsx')).toContain('size-11 shrink-0 cursor-pointer');
   });
 
   it('routes browser idempotency keys through the compatibility helper', () => {

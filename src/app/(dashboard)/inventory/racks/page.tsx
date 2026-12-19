@@ -7,9 +7,9 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Pagination } from '@/components/shared/pagination';
-import { RackPageHeader, type RackSectionKey } from '@/features/inventory/components/rack-page-header';
-import { RackListWorkspace } from '@/features/inventory/components/rack-list-workspace';
-import { getRackStoreSelection, listRackPage, listRackVariantPage, parseRackPageNumber } from '@/features/inventory/rack-queries';
+import { RackPageHeader, type RackSectionKey } from '@/features/inventory/ui/components//rack-page-header';
+import { RackListWorkspace } from '@/features/inventory/ui/components//rack-list-workspace';
+import { getRackStoreSelection, listRackPage, listRackVariantPage, parseRackPageNumber } from '@/features/inventory/application/queries/rack-queries';
 
 export const metadata: Metadata = { title: 'Rack list' };
 const PAGE_SIZE = 12;
