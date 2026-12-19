@@ -1,83 +1,32 @@
-import Link from 'next/link';
-import { CalendarDays, ChevronRight, MapPin, PackageSearch, Phone, ShoppingBag, Store, UserRound } from 'lucide-react';
-import type { LucideIcon } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { PackageSearch } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
-import { CopyButton } from '@/components/shared/copy-button';
 import { cn } from '@/lib/utils';
 import { LINE_STATUS_LABELS, LINE_STATUS_TONES, STATUS_TONE_CLASSES } from '@/features/orders/status-rules';
-import { formatDate } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
-import { formatPhone } from '@/lib/validation/phone';
 import type { OrderListRow } from '@/features/orders/service';
 
 const CHANNEL_LABELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other', WEBSITE: 'Website' };
 
-/** Compact line items and the order's store/channel/customer snapshot. */
+/** Store/channel snapshot and line items for the expanded order card. */
 export function OrderExpandedRow({ order }: { order: OrderListRow }) {
   const units = order.lines.reduce((total, line) => total + line.quantity, 0);
-  const address = [order.deliveryAddress, order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ');
-  const snapshotHeadingId = `order-snapshot-${order.id}`;
   const linesHeadingId = `order-lines-${order.id}`;
+  const snapshotHeadingId = `order-snapshot-${order.id}`;
 
   return (
     <div className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-2">
-      {/* Mobile reading order is Store/Channel then items; desktop reverses the columns. */}
+      {/* The mobile reading order is store/channel first; desktop reverses the columns. */}
       <section
         data-order-expanded-section="store-channel"
         aria-labelledby={snapshotHeadingId}
-        className="order-1 min-w-0 space-y-2 rounded-lg border bg-background p-3 xl:order-2"
+        className="order-1 min-w-0 rounded-lg border bg-background p-3 xl:order-2"
       >
-        <h3 id={snapshotHeadingId} className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-          <Store className="size-4 text-muted-foreground" aria-hidden="true" /> Store / Channel
-        </h3>
-        <dl className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2">
-          <SnapshotField label="Store" icon={Store}>
-            <span className="break-words">{order.store.name}</span>
-          </SnapshotField>
-          <SnapshotField label="Sales channel" icon={ShoppingBag}>
-            {CHANNEL_LABELS[order.channel] ?? order.channel}
-          </SnapshotField>
-          <SnapshotField label="Order date" icon={CalendarDays}>{formatDate(order.orderDate)}</SnapshotField>
-          <SnapshotField label="Order creator" icon={UserRound}>
-            <span className="break-words">{order.createdByName || 'Not recorded'}</span>
-          </SnapshotField>
-          <SnapshotField label="Customer" icon={UserRound}>
-            <span className="break-words">{order.customerName || 'Walk-in customer'}</span>
-          </SnapshotField>
-          <SnapshotField label="Phone" icon={Phone}>
-            <span className="flex min-w-0 items-center gap-0.5">
-              <span className="min-w-0 break-all tabular-nums">{order.customerPhone ? formatPhone(order.customerPhone) : '—'}</span>
-              {order.customerPhone ? <CopyButton value={order.customerPhone} label="Phone number" className="size-5" /> : null}
-            </span>
-          </SnapshotField>
-          {order.customerAltPhone ? (
-            <SnapshotField label="Alt. phone" icon={Phone}>
-              <span className="flex min-w-0 items-center gap-0.5">
-                <span className="min-w-0 break-all tabular-nums">{formatPhone(order.customerAltPhone)}</span>
-                <CopyButton value={order.customerAltPhone} label="Alternate phone number" className="size-5" />
-              </span>
-            </SnapshotField>
-          ) : null}
-          <SnapshotField label="Delivery address" icon={MapPin} className="sm:col-span-2">
-            <span className="break-words">{address || '—'}</span>
-          </SnapshotField>
-          {order.refunds.length > 0 ? (
-            <div className="min-w-0 space-y-0.5">
-              <dt className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Refunds</dt>
-              <dd>
-                <Badge variant="destructive" className="whitespace-normal text-[10px]">
-                  {order.refunds.length} refund{order.refunds.length === 1 ? '' : 's'}
-                </Badge>
-              </dd>
-            </div>
-          ) : null}
+        <h3 id={snapshotHeadingId} className="sr-only">Store and Channel</h3>
+        <dl className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-1">
+          <SnapshotField label="Store">{order.store.name}</SnapshotField>
+          <SnapshotField label="Channel">{CHANNEL_LABELS[order.channel] ?? order.channel}</SnapshotField>
         </dl>
-        <Link
-          href={`/orders/${order.id}`}
-          className="inline-flex min-h-9 items-center gap-1.5 border-t border-border/70 pt-2 text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:underline"
-        >
-          Open full order <ChevronRight className="size-3.5" aria-hidden="true" />
-        </Link>
       </section>
 
       <section
@@ -148,23 +97,10 @@ export function OrderExpandedRow({ order }: { order: OrderListRow }) {
   );
 }
 
-function SnapshotField({
-  label,
-  children,
-  icon: Icon,
-  className,
-}: {
-  label: string;
-  children: React.ReactNode;
-  icon?: LucideIcon;
-  className?: string;
-}) {
+function SnapshotField({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className={cn('min-w-0 space-y-0.5', className)}>
-      <dt className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-        {Icon ? <Icon className="size-3.5 shrink-0" aria-hidden="true" /> : null}
-        {label}
-      </dt>
+    <div className="min-w-0 space-y-0.5">
+      <dt className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</dt>
       <dd className="min-w-0 break-words text-sm leading-snug text-foreground">{children}</dd>
     </div>
   );

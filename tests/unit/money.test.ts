@@ -5,6 +5,7 @@ import {
   discountAmount,
   formatAmount,
   formatMoney,
+  formatMoneyInteger,
   lineAmount,
   mul,
   pct,
@@ -50,5 +51,12 @@ describe('money helpers', () => {
     expect(formatMoney('-45.5')).toBe('-৳45.50');
     expect(mul('10', '2.5').toString()).toBe('25');
     expect(pct('25', '200').toString()).toBe('12.5');
+  });
+
+  it('formats compact payment summaries as rounded integer takas', () => {
+    expect(formatMoneyInteger('1500.00')).toBe('৳1,500');
+    expect(formatMoneyInteger('1200.50')).toBe('৳1,201');
+    expect(formatMoneyInteger('-45.50')).toBe('-৳46');
+    expect(formatMoneyInteger(null)).toBe('৳0');
   });
 });

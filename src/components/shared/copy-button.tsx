@@ -23,12 +23,15 @@ export function CopyButton({
   label,
   className,
   srLabel,
+  compact = false,
 }: {
   /** What lands on the clipboard. */
   value: string | null | undefined;
   /** Short description of the thing, used in the toast: "Order code copied". */
   label: string;
   className?: string;
+  /** Compact icon button for dense inline values such as order references. */
+  compact?: boolean;
   /** Accessible name when the visible icon is the only affordance. */
   srLabel?: string;
 }) {
@@ -75,10 +78,11 @@ export function CopyButton({
       title={`Copy ${label.toLowerCase()}`}
       className={cn(
         'inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        compact && 'size-4 min-h-0 min-w-0 p-0',
         className,
       )}
     >
-      {copied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+      {copied ? <Check className={cn(compact ? 'size-3' : 'size-3.5', 'text-success')} /> : <Copy className={compact ? 'size-3' : 'size-3.5'} />}
     </button>
   );
 }

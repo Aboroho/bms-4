@@ -2,7 +2,7 @@
 
 import type { ReactNode } from 'react';
 import Link from 'next/link';
-import { AlertTriangle, CalendarDays, ChevronDown, MapPin, PackageSearch, Phone, Truck, UserRound } from 'lucide-react';
+import { AlertTriangle, CalendarDays, ChevronDown, MapPin, Phone, Truck, UserRound } from 'lucide-react';
 import { CopyButton } from '@/components/shared/copy-button';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
@@ -35,14 +35,14 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle }: Ord
             <span className="min-w-0 break-words tabular-nums">{data.createdAtLabel}</span>
           </p>
 
-          <div className="flex min-w-0 flex-wrap items-center gap-x-0.5 gap-y-1">
+          <div data-order-card-order-identity className="flex min-w-0 flex-nowrap items-center gap-0.5">
             <Link
               href={data.orderHref}
-              className="min-w-0 break-all font-mono text-sm font-bold leading-snug text-foreground underline-offset-4 hover:underline focus-visible:underline"
+              className="min-w-0 break-all font-mono text-xs font-bold leading-snug text-foreground underline-offset-4 hover:underline focus-visible:underline"
             >
               {data.code}
             </Link>
-            <CopyButton value={data.code} label="Order code" className="size-5" />
+            <CopyButton value={data.code} label="Order code" compact />
             <OrderKindBadge data={data} />
           </div>
 
@@ -58,16 +58,6 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle }: Ord
 
           {data.holdUntil ? <p className="break-words text-[10px] leading-snug text-muted-foreground">Hold until {data.holdUntil}</p> : null}
 
-          {data.quantityOutcomes.length > 0 ? (
-            <div aria-label="Line-item quantity outcomes" className="flex min-w-0 flex-wrap gap-1">
-              {data.quantityOutcomes.map((outcome) => (
-                <Badge key={outcome.label} variant="outline" className="max-w-full whitespace-normal break-words px-1 py-0.5 text-[9px] leading-tight">
-                  {outcome.label} {outcome.quantity}
-                </Badge>
-              ))}
-            </div>
-          ) : null}
-
           <OrderLabelBadges labels={data.labels} className="gap-1" />
         </section>
 
@@ -76,24 +66,31 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle }: Ord
           aria-label={`Courier and payment for ${data.code}`}
           className="min-w-0 space-y-1.5 pb-3 pl-2.5"
         >
-          <div className="min-w-0 space-y-0.5">
-            <p className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">COD</p>
-            <p className="break-words text-base font-bold leading-tight tabular-nums text-foreground">{data.collectableLabel}</p>
+          <div data-payment-summary className="grid min-w-0 grid-cols-2 gap-1">
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">COD</p>
+              <p className="whitespace-nowrap text-sm font-bold leading-tight tabular-nums text-foreground">{data.collectableLabel}</p>
+            </div>
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-[9px] font-semibold tracking-wide text-muted-foreground">Collected</p>
+              <p className="whitespace-nowrap text-xs font-semibold leading-tight tabular-nums text-foreground">{data.collectedLabel}</p>
+            </div>
           </div>
 
-          <p aria-label={`Consignment ID for ${data.code}`} className="flex min-w-0 items-center gap-0.5">
-            <span className={`min-w-0 break-all font-mono text-[10px] leading-tight ${data.consignmentId ? 'text-foreground' : 'text-muted-foreground'}`}>
-              {data.consignmentId ?? '-'}
-            </span>
-            {data.consignmentId ? <CopyButton value={data.consignmentId} label="Consignment ID" className="size-5" /> : null}
-          </p>
-          {data.trackingCode ? <CopyableReference label="Tracking" value={data.trackingCode} copyLabel="Tracking code" /> : null}
-          {data.courierProvider ? <p className="break-words text-[10px] font-medium leading-snug text-foreground">{data.courierProvider}</p> : null}
-
-          <div className="min-w-0 space-y-0.5">
-            <p className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">Courier status</p>
-            <StatusBadge status={data.courierStatus} className="max-w-full whitespace-normal break-words px-1.5 py-1 text-[9px]" />
+          <div data-order-card-copy-group="consignment" aria-label={`Consignment ID for ${data.code}`} className="flex min-w-0 items-start gap-0 text-[9px] leading-tight">
+            {data.consignmentId ? (
+              <>
+                {data.courierProvider ? <span className="shrink-0 text-muted-foreground">{data.courierProvider}</span> : null}
+                {data.courierProvider ? <span className="shrink-0 whitespace-pre text-muted-foreground"> - </span> : null}
+                <span className="min-w-0 break-all font-mono text-foreground">{data.consignmentId}</span>
+                <CopyButton value={data.consignmentId} label="Consignment ID" compact />
+              </>
+            ) : (
+              <span className="text-muted-foreground">-</span>
+            )}
           </div>
+
+          <StatusBadge status={data.courierStatus} className="max-w-full whitespace-normal break-words px-1.5 py-1 text-[9px]" />
           {data.dispatchedAtLabel ? (
             <p className="flex min-w-0 items-start gap-1 text-[10px] leading-snug text-muted-foreground">
               <Truck className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
@@ -123,10 +120,12 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle }: Ord
             <UserRound className="mt-0.5 size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span className="min-w-0 break-words">{data.customerName}</span>
           </p>
-          <p className="flex min-w-0 items-start gap-0.5 text-[10px] leading-snug text-foreground">
+          <p className="flex min-w-0 items-start gap-1 text-[10px] leading-snug text-foreground">
             <Phone className="mt-0.5 size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span className="min-w-0 break-all tabular-nums">{data.customerPhoneLabel}</span>
-            {data.customerPhone ? <CopyButton value={data.customerPhone} label="Phone number" className="size-5" /> : null}
+            <span data-order-card-copy-group="customer-phone" className="inline-flex min-w-0 flex-1 items-start gap-0">
+              <span className="min-w-0 break-all tabular-nums">{data.customerPhoneLabel}</span>
+              {data.customerPhone ? <CopyButton value={data.customerPhone} label="Phone number" compact /> : null}
+            </span>
           </p>
           {data.location ? (
             <p className="flex min-w-0 items-start gap-1 text-[10px] leading-snug text-muted-foreground">
@@ -182,13 +181,6 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle }: Ord
 
       {expanded ? (
         <div id={detailsId} role="region" aria-labelledby={toggleId} className="min-w-0 rounded-b-xl border-t-2 border-dashed border-primary/25 bg-primary/[0.025] p-3">
-          <div className="mb-3 flex min-w-0 items-start gap-2 border-b border-border/70 pb-2">
-            <PackageSearch className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
-            <div className="min-w-0">
-              <p className="text-sm font-semibold text-foreground">Expanded order details</p>
-              <p className="text-xs text-muted-foreground">Store/channel and line items</p>
-            </div>
-          </div>
           {details}
         </div>
       ) : null}
@@ -205,14 +197,4 @@ function OrderKindBadge({ data }: { data: OrderListCardData }) {
       Exchange
     </Link>
   ) : <Badge variant="info" className="shrink-0 px-1 py-0.5 text-[9px]">Exchange</Badge>;
-}
-
-function CopyableReference({ label, value, copyLabel }: { label: string; value: string; copyLabel: string }) {
-  return (
-    <p className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-[9px] leading-tight">
-      <span className="shrink-0 font-medium text-muted-foreground">{label}</span>
-      <span className="min-w-0 flex-1 break-all font-mono text-foreground">{value}</span>
-      <CopyButton value={value} label={copyLabel} className="size-5" />
-    </p>
-  );
 }

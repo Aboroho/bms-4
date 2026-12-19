@@ -4,7 +4,7 @@ import { fromPrismaOrderLabelType } from '@/features/orders/order-labels';
 import type { OrderLabelDisplay } from '@/features/orders/components/order-label-badges';
 import { quantityOutcomeSummary, rowWarnings } from '@/features/orders/components/order-list-card';
 import { formatDate, formatDateTime } from '@/lib/dates';
-import { formatMoney } from '@/lib/money';
+import { formatMoneyInteger } from '@/lib/money';
 import { formatPhone } from '@/lib/validation/phone';
 
 /** Plain, serializable display data shared by the mobile and desktop card UIs. */
@@ -28,6 +28,7 @@ export type OrderListCardData = {
   customerPhoneLabel: string;
   location: string;
   collectableLabel: string;
+  collectedLabel: string;
   actionTotal: string;
   quantityOutcomes: Array<{ label: string; quantity: number }>;
   courierStatus: OrderListRow['courierStatus'];
@@ -42,7 +43,7 @@ export type OrderListCardData = {
 /**
  * Convert the database-backed order row into display-ready primitives before
  * it crosses into the client card list. No policy or financial calculations
- * are performed here; existing formatters and quantity summaries are reused.
+ * are performed here; amounts are formatted for display only.
  */
 export function buildOrderListCardData(
   row: OrderListRow,
@@ -78,15 +79,21 @@ export function buildOrderListCardData(
     customerPhone: row.customerPhone,
     customerPhoneLabel: row.customerPhone ? formatPhone(row.customerPhone) : 'No phone',
     location: [row.deliveryDistrict, row.deliveryUpazila].filter(Boolean).join(', '),
-    collectableLabel: formatMoney(row.customerCollectable),
+    collectableLabel: formatMoneyInteger(row.customerCollectable),
+    collectedLabel: formatMoneyInteger(row.collectedAmount),
     actionTotal: row.customerCollectable.toString(),
     quantityOutcomes: quantityOutcomeSummary(row),
     courierStatus: row.courierStatus,
-    courierProvider: row.consignment?.provider ?? null,
+    courierProvider: formatCourierProviderLabel(row.consignment?.provider),
     consignmentId: row.consignment?.consignmentId ?? null,
     trackingCode: row.consignment?.trackingCode ?? null,
     warnings: rowWarnings(row),
     canSelect: canSelectRow,
     targets,
   };
+}
+
+function formatCourierProviderLabel(provider: string | null | undefined): string | null {
+  if (!provider) return null;
+  return provider.toLowerCase() === 'steadfast' ? 'Steadfast' : provider;
 }

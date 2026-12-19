@@ -96,6 +96,13 @@ export function formatMoney(value: DecimalValue | null | undefined): string {
   return `${negative ? '-' : ''}${CURRENCY_SYMBOL}${grouped}.${frac}`;
 }
 
+/** Format a money amount to whole takas for compact summaries, rounding half-up. */
+export function formatMoneyInteger(value: DecimalValue | null | undefined): string {
+  const d = dec(value).toDecimalPlaces(0, D.ROUND_HALF_UP);
+  const grouped = d.abs().toFixed(0).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${d.isNegative() ? '-' : ''}${CURRENCY_SYMBOL}${grouped}`;
+}
+
 /** Plain grouped number without currency symbol, e.g. for inputs and CSV. */
 export function formatAmount(value: DecimalValue | null | undefined): string {
   const d = money(dec(value));

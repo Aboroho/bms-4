@@ -48,7 +48,11 @@ describe('expanded order card details', () => {
     expect(grid?.children[1]).toBe(lineItems);
     expect(storeChannel).toHaveClass('order-1', 'xl:order-2');
     expect(lineItems).toHaveClass('order-2', 'xl:order-1');
-    expect(screen.getByRole('heading', { name: 'Store / Channel' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Store and Channel' })).toBeInTheDocument();
+    expect(storeChannel?.querySelector('dl')).toHaveClass('grid-cols-2');
+    expect(storeChannel?.querySelector('dl')?.children).toHaveLength(2);
+    expect(screen.getByText('Store', { selector: 'dt' })).toBeVisible();
+    expect(screen.getByText('Channel', { selector: 'dt' })).toBeVisible();
     expect(screen.getByRole('heading', { name: 'Line items' })).toBeVisible();
   });
 
@@ -62,8 +66,10 @@ describe('expanded order card details', () => {
     expect(screen.getByText('৳250.00')).toBeVisible();
     expect(screen.getByText('Dhanmondi store')).toBeVisible();
     expect(screen.getByText('Website')).toBeVisible();
-    expect(screen.getByText('House 12, Road 5, Dhanmondi, Dhaka')).toHaveClass('break-words');
-    expect(screen.getByText('1 refund')).toBeVisible();
-    expect(screen.getByRole('link', { name: 'Open full order' })).toHaveAttribute('href', '/orders/order-1');
+    expect(screen.queryByText('Mina Akter')).not.toBeInTheDocument();
+    expect(screen.queryByText('Asha Rahman')).not.toBeInTheDocument();
+    expect(screen.queryByText('House 12, Road 5, Dhanmondi, Dhaka')).not.toBeInTheDocument();
+    expect(screen.queryByText('1 refund')).not.toBeInTheDocument();
+    expect(container.querySelectorAll('a')).toHaveLength(0);
   });
 });

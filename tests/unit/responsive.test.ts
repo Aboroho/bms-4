@@ -282,14 +282,17 @@ describe('responsive layout', () => {
     expect(desktopUi).toContain('data-order-card-disclosure');
     expect(mobileUi).toContain('aria-expanded={expanded}');
     expect(desktopUi).toContain('aria-expanded={expanded}');
-    expect(mobileUi).toContain('Expanded order details');
-    expect(desktopUi).toContain('Expanded order details');
+    expect(mobileUi).not.toContain('Expanded order details');
+    expect(desktopUi).not.toContain('Expanded order details');
     expect(mobileUi).toContain('border-t-2 border-dashed');
     expect(desktopUi).toContain('border-t-2 border-dashed');
     expect(expanded).toContain('Line items');
-    expect(expanded).toContain('Store / Channel');
+    expect(expanded).toContain('Store and Channel');
     expect(expanded).toContain('xl:grid-cols-2');
-    expect(expanded).toContain('order.createdByName');
+    expect(expanded).not.toContain('order.createdByName');
+    expect(expanded).not.toContain('order.customerPhone');
+    expect(expanded).not.toContain('order.deliveryAddress');
+    expect(expanded).not.toContain('order.refunds');
     expect(read('src/features/orders/service.ts')).toContain('createdByName: true');
     expect(expanded).not.toContain('truncate');
     expect(expanded).not.toContain('order.settlementStatus');
@@ -335,7 +338,7 @@ describe('responsive layout', () => {
     expect(page).toContain('const canSendAllVisibleConfirmed =');
   });
 
-  it('preserves order outcomes, exchange navigation, and refund counts in the card views', () => {
+  it('preserves order outcome data, exchange navigation, and the compact payment presentation', () => {
     const cardData = read('src/features/orders/components/order-list-card-data.ts');
     const mobileUi = read('src/features/orders/components/order-list-card-mobile-ui.tsx');
     const desktopUi = read('src/features/orders/components/order-list-card-desktop-ui.tsx');
@@ -350,15 +353,19 @@ describe('responsive layout', () => {
     expect(cardUi).toContain('<Phone');
     expect(cardUi).toContain('COD');
     expect(cardData).toContain('row.customerCollectable');
+    expect(cardData).toContain('row.collectedAmount');
     expect(cardData).not.toContain('row.settlementStatus');
-    expect(cardData).not.toContain('row.collectedAmount');
+    expect(cardUi).not.toContain('data.quantityOutcomes');
+    expect(cardUi).not.toContain('data.trackingCode');
+    expect(cardUi).not.toContain('Tracking');
+    expect(cardUi).not.toContain('Courier status');
     expect(list).toContain('Operational quantity counts formerly shown in the order table');
     expect(list).toContain("if (row.status === 'DISPATCHED')");
     expect(list).toContain('<UserRound');
     expect(list).toContain('<Phone');
     expect(list).not.toContain('row.settlementStatus');
     expect(list).not.toContain('row.collectedAmount');
-    expect(expanded).toContain('order.refunds.length > 0');
+    expect(expanded).not.toContain('order.refunds');
   });
 
   it('wraps full cell values in mobile data cards instead of ellipsizing them', () => {

@@ -32,11 +32,12 @@ function cardData(id: string, code: string): OrderListCardData {
     customerPhone: '01700000000',
     customerPhoneLabel: '01700-000000',
     location: 'An exceptionally long delivery location that wraps rather than overflows',
-    collectableLabel: '৳12,500.00',
+    collectableLabel: '৳12,500',
+    collectedLabel: '৳1,200',
     actionTotal: '12500',
     quantityOutcomes: [{ label: 'Ready', quantity: 2 }, { label: 'Delivered', quantity: 1 }],
     courierStatus: 'NOT_BOOKED',
-    courierProvider: 'Courier partner',
+    courierProvider: 'Steadfast',
     consignmentId: 'CONSIGNMENT-IDENTIFIER-THAT-IS-VERY-LONG-001',
     trackingCode: 'TRACKING-CODE-THAT-IS-ALSO-VERY-LONG-001',
     warnings: ['Courier conflict needs attention'],
@@ -59,7 +60,7 @@ function mockDesktopBreakpoint(matches: boolean) {
 }
 
 describe('order card grid', () => {
-  it('renders a full-width mobile card without horizontal scrolling and keeps the arrow at the bottom', async () => {
+  it('keeps the mobile summary compact, wrap-safe, and complete before the disclosure', async () => {
     mockDesktopBreakpoint(false);
     const user = userEvent.setup();
     render(
@@ -85,6 +86,38 @@ describe('order card grid', () => {
     expect(main.children).toHaveLength(4);
     expect(Array.from(main.children).map((child) => child.getAttribute('data-order-card-section')))
       .toEqual(['order', 'courier-payment', 'customer', 'actions']);
+
+    const identity = main.querySelector('[data-order-card-order-identity]')!;
+    const identityCopy = screen.getByRole('button', { name: 'Copy order code' });
+    expect(identity).toHaveClass('flex-nowrap');
+    expect(identity.children[1]).toBe(identityCopy);
+    expect(identityCopy).toHaveClass('size-4', 'min-w-0', 'p-0');
+    expect(screen.getByText('Regular')).toBeVisible();
+
+    const phoneGroup = main.querySelector('[data-order-card-copy-group="customer-phone"]')!;
+    expect(phoneGroup).toHaveClass('inline-flex', 'gap-0');
+    expect(phoneGroup.children[1]).toHaveClass('size-4');
+
+    const consignmentGroup = main.querySelector('[data-order-card-copy-group="consignment"]')!;
+    const consignmentCopy = screen.getByRole('button', { name: 'Copy consignment id' });
+    expect(consignmentGroup).toHaveClass('flex', 'gap-0');
+    expect(consignmentGroup).toHaveTextContent('Steadfast - CONSIGNMENT-IDENTIFIER-THAT-IS-VERY-LONG-001');
+    expect(screen.getByText('CONSIGNMENT-IDENTIFIER-THAT-IS-VERY-LONG-001').nextElementSibling).toBe(consignmentCopy);
+    expect(consignmentCopy).toHaveClass('size-4', 'min-w-0', 'p-0');
+    expect(screen.queryByText('TRACKING-CODE-THAT-IS-ALSO-VERY-LONG-001')).not.toBeInTheDocument();
+    expect(screen.queryByText('Tracking')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Line-item quantity outcomes')).not.toBeInTheDocument();
+
+    const paymentSummary = main.querySelector('[data-payment-summary]')!;
+    expect(paymentSummary).toHaveClass('grid-cols-2');
+    expect(paymentSummary.children).toHaveLength(2);
+    expect(screen.getByText('COD')).toBeVisible();
+    expect(screen.getByText('Collected')).toBeVisible();
+    expect(screen.getByText('৳12,500')).toBeVisible();
+    expect(screen.getByText('৳1,200')).toBeVisible();
+    expect(screen.queryByText('Courier status')).not.toBeInTheDocument();
+    expect(main.textContent).not.toMatch(/৳[\d,]+\.\d{2}/);
+
     expect(article.children[1]).toBe(toggle);
     expect(article.lastElementChild).toBe(toggle);
     expect(toggle).toHaveClass('w-full');
@@ -102,8 +135,8 @@ describe('order card grid', () => {
     await user.keyboard('{Enter}');
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
     const details = screen.getByRole('region', { name: 'Hide details for ORD-001' });
-    expect(details).toHaveTextContent('Expanded order details');
     expect(details).toHaveTextContent('Complete order line and delivery snapshot');
+    expect(details).not.toHaveTextContent('Expanded order details');
     expect(details).toHaveClass('border-t-2', 'border-dashed');
     expect(article.children[1]).toBe(toggle);
     expect(article.children[2]).toBe(details);
