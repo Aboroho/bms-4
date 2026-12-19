@@ -510,7 +510,13 @@ for (const g of groups) {
 for (const item of items) {
   if (item.kind === 'reexport') {
     const kept = item.exported.filter((n) => keepInShim.has(n));
-    if (kept.length) shimLines.push(`export { ${kept.join(', ')} } from '${item.moduleSpecifier}';`);
+    if (kept.length) {
+      if (!item.moduleSpecifier) {
+        console.error(`keepInShim: re-export of ${kept.join(',')} has no module specifier - add explicit 'keeps' instead`);
+        process.exit(1);
+      }
+      shimLines.push(`export { ${kept.join(', ')} } from '${item.moduleSpecifier}';`);
+    }
   }
 }
 const shimContent = `${shimLines.join('\n')}\n`;

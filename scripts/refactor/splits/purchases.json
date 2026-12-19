@@ -1,0 +1,22 @@
+{
+  "feature": "purchases",
+  "source": "service.ts",
+  "groups": [
+    {
+      "path": "domain/purchase-rules.ts",
+      "exports": ["PurchaseLineSnapshot", "pendingOf", "derivePurchaseStatus", "receivedValueOf", "pendingQuantityOf"]
+    },
+    { "path": "application/commands/create-purchase.ts", "exports": ["createPurchase"] },
+    {
+      "path": "application/commands/update-purchase.ts",
+      "exports": ["updatePurchase", "editPurchase", "updatePurchaseEdit"]
+    },
+    { "path": "application/commands/receive-purchase.ts", "exports": ["ReceiptResult", "receivePurchase"] },
+    {
+      "path": "application/commands/receipt-corrections.ts",
+      "exports": ["editPurchaseReceipt", "deletePurchaseReceipt", "recordExtraReceived", "correctPurchaseReceipt"]
+    },
+    { "path": "application/commands/complete-purchase.ts", "exports": ["completePurchase", "cancelPurchase"] },
+    { "path": "application/queries/purchase-queries.ts", "exports": ["getPurchaseDetail", "listPurchases"] }
+  ]
+}
