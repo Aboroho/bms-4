@@ -32,7 +32,6 @@ import { listSuppliers, activeSupplierOptions, getSupplier } from '@/features/su
 import {
   getCourierPayment,
   listCourierPayments,
-  matchableOrders,
   paymentProviders,
   paymentQuickCounts,
   unsettledSummary,
@@ -871,9 +870,6 @@ export async function runApiQuery(operation: string, request: Request, user: Ses
     }
     case 'payments':
       return paymentsQuery(url, user);
-    case 'payments/matchable-orders':
-      requireApiPermission(user, 'payments.view', 'payments.match');
-      return matchableOrders(text(url, 'q'), z.coerce.number().int().min(1).max(100).default(25).parse(url.searchParams.get('limit') ?? undefined));
     case 'payments/summary':
       requireApiPermission(user, 'payments.view');
       return unsettledSummary();

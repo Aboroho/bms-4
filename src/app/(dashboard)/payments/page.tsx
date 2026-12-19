@@ -178,9 +178,6 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
           <Button asChild size="sm" variant="outline">
             <Link href={`/payments/${row.id}`}>View</Link>
           </Button>
-          <Button asChild size="sm" variant="outline">
-            <Link href={`/payments/${row.id}#match`}>Match Orders</Link>
-          </Button>
           {!row.isVerified || row.status === 'UNVERIFIED' ? (
             <Button asChild size="sm" variant="secondary">
               <Link href={`/payments/${row.id}`}>Verify</Link>
@@ -365,7 +362,6 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
               {warnings.length > 0 ? <PaymentWarningChips warnings={warnings} /> : null}
               <div className="flex flex-wrap gap-1.5 pt-0.5">
                 <Button asChild size="sm" variant="outline"><Link href={`/payments/${row.id}`}>View</Link></Button>
-                <Button asChild size="sm" variant="outline"><Link href={`/payments/${row.id}#match`}>Match</Link></Button>
                 {!row.isVerified || row.status === 'UNVERIFIED' ? (
                   <Button asChild size="sm" variant="secondary"><Link href={`/payments/${row.id}`}>Verify</Link></Button>
                 ) : null}
@@ -374,7 +370,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
           );
         }}
         emptyTitle={Boolean(q || status) ? 'No payments match this view' : 'No courier payments yet'}
-        emptyDescription={Boolean(q || status) ? 'Nothing matches that search and status. Clear the filters to see every payment.' : 'Courier remittances land here to be matched against delivered orders.'}
+        emptyDescription={Boolean(q || status) ? 'Nothing matches that search and status. Clear the filters to see every payment.' : 'Courier remittances are automatically matched to orders using exact consignment IDs.'}
         emptyClearHref={Boolean(q || provider || status || quick) ? '/payments' : null}
         emptyIcon={Wallet}
         emptyAction={

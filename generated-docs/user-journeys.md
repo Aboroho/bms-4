@@ -30,7 +30,7 @@ This guide describes the operational paths implemented in the App Router and fea
 5. Staff confirm the order (subject to stock and permission). A successful courier booking moves it to Ready to dispatch; booking itself does not mean that the parcel has left the store.
 6. For the ordinary path, an authorized staff member marks the order Dispatched at physical handover; all eligible lines become Dispatched and stock moves `Booked → Outgoing transit`. A store may instead use Ready Parcel to rack picks and package a batch before the courier handoff.
 7. The provider webhook or tracking refresh updates only the courier dimension. Staff record the actual delivered/return outcomes in Return & Delivery, quantity by quantity, only after a courier handoff has been recorded.
-8. When the order's reported outcomes and customer money are reconciled, courier payment batches are imported/entered and matched to the order. Settlement is updated separately from order and courier status.
+8. Courier payment batches are imported or entered; the system links an order only on an exact provider-plus-consignment-ID match. Unmatched courier rows remain live-only for review. Settlement is updated separately from order and courier status.
 
 ## 4. Prepare and hand off a Ready Parcel batch
 

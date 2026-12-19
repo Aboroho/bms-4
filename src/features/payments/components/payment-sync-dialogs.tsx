@@ -347,7 +347,6 @@ export function ResyncCourierPaymentButton({ paymentId }: { paymentId: string })
       invoice: string | null;
       trackingCode: string | null;
       reason: string;
-      canManualMatch: boolean;
     }>;
   } | null>(null);
 
@@ -377,7 +376,7 @@ export function ResyncCourierPaymentButton({ paymentId }: { paymentId: string })
         effects={
           <ul className="list-disc space-y-1 pl-4 text-xs">
             <li>Stale automatic matches will be removed and courier-payment data on those orders cleared.</li>
-            <li>Manual matches and their manually entered amounts and charges will be preserved.</li>
+            <li>Existing non-automatic associations and their recorded amounts remain unchanged.</li>
             <li>Unmatched courier rows are shown in the results but are not saved as local orders.</li>
             <li>If fetching or validation fails, the payment and its orders remain unchanged.</li>
           </ul>

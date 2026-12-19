@@ -24,22 +24,6 @@ export const unallocatePaymentSchema = z.object({
   confirmed: z.literal(true),
 });
 
-export const addOrderToPaymentSchema = z.object({
-  paymentId: z.string().min(1),
-  orderId: z.string().min(1),
-  unmatchedReference: z.string().trim().max(80).nullish().transform((value) => value || null),
-  collectedAmount: requiredMoney,
-  /** Per-order courier delivery deduction; does not alter the order's customer-facing fee. */
-  deliveryCharge: optionalMoney,
-  codCharge: optionalMoney,
-  otherCharge: optionalMoney,
-  returnCharge: optionalMoney,
-  reason: reasonField,
-  confirmed: z.literal(true),
-  replaceAssociation: z.boolean().optional(),
-  expectedCurrentAssociationId: z.string().min(1).optional(),
-});
-
 export const updatePaymentTotalsSchema = z.object({
   paymentId: z.string().min(1),
   totalCollectedOverride: optionalMoney,

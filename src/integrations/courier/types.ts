@@ -196,7 +196,6 @@ export type CourierPaymentUnmatchedRow = Pick<
   | 'updatedAt'
 > & {
   reason: string;
-  canManualMatch: boolean;
 };
 
 export type CourierPaymentSnapshot = {

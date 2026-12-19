@@ -25,6 +25,7 @@ import type {
 /** Steadfast's versioned API root. Deployments may override this per account or by env. */
 export const STEADFAST_DEFAULT_BASE_URL = 'https://portal.packzy.com/api/v1';
 const MAX_BULK_ORDERS = 500;
+const MAX_STEADFAST_PAYMENT_PAGES = 100;
 const POLICE_STATION_CACHE_MS = 6 * 60 * 60 * 1000;
 
 type SteadfastBody = Record<string, unknown>;
@@ -99,6 +100,13 @@ function steadfastPaymentId(row: SteadfastBody, fallback?: string): string | nul
   return displayId ? normalizeSteadfastPaymentId(displayId) : candidates[0] ?? fallback ?? null;
 }
 
+/** Steadfast payout routes accept the numeric part of display IDs such as SFC-88213. */
+function steadfastPaymentRequestId(value: string): string {
+  const canonical = normalizeSteadfastPaymentId(value);
+  const match = /^(?:SFC[-_ ]?)?(\d+)$/i.exec(canonical);
+  return match?.[1] ?? canonical;
+}
+
 function steadfastPaymentStatus(row: SteadfastBody): string | null {
   return asString(row.payment_status) ?? asString(row.status_label) ?? (typeof row.status === 'string' ? asString(row.status) : null);
 }
@@ -109,7 +117,7 @@ function responseRows(body: SteadfastBody | null, keys: string[] = ['data', 'pay
     if (Array.isArray(body[key])) return asRows(body[key]);
     const nested = asObject(body[key]);
     if (nested) {
-      for (const nestedKey of ['data', 'items', 'results']) {
+      for (const nestedKey of ['data', 'items', 'results', 'payments']) {
         if (Array.isArray(nested[nestedKey])) return asRows(nested[nestedKey]);
       }
     }
@@ -126,13 +134,22 @@ function hasRowsContainer(body: SteadfastBody | null, keys: string[]): boolean {
   });
 }
 
+function paymentListRows(body: SteadfastBody | null, depth = 0): unknown[] | null {
+  if (!body || depth > 4) return null;
+  for (const key of ['payments', 'data', 'results', 'items']) {
+    if (Array.isArray(body[key])) return body[key];
+    const nested = asObject(body[key]);
+    if (!nested) continue;
+    const rows = paymentListRows(nested, depth + 1);
+    if (rows !== null) return rows;
+  }
+  return null;
+}
+
 function unwrapObject(body: SteadfastBody | null): SteadfastBody | null {
   if (!body) return null;
-  const data = asObject(body.data);
-  if (data) return data;
-  const consignment = asObject(body.consignment);
-  if (consignment) return consignment;
-  return body;
+  const nested = asObject(body.data) ?? asObject(body.payment) ?? asObject(body.consignment);
+  return nested ? unwrapObject(nested) : body;
 }
 
 function safeJson(text: string): unknown {
@@ -686,23 +703,21 @@ export const steadfastProvider: SteadfastProvider = {
     };
   },
 
-  // Steadfast's payout API uses singular routes: `/payment/list` and `/payment/{id}`.
+  // Steadfast payout routes are `/payments` and `/payments/{payment_id}`.
   async listPayments(credentials: CourierCredentials, options: CourierPaymentListOptions = {}): Promise<CourierPaymentSummary[]> {
     const payments: CourierPaymentSummary[] = [];
-    const requestedPerPage = Number.isInteger(options.perPage) ? options.perPage! : 100;
-    const perPage = Math.min(Math.max(requestedPerPage, 1), 100);
     const firstPage = Number.isInteger(options.page) && (options.page ?? 0) > 0 ? options.page! : 1;
     const singlePage = options.page !== undefined;
-    const dateQuery = {
-      ...(options.startDate ? { start_date: options.startDate } : {}),
-      ...(options.endDate ? { end_date: options.endDate } : {}),
-    };
-    for (let page = firstPage; page <= (singlePage ? firstPage : 100); page += 1) {
-      const response = await callJson(credentials, '/payment/list', 'GET', undefined, {
-        query: { ...dateQuery, page: String(page), per_page: String(perPage), sort: 'desc' },
+    const finalPage = singlePage ? firstPage : firstPage + MAX_STEADFAST_PAYMENT_PAGES - 1;
+    for (let page = firstPage; page <= finalPage; page += 1) {
+      const response = await callJson(credentials, '/payments', 'GET', undefined, {
+        query: page > 1 ? { page: String(page) } : {},
       });
-      const rows = responseRows(response, ['data', 'payments', 'results']);
-      for (const row of rows) {
+      const rawRows = paymentListRows(response);
+      if (!rawRows) throw new CourierIntegrationError('steadfast', 'Steadfast payment list did not include a payment-row collection.');
+      const rows = rawRows.map(asObject);
+      if (rows.some((row) => !row)) throw new CourierIntegrationError('steadfast', 'Steadfast payment list contains a malformed payment row.');
+      for (const row of rows as SteadfastBody[]) {
         const rawPaymentId = steadfastPaymentId(row);
         // Preserve malformed list entries so the payment service can reject the
         // entire sync atomically instead of silently importing only some batches.
@@ -714,26 +729,31 @@ export const steadfastProvider: SteadfastProvider = {
           createdAt: asString(row.created_at),
           readyAt: asString(row.ready_at),
           paidAt: asString(row.paid_at),
-          amount: moneyString(row.total_received) ?? moneyString(row.amount) ?? moneyString(row.total),
+          amount: moneyString(row.total_received) ?? moneyString(row.total) ?? moneyString(row.amount),
           total: moneyString(row.total),
-          totalCollected: moneyString(row.total_collected) ?? moneyString(row.total_amount),
-          totalReceived: moneyString(row.total_received) ?? moneyString(row.amount) ?? moneyString(row.total),
-          totalOrderCount: asFiniteNumber(row.total_order_count ?? row.total_orders),
-          dueBills: asFiniteNumber(row.due_bills),
-          paidBills: asFiniteNumber(row.paid_bills),
+          totalCollected: moneyString(row.total_collected) ?? moneyString(row.amount),
+          totalReceived: moneyString(row.total_received) ?? moneyString(row.total) ?? moneyString(row.amount),
+          totalOrderCount: asFiniteNumber(row.total_order_count ?? row.total_orders ?? row.consignment_count),
+          dueBills: asFiniteNumber(row.due_bill_count ?? row.due_bills_count),
+          paidBills: asFiniteNumber(row.paid_bill_count ?? row.paid_bills_count),
           responsePayload: row,
         });
       }
-      const pageInfo = asObject(response?.meta) ?? asObject(response?.pagination);
+      const data = asObject(response?.data);
+      const pageInfo = asObject(response?.meta) ?? asObject(response?.pagination) ?? asObject(data?.meta);
       const lastPage = asFiniteNumber(pageInfo?.last_page ?? pageInfo?.total_pages);
-      if (rows.length < perPage || (lastPage !== null && page >= lastPage)) break;
+      if (singlePage || rows.length === 0 || (lastPage !== null && page >= lastPage)) break;
+      if (page === finalPage) {
+        throw new CourierIntegrationError('steadfast', `Steadfast payment list exceeded the ${MAX_STEADFAST_PAYMENT_PAGES}-page sync limit. Nothing was imported.`);
+      }
     }
     return payments;
   },
 
   async fetchPayment(credentials: CourierCredentials, paymentId: string): Promise<CourierPaymentSnapshot> {
     const canonicalId = normalizeSteadfastPaymentId(paymentId);
-    const response = await callJson(credentials, `/payment/${encodeURIComponent(canonicalId)}`, 'GET');
+    const requestId = steadfastPaymentRequestId(canonicalId);
+    const response = await callJson(credentials, `/payments/${encodeURIComponent(requestId)}`, 'GET');
     const body = unwrapObject(response);
     if (!body) throw new CourierIntegrationError('steadfast', 'Steadfast returned an empty payment response.');
     const rowKeys = ['consignments', 'parcels', 'orders', 'data'];
@@ -764,7 +784,7 @@ export const steadfastProvider: SteadfastProvider = {
         note: asString(row.note) ?? asString(row.tracking_message) ?? asString(row.message),
         createdAt: asString(row.created_at) ?? asString(row.createdAt),
         updatedAt: asString(row.updated_at) ?? asString(row.updatedAt),
-        collectedAmount: moneyString(row.collected_amount) ?? moneyString(row.total_collected),
+        collectedAmount: moneyString(row.collected_amount) ?? moneyString(row.total_collected) ?? moneyString(row.cod_amount),
         deliveryCharge: moneyString(row.delivery_charge),
         codCharge: moneyString(row.cod_charge),
         otherCharge: moneyString(row.other_charge),
@@ -780,6 +800,7 @@ export const steadfastProvider: SteadfastProvider = {
     const totalReceived =
       moneyString(body.total_received) ??
       moneyString(body.received_amount) ??
+      moneyString(body.total) ??
       moneyString(body.amount);
     if (totalReceived === null) throw new CourierIntegrationError('steadfast', 'Steadfast payment detail did not include a documented total received.');
     return {
@@ -792,13 +813,13 @@ export const steadfastProvider: SteadfastProvider = {
       paidAt: asString(body.paid_at),
       amount: totalReceived,
       total: moneyString(body.total),
-      totalCollected: moneyString(body.total_collected) ?? moneyString(body.total_amount),
+      totalCollected: moneyString(body.total_collected) ?? moneyString(body.total_amount) ?? moneyString(body.amount),
       totalReceived,
-      totalOrderCount: asFiniteNumber(body.total_order_count ?? body.total_orders) ?? parcelRows.length,
-      dueBills: asFiniteNumber(body.due_bills),
-      paidBills: asFiniteNumber(body.paid_bills),
-      deliveryCharge: moneyString(body.delivery_charge),
-      codCharge: moneyString(body.cod_charge),
+      totalOrderCount: asFiniteNumber(body.total_order_count ?? body.total_orders ?? body.consignment_count) ?? parcelRows.length,
+      dueBills: asFiniteNumber(body.due_bill_count ?? body.due_bills_count),
+      paidBills: asFiniteNumber(body.paid_bill_count ?? body.paid_bills_count),
+      deliveryCharge: moneyString(body.delivery_charge) ?? moneyString(body.due_bills),
+      codCharge: moneyString(body.cod_charge) ?? moneyString(body.charges),
       otherCharge: moneyString(body.other_charge),
       returnCharge: moneyString(body.return_charge),
       consignments,

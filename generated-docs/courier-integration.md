@@ -37,7 +37,7 @@ A booking retry must not create a second provider parcel. For Steadfast the inte
 
 ## Payment reconciliation and ancillary capabilities
 
-Courier payment APIs return batch-level payment snapshots plus consignment rows and courier-specific deductions. The Payments service validates/normalizes those values, imports unmatched references, matches only supported identifiers (consignment ID is the safe automatic match key), and stores a separate active association per order. Manual matches, allocated deductions, and unallocations are audited; removed associations suppress accidental automatic rematching.
+Courier payment APIs return batch-level payment snapshots plus consignment rows and courier-specific deductions. The Payments service validates/normalizes those values, imports unmatched references, and creates order associations only for an exact provider-plus-consignment-ID match. There is no manual order-add or order-match flow; unmatched courier rows remain live-only for review. Existing associations can be removed and deductions allocated with an audit trail; removed associations suppress accidental automatic rematching.
 
 Some adapters may additionally expose fraud-check data, balance, parcel states, statistics, pickup requests, returns, and police-station lists. Capability support varies; the app does not infer a merchant-specific fraud score from the provider's raw response.
 

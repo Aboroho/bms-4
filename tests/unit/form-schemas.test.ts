@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { bookConsignmentSchema, courierAccountSchema, manualTrackingSchema } from '@/features/courier/schemas';
 import { createReturnSchema, markReturnedSchema, recordRefundSchema } from '@/features/returns/schemas';
 import { changeOrderStatusSchema, createOrderSchema, recordLineStatusChangesSchema } from '@/features/orders/schemas';
-import { addOrderToPaymentSchema, recordCourierPaymentSchema, unallocatePaymentSchema, updatePaymentTotalsSchema } from '@/features/payments/schemas';
+import { recordCourierPaymentSchema, unallocatePaymentSchema, updatePaymentTotalsSchema } from '@/features/payments/schemas';
 import { createUserSchema } from '@/features/admin/schemas';
 
 /**
@@ -174,23 +174,7 @@ describe('order, payment and admin form schemas accept cleared fields', () => {
     if (parsed.success) expect(parsed.data.deliveryCharge).toBeNull();
   });
 
-  it('requires confirmation and a reason for manual association changes and total overrides', () => {
-    const addOrder = {
-      paymentId: 'payment-1',
-      orderId: 'order-1',
-      unmatchedReference: null,
-      collectedAmount: '100.00',
-      deliveryCharge: null,
-      codCharge: null,
-      otherCharge: null,
-      returnCharge: null,
-      reason: 'Statement line correction',
-      confirmed: true,
-    };
-    expect(addOrderToPaymentSchema.safeParse(addOrder).success).toBe(true);
-    expect(addOrderToPaymentSchema.safeParse({ ...addOrder, confirmed: false }).success).toBe(false);
-    expect(addOrderToPaymentSchema.safeParse({ ...addOrder, reason: 'no' }).success).toBe(false);
-
+  it('requires confirmation and a reason for unallocations and total overrides', () => {
     const remove = { paymentId: 'payment-1', associationId: 'association-1', reason: 'Wrong batch entry', confirmed: true };
     expect(unallocatePaymentSchema.safeParse(remove).success).toBe(true);
     expect(unallocatePaymentSchema.safeParse({ ...remove, confirmed: false }).success).toBe(false);

@@ -10,7 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EmptyState } from '@/components/ui/empty-state';
 import { RemovePaymentOrderButton } from '@/features/payments/components/allocate-dialog';
-import { AllocateDeductionDialog, MatchOrderDialog } from '@/features/payments/components/payment-match-dialogs';
+import { AllocateDeductionDialog } from '@/features/payments/components/payment-match-dialogs';
 import { EditCourierPaymentTotalsDialog, PaymentWarningChips, ResyncCourierPaymentButton, VerifyPaymentButton } from '@/features/payments/components/payment-sync-dialogs';
 import { getCourierPayment, getCourierPaymentReconciliationDetails, paymentWarnings } from '@/features/payments/service';
 import { formatMoney } from '@/lib/money';
@@ -171,16 +171,6 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
           <Card>
             <CardHeader className="flex-row items-center justify-between space-y-0">
               <CardTitle className="text-base">Associated orders</CardTitle>
-              {canMatch ? (
-                <MatchOrderDialog
-                  paymentId={payment.id}
-                  trigger={
-                    <button type="button" className="text-xs underline">
-                      Add order manually
-                    </button>
-                  }
-                />
-              ) : null}
             </CardHeader>
             <CardContent className="p-0">
               {payment.associations.length === 0 ? (
@@ -317,13 +307,6 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
                         ) : null}
                         <p className="text-muted-foreground">{record.reason}</p>
                       </div>
-                      {canMatch && record.canManualMatch ? (
-                        <MatchOrderDialog
-                          paymentId={payment.id}
-                          unmatchedReference={record.reference}
-                          unmatchedConsignmentId={record.consignmentId}
-                        />
-                      ) : null}
                     </div>
                   ))}
                 </div>

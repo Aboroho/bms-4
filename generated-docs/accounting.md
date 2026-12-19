@@ -30,7 +30,7 @@ Inventory balances and the movement ledger answer stock quantity/history, not ac
 
 A `CourierPayment` is a payout batch, potentially covering many consignments/orders. It stores provider/payment ID, status/method/dates, amounts reported by the provider, delivery/COD/other/return deductions, verification state, and unallocated amount. `OrderPaymentAssociation` allocates a payment to an order and stores per-order amount/deduction allocation and match provenance. One active payment association per order is enforced by `activeOrderId` uniqueness.
 
-Matching may be partial. Unmatched courier references remain in `CourierPaymentUnmatched`; an unallocation keeps the association history, clears active settlement effects, records a reason, and prevents a later automatic sync from silently adding it again. Verification (provider-confirmed) and matching (money associated with orders) are separate facts.
+Automatic matching is limited to exact provider-plus-consignment-ID matches; duplicate or ambiguous IDs are rejected before writes. Unmatched courier references are fetched live for review and are not persisted or manually linked. An unallocation keeps association history, clears active settlement effects, records a reason, and prevents a later automatic sync from silently adding it again. Verification (provider-confirmed) and matching (money associated with orders) are separate facts.
 
 Courier deductions must not be confused with the customer's delivery charge. The order may carry courier delivery/COD/other/return deductions after a payment is matched; the payout batch can also contain aggregate totals and unmatched portions.
 

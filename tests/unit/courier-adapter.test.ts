@@ -221,98 +221,144 @@ describe('Steadfast webhook authentication and parsing', () => {
 });
 
 describe('Steadfast payment adapter', () => {
-  it('paginates payment reports and does not fabricate missing amounts', async () => {
+  it('paginates the documented /payments list and maps payout amounts without inventing values', async () => {
+    const firstPage = Array.from({ length: 10 }, (_, index) => ({
+      payment_id: `SFC-${100 + index}`,
+      status_label: 'paid',
+      ...(index === 0 ? { amount: '' } : { amount: '150.00', total: '120.00' }),
+    }));
     vi.mocked(fetch)
-      .mockResolvedValueOnce(jsonResponse({ data: [{ id: 'SFC-101', payment_id: '101', status: 'paid', amount: '' }], meta: { last_page: 2 } }))
-      .mockResolvedValueOnce(jsonResponse({ data: [{ payment_id: '102', status: 'pending', amount: '120.00' }], meta: { last_page: 2 } }));
+      .mockResolvedValueOnce(jsonResponse({ status: 1, payments: firstPage }))
+      .mockResolvedValueOnce(jsonResponse({ status: 1, payments: [{
+        payment_id: 'SFC-110',
+        status_label: 'paid',
+        amount: '150.00',
+        due_bills: '20.00',
+        charges: '10.00',
+        total: '120.00',
+      }] }))
+      .mockResolvedValueOnce(jsonResponse({ status: 1, payments: [] }));
 
-    const result = await steadfastProvider.listPayments(credentials, { startDate: '2026-04-01', endDate: '2026-04-30', perPage: 1 });
-    expect(result).toHaveLength(2);
-    expect(result[0]).toMatchObject({ paymentId: 'SFC-101', status: 'paid', amount: null });
-    expect(result[1]).toMatchObject({ paymentId: '102', amount: '120.00' });
+    const result = await steadfastProvider.listPayments(credentials);
+    expect(result).toHaveLength(11);
+    expect(result[0]).toMatchObject({ paymentId: 'SFC-100', status: 'paid', amount: null });
+    expect(result[1]).toMatchObject({ paymentId: 'SFC-101', amount: '120.00', totalCollected: '150.00', totalReceived: '120.00' });
     expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
-      'https://steadfast.example/api/v1/payment/list?start_date=2026-04-01&end_date=2026-04-30&page=1&per_page=1&sort=desc',
-      'https://steadfast.example/api/v1/payment/list?start_date=2026-04-01&end_date=2026-04-30&page=2&per_page=1&sort=desc',
+      'https://steadfast.example/api/v1/payments',
+      'https://steadfast.example/api/v1/payments?page=2',
+      'https://steadfast.example/api/v1/payments?page=3',
     ]);
   });
 
-  it('preserves the SFC display ID in API requests and rejects a detail with no documented amount', async () => {
+  it('rejects a malformed list payload instead of treating it as an empty payout batch', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ status: 1, message: 'success' }));
+    await expect(steadfastProvider.listPayments(credentials)).rejects.toMatchObject({
+      name: 'CourierIntegrationError',
+      message: expect.stringContaining('did not include a payment-row collection'),
+    });
+
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ payments: [null] }));
+    await expect(steadfastProvider.listPayments(credentials)).rejects.toMatchObject({
+      name: 'CourierIntegrationError',
+      message: expect.stringContaining('malformed payment row'),
+    });
+  });
+
+  it('strips the SFC display prefix from detail requests and rejects details without a payout total', async () => {
     expect(normalizeSteadfastPaymentId(' SFC-000123 ')).toBe('SFC-000123');
     expect(normalizeSteadfastPaymentId(' SFC-AB12-X9 ')).toBe('SFC-AB12-X9');
     expect(normalizeSteadfastPaymentId('PAY-AB12-X9')).toBe('PAY-AB12-X9');
-    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: { id: 'SFC-123', payment_id: '123', status: 'paid', total_received: '120.00', consignments: [] } }));
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: { payment: { id: 123, payment_id: 'SFC-123', status_label: 'paid', total: '120.00', consignments: [] } } }));
     const snapshot = await steadfastProvider.fetchPayment(credentials, 'SFC-123');
     expect(snapshot.paymentId).toBe('SFC-123');
-    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe('https://steadfast.example/api/v1/payment/SFC-123');
+    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe('https://steadfast.example/api/v1/payments/123');
 
-    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: { id: 'SFC-123', payment_id: '123', status: 'paid', consignments: [] } }));
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ payment: { payment_id: 'SFC-123', status_label: 'paid', consignments: [] } }));
     await expect(steadfastProvider.fetchPayment(credentials, 'SFC-123')).rejects.toMatchObject({
       name: 'CourierIntegrationError',
       message: expect.stringContaining('did not include a documented total received'),
     });
 
-    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ payment: {
       payment_id: 'SFC-AB12-X9',
-      status: 'paid',
-      total_received: '88.00',
+      status_label: 'paid',
+      total: '88.00',
       consignments: [],
     } }));
     const alphanumeric = await steadfastProvider.fetchPayment(credentials, 'SFC-AB12-X9');
     expect(alphanumeric.paymentId).toBe('SFC-AB12-X9');
-    expect(vi.mocked(fetch).mock.calls[2]?.[0]).toBe('https://steadfast.example/api/v1/payment/SFC-AB12-X9');
+    expect(vi.mocked(fetch).mock.calls[2]?.[0]).toBe('https://steadfast.example/api/v1/payments/SFC-AB12-X9');
 
-    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({
-      data: [{ id: 'SFC-AB12-X9', payment_id: '123', status: 'paid', amount: '88.00' }],
-      meta: { last_page: 1 },
-    }));
-    const listed = await steadfastProvider.listPayments(credentials, { perPage: 1 });
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(jsonResponse({
+        payments: [{ payment_id: 'SFC-AB12-X9', status_label: 'paid', total: '88.00' }],
+      }))
+      .mockResolvedValueOnce(jsonResponse({ payments: [] }));
+    const listed = await steadfastProvider.listPayments(credentials);
     expect(listed[0]?.paymentId).toBe('SFC-AB12-X9');
   });
 
-  it('requires associated-order rows and does not use a generic total as received money', async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: { payment_id: '101', status: 'paid', total_received: '120.00' } }));
+  it('requires associated-order rows and a documented payout total before returning a snapshot', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ payment: { payment_id: '101', status_label: 'paid', total: '120.00' } }));
     await expect(steadfastProvider.fetchPayment(credentials, '101')).rejects.toMatchObject({
       name: 'CourierIntegrationError',
       message: expect.stringContaining('did not include its associated order rows'),
     });
 
-    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: { payment_id: '101', status: 'paid', total: '120.00', consignments: [] } }));
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ payment: { payment_id: '101', status_label: 'paid', consignments: [] } }));
     await expect(steadfastProvider.fetchPayment(credentials, '101')).rejects.toMatchObject({
       name: 'CourierIntegrationError',
       message: expect.stringContaining('did not include a documented total received'),
     });
   });
 
-  it('reads the documented singular payment-detail endpoint and top-level response shape', async () => {
+  it('reads Steadfast payout details from /payments/{numeric id} and the nested payment payload', async () => {
     vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({
-      status: 200,
-      id: 101,
-      amount: '25400.00',
-      created_at: '2026-09-10T10:00:00.000Z',
-      consignments: [{
-        consignment_id: 1424107,
-        invoice: 'ECO26091619',
-        cod_amount: 1060,
-        delivery_charge: 60,
-        cod_charge: 10.6,
-      }],
+      status: 1,
+      payment: {
+        payment_id: 'SFC-88213',
+        amount: '50250.00',
+        due_bills: '8025.00',
+        charges: '423.00',
+        total: '41802.00',
+        status_label: 'paid',
+        created_at: '2026-09-10T10:00:00.000Z',
+        paid_at: '2026-09-11T10:00:00.000Z',
+        consignments: [{
+          consignment_id: 1424107,
+          invoice: 'ECO26091619',
+          cod_amount: '1060.00',
+          status: 'delivered',
+        }],
+      },
     }));
 
-    const snapshot = await steadfastProvider.fetchPayment(credentials, '101');
-    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe('https://steadfast.example/api/v1/payment/101');
+    const snapshot = await steadfastProvider.fetchPayment(credentials, 'SFC-88213');
+    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe('https://steadfast.example/api/v1/payments/88213');
     expect(snapshot).toMatchObject({
-      paymentId: '101',
-      status: 'unknown',
-      amount: '25400.00',
-      totalReceived: '25400.00',
+      paymentId: 'SFC-88213',
+      status: 'paid',
+      amount: '41802.00',
+      total: '41802.00',
+      totalCollected: '50250.00',
+      totalReceived: '41802.00',
       totalOrderCount: 1,
+      deliveryCharge: '8025.00',
+      codCharge: '423.00',
+      otherCharge: null,
+      dueBills: null,
+      paidBills: null,
+      createdAt: '2026-09-10T10:00:00.000Z',
+      paidAt: '2026-09-11T10:00:00.000Z',
       consignments: [{
         consignmentId: '1424107',
         reference: 'ECO26091619',
         invoice: 'ECO26091619',
         codAmount: '1060.00',
-        deliveryCharge: '60.00',
-        codCharge: '10.60',
+        collectedAmount: '1060.00',
+        deliveryCharge: null,
+        codCharge: null,
+        status: 'delivered',
       }],
     });
   });
@@ -345,7 +391,7 @@ describe('Steadfast payment adapter', () => {
     } }));
 
     const snapshot = await steadfastProvider.fetchPayment(credentials, 'SFC-AB12-X9');
-    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe('https://steadfast.example/api/v1/payment/SFC-AB12-X9');
+    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe('https://steadfast.example/api/v1/payments/SFC-AB12-X9');
     expect(snapshot.paymentId).toBe('SFC-AB12-X9');
     expect(snapshot.consignments[0]).toMatchObject({
       consignmentId: 'CID-AB12-X9',
@@ -370,7 +416,9 @@ describe('Steadfast payment adapter', () => {
   });
 
   it('preserves a payment-list row without an ID so the sync can fail atomically', async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: [{ status: 'paid', amount: '100.00' }] }));
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(jsonResponse({ data: [{ status: 'paid', amount: '100.00' }] }))
+      .mockResolvedValueOnce(jsonResponse({ data: [] }));
     const result = await steadfastProvider.listPayments(credentials);
     expect(result).toHaveLength(1);
     expect(result[0].paymentId).toBe('');

@@ -61,7 +61,7 @@ export function RecordPaymentDialog({ providers }: { providers: string[] }) {
         idempotencyKey: idempotencyRef.current,
       });
       if (result.ok) {
-        toast.success('Courier payment recorded. Match orders to it next.');
+        toast.success('Courier payment recorded.');
         setOpen(false);
         reset();
         router.push(`/payments/${result.data.id}`);

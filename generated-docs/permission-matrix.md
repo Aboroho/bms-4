@@ -45,7 +45,7 @@
 | Start return / outcome | `returns.process` and/or `returns.outcome` as action-specific; physical inspection uses `returns.inspect`; workspace visibility uses `returns.manage`. |
 | Exchange | `orders.create` + `exchanges.manage`; replacement-store access, source-store access, delivered line eligibility, quantity and version checks. |
 | Refund | `refunds.record`; manage/edit/delete uses `refunds.manage`; cumulative refund above collected requires administrator-only `refunds.override` and reason. |
-| Payment matching | `payments.match`; matching order search also requires `orders.view`. Manual entry uses `payments.create`, API sync uses `payments.sync`. |
+| Payment settlement corrections | Automatic matches are created during payment sync/import by exact provider plus consignment ID. `payments.match` authorizes removing an association or allocating deductions; recording a payment uses `payments.create`, and provider sync uses `payments.sync`. |
 | Report and export | `reports.view`; export needs `reports.export`; profit data additionally needs `reports.profit`; purchase costs additionally need `costs.view`; movement reports may need `inventory.movements.view`. |
 | Courier booking/settings | Booking actions require `orders.courier`; saving provider accounts is restricted to administrator. Provider capability and configuration are also checked. |
 | Internal v1 API | Better Auth user session plus the same feature permission/store checks as the web action. |

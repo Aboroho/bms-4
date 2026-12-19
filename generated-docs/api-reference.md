@@ -38,7 +38,7 @@ All internal queries are under `GET /api/v1/queries/` and normally require the l
 | `customers`, `suppliers` | `customers.view`, `suppliers.view` | Business-wide directories; customer order history additionally checks `orders.view` and store scope. |
 | `orders`, `orders/returns-context`, `orders/exchange-draft` | `orders.view`, or `orders.create` + `exchanges.manage` | Order list/detail, return/refund/exchange context, validated replacement draft. Costs require financial permission. |
 | `returns` | `returns.manage` | Business-wide return worklist. |
-| `payments`, `payments/summary`, `payments/providers`, `payments/matchable-orders` | `payments.view` (matchable order search also checks `payments.match` and `orders.view`) | Payment batches, unmatched references, provider list, settlement summary and order matching candidates. |
+| `payments`, `payments/summary`, `payments/providers` | `payments.view` | Payment batches, unmatched references, provider list and settlement summary. |
 | `reports/catalogue`, `reports/run` | `reports.view`; `reports.profit` for P&L | Run the catalogue report engine with date/store/feature filters. Specific reports require cost/movement access. |
 
 ## Representative action catalogue
@@ -54,7 +54,7 @@ Actions listed here are under `POST /api/v1/actions/`; requests reuse the applic
 | Orders | create/update/change status/cancel/delete/dispatched/collection | `orders.create/edit/confirm/hold/cancel/delete/mark_dispatched` as target/action requires; `PACKAGED` is set only by Ready Parcel confirmation, and dispatch from it posts no duplicate movement; edit-after-dispatch and stock override are administrator-only |
 | Courier | book/cancel/sync/bulk book | `orders.courier` and provider capability/config; booking status stays separate from physical dispatch |
 | Returns/exchanges | start return, receive/disposition, create/cancel exchange, receive exchange goods | `returns.*`, `exchanges.manage`, and `orders.create/cancel` as appropriate |
-| Refund/payment | record/edit refund; import/sync/verify/match/unmatch payment; allocate deductions | `refunds.*`, `payments.create/sync/match`; over-collection override administrator-only |
+| Refund/payment | record/edit refund; import/sync/verify payment; automatic consignment-ID matching; unallocate association; allocate deductions | `refunds.*`, `payments.create/sync/match`; over-collection override administrator-only |
 | Reports | queue/process export | `reports.export` plus `reports.view` and report-specific profit/cost grants at execution/download |
 | Admin/settings | user/role/employee, settings, suppliers, notifications | `users.manage`, `roles.manage`, `employees.manage`, `settings.manage`, `suppliers.manage`; notifications are visibility-scoped |
 
