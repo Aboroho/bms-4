@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const page = readFileSync('src/app/(dashboard)/payments/[id]/page.tsx', 'utf8');
-const orderPage = readFileSync('src/app/(dashboard)/orders/[id]/page.tsx', 'utf8');
+const orderPage =
+  readFileSync('src/app/(dashboard)/orders/[id]/page.tsx', 'utf8') +
+  readFileSync('src/features/orders/ui/components/order-detail-tabs.tsx', 'utf8');
 // The payments service split into layered modules; concatenate them so the
 // source-level assertions still cover the whole payments backend surface.
 const service = [

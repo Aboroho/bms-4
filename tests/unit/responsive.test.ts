@@ -24,7 +24,8 @@ const read = (path: string) => readFileSync(path, 'utf8');
 // The order detail page renders from a feature loader; assertions cover both.
 const readOrderDetailPage = () =>
   read('src/app/(dashboard)/orders/[id]/page.tsx') +
-  read('src/features/orders/application/queries/order-detail-page.ts');
+  read('src/features/orders/application/queries/order-detail-page.ts') +
+  read('src/features/orders/ui/components/order-detail-tabs.tsx');
 
 /** The width available inside a 320px phone once the page's own padding is taken. */
 const PHONE_CONTENT = 288;
