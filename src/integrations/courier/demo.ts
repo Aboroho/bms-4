@@ -152,7 +152,7 @@ export const demoProvider: CourierProvider = {
   async book(_credentials: CourierCredentials, request: CourierBookingRequest): Promise<CourierBookingResult> {
     const serial = String(hashOf(request.orderCode + Date.now().toString())).padStart(8, '0').slice(0, 8);
     const trackingCode = `DEMO-${serial}`;
-    const consignmentId = `DEMO-C-${serial}`;
+    const consignmentId = request.consignmentId?.trim() || `DEMO-C-${serial}`;
     return {
       consignmentId,
       invoice: request.orderCode,

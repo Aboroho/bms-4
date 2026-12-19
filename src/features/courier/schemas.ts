@@ -40,6 +40,7 @@ export const testCourierConnectionSchema = z.object({ provider: providerId });
 export const bookConsignmentSchema = z.object({
   orderId: z.string().min(1),
   provider: providerId.optional(),
+  consignmentId: optionalSecret(80),
   recipientName: z.string().trim().min(2, 'Enter the recipient name').max(150),
   recipientPhone: z.string().trim().min(6, 'Enter the recipient phone').max(30),
   recipientAddress: z.string().trim().min(5, 'Enter the delivery address').max(500),

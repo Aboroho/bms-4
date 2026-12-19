@@ -49,6 +49,8 @@ describe('order bulk bar', () => {
         <OrderBulkBar
           orderIds={['order-1']}
           currentStatuses={{ 'order-1': 'DELIVERED' }}
+          orderCodes={{ 'order-1': 'ORD-001' }}
+          demoCourierActive={false}
           canBookCourier={false}
           canChangeStatus
           canOverride
@@ -80,5 +82,51 @@ describe('order bulk bar', () => {
 
     await user.type(screen.getByLabelText('Reason *'), 'Correcting a historic status');
     expect(screen.getByRole('button', { name: 'Apply to 1 eligible order' })).toBeEnabled();
+  });
+
+  it('collects a separate demo consignment ID for each selected confirmed order', async () => {
+    const user = userEvent.setup();
+    mocks.actions.bookCourier.mockResolvedValue({
+      ok: true,
+      data: {
+        updated: [{ orderId: 'order-1', code: 'ORD-001' }],
+        failed: [],
+      },
+    });
+
+    render(
+      <>
+        <input type="checkbox" data-bulk-form="orders-bulk" value="order-1" aria-label="Select ORD-001" />
+        <OrderBulkBar
+          orderIds={['order-1']}
+          currentStatuses={{ 'order-1': 'CONFIRMED' }}
+          orderCodes={{ 'order-1': 'ORD-001' }}
+          demoCourierActive
+          canBookCourier
+          canChangeStatus={false}
+          canOverride={false}
+          allowedTargets={[]}
+          activeStatusLabel="Confirmed"
+        />
+      </>,
+    );
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select ORD-001' }));
+    await user.click(screen.getByRole('button', { name: 'Send to Courier (1)' }));
+
+    const consignmentInput = await screen.findByRole('textbox', { name: 'Courier consignment ID for ORD-001' });
+    expect(screen.getByText('ORD-001')).toBeVisible();
+    const submit = screen.getByRole('button', { name: 'Send 1 to Courier' });
+    expect(submit).toBeDisabled();
+
+    await user.type(consignmentInput, 'CN-ORD-001');
+    expect(submit).toBeEnabled();
+    await user.click(submit);
+
+    await waitFor(() => expect(mocks.actions.bookCourier).toHaveBeenCalledWith({
+      orderIds: ['order-1'],
+      consignmentIds: { 'order-1': 'CN-ORD-001' },
+    }));
+    expect(await screen.findByText('1 updated, 0 failed')).toBeVisible();
   });
 });

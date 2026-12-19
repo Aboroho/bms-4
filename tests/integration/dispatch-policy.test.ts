@@ -136,6 +136,7 @@ async function confirmAndBook(orderId: string): Promise<void> {
     recipientAddress: '12 Policy Road, Bogura',
     codAmount: '2060.00',
     note: null,
+    consignmentId: unique('DEMO-C'),
   });
 }
 

@@ -19,10 +19,14 @@ describe('form schemas accept cleared fields', () => {
       recipientPhone: '01712345678',
       recipientAddress: '12 Demo Road',
       codAmount: '1160.00',
+      consignmentId: '  DEMO-CUSTOM-001  ',
       note: null,
     });
     expect(parsed.success).toBe(true);
-    if (parsed.success) expect(parsed.data.note).toBeNull();
+    if (parsed.success) {
+      expect(parsed.data.note).toBeNull();
+      expect(parsed.data.consignmentId).toBe('DEMO-CUSTOM-001');
+    }
   });
 
   it('parses courier credentials with cleared secrets and a manual tracking entry without a consignment id', () => {

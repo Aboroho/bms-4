@@ -76,6 +76,7 @@ async function advance(orderId: string, statuses: Array<'CONFIRMED' | 'DISPATCHE
         recipientAddress: '9 Report Road, Bogura',
         codAmount: '1060.00',
         note: null,
+        consignmentId: unique('DEMO-C'),
       });
       await markOrderDispatched(admin, { orderId, note: `Test ${status}` });
     } else {
@@ -221,6 +222,7 @@ describe('profit and loss rules', () => {
       recipientAddress: '9 Report Road, Bogura',
       codAmount: '1060.00',
       note: null,
+      consignmentId: unique('DEMO-C'),
     });
 
     const rack = await createRack(admin, { storeId, number: 1, idempotencyKey: unique('report-ready-rack') });

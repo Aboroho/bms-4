@@ -188,6 +188,8 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     : [];
   const selectableOrderIds = selectableRows.map((row) => row.id);
   const currentStatuses = Object.fromEntries(selectableRows.map((row) => [row.id, row.status]));
+  const orderCodes = Object.fromEntries(selectableRows.map((row) => [row.id, row.code]));
+  const demoCourierActive = couriers.some((entry) => entry.provider.id === 'demo' && entry.effective);
   const allowedTargets = STATUS_ORDER.filter((status) => user.isAdministrator || user.permissions.has(permissionForTransition(status)));
   const permittedTargetsById = new Map(
     rows.map((row) => [
@@ -312,7 +314,12 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
           <p className="text-xs text-muted-foreground">
             Booking every confirmed order books each parcel and moves it to Ready to Dispatch.
           </p>
-          <SendAllToCourier count={totalsByStatus.CONFIRMED} filterQ={q || undefined} district={district || undefined} />
+          <SendAllToCourier
+            count={totalsByStatus.CONFIRMED}
+            filterQ={q || undefined}
+            district={district || undefined}
+            demoCourierActive={demoCourierActive}
+          />
         </div>
       ) : null}
 
@@ -321,6 +328,8 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
           <OrderBulkBar
             orderIds={selectableOrderIds}
             currentStatuses={currentStatuses}
+            orderCodes={orderCodes}
+            demoCourierActive={demoCourierActive}
             canBookCourier={canBookCourier}
             canChangeStatus={canChangeStatus}
             canOverride={canOverride}

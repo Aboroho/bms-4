@@ -61,6 +61,7 @@ async function dispatchOrder(orderId: string): Promise<void> {
       recipientAddress: '9 Return Road, Bogura',
       codAmount: '1000.00',
       note: null,
+      consignmentId: unique('DEMO-C'),
     });
   }
   const current = await prisma.order.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } });
@@ -869,6 +870,7 @@ describe('atomic exchange replacement workflow', () => {
       recipientAddress: '9 Return Road, Bogura',
       codAmount: '1000.00',
       note: null,
+      consignmentId: unique('DEMO-C'),
     });
 
     await cancelExchangeOrder(admin, created.orderId, 'Customer changed their mind');
@@ -1037,6 +1039,7 @@ describe('cancelled exchange read-only policy', () => {
       recipientAddress: '9 Return Road, Bogura',
       codAmount: '1000.00',
       note: null,
+      consignmentId: unique('DEMO-C'),
     })).rejects.toMatchObject({ code: 'EXCHANGE_CANCELLED_READ_ONLY' });
     await expect(recordManualConsignment(admin, {
       orderId: created.orderId,

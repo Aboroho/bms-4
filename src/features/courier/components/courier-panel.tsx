@@ -98,7 +98,16 @@ export function CourierPanel({
   const book = (event: React.FormEvent) => {
     event.preventDefault();
     act(async () => {
-      const result = await bookConsignmentAction({ orderId, provider, recipientName, recipientPhone, recipientAddress, codAmount, note });
+      const result = await bookConsignmentAction({
+        orderId,
+        provider,
+        recipientName,
+        recipientPhone,
+        recipientAddress,
+        codAmount,
+        note,
+        ...(provider === 'demo' ? { consignmentId: consignmentId.trim() } : {}),
+      });
       if (result.ok) {
         toast.success(`Booked with ${result.data.provider} · ${result.data.trackingCode}`);
         setDialog(null);
@@ -365,7 +374,7 @@ export function CourierPanel({
             <Button type="button" variant="outline" onClick={() => setDialog(null)} disabled={pending}>
               Cancel
             </Button>
-            <Button type="submit" form="courier-book-form" loading={pending}>
+            <Button type="submit" form="courier-book-form" loading={pending} disabled={pending || (provider === 'demo' && !consignmentId.trim())}>
               <Send className="size-4" /> Book parcel
             </Button>
           </>
@@ -388,6 +397,20 @@ export function CourierPanel({
               ))}
             </div>
           </div>
+          {provider === 'demo' ? (
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label htmlFor="demo-consignment-id">Courier consignment ID</Label>
+              <Input
+                id="demo-consignment-id"
+                value={consignmentId}
+                onChange={(event) => setConsignmentId(event.target.value)}
+                placeholder="Enter the ID provided by the courier"
+                maxLength={80}
+                autoComplete="off"
+                required
+              />
+            </div>
+          ) : null}
           <div className="space-y-1.5">
             <Label htmlFor="recipient-name">Recipient</Label>
             <Input id="recipient-name" value={recipientName} onChange={(event) => setRecipientName(event.target.value)} required />

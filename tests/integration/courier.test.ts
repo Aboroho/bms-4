@@ -62,6 +62,7 @@ const bookInput = (orderId: string) => ({
   recipientAddress: '14 Courier Lane, Bogura',
   codAmount: '1060.00',
   note: null,
+  consignmentId: unique('DEMO-C'),
 });
 
 function signedDemoRequest(body: unknown) {
@@ -250,7 +251,11 @@ describe('booking', () => {
     const order = await makeOrder();
     await prisma.order.update({ where: { id: order.id }, data: { status: 'CONFIRMED' } });
 
-    const result = await bookConsignment(admin, bookInput(order.id));
+    const suppliedConsignmentId = 'DEMO-USER-CONSIGNMENT-001';
+    const result = await bookConsignment(admin, {
+      ...bookInput(order.id),
+      consignmentId: suppliedConsignmentId,
+    });
     expect(result.provider).toBe('demo');
     expect(result.trackingCode).toMatch(/^DEMO-\d{8}$/);
 
@@ -260,10 +265,24 @@ describe('booking', () => {
     // moves on from CONFIRMED rather than sitting there with a label on it.
     expect(saved.status).toBe('READY_TO_DISPATCH');
     const consignment = await prisma.courierConsignment.findUniqueOrThrow({ where: { orderId: order.id } });
-    expect(consignment).toMatchObject({ provider: 'demo', codAmount: expect.anything(), recipientName: 'Test Receiver' });
+    expect(consignment).toMatchObject({
+      provider: 'demo',
+      codAmount: expect.anything(),
+      recipientName: 'Test Receiver',
+      consignmentId: suppliedConsignmentId,
+    });
     expect(consignment.trackingCode).toBe(result.trackingCode);
     // One booking log plus the courier-dimension history written by the status helper.
     expect(await prisma.orderDeliveryLog.count({ where: { orderId: order.id, detail: { contains: result.trackingCode! } } })).toBeGreaterThan(0);
+  });
+
+  it('requires a consignment ID when the demo courier is used', async () => {
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { status: 'CONFIRMED' } });
+
+    await expect(bookConsignment(admin, { ...bookInput(order.id), consignmentId: null }))
+      .rejects.toThrow('Enter the courier consignment ID for the demo booking.');
+    expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(0);
   });
 
   it('enforces courier permissions inside booking and cancellation services', async () => {

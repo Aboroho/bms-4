@@ -47,6 +47,7 @@ import {
   demoTrackingAt,
   demoWebhookPayload,
   demoWebhookSignature,
+  DEMO_PROVIDER_ID,
   isCourierDemoAllowed,
 } from '@/integrations/courier/demo';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
@@ -428,6 +429,7 @@ async function prepareCourierBooking(
     recipientPhone?: string | null;
     recipientAddress?: string | null;
     note?: string | null;
+    consignmentId?: string | null;
   },
 ): Promise<PreparedBooking> {
   requireCourierPermission(user);
@@ -455,8 +457,12 @@ async function prepareCourierBooking(
   if (!hasCourierCapability(provider, 'booking')) {
     throw new DomainError(`${provider.info.name} does not support courier booking.`, 'COURIER_CAPABILITY_UNSUPPORTED');
   }
-  if (provider.info.id === 'demo' && !isCourierDemoAllowed()) {
+  if (provider.info.id === DEMO_PROVIDER_ID && !isCourierDemoAllowed()) {
     throw new DomainError('The demo courier only runs in development builds.', 'DEMO_FORBIDDEN');
+  }
+  const consignmentId = input.consignmentId?.trim() || null;
+  if (provider.info.id === DEMO_PROVIDER_ID && !consignmentId) {
+    throw new ValidationError('Enter the courier consignment ID for the demo booking.', { consignmentId: ['Required'] });
   }
 
   const recipientName = (input.recipientName?.trim() || order.customerName).trim();
@@ -488,6 +494,7 @@ async function prepareCourierBooking(
       totalLot,
       deliveryType: 0,
       exchange: order.isExchange,
+      ...(provider.info.id === DEMO_PROVIDER_ID && consignmentId ? { consignmentId } : {}),
     },
   };
 }
@@ -647,6 +654,7 @@ export async function bookConsignment(
     recipientAddress: string;
     codAmount: string;
     note?: string | null;
+    consignmentId?: string | null;
   },
 ): Promise<{ trackingCode: string | null; invoice: string; provider: string }> {
   const prepared = await prepareCourierBooking(user, input);
@@ -665,6 +673,7 @@ export async function bookConsignmentsBulk(
   user: SessionUser,
   orderIds: string[],
   providerId?: string,
+  consignmentIds?: Record<string, string | null | undefined>,
 ): Promise<{ updated: Array<{ orderId: string; code: string }>; failed: Array<{ orderId: string; code: string; reason: string }> }> {
   requireCourierPermission(user);
   if (orderIds.length === 0) return { updated: [], failed: [] };
@@ -675,7 +684,11 @@ export async function bookConsignmentsBulk(
 
   for (const orderId of orderIds) {
     try {
-      prepared.push(await prepareCourierBooking(user, { orderId, provider: providerId }));
+      prepared.push(await prepareCourierBooking(user, {
+        orderId,
+        provider: providerId,
+        consignmentId: consignmentIds?.[orderId],
+      }));
     } catch (error) {
       failed.push({ orderId, code: orderId, reason: error instanceof Error ? error.message : 'Order is not eligible for courier booking.' });
     }

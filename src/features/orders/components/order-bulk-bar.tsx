@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
+import { DemoConsignmentIdFields } from '@/features/orders/components/demo-consignment-id-fields';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { bulkCourierBookingAction, bulkOrderStatusAction, previewBulkStatusAction } from '@/features/orders/actions';
 import { allowedOrderTransitions, isManualOrderStatus, ORDER_STATUS_LABELS } from '@/features/orders/status-rules';
@@ -30,6 +31,8 @@ const BULK_WORKFLOW_ONLY_TARGETS = new Set<OrderStatus>([
 export function OrderBulkBar({
   orderIds,
   currentStatuses,
+  orderCodes,
+  demoCourierActive,
   canBookCourier,
   canChangeStatus,
   canOverride,
@@ -39,6 +42,10 @@ export function OrderBulkBar({
   orderIds: string[];
   /** Status of every selectable order, so the target list is never empty before a preview. */
   currentStatuses: Record<string, OrderStatus>;
+  /** Human-readable order IDs shown in the demo courier bulk form. */
+  orderCodes: Record<string, string>;
+  /** Whether the default courier is currently the development demo provider. */
+  demoCourierActive: boolean;
   canBookCourier: boolean;
   canChangeStatus: boolean;
   canOverride: boolean;
@@ -50,6 +57,9 @@ export function OrderBulkBar({
   const router = useRouter();
   const [selected, setSelected] = React.useState<string[]>([]);
   const [booking, setBooking] = React.useState(false);
+  const [bookingDialogOpen, setBookingDialogOpen] = React.useState(false);
+  const [bookingOrderIds, setBookingOrderIds] = React.useState<string[]>([]);
+  const [consignmentIds, setConsignmentIds] = React.useState<Record<string, string>>({});
   const [statusOpen, setStatusOpen] = React.useState(false);
   const [target, setTarget] = React.useState<OrderStatus | ''>('');
   const [override, setOverride] = React.useState(false);
@@ -195,21 +205,45 @@ export function OrderBulkBar({
     router.refresh();
   };
 
-  const bookAll = async () => {
+  const bookAll = async (
+    orderIds = confirmedSelected,
+    ids = consignmentIds,
+  ) => {
     setBooking(true);
     // Only confirmed orders are sent: the server would reject the rest anyway,
     // and a partial failure list is a worse experience than booking the ones
     // that can go.
-    const response = await bulkCourierBookingAction({ orderIds: confirmedSelected });
+    const response = await bulkCourierBookingAction({
+      orderIds,
+      ...(demoCourierActive ? { consignmentIds: ids } : {}),
+    });
     setBooking(false);
     if (!response.ok) {
       toast.error(response.error);
       return;
     }
+    setBookingDialogOpen(false);
     setResult(response.data);
+    setShowFailed(false);
     if (response.data.updated.length > 0) clearSelection();
     router.refresh();
   };
+
+  const startCourierBooking = () => {
+    setResult(null);
+    setShowFailed(false);
+    if (!demoCourierActive) {
+      void bookAll(confirmedSelected, {});
+      return;
+    }
+    const orderIdsForBooking = [...confirmedSelected];
+    setBookingOrderIds(orderIdsForBooking);
+    setConsignmentIds(Object.fromEntries(orderIdsForBooking.map((id) => [id, ''])));
+    setBookingDialogOpen(true);
+  };
+
+  const bookingOrders = bookingOrderIds.map((id) => ({ id, code: orderCodes[id] ?? id }));
+  const bookingIdsComplete = bookingOrderIds.length > 0 && bookingOrderIds.every((id) => Boolean(consignmentIds[id]?.trim()));
 
   const copyFailed = async () => {
     if (!result) return;
@@ -252,9 +286,11 @@ export function OrderBulkBar({
                 size="sm"
                 variant="outline"
                 disabled={booking}
-                onClick={bookAll}
+                onClick={startCourierBooking}
                 className="h-9 min-h-9 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs sm:min-h-0"
-                title={`Send ${bookableSelected} selected confirmed order${bookableSelected === 1 ? '' : 's'} to the courier`}
+                title={demoCourierActive
+                  ? `Enter a courier consignment ID for each of the ${bookableSelected} confirmed orders`
+                  : `Send ${bookableSelected} selected confirmed order${bookableSelected === 1 ? '' : 's'} to the courier`}
               >
                 {booking ? <Loader2 className="size-3.5 animate-spin" /> : <Truck className="size-3.5" />}
                 Send to Courier <span className="tabular-nums">({bookableSelected})</span>
@@ -449,6 +485,48 @@ export function OrderBulkBar({
             </div>
           ) : null}
         </div>
+      </ResponsiveDialog>
+
+      <ResponsiveDialog
+        mobileDefaultHeight={0.74}
+        open={bookingDialogOpen}
+        onOpenChange={(open) => {
+          if (!open && booking) return;
+          setBookingDialogOpen(open);
+          if (!open) {
+            setBookingOrderIds([]);
+            setConsignmentIds({});
+          }
+        }}
+        title="Enter courier consignment IDs"
+        description={`The demo courier is active. Enter a consignment ID for each of the ${bookingOrderIds.length} confirmed orders.`}
+        maxWidth="sm:max-w-xl"
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setBookingDialogOpen(false)} disabled={booking}>
+              Cancel
+            </Button>
+            <Button type="submit" form="bulk-demo-courier-form" loading={booking} disabled={!bookingIdsComplete || booking}>
+              <Truck className="size-4" /> Send {bookingOrderIds.length} to Courier
+            </Button>
+          </>
+        }
+      >
+        <form
+          id="bulk-demo-courier-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void bookAll(bookingOrderIds, consignmentIds);
+          }}
+          className="py-2"
+        >
+          <DemoConsignmentIdFields
+            orders={bookingOrders}
+            values={consignmentIds}
+            onValueChange={(orderId, value) => setConsignmentIds((current) => ({ ...current, [orderId]: value }))}
+            disabled={booking}
+          />
+        </form>
       </ResponsiveDialog>
 
       {/* Result dialog: partial success is normal, so it is always explicit. */}

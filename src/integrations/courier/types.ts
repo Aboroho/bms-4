@@ -67,6 +67,8 @@ export type CourierBookingRequest = {
   orderId: string;
   /** Internal order code; Steadfast uses it as the stable invoice for retries. */
   orderCode: string;
+  /** Optional consignment ID supplied by staff when using the demo courier. */
+  consignmentId?: string;
   recipientName: string;
   recipientPhone: string;
   recipientAddress: string;

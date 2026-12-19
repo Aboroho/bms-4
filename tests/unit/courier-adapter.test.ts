@@ -165,6 +165,21 @@ describe('Steadfast booking adapter', () => {
   });
 });
 
+describe('demo booking adapter', () => {
+  it('uses the staff-entered consignment ID while keeping its simulated tracking code', async () => {
+    const result = await demoProvider.book!({
+      apiKey: 'demo-key',
+      secretKey: null,
+      baseUrl: null,
+      webhookSecret: null,
+    }, { ...booking, consignmentId: '  DEMO-CUSTOM-001  ' });
+
+    expect(result.consignmentId).toBe('DEMO-CUSTOM-001');
+    expect(result.trackingCode).toMatch(/^DEMO-\d{8}$/);
+    expect(result.responsePayload).toMatchObject({ consignmentId: 'DEMO-CUSTOM-001' });
+  });
+});
+
 describe('demo webhook sanitation', () => {
   it('redacts dynamic credential values and secret-like payload keys before audit storage', () => {
     const demoCredentials: CourierCredentials = {

@@ -30,7 +30,7 @@ import {
   stockShortagesFor,
   updateOrder,
 } from '@/features/orders/service';
-import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, overridePreview, previewBulkStatus } from '@/features/orders/bulk';
+import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, confirmedCourierCandidates, overridePreview, previewBulkStatus } from '@/features/orders/bulk';
 import { recordReturnAwareLineChanges } from '@/features/returns/service';
 import { permissionForTransition } from '@/features/orders/status';
 import { hasOrderStatusOverride } from '@/lib/permissions';
@@ -256,6 +256,7 @@ export const recordCollectedAction = guardedAction(
 );
 
 const bulkIds = z.array(z.string().min(1)).min(1, 'Select at least one order').max(100, 'Select at most 100 orders');
+const bulkConsignmentIds = z.record(z.string().min(1), z.string().trim().max(80)).optional();
 const orderStatusEnum = z.enum([
   'PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH', 'DISPATCHED', 'DELIVERED',
   'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING',
@@ -332,7 +333,11 @@ export const bulkOrderStatusAction = guardedAction(
 export const bulkCourierBookingAction = guardedAction(
   {
     permissions: ['orders.courier'],
-    schema: z.object({ orderIds: bulkIds, provider: z.string().trim().max(40).optional() }),
+    schema: z.object({
+      orderIds: bulkIds,
+      provider: z.string().trim().max(40).optional(),
+      consignmentIds: bulkConsignmentIds,
+    }),
     module: 'orders',
     action: 'BULK_COURIER',
     entityType: 'Order',
@@ -342,6 +347,29 @@ export const bulkCourierBookingAction = guardedAction(
     revalidatePath('/orders');
     revalidatePath('/overview');
     return result;
+  },
+);
+
+/** Exact candidate list used to collect demo consignment IDs before a send-all booking. */
+export const bulkCourierBookingCandidatesAction = guardedAction(
+  {
+    permissions: ['orders.courier'],
+    schema: z.object({
+      filterQ: z.string().trim().max(120).optional(),
+      district: z.string().trim().max(100).optional(),
+      limit: z.coerce.number().int().min(1).max(200).optional(),
+    }),
+    module: 'orders',
+    action: 'BULK_COURIER_PREVIEW',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => {
+    const context = await getStoreContext();
+    return confirmedCourierCandidates(user, {
+      storeId: context.isAllStores ? null : context.activeStoreId,
+      filters: { q: input.filterQ, district: input.district },
+      limit: input.limit,
+    });
   },
 );
 
@@ -357,6 +385,8 @@ export const bulkBookAllConfirmedAction = guardedAction(
       filterQ: z.string().trim().max(120).optional(),
       district: z.string().trim().max(100).optional(),
       limit: z.coerce.number().int().min(1).max(200).optional(),
+      orderIds: z.array(z.string().min(1)).max(200).optional(),
+      consignmentIds: bulkConsignmentIds,
     }),
     module: 'orders',
     action: 'BULK_COURIER_ALL',
@@ -369,6 +399,8 @@ export const bulkBookAllConfirmedAction = guardedAction(
       provider: input.provider,
       filters: { q: input.filterQ, district: input.district },
       limit: input.limit,
+      orderIds: input.orderIds,
+      consignmentIds: input.consignmentIds,
     });
     revalidatePath('/orders');
     revalidatePath('/overview');

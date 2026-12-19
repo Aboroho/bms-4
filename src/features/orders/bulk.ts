@@ -395,10 +395,49 @@ export async function bulkChangeStatus(
  */
 export async function bulkBookCourier(
   user: SessionUser,
-  input: { orderIds: string[]; provider?: string },
+  input: { orderIds: string[]; provider?: string; consignmentIds?: Record<string, string | null | undefined> },
 ): Promise<BulkResult> {
   const { bookConsignmentsBulk } = await import('@/features/courier/service');
-  return bookConsignmentsBulk(user, input.orderIds, input.provider);
+  return bookConsignmentsBulk(user, input.orderIds, input.provider, input.consignmentIds);
+}
+
+/** Filters shared by the candidate preview and the "send all" action. */
+type ConfirmedCourierCandidatesInput = {
+  storeId: string | null;
+  filters?: { q?: string; from?: string; to?: string; district?: string };
+  limit?: number;
+};
+
+function confirmedCourierConditions(user: SessionUser, input: ConfirmedCourierCandidatesInput): Prisma.OrderWhereInput[] {
+  const conditions: Prisma.OrderWhereInput[] = [{ status: 'CONFIRMED' }, { consignment: { is: null } }];
+  if (input.storeId) conditions.push({ storeId: input.storeId });
+  if (!user.isAdministrator) conditions.push({ storeId: { in: user.storeIds.length ? user.storeIds : ['__none__'] } });
+  if (input.filters?.q) {
+    const q = input.filters.q;
+    conditions.push({
+      OR: [
+        { code: { contains: q, mode: 'insensitive' } },
+        { customerName: { contains: q, mode: 'insensitive' } },
+        { customerPhone: { contains: q, mode: 'insensitive' } },
+      ],
+    });
+  }
+  if (input.filters?.district) conditions.push({ deliveryDistrict: input.filters.district });
+  return conditions;
+}
+
+/** Returns the exact bounded list shown before the "send all" courier action. */
+export async function confirmedCourierCandidates(
+  user: SessionUser,
+  input: ConfirmedCourierCandidatesInput,
+): Promise<Array<{ id: string; code: string }>> {
+  const limit = Math.min(Math.max(input.limit ?? 100, 1), 200);
+  return prisma.order.findMany({
+    where: { AND: confirmedCourierConditions(user, input) },
+    select: { id: true, code: true },
+    orderBy: { createdAt: 'asc' },
+    take: limit,
+  });
 }
 
 /**
@@ -415,32 +454,40 @@ export async function bulkBookCourier(
  */
 export async function bulkBookAllConfirmed(
   user: SessionUser,
-  input: { storeId: string | null; provider?: string; filters?: { q?: string; from?: string; to?: string; district?: string }; limit?: number },
+  input: ConfirmedCourierCandidatesInput & {
+    provider?: string;
+    orderIds?: string[];
+    consignmentIds?: Record<string, string | null | undefined>;
+  },
 ): Promise<BulkResult> {
-  const conditions: Prisma.OrderWhereInput[] = [{ status: 'CONFIRMED' }, { consignment: { is: null } }];
-  if (input.storeId) conditions.push({ storeId: input.storeId });
-  if (!user.isAdministrator) conditions.push({ storeId: { in: user.storeIds.length ? user.storeIds : ['__none__'] } });
-  if (input.filters?.q) {
-    const q = input.filters.q;
-    conditions.push({
-      OR: [
-        { code: { contains: q, mode: 'insensitive' } },
-        { customerName: { contains: q, mode: 'insensitive' } },
-        { customerPhone: { contains: q, mode: 'insensitive' } },
-      ],
-    });
+  if (input.orderIds) {
+    const candidates = await confirmedCourierCandidates(user, input);
+    const eligibleIds = new Set(candidates.map((candidate) => candidate.id));
+    const requestedIds = [...new Set(input.orderIds)];
+    const orderIds = requestedIds.filter((orderId) => eligibleIds.has(orderId));
+    const result = orderIds.length > 0
+      ? await bulkBookCourier(user, {
+          orderIds,
+          provider: input.provider,
+          consignmentIds: input.consignmentIds,
+        })
+      : { updated: [], failed: [] };
+    const noLongerEligible = requestedIds
+      .filter((orderId) => !eligibleIds.has(orderId))
+      .map((orderId) => ({
+        orderId,
+        code: orderId,
+        reason: 'This order is no longer in the eligible confirmed order list.',
+      }));
+    return { ...result, failed: [...result.failed, ...noLongerEligible] };
   }
-  if (input.filters?.district) conditions.push({ deliveryDistrict: input.filters.district });
-  // A ceiling keeps one click from becoming an unbounded job (and a stuck request).
-  const limit = Math.min(Math.max(input.limit ?? 100, 1), 200);
-  const candidates = await prisma.order.findMany({
-    where: { AND: conditions },
-    select: { id: true },
-    orderBy: { createdAt: 'asc' },
-    take: limit,
-  });
+  const candidates = await confirmedCourierCandidates(user, input);
   if (candidates.length === 0) return { updated: [], failed: [] };
-  return bulkBookCourier(user, { orderIds: candidates.map((row) => row.id), provider: input.provider });
+  return bulkBookCourier(user, {
+    orderIds: candidates.map((row) => row.id),
+    provider: input.provider,
+    consignmentIds: input.consignmentIds,
+  });
 }
 
 /** Statuses present in a selection, for the dialog's dropdown. */

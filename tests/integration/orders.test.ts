@@ -64,6 +64,7 @@ async function bookOrder(orderId: string, codAmount = '2060.00') {
     recipientAddress: '12 Test Road, Bogura',
     codAmount,
     note: null,
+    consignmentId: unique('DEMO-C'),
   });
 }
 
