@@ -14,6 +14,7 @@ export * from './application/commands/order-payments';
 export * from './application/commands/order-transitions';
 export * from './application/commands/update-order';
 export * from './application/queries/order-detail';
+export * from './application/queries/order-detail-page';
 export * from './application/queries/order-labels';
 export * from './application/queries/order-list';
 export * from './application/queries/picker';

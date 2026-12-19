@@ -21,6 +21,10 @@ const files = execSync('git ls-files --cached --others --exclude-standard "src/*
   .filter((file) => Boolean(file) && existsSync(file));
 
 const read = (path: string) => readFileSync(path, 'utf8');
+// The order detail page renders from a feature loader; assertions cover both.
+const readOrderDetailPage = () =>
+  read('src/app/(dashboard)/orders/[id]/page.tsx') +
+  read('src/features/orders/application/queries/order-detail-page.ts');
 
 /** The width available inside a 320px phone once the page's own padding is taken. */
 const PHONE_CONTENT = 288;
@@ -203,7 +207,7 @@ describe('responsive layout', () => {
   });
 
   it('keeps the ROMS order-detail tabs exact and separates their workflows', () => {
-    const page = read('src/app/(dashboard)/orders/[id]/page.tsx');
+    const page = readOrderDetailPage();
     const tabList = page.match(/<TabsList[\s\S]*?<\/TabsList>/)?.[0] ?? '';
     const tabs = [...tabList.matchAll(/<TabsTrigger value="([^"]+)"[^>]*>([^<]+)<\/TabsTrigger>/g)]
       .map((match) => [match[1], match[2]]);
@@ -243,7 +247,7 @@ describe('responsive layout', () => {
   });
 
   it('makes a cancelled exchange read-only in detail and list views while allowing admin deletion', () => {
-    const page = read('src/app/(dashboard)/orders/[id]/page.tsx');
+    const page = readOrderDetailPage();
     expect(page).toContain("const isCancelledExchange = order.isExchange && order.status === 'CANCELLED';");
     expect(page).toContain('canEditOrder = !isCancelledExchange');
     expect(page).toContain('canEditLineItems = !isCancelledExchange');
@@ -409,7 +413,7 @@ describe('responsive layout', () => {
   it('gives the order line tables a mobile editor rather than a sideways scroll', () => {
     expect(read('src/features/orders/ui/components//order-line-table.tsx')).toContain('md:hidden');
     // Order detail renders line items as responsive cards (no horizontal-scroll split table).
-    expect(read('src/app/(dashboard)/orders/[id]/page.tsx')).toContain('Unit price (after line discount)');
+    expect(readOrderDetailPage()).toContain('Unit price (after line discount)');
   });
 
   it('keeps mobile row navigation separate from return-cell links', () => {
