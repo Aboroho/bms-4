@@ -19,7 +19,7 @@ import { formatDateTime } from '@/lib/dates';
 import { CopyButton } from '@/components/shared/copy-button';
 import { formatPhone } from '@/lib/validation/phone';
 import type { OrderStatus } from '@prisma/client';
-import { loadOrderDetailPage } from '@/features/orders/server';
+import type { loadOrderDetailPage } from '@/features/orders/server';
 
 type Loader = Awaited<ReturnType<typeof loadOrderDetailPage>>;
 
