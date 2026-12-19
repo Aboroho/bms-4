@@ -1,0 +1,251 @@
+import 'server-only';
+import type { Prisma } from '@prisma/client';
+import { prisma } from '@/lib/db';
+import { ForbiddenError, NotFoundError } from '@/lib/errors';
+import { dec, money } from '@/lib/money';
+import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+import { LINE_STATUS_LABELS } from '@/features/orders/domain/status';
+import { REFUNDABLE_ORDER_STATUSES, RETURN_HOME_STATUSES } from '../commands/process-return';
+
+export async function getReturnContext(orderId: string, user: SessionUser) {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: {
+      id: true,
+      code: true,
+      storeId: true,
+      status: true,
+      customerCollectable: true,
+      collectedAmount: true,
+      amountPaid: true,
+      refundedAmount: true,
+      lines: {
+        orderBy: { position: 'asc' },
+        select: {
+          id: true,
+          productTitle: true,
+          variantLabel: true,
+          sku: true,
+          quantity: true,
+          unitPrice: true,
+          lineTotal: true,
+          status: true,
+          returnedQuantity: true,
+          exchangedQuantity: true,
+          stockItemId: true,
+          position: true,
+          sourceOrderLineId: true,
+          splitFromPosition: true,
+          transitStoreId: true,
+          metadata: true,
+        },
+      },
+      returnEntries: {
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          code: true,
+          orderLineId: true,
+          quantity: true,
+          reasonKind: true,
+          status: true,
+          transitStoreId: true,
+          note: true,
+          createdAt: true,
+          actorName: true,
+        },
+      },
+      refunds: { orderBy: { createdAt: 'desc' }, select: { id: true, code: true, amount: true, method: true, reasonKind: true, isOverride: true, refundDate: true, note: true, actorName: true } },
+      exchangeLinks: {
+        select: {
+          id: true,
+          quantity: true,
+          status: true,
+          originalLineId: true,
+          exchangeOrderId: true,
+          transitStoreId: true,
+          acceptedAt: true,
+          acceptedByName: true,
+          actorName: true,
+          originalLine: { select: { productTitle: true, variantLabel: true, sku: true, position: true, status: true } },
+          exchangeOrder: { select: { id: true, code: true, status: true, storeId: true, customerCollectable: true, orderDate: true } },
+        },
+      },
+      exchangeOrders: { select: { id: true, code: true, status: true, customerCollectable: true, orderDate: true } },
+      originalOrder: { select: { id: true, code: true, status: true } },
+      exchangeLinksAsNew: {
+        select: {
+          id: true,
+          quantity: true,
+          status: true,
+          transitStoreId: true,
+          acceptedAt: true,
+          acceptedByName: true,
+          originalOrder: { select: { id: true, code: true, status: true } },
+          originalLine: { select: { id: true, productTitle: true, variantLabel: true, sku: true, position: true, status: true } },
+        },
+      },
+    },
+  });
+  if (!order) throw new NotFoundError('Order');
+  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+
+  const paid = order.collectedAmount ?? order.amountPaid ?? dec(0);
+  const refundable = money(dec(paid).minus(order.refundedAmount));
+  const units = order.lines.map((line) => ({
+    ...line,
+    returnable: Math.max(0, line.quantity - line.returnedQuantity - line.exchangedQuantity),
+  }));
+  const openReturns = order.returnEntries.filter((entry) => entry.status === 'RETURN_PROCESSING').length;
+  const inTransit = order.lines.reduce((total, line) => total + (line.status === 'RETURN_PROCESSING' || line.status === 'EXCHANGE_PROCESSING' ? line.quantity : 0), 0);
+
+  return {
+    order,
+    lines: units,
+    refundable,
+    paid,
+    openReturns,
+    inTransit,
+    canStartReturn: RETURN_HOME_STATUSES.includes(order.status) && units.some((line) => line.returnable > 0),
+    canRefund: REFUNDABLE_ORDER_STATUSES.includes(order.status),
+    // The order header can be a mixed summary such as PD_PROCESSING while
+    // independently Delivered quantities remain available for exchange.
+    canExchange: units.some((line) => line.status === 'DELIVERED' && line.returnable > 0),
+  };
+}
+
+/**
+ * What the create-order form needs to open prefilled for an exchange (§9.2).
+ * Browser state only: nothing is persisted until the replacement is submitted.
+ */
+export async function getExchangeDraft(
+  user: SessionUser,
+  originalOrderId: string,
+  selections: Array<{ orderLineId: string; quantity: number }>,
+) {
+  if (selections.length === 0 || new Set(selections.map((selection) => selection.orderLineId)).size !== selections.length) return null;
+  const order = await prisma.order.findUnique({
+    where: { id: originalOrderId },
+    select: {
+      id: true,
+      code: true,
+      storeId: true,
+      channel: true,
+      customerId: true,
+      customerName: true,
+      customerPhone: true,
+      customerAltPhone: true,
+      deliveryAddress: true,
+      deliveryDistrict: true,
+      deliveryUpazila: true,
+      deliveryNote: true,
+      lines: {
+        where: { id: { in: selections.map((selection) => selection.orderLineId) } },
+        select: { id: true, stockItemId: true, quantity: true, status: true, returnedQuantity: true, exchangedQuantity: true, productTitle: true, variantLabel: true, sku: true },
+      },
+    },
+  });
+  if (!order) throw new NotFoundError('Order');
+  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to the original order.');
+  if (order.lines.length !== selections.length) return null;
+
+  const lines = selections.map((selection) => {
+    const line = order.lines.find((candidate) => candidate.id === selection.orderLineId);
+    if (!line || line.status !== 'DELIVERED') return null;
+    const available = line.quantity - line.returnedQuantity - line.exchangedQuantity;
+    if (!Number.isInteger(selection.quantity) || selection.quantity <= 0 || selection.quantity > available) return null;
+    return { ...selection, line };
+  });
+  if (lines.some((line) => line === null)) return null;
+
+  return {
+    originalOrder: { id: order.id, code: order.code },
+    storeId: order.storeId,
+    channel: order.channel,
+    customer: {
+      id: order.customerId,
+      name: order.customerName,
+      phone: order.customerPhone ?? '',
+      altPhone: order.customerAltPhone ?? '',
+      address: order.deliveryAddress ?? '',
+      district: order.deliveryDistrict ?? '',
+      upazila: order.deliveryUpazila ?? '',
+      note: order.deliveryNote ?? '',
+    },
+    selections: lines.map((selected) => ({
+      orderLineId: selected!.orderLineId,
+      quantity: selected!.quantity,
+      productTitle: selected!.line.productTitle,
+      variantLabel: selected!.line.variantLabel,
+      sku: selected!.line.sku,
+    })),
+  };
+}
+
+export type ReturnContext = Awaited<ReturnType<typeof getReturnContext>>;
+
+/** The returns-and-exchanges tab plus the related-orders view (§9). */
+export function returnsAndExchanges(context: ReturnContext) {
+  const lineById = new Map(context.lines.map((line) => [line.id, line]));
+  const returns = context.order.returnEntries.map((entry) => {
+    const line = lineById.get(entry.orderLineId);
+    return {
+      ...entry,
+      expected: entry.quantity,
+      received: entry.status === 'RETURN_PROCESSING' ? 0 : entry.quantity,
+      outstanding: entry.status === 'RETURN_PROCESSING' ? entry.quantity : 0,
+      dispositionOutstanding: 0,
+      productTitle: line?.productTitle ?? 'item',
+      variantLabel: line?.variantLabel ?? null,
+      sku: line?.sku ?? '',
+      outcome: entry.status === 'RETURN_PROCESSING' ? 'In transit' : LINE_STATUS_LABELS[entry.status as keyof typeof LINE_STATUS_LABELS] ?? entry.status,
+    };
+  });
+
+  const exchanges = context.order.exchangeLinks.map((link) => ({
+    ...link,
+    goodsReceivedQuantity: link.status === 'EXCHANGED' ? link.quantity : 0,
+    goodsOutstandingQuantity: link.status === 'EXCHANGED' ? 0 : link.quantity,
+    originalLine: link.originalLine,
+  }));
+
+  return { returns, exchanges };
+}
+
+/** The original order as seen from an exchange order, including covered quantities. */
+export function exchangeCoverage(context: ReturnContext) {
+  const links = context.order.exchangeLinksAsNew;
+  if (links.length === 0) return null;
+  return {
+    originalOrder: links[0]!.originalOrder,
+    lines: links.map((link) => ({ ...link, originalLine: link.originalLine })),
+    units: links.reduce((total, link) => total + link.quantity, 0),
+  };
+}
+
+/** Compact list for the returns index page. */
+export async function listReturns(user: SessionUser, params: { status?: string; q?: string } = {}) {
+  const conditions: Prisma.ReturnEntryWhereInput[] = [];
+  if (!user.isAdministrator) {
+    conditions.push({ order: { is: { storeId: { in: user.storeIds.length ? user.storeIds : ['__none__'] } } } });
+  }
+  if (params.status && params.status !== 'ALL') conditions.push({ status: params.status });
+  if (params.q) conditions.push({ OR: [{ code: { contains: params.q, mode: 'insensitive' } }, { order: { is: { code: { contains: params.q, mode: 'insensitive' } } } }] });
+  const where: Prisma.ReturnEntryWhereInput = conditions.length > 0 ? { AND: conditions } : {};
+  return prisma.returnEntry.findMany({
+    where,
+    orderBy: { createdAt: 'desc' },
+    take: 100,
+    select: {
+      id: true,
+      code: true,
+      quantity: true,
+      reasonKind: true,
+      status: true,
+      transitStoreId: true,
+      createdAt: true,
+      order: { select: { id: true, code: true, customerName: true } },
+      orderLine: { select: { productTitle: true, variantLabel: true, sku: true, status: true } },
+    },
+  });
+}
