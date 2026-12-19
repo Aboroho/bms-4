@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Typecheck, lint, tests, architecture, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Build-time placeholder; the app is not booted against a live database in CI.
+      DATABASE_URL: postgresql://user:pass@127.0.0.1:5432/bms
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # The package postinstall (Prisma engine download) is unreliable in sandboxes;
+      # install without lifecycle scripts and generate the client explicitly below.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Generate Prisma client
+        run: |
+          printf '#!/bin/sh\nexit 0\n' > "$RUNNER_TEMP/schema-engine-stub"
+          chmod +x "$RUNNER_TEMP/schema-engine-stub"
+          PRISMA_SCHEMA_ENGINE_BINARY="$RUNNER_TEMP/schema-engine-stub" \
+          PRISMA_ENGINES_CHECKSUM_IGNORE_MISSING=1 \
+          node scripts/prisma-generate.mjs
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm run test:unit
+
+      - name: UI tests
+        run: npm run test:ui
+
+      - name: Architecture check
+        run: node scripts/check-architecture.mjs
+
+      - name: Ecommerce policy guard
+        run: npm run verify:ecommerce-policy
+
+      - name: Build
+        run: npm run build
