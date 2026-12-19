@@ -16,9 +16,7 @@ import { StatusBadge } from '@/components/shared/status-badge';
 export const metadata: Metadata = { title: 'Order profit' };
 
 /**
- * Profit per order (spec 3). The whole calculation is laid out so anyone can
- * check it: collected, outcome-classified cost, customer delivery charge, courier deductions, and refunds.
- * Needs reports.profit — the numbers below are the business's margin.
+ * Order P/L detail presents the shared calculation: total collected, captured exchange item cost, COD and courier delivery charges, refunds, and qualifying historical item cost. Needs reports.profit.
  */
 export default async function OrderProfitPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('reports.profit');
@@ -58,7 +56,7 @@ export default async function OrderProfitPage({ params }: { params: Promise<{ id
 
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         <StatCard label="Collected" value={formatMoney(totals.collected)} hint="What actually reached the business" />
-        <StatCard label="Outcome-classified cost" value={formatMoney(totals.productCost)} hint="Delivered, return/exchange, damage, or loss outcomes; excludes not-yet-reported transit and restocked returns" />
+        <StatCard label="Qualifying historical cost" value={formatMoney(totals.productCost)} hint="Delivered, Exchanged, and Exchange Processing quantities only" />
         <StatCard
           label={isProfit ? 'Profit' : 'Loss'}
           value={formatMoney(totals.profit.abs())}
@@ -66,9 +64,9 @@ export default async function OrderProfitPage({ params }: { params: Promise<{ id
           hint={totals.marginOnCollected === null ? 'No collected amount' : `${totals.marginOnCollected}% of collected`}
         />
         <StatCard
-          label={order.mode === 'In store' ? 'Charges' : 'Courier + delivery'}
-          value={formatMoney(totals.courierCharge.plus(totals.deliveryCharge))}
-          hint={order.mode === 'In store' ? 'In-store orders have no courier charge' : 'Courier deductions + customer delivery charge billed'}
+          label="Courier charges"
+          value={formatMoney(totals.courierCharge)}
+          hint="Courier delivery + COD charges only; customer-billed delivery is excluded from shared P/L"
         />
       </div>
 
@@ -77,15 +75,17 @@ export default async function OrderProfitPage({ params }: { params: Promise<{ id
           <CardTitle className="text-base">How this number is built</CardTitle>
         </CardHeader>
         <CardContent className="space-y-1.5 text-sm">
-          <Line label="Collected" value={formatMoney(totals.collected)} />
-          <Line label="− Outcome-classified product cost" value={formatMoney(totals.productCost)} />
+          <Line label="Total collected (pre-collected amount counted once)" value={formatMoney(totals.collected)} />
+          <Line label="+ Captured exchange item cost" value={formatMoney(totals.exchangeItemCost)} />
           {order.mode === 'Online' ? (
             <>
-              <Line label="− Courier charges" value={formatMoney(totals.courierCharge)} />
-              <Line label="− Delivery charge billed to customer" value={formatMoney(totals.deliveryCharge)} />
+              <Line label="− Courier delivery charge" value={formatMoney(totals.courierDeliveryCharge)} />
+              <Line label="− COD charge" value={formatMoney(totals.codCharge)} />
             </>
           ) : null}
-          <Line label="− Refunds" value={formatMoney(totals.refunds)} />
+          <Line label="− Recorded refunds" value={formatMoney(totals.refunds)} />
+          <Line label="− Qualifying historical item cost" value={formatMoney(totals.productCost)} />
+          {totals.customerDeliveryCharge.greaterThan(0) ? <Line label="Customer-billed delivery charge (not deducted)" value={formatMoney(totals.customerDeliveryCharge)} /> : null}
           <div className="mt-2 flex items-center justify-between border-t pt-2 font-semibold">
             <span>{isProfit ? 'Profit' : 'Loss'}</span>
             <span className={`tabular-nums ${isProfit ? 'text-success' : 'text-destructive'}`}>{formatMoney(totals.profit)}</span>

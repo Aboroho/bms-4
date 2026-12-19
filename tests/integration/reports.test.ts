@@ -4,7 +4,7 @@ import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/service';
 import { changeOrderStatus, createOrder, recordCollectedAmount, recordLineStatusChanges, markOrderDispatched } from '@/features/orders/service';
-import { recalculateOrderProfitLoss } from '@/features/orders/line-service';
+import { recalculateOrderFinancials } from '@/features/financials/recalculation';
 import { withTransaction } from '@/lib/db-utils';
 import { bookConsignment } from '@/features/courier/service';
 import { createReturn, markReturned } from '@/features/returns/service';
@@ -146,7 +146,7 @@ beforeEach(async () => {
 });
 
 describe('profit and loss rules', () => {
-  it('online: collected − delivered cost − courier charge', async () => {
+  it('online: uses the shared collected amount and qualifying cost formula', async () => {
     const order = await makeOrder({ quantity: 1, unitPrice: '1000.00', delivery: '60.00' });
     await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
     // The courier collects the full customer collectable (1060).
@@ -155,14 +155,14 @@ describe('profit and loss rules', () => {
     const detail = await orderProfitDetail(order.id);
     expect(detail.totals.collected.toFixed(2)).toBe('1060.00');
     expect(detail.totals.productCost.toFixed(2)).toBe('600.00');
-    // Delivery is shown separately from the courier's own charge.
-    expect(detail.totals.deliveryCharge.toFixed(2)).toBe('60.00');
+    // Customer-billed delivery is context only; it is not subtracted from shared P/L.
+    expect(detail.totals.customerDeliveryCharge.toFixed(2)).toBe('60.00');
     expect(detail.totals.courierCharge.toFixed(2)).toBe('0.00');
-    // 1060 − 600 − 60 = 400
-    expect(detail.totals.profit.toFixed(2)).toBe('400.00');
+    // 1060 − 600 = 460
+    expect(detail.totals.profit.toFixed(2)).toBe('460.00');
   });
 
-  it('subtracts delivery, COD, other and return charges from order profit snapshots', async () => {
+  it('subtracts only courier delivery and COD charges from the shared order P/L', async () => {
     const order = await makeOrder({ quantity: 1, unitPrice: '1000.00', delivery: '60.00' });
     await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
     await recordCollectedAmount(admin, order.id, '1060.00');
@@ -177,14 +177,14 @@ describe('profit and loss rules', () => {
           courierDeductionReturn: '40.00',
         },
       });
-      await recalculateOrderProfitLoss(tx, order.id);
+      await recalculateOrderFinancials(tx, order.id);
     });
 
     const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { profitLossAmount: true } });
     const detail = await orderProfitDetail(order.id);
-    expect(stored.profitLossAmount?.toFixed(2)).toBe('300.00');
-    expect(detail.totals.courierCharge.toFixed(2)).toBe('100.00');
-    expect(detail.totals.profit.toFixed(2)).toBe('300.00');
+    expect(stored.profitLossAmount?.toFixed(2)).toBe('430.00');
+    expect(detail.totals.courierCharge.toFixed(2)).toBe('30.00');
+    expect(detail.totals.profit.toFixed(2)).toBe('430.00');
   });
 
   it('in store: collected − cost, with no delivery or courier charge', async () => {
@@ -197,7 +197,7 @@ describe('profit and loss rules', () => {
     expect(detail.totals.collected.toFixed(2)).toBe('1000.00');
     expect(detail.totals.productCost.toFixed(2)).toBe('1200.00');
     // Charging 1000 for goods that cost 1200 is a 200 loss, and no delivery fee is invented.
-    expect(detail.totals.deliveryCharge.toFixed(2)).toBe('0.00');
+    expect(detail.totals.customerDeliveryCharge.toFixed(2)).toBe('0.00');
     expect(detail.totals.profit.toFixed(2)).toBe('-200.00');
   });
 
@@ -259,7 +259,7 @@ describe('profit and loss rules', () => {
 
     const report = await runReport(admin, 'profit-and-loss', filters(), RANGE());
     const row = report!.table.rows.find((entry) => entry.__id === order.id)!;
-    expect(row).toMatchObject({ status: 'PACKAGED', productCost: '600.00', profit: '-600.00' });
+    expect(row).toMatchObject({ status: 'PACKAGED', productCost: '0.00', profit: '0.00' });
     const pickList = await runReport(admin, 'ready-to-dispatch', filters(), RANGE());
     expect(pickList!.table.rows).toHaveLength(0);
     const dispatchSheet = await runReport(admin, 'dispatch-today', filters(), RANGE());
@@ -267,7 +267,7 @@ describe('profit and loss rules', () => {
     expect(dispatchSheet!.table.rows[0]).toMatchObject({ reserved: 1 });
     expect(dispatchSheet!.headline.find((item) => item.label === 'Still Booked')?.value).toBe('1');
 
-    // Detail continues to defer line cost until a courier outcome; that projection difference is documented.
+    // Only Delivered, Exchanged, and Exchange Processing quantities qualify for shared P/L.
     const detail = await orderProfitDetail(order.id);
     expect(detail.lines[0]?.status).toBe('PACKAGED');
     expect(detail.totals.productCost.toFixed(2)).toBe('0.00');
@@ -278,9 +278,9 @@ describe('profit and loss rules', () => {
     await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
 
     const detail = await orderProfitDetail(order.id);
-    // 300 up front, 600 cost, 60 delivery → a 360 loss until the courier remits the rest.
+    // 300 collected once − 600 qualifying cost; customer-billed delivery is not deducted.
     expect(detail.totals.collected.toFixed(2)).toBe('300.00');
-    expect(detail.totals.profit.toFixed(2)).toBe('-360.00');
+    expect(detail.totals.profit.toFixed(2)).toBe('-300.00');
   });
 
   it('a restocked return gives the cost back', async () => {
@@ -310,7 +310,7 @@ describe('profit and loss rules', () => {
     expect(detail.totals.profit.toFixed(2)).toBe('0.00');
   });
 
-  it('a damaged return keeps its cost as a loss', async () => {
+  it('excludes damaged quantities from qualifying historical cost', async () => {
     const order = await makeOrder({ quantity: 1 });
     await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
 
@@ -330,9 +330,9 @@ describe('profit and loss rules', () => {
     });
 
     const detail = await orderProfitDetail(order.id);
-    // Written off: the 600 stays spent even though nothing was sold.
-    expect(detail.totals.productCost.toFixed(2)).toBe('600.00');
-    expect(detail.totals.profit.toFixed(2)).toBe('-600.00');
+    // Damaged quantities are deliberately excluded from the shared P/L cost set.
+    expect(detail.totals.productCost.toFixed(2)).toBe('0.00');
+    expect(detail.totals.profit.toFixed(2)).toBe('0.00');
   });
 
   it('refuses report access without reports.view at the engine boundary', async () => {

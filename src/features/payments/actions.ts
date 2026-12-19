@@ -9,7 +9,6 @@ import {
   resyncPaymentSchema,
   syncPaymentsSchema,
   unallocatePaymentSchema,
-  updatePaymentTotalsSchema,
   verifyPaymentSchema,
 } from '@/features/payments/schemas';
 import {
@@ -19,7 +18,6 @@ import {
   resyncCourierPayment,
   syncCourierPayments,
   unallocatePayment,
-  updateCourierPaymentTotals,
   verifyCourierPayment,
 } from '@/features/payments/service';
 
@@ -83,15 +81,6 @@ export const resyncCourierPaymentAction = guardedAction(
     const result = await resyncCourierPayment(user, input.paymentId);
     refresh(input.paymentId);
     return result;
-  },
-);
-
-export const updateCourierPaymentTotalsAction = guardedAction(
-  { permissions: ['payments.create'], schema: updatePaymentTotalsSchema, module: 'payments', action: 'OVERRIDE_TOTALS', entityType: 'CourierPayment' },
-  async ({ input, user }) => {
-    await updateCourierPaymentTotals(user, input);
-    refresh(input.paymentId);
-    return { paymentId: input.paymentId };
   },
 );
 

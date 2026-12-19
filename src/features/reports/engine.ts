@@ -6,21 +6,15 @@ import { dec, money } from '@/lib/money';
 import { businessDateKey, businessDayRange } from '@/lib/dates';
 import type { SessionUser } from '@/lib/auth/session';
 import { reportBySlug, type ReportDefinition, type ReportFrequency } from '@/features/reports/catalogue';
+import { computeOrderProfitSnapshot } from '@/features/orders/profit';
 
 /**
  * The report engine (spec 3).
  *
- * Every report is computed from stored money columns, never re-derived from
- * editable inputs, so a number can always be explained by the documents behind
- * it. Sales revenue and courier settlement are separate columns on purpose:
- * "Net sales (realised)" is what the business actually earned, "Customer
- * collectable" is what the order book said it would.
- *
- * Realised means the goods reached the customer (Appendix C): a line counts
- * once it is Delivered or Exchanged, at its delivered share of the value. A
- * completely returned line earns nothing, a damaged one earns nothing but keeps
- * its cost, and a restocked one releases its cost. Orders still in transit are
- * order book, not revenue.
+ * Reports are computed from persisted documents and snapshots. Net-sales reports
+ * show delivered/exchanged line value; they are distinct from the shared order
+ * profit/loss calculation below, which uses collected funds, captured exchange
+ * item cost, courier charges, refunds, and qualifying historical item cost.
  */
 
 export type ReportRange = { from: string; to: string };
@@ -101,25 +95,6 @@ function isSoldStatus(status: string): boolean {
 function realisedValue(line: { quantity: number; lineTotal: Prisma.Decimal; status: string }): Prisma.Decimal {
   if (line.quantity === 0) return dec(0);
   return isSoldStatus(line.status) ? money(dec(line.lineTotal)) : dec(0);
-}
-
-/**
- * Cost still carried by a line. The snapshot is a per-unit cost and survives a
- * split unchanged. Restocked returns released their cost when they landed back
- * in Available; damaged, lost and in-flight units still carry it.
- */
-function carriedCost(
-  line: { productCostSnapshot: Prisma.Decimal | null; quantity: number; status: string },
-  orderStatus: string,
-): Prisma.Decimal {
-  const perUnit = dec(line.productCostSnapshot);
-  if (perUnit.isZero()) return perUnit;
-  const costBearing = ['DISPATCHED', 'DELIVERED', 'EXCHANGE_PROCESSING', 'EXCHANGED', 'RETURN_PROCESSING', 'DAMAGED', 'LOST'];
-  // A Ready Parcel package has left its rack but remains Booked in the ledger
-  // until courier handoff. Keep its cost in aggregate exposure while it awaits
-  // dispatch; READY_TO_DISPATCH also covers legacy pre-backfill rows.
-  const packagedAwaitingHandoff = orderStatus === 'PACKAGED' && ['PACKAGED', 'READY_TO_DISPATCH'].includes(line.status);
-  return costBearing.includes(line.status) || packagedAwaitingHandoff ? perUnit.times(line.quantity) : dec(0);
 }
 
 function orderScope(filters: ReportFilters, range: ReportRange, extra: Prisma.OrderWhereInput = {}): Prisma.OrderWhereInput {
@@ -1274,6 +1249,7 @@ async function paymentReconciliation(filters: ReportFilters, range: ReportRange)
   const associations = await prisma.orderPaymentAssociation.findMany({
     where: {
       isActive: true,
+      courierPaymentId: { not: null },
       createdAt: { gte: start, lte: end },
       ...(filters.storeIds ? { order: { storeId: { in: filters.storeIds } } } : {}),
       ...(filters.paymentStatus === 'DIFFERENT' ? { order: { settlementStatus: { not: 'SETTLED' } } } : {}),
@@ -1298,7 +1274,7 @@ async function paymentReconciliation(filters: ReportFilters, range: ReportRange)
   const rows = associations.map((entry) => {
     const difference = dec(entry.order.customerCollectable).minus(dec(entry.amount));
     return {
-      payment: `${entry.courierPayment.provider}/${entry.courierPayment.paymentId}`,
+      payment: entry.courierPayment ? `${entry.courierPayment.provider}/${entry.courierPayment.paymentId}` : '—',
       order: entry.order.code,
       expected: toStr(entry.order.customerCollectable),
       collected: toStr(entry.amount),
@@ -1482,24 +1458,7 @@ async function exchanges(filters: ReportFilters, range: ReportRange): Promise<Re
 // Profit and loss
 // ---------------------------------------------------------------------------
 
-/**
- * Aggregate operating profit/loss uses carried inventory cost, not only the
- * outcome-based cost shown in order-profit detail. It includes dispatched stock
- * and physically rack-out Packaged stock awaiting courier handoff; a restocked
- * return releases its cost. This is an operational exposure view, not a financial statement.
- *
- * Online (courier) orders:
- *   collected (courier collected + any up-front payment)
- *   − carried product cost
- *   − customer delivery charge (what we billed for delivery)
- *   − courier deductions (what the courier actually took)
- *
- * In-store orders:
- *   collected − carried product cost
- *
- * Lost orders earn nothing but still carry their product and courier costs,
- * which is why they show up as a loss rather than disappearing.
- */
+/** The profit report uses the same order snapshot calculator as payments and order detail. */
 async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: SessionUser): Promise<ReportResult> {
   const allowed = user.isAdministrator || user.permissions.has('reports.profit');
   if (!allowed) {
@@ -1517,24 +1476,13 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
       orderDate: true,
       channel: true,
       status: true,
-      courierStatus: true,
-      customerCollectable: true,
       amountPaid: true,
       collectedAmount: true,
-      deliveryCharge: true,
       courierDeductionDelivery: true,
       courierDeductionCod: true,
-      courierDeductionOther: true,
-      courierDeductionReturn: true,
       refundedAmount: true,
-      lines: {
-        select: {
-          quantity: true,
-          lineTotal: true,
-          productCostSnapshot: true,
-          status: true,
-        },
-      },
+      exchangeItemCost: true,
+      lines: { select: { quantity: true, status: true, productCostSnapshot: true } },
     },
   });
 
@@ -1545,66 +1493,47 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
     mode: 'In store' | 'Online';
     status: string;
     collected: Prisma.Decimal;
+    exchangeItemCost: Prisma.Decimal;
     productCost: Prisma.Decimal;
-    courierCharge: Prisma.Decimal;
-    deliveryCharge: Prisma.Decimal;
+    courierDeliveryCharge: Prisma.Decimal;
+    codCharge: Prisma.Decimal;
     refunds: Prisma.Decimal;
     profit: Prisma.Decimal;
   }> = [];
-
-  const totals = { collected: dec(0), productCost: dec(0), courierCharge: dec(0), deliveryCharge: dec(0), refunds: dec(0), profit: dec(0) };
+  const totals = {
+    collected: dec(0),
+    exchangeItemCost: dec(0),
+    productCost: dec(0),
+    courierDeliveryCharge: dec(0),
+    codCharge: dec(0),
+    refunds: dec(0),
+    profit: dec(0),
+  };
 
   for (const order of orders) {
-    const inStore = order.channel === 'IN_STORE';
-    // Cancelled orders never happened: nothing collected, nothing spent.
-    if (order.status === 'CANCELLED') continue;
-    const deliveredLines = order.lines.filter((line) => line.status === 'DELIVERED' || line.status === 'EXCHANGED');
-    // Dispatched units and physically rack-out Packaged units carry cost until
-    // they are delivered or returned; sellable returns release cost.
-    const productCost = order.lines.reduce((sum, line) => sum.plus(carriedCost(line, order.status)), dec(0));
-
-    // Collected: the till for in-store, the courier's remittance plus any
-    // up-front payment for online. A wholly returned parcel collected nothing.
-    const collected = inStore
-      ? dec(order.collectedAmount ?? order.amountPaid ?? 0)
-      : deliveredLines.length === 0
-        ? dec(0)
-        : dec(order.collectedAmount ?? order.amountPaid ?? 0);
-
-    const courierCharge = inStore
-      ? dec(0)
-      : dec(order.courierDeductionDelivery).plus(dec(order.courierDeductionCod)).plus(dec(order.courierDeductionOther)).plus(dec(order.courierDeductionReturn));
-    // The customer-facing delivery fee is recognized only when the parcel
-    // reached the customer. A returned or undelivered parcel was never charged it,
-    // so it must not invent a loss either. Courier delivery deductions stay separate.
-    const deliveryCharge = inStore || deliveredLines.length === 0 ? dec(0) : dec(order.deliveryCharge);
-    const refunds = dec(order.refundedAmount);
-
-    // Online: collected − delivered cost − courier charges − delivery charge.
-    // In store: collected − delivered cost.
-    const profit = inStore
-      ? collected.minus(productCost).minus(refunds)
-      : collected.minus(productCost).minus(courierCharge).minus(deliveryCharge).minus(refunds);
-
-    rows.push({
+    const snapshot = computeOrderProfitSnapshot(order);
+    const row = {
       id: order.id,
       order: order.code,
       date: businessDateKey(order.orderDate),
-      mode: inStore ? 'In store' : 'Online',
+      mode: order.channel === 'IN_STORE' ? ('In store' as const) : ('Online' as const),
       status: order.status,
-      collected,
-      productCost,
-      courierCharge,
-      deliveryCharge,
-      refunds,
-      profit,
-    });
-    totals.collected = totals.collected.plus(collected);
-    totals.productCost = totals.productCost.plus(productCost);
-    totals.courierCharge = totals.courierCharge.plus(courierCharge);
-    totals.deliveryCharge = totals.deliveryCharge.plus(deliveryCharge);
-    totals.refunds = totals.refunds.plus(refunds);
-    totals.profit = totals.profit.plus(profit);
+      collected: snapshot.totalCollected,
+      exchangeItemCost: snapshot.exchangeItemCost,
+      productCost: snapshot.resolvedLineItemCost,
+      courierDeliveryCharge: snapshot.courierDeliveryCharge,
+      codCharge: snapshot.codCharge,
+      refunds: snapshot.refundedAmount,
+      profit: snapshot.profitLossAmount,
+    };
+    rows.push(row);
+    totals.collected = totals.collected.plus(row.collected);
+    totals.exchangeItemCost = totals.exchangeItemCost.plus(row.exchangeItemCost);
+    totals.productCost = totals.productCost.plus(row.productCost);
+    totals.courierDeliveryCharge = totals.courierDeliveryCharge.plus(row.courierDeliveryCharge);
+    totals.codCharge = totals.codCharge.plus(row.codCharge);
+    totals.refunds = totals.refunds.plus(row.refunds);
+    totals.profit = totals.profit.plus(row.profit);
   }
 
   const tableRows = rows
@@ -1616,9 +1545,10 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
       mode: row.mode,
       status: row.status,
       collected: toStr(row.collected),
+      exchangeItemCost: toStr(row.exchangeItemCost),
       productCost: toStr(row.productCost),
-      courierCharge: toStr(row.courierCharge),
-      deliveryCharge: toStr(row.deliveryCharge),
+      courierDeliveryCharge: toStr(row.courierDeliveryCharge),
+      codCharge: toStr(row.codCharge),
       refunds: toStr(row.refunds),
       profit: toStr(row.profit),
     }));
@@ -1631,10 +1561,11 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
         { key: 'date', label: 'Date' },
         { key: 'mode', label: 'Mode' },
         { key: 'status', label: 'Status' },
-        { key: 'collected', label: 'Collected', numeric: true, money: true },
-        { key: 'productCost', label: 'Carried product cost', numeric: true, money: true },
-        { key: 'courierCharge', label: 'Courier charges', numeric: true, money: true },
-        { key: 'deliveryCharge', label: 'Delivery charge', numeric: true, money: true },
+        { key: 'collected', label: 'Total collected', numeric: true, money: true },
+        { key: 'exchangeItemCost', label: 'Exchange item cost', numeric: true, money: true },
+        { key: 'productCost', label: 'Qualifying historical item cost', numeric: true, money: true },
+        { key: 'courierDeliveryCharge', label: 'Courier delivery charge', numeric: true, money: true },
+        { key: 'codCharge', label: 'COD charge', numeric: true, money: true },
         { key: 'refunds', label: 'Refunds', numeric: true, money: true },
         { key: 'profit', label: 'Profit / loss', numeric: true, money: true },
       ],
@@ -1645,18 +1576,19 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
         mode: null,
         status: null,
         collected: toStr(totals.collected),
+        exchangeItemCost: toStr(totals.exchangeItemCost),
         productCost: toStr(totals.productCost),
-        courierCharge: toStr(totals.courierCharge),
-        deliveryCharge: toStr(totals.deliveryCharge),
+        courierDeliveryCharge: toStr(totals.courierDeliveryCharge),
+        codCharge: toStr(totals.codCharge),
         refunds: toStr(totals.refunds),
         profit: toStr(totals.profit),
       },
-      note: 'Online: collected − carried product cost (including dispatched units and Packaged units physically out of racks but still awaiting handoff; restocked returns release cost) − courier deductions − customer delivery charge − refunds. In store: collected − carried product cost − refunds. Cancelled orders are excluded.',
+      note: 'Shared order P/L: total collected (pre-collected funds counted once) + captured exchange item cost − COD charge − courier delivery charge − recorded refunds − historical cost of Delivered, Exchanged, and Exchange Processing quantities. Partial quantities use their recorded line quantities; Cancelled, Returned, Damaged, and Lost quantities are excluded.',
     },
     headline: [
       { label: totals.profit.greaterThanOrEqualTo(0) ? 'Profit' : 'Loss', value: money(totals.profit.abs()).toFixed(2), tone: totals.profit.greaterThanOrEqualTo(0) ? 'success' : 'destructive' },
       { label: 'Collected', value: money(totals.collected).toFixed(2) },
-      { label: 'Carried product cost', value: money(totals.productCost).toFixed(2) },
+      { label: 'Qualifying item cost', value: money(totals.productCost).toFixed(2) },
       { label: 'Margin', value: `${pct(totals.profit, totals.collected)}%`, hint: 'Profit as a share of collected' },
     ],
     chart: {

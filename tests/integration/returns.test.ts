@@ -654,6 +654,35 @@ describe('recordRefund', () => {
       recordRefund(admin, refundInput(order.id, '100.00', { reasonKind: 'OTHER' }), { canOverride: true }),
     ).rejects.toMatchObject({ code: 'ORDER_NOT_REFUNDABLE' });
   });
+
+  it.each(['courier', 'in-store'] as const)('blocks refunds while the associated %s payment is Accounted', async (source) => {
+    const order = await makeOrder(1);
+    await deliver(order.id);
+    await recordCollectedAmount(admin, order.id, '1060.00', 'COD received');
+    const payment = source === 'courier'
+      ? await prisma.courierPayment.create({
+          data: { provider: 'manual', paymentId: unique('ACCOUNTED'), amount: '1060.00', accountingStatus: 'ACCOUNTED' },
+          select: { id: true },
+        })
+      : await prisma.inStorePayment.create({
+          data: { reference: unique('ACCOUNTED-ISP'), accountingStatus: 'ACCOUNTED' },
+          select: { id: true },
+        });
+    await prisma.orderPaymentAssociation.create({
+      data: {
+        orderId: order.id,
+        activeOrderId: order.id,
+        amount: '1060.00',
+        ...(source === 'courier' ? { courierPaymentId: payment.id } : { inStorePaymentId: payment.id }),
+      },
+    });
+
+    await expect(
+      recordRefund(admin, refundInput(order.id, '100.00'), { canOverride: false }),
+    ).rejects.toMatchObject({ code: 'ACCOUNTED_PAYMENT_REFUND_BLOCKED' });
+    expect(await prisma.refund.count({ where: { orderId: order.id } })).toBe(0);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).refundedAmount.toString()).toBe('0');
+  });
 });
 
 describe('atomic exchange replacement workflow', () => {

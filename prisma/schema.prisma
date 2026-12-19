@@ -178,6 +178,19 @@ enum PaymentStatus {
   CANCELLED_PAYMENT
 }
 
+enum AccountingStatus {
+  NOT_ACCOUNTED
+  ACCOUNTED
+}
+
+enum ExpenseType {
+  ADVERTISEMENT
+  SALARY
+  PACKAGING_MATERIALS
+  RENT
+  OTHER
+}
+
 /// The nine inventory buckets of policy §5.1.
 enum InventoryBucket {
   NULL
@@ -285,6 +298,7 @@ model User {
   accounts           Account[]
   employee           Employee?
   updatedInventoryRacks InventoryRack[] @relation("InventoryRackUpdatedBy")
+  salaryExpenses        Expense[]       @relation("ExpenseSalaryUser")
   metadata           Json?
   createdAt          DateTime    @default(now()) @db.Timestamptz(3)
   updatedAt          DateTime    @updatedAt @db.Timestamptz(3)
@@ -1621,6 +1635,9 @@ model Order {
   amountPaid               Decimal? @db.Decimal(14, 2)
   collectedAmount          Decimal? @db.Decimal(14, 2)
   refundedAmount           Decimal  @default(0) @db.Decimal(14, 2)
+  /// Historical replacement-item cost captured when this order is initiated as an exchange.
+  exchangeItemCost           Decimal   @default(0) @db.Decimal(14, 2)
+  exchangeItemCostSnapshotAt DateTime? @db.Timestamptz(3)
   /// Delivery fee reported/retained by the courier for this order; independent of deliveryCharge.
   courierDeductionDelivery Decimal? @db.Decimal(14, 2)
   courierDeductionCod      Decimal? @db.Decimal(14, 2)
@@ -1980,15 +1997,15 @@ model CourierPayment {
   /// Set when a manual entry could not be verified with the courier (spec 12.3).
   verificationError   String?                   @db.VarChar(500)
   paidAt              DateTime? @db.Timestamptz(3)
-  /// Effective total received used by reconciliation; mirrors the latest API total or manual override.
+  /// Received total used for reconciliation; API payments mirror the latest courier snapshot, while manual-only entries use the entered amount.
   amount              Decimal                   @db.Decimal(14, 2)
   /// Original payment-level total collected reported by the courier; never derived from individual order rows.
   apiTotalCollected   Decimal?                  @db.Decimal(14, 2)
-  /// Staff override; the API value above remains unchanged for audit.
+  /// Legacy override data retained for history. Current application code does not read or write this field.
   totalCollectedOverride Decimal?               @db.Decimal(14, 2)
   /// Original total received reported by the courier.
   apiTotalReceived    Decimal?                  @db.Decimal(14, 2)
-  /// Staff override; the API value above remains unchanged for audit.
+  /// Legacy override data retained for history. Current application code does not read or write this field.
   totalReceivedOverride Decimal?                @db.Decimal(14, 2)
   /// Total order rows reported in the latest complete payment detail response.
   totalOrderCount     Int?
@@ -2003,6 +2020,11 @@ model CourierPayment {
   allocatedDeductions Decimal                   @default(0) @db.Decimal(14, 2)
   unallocatedAmount   Decimal?                  @db.Decimal(14, 2)
   isVerified          Boolean                   @default(false)
+  /// Sum of matched system-order profit/loss; courier settlement totals are not profit.
+  profitLossAmount       Decimal                   @default(0) @db.Decimal(14, 2)
+  accountingStatus       AccountingStatus          @default(NOT_ACCOUNTED)
+  accountingBatchId      String?
+  accountingBatch        AccountingBatch?          @relation(fields: [accountingBatchId], references: [id], onDelete: SetNull)
   rawPayload          Json?
   metadata            Json?
   createdAt           DateTime                  @default(now()) @db.Timestamptz(3)
@@ -2018,9 +2040,12 @@ model OrderPaymentAssociation {
   id                 String         @id @default(cuid())
   orderId            String
   order              Order          @relation(fields: [orderId], references: [id])
-  courierPaymentId   String
-  courierPayment     CourierPayment @relation(fields: [courierPaymentId], references: [id])
-  /// Nullable uniqueness key: populated iff active, enforcing at most one live payment per order.
+  /// Exactly one payment owner is set: courierPaymentId or inStorePaymentId.
+  courierPaymentId       String?
+  courierPayment         CourierPayment? @relation(fields: [courierPaymentId], references: [id])
+  inStorePaymentId       String?
+  inStorePayment         InStorePayment? @relation(fields: [inStorePaymentId], references: [id])
+  /// Shared nullable uniqueness key: populated iff active, enforcing one payment of either type per order.
   activeOrderId      String?        @unique @db.VarChar(191)
   amount             Decimal        @db.Decimal(14, 2)
   /// Per-order courier delivery deduction; never the customer's Order.deliveryCharge.
@@ -2048,6 +2073,77 @@ model OrderPaymentAssociation {
 
   @@index([orderId, isActive])
   @@index([courierPaymentId])
+  @@index([inStorePaymentId])
+}
+
+model InStorePayment {
+  id                String                    @id @default(cuid())
+  reference         String                    @unique @db.VarChar(30)
+  totalCollected    Decimal                   @default(0) @db.Decimal(14, 2)
+  profitLossAmount  Decimal                   @default(0) @db.Decimal(14, 2)
+  accountingStatus  AccountingStatus          @default(NOT_ACCOUNTED)
+  accountingBatchId String?
+  accountingBatch   AccountingBatch?          @relation(fields: [accountingBatchId], references: [id], onDelete: SetNull)
+  createdById       String?
+  createdByName     String?                   @db.VarChar(150)
+  associations      OrderPaymentAssociation[]
+  createdAt         DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime                  @updatedAt @db.Timestamptz(3)
+
+  @@index([accountingStatus, accountingBatchId])
+  @@index([createdAt])
+}
+
+model Expense {
+  id                String           @id @default(cuid())
+  type              ExpenseType
+  amount            Decimal          @db.Decimal(14, 2)
+  notes             String?          @db.VarChar(1000)
+  /// Required for SALARY expenses; the referenced system account is preserved by RESTRICT.
+  salaryUserId      String?
+  salaryUser        User?            @relation("ExpenseSalaryUser", fields: [salaryUserId], references: [id], onDelete: Restrict)
+  accountingStatus  AccountingStatus @default(NOT_ACCOUNTED)
+  accountingBatchId String?
+  accountingBatch   AccountingBatch? @relation(fields: [accountingBatchId], references: [id], onDelete: SetNull)
+  createdById       String?
+  createdByName     String?          @db.VarChar(150)
+  updatedById       String?
+  updatedByName     String?          @db.VarChar(150)
+  createdAt         DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime         @updatedAt @db.Timestamptz(3)
+
+  @@index([accountingStatus, accountingBatchId])
+  @@index([createdAt])
+  @@index([salaryUserId])
+}
+
+model AccountingBatch {
+  id                            String           @id @default(cuid())
+  reference                     String           @unique @db.VarChar(30)
+  /// Calendar accounting period key in YYYY-MM form; not a ledger posting period.
+  accountingPeriod              String           @db.VarChar(7)
+  accountingStatus              AccountingStatus @default(NOT_ACCOUNTED)
+  totalInStoreProfitLoss        Decimal          @default(0) @db.Decimal(14, 2)
+  totalCourierPaymentProfitLoss Decimal          @default(0) @db.Decimal(14, 2)
+  totalExpenses                 Decimal          @default(0) @db.Decimal(14, 2)
+  profitLossAmount              Decimal          @default(0) @db.Decimal(14, 2)
+  createdById                   String?
+  createdByName                 String?          @db.VarChar(150)
+  finalizedAt                   DateTime?        @db.Timestamptz(3)
+  finalizedById                 String?
+  finalizedByName               String?          @db.VarChar(150)
+  lastRevertedAt                DateTime?        @db.Timestamptz(3)
+  lastRevertedById              String?
+  lastRevertedByName            String?          @db.VarChar(150)
+  lastReversalReason            String?          @db.VarChar(500)
+  inStorePayments               InStorePayment[]
+  courierPayments               CourierPayment[]
+  expenses                      Expense[]
+  createdAt                     DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt                     DateTime         @updatedAt @db.Timestamptz(3)
+
+  @@index([accountingStatus, createdAt])
+  @@index([accountingPeriod])
 }
 
 /// Transactional invalidation queue for the optional Redis order-detail cache.

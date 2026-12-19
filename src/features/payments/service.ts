@@ -13,7 +13,7 @@ import type { CourierPaymentInput } from '@/features/payments/schemas';
 import { getProvider, providerCredentials, providerSupportsPayments } from '@/integrations/courier';
 import { fetchCourierPayment as fetchPaymentFromAdapter, listCourierPaymentSummaries, normalizeCourierPaymentId } from '@/integrations/courier/service';
 import type { CourierCredentials, CourierPaymentConsignment, CourierPaymentSnapshot, CourierPaymentSummary, CourierPaymentUnmatchedRow, CourierProvider } from '@/integrations/courier/types';
-import { recalculateOrderProfitLoss } from '@/features/orders/line-service';
+import { lockCourierPaymentRow, lockOrderRow, recalculateOrderFinancials, refreshCourierPaymentSummary } from '@/features/financials/recalculation';
 
 /**
  * Courier settlement.
@@ -21,10 +21,9 @@ import { recalculateOrderProfitLoss } from '@/features/orders/line-service';
  * A courier pays in batches: one transfer covers many orders, and it never
  * matches the order totals exactly because the courier keeps its own delivery
  * and COD charges. Those courier deductions are separate from each order's
- * customer-facing delivery charge. The batch is recorded once; each order in it
- * is matched to the amount the courier actually paid for it. Matching an order
- * moves its settlement dimension to IN_PAYMENT; reaching the collectable total
- * moves it to SETTLED. The internal and courier dimensions are untouched.
+ * customer-facing delivery charge. A courier payment is associated only by exact
+ * consignment ID; once matched, the system order is marked Settled. Courier API
+ * status, order settlement, and payment Accounting Status remain independent.
  */
 
 const PAYMENT_SELECT = {
@@ -39,9 +38,7 @@ const PAYMENT_SELECT = {
   paidAt: true,
   amount: true,
   apiTotalCollected: true,
-  totalCollectedOverride: true,
   apiTotalReceived: true,
-  totalReceivedOverride: true,
   totalOrderCount: true,
   matchedOrderCount: true,
   unmatchedOrderCount: true,
@@ -52,6 +49,10 @@ const PAYMENT_SELECT = {
   allocatedDeductions: true,
   unallocatedAmount: true,
   isVerified: true,
+  profitLossAmount: true,
+  accountingStatus: true,
+  accountingBatchId: true,
+  accountingBatch: { select: { id: true, reference: true, accountingPeriod: true } },
   createdAt: true,
 } satisfies Prisma.CourierPaymentSelect;
 
@@ -79,7 +80,6 @@ export async function recordCourierPayment(user: SessionUser, input: CourierPaym
         status: 'PAID',
         paidAt: input.paidAt ? parseBusinessDate(input.paidAt) : new Date(),
         amount,
-        totalReceivedOverride: amount,
         deliveryCharge: dec(input.deliveryCharge ?? 0),
         codCharge: dec(input.codCharge ?? 0),
         otherCharge: dec(input.otherCharge ?? 0),
@@ -112,6 +112,17 @@ export async function unallocatePayment(
   input: { paymentId: string; associationId: string; reason: string; confirmed: true },
 ): Promise<{ paymentId: string; orderId: string }> {
   return withTransaction(async (tx) => {
+    const observed = await tx.orderPaymentAssociation.findUnique({
+      where: { id: input.associationId },
+      select: { orderId: true, courierPaymentId: true },
+    });
+    if (!observed) throw new NotFoundError('Payment match');
+    if (observed.courierPaymentId !== input.paymentId) throw new ConflictError('This order is not associated with the selected courier payment.');
+    if (!(await lockOrderRow(tx, observed.orderId))) throw new NotFoundError('Order');
+    const accountingStatus = await lockCourierPaymentRow(tx, input.paymentId);
+    if (!accountingStatus) throw new NotFoundError('Courier payment');
+    if (accountingStatus === 'ACCOUNTED') throw new DomainError('Accounted courier payments and their order associations are locked.', 'ACCOUNTED_RECORD_LOCKED');
+
     const association = await tx.orderPaymentAssociation.findUnique({
       where: { id: input.associationId },
       select: {
@@ -125,7 +136,9 @@ export async function unallocatePayment(
       },
     });
     if (!association) throw new NotFoundError('Payment match');
-    if (association.courierPaymentId !== input.paymentId) throw new ConflictError('This order is not associated with the selected courier payment.');
+    if (association.courierPaymentId !== input.paymentId || association.orderId !== observed.orderId) {
+      throw new ConflictError('This order association changed while removal was in progress.');
+    }
     if (!association.isActive) throw new DomainError('This order was already removed from the payment.', 'ALREADY_REVERSED');
     if (input.confirmed !== true || input.reason.trim().length < 5) throw new ValidationError('Confirm the removal and provide a reason.');
 
@@ -143,7 +156,8 @@ export async function unallocatePayment(
     });
 
     await syncOrderSettlement(tx, association.orderId);
-    await recomputePaymentTotals(tx, association.courierPaymentId);
+    await recomputePaymentTotals(tx, input.paymentId);
+    await refreshCourierPaymentSummary(tx, input.paymentId);
     await recordActivity(tx, user, {
       module: 'payments',
       action: 'PAYMENT_ORDER_REMOVED',
@@ -152,10 +166,10 @@ export async function unallocatePayment(
       entityRef: association.order.code,
       storeId: association.order.storeId,
       reason: input.reason,
-      beforeData: { payment: association.courierPayment.paymentId, matched: association.amount.toString() },
+      beforeData: { payment: association.courierPayment?.paymentId ?? input.paymentId, matched: association.amount.toString() },
       afterData: { associationActive: false, courierPaymentDataCleared: true },
     });
-    return { paymentId: association.courierPaymentId, orderId: association.orderId };
+    return { paymentId: input.paymentId, orderId: association.orderId };
   });
 }
 
@@ -191,9 +205,11 @@ async function activeAssociationTotals(tx: Tx, paymentId: string): Promise<{ mat
 }
 
 async function recomputePaymentTotals(tx: Tx, paymentId: string): Promise<void> {
-  const payment = await tx.courierPayment.findUniqueOrThrow({ where: { id: paymentId }, select: { amount: true } });
+  const payment = await tx.courierPayment.findUniqueOrThrow({ where: { id: paymentId }, select: { amount: true, apiTotalReceived: true, accountingStatus: true } });
+  if (payment.accountingStatus === 'ACCOUNTED') throw new DomainError('Accounted courier payments are locked.', 'ACCOUNTED_RECORD_LOCKED');
   const active = await activeAssociationTotals(tx, paymentId);
-  const remaining = money(dec(payment.amount).minus(active.matched));
+  const effectiveReceived = payment.apiTotalReceived ?? payment.amount;
+  const remaining = money(dec(effectiveReceived).minus(active.matched));
   await tx.courierPayment.update({
     where: { id: paymentId },
     data: {
@@ -282,7 +298,7 @@ export async function listCourierPayments(params: PaymentListFilters) {
   const where: Prisma.CourierPaymentWhereInput = conditions.length > 0 ? { AND: conditions } : {};
   const hasDiscrepancy = (row: { associations: Array<{ amount: Prisma.Decimal; order: { customerCollectable: Prisma.Decimal; amountPaid: Prisma.Decimal | null } }> }) =>
     row.associations.some((entry) => !entry.amount.equals(amountDueToCourier(entry.order.customerCollectable, entry.order.amountPaid)));
-  const [rows, dbTotal, totals] = await Promise.all([
+  const [rows, dbTotal, summaryRows] = await Promise.all([
     prisma.courierPayment.findMany({
       where,
       skip: (params.page - 1) * params.pageSize,
@@ -298,8 +314,28 @@ export async function listCourierPayments(params: PaymentListFilters) {
       },
     }).then((rows) => (discrepancyOnly ? rows.filter(hasDiscrepancy) : rows)),
     prisma.courierPayment.count({ where }),
-    prisma.courierPayment.aggregate({ where, _sum: { amount: true, unallocatedAmount: true, returnCharge: true } }),
+    prisma.courierPayment.findMany({
+      where,
+      select: {
+        amount: true,
+        apiTotalReceived: true,
+        returnCharge: true,
+        associations: { where: { isActive: true }, select: { amount: true } },
+      },
+    }),
   ]);
+  const totals = {
+    _sum: {
+      amount: money(summaryRows.reduce((total, payment) => total.plus(payment.apiTotalReceived ?? payment.amount), dec(0))),
+      unallocatedAmount: money(summaryRows.reduce((total, payment) => {
+        const received = dec(payment.apiTotalReceived ?? payment.amount);
+        const matched = sum(payment.associations.map((association) => association.amount));
+        const remaining = received.minus(matched);
+        return total.plus(remaining.lessThan(0) ? dec(0) : remaining);
+      }, dec(0))),
+      returnCharge: money(summaryRows.reduce((total, payment) => total.plus(payment.returnCharge ?? 0), dec(0))),
+    },
+  };
   return { rows, total: discrepancyOnly ? rows.length : dbTotal, totals };
 }
 
@@ -414,12 +450,12 @@ export async function paymentProviders(): Promise<string[]> {
 
 export async function unsettledSummary() {
   const [matched, paid] = await Promise.all([
-    prisma.orderPaymentAssociation.aggregate({ where: { isActive: true }, _sum: { amount: true } }),
-    prisma.courierPayment.aggregate({ where: { status: 'PAID' }, _sum: { amount: true } }),
+    prisma.orderPaymentAssociation.aggregate({ where: { isActive: true, courierPaymentId: { not: null } }, _sum: { amount: true } }),
+    prisma.courierPayment.findMany({ where: { status: 'PAID' }, select: { amount: true, apiTotalReceived: true } }),
   ]);
   return {
     matched: money(dec(matched._sum.amount ?? 0)),
-    received: money(dec(paid._sum.amount ?? 0)),
+    received: money(paid.reduce((total, payment) => total.plus(payment.apiTotalReceived ?? payment.amount), dec(0))),
   };
 }
 
@@ -505,14 +541,14 @@ async function findPaymentBySnapshotId(tx: Tx, providerId: string, paymentId: st
   const canonical = canonicalPaymentId(providerId, paymentId);
   const exact = await tx.courierPayment.findUnique({
     where: { provider_paymentId: { provider: providerId, paymentId: canonical } },
-    select: { id: true, paymentId: true, totalReceivedOverride: true },
+    select: { id: true, paymentId: true },
   });
   if (exact) return exact;
   const alias = steadfastPaymentIdAlias(providerId, canonical);
   return alias
     ? tx.courierPayment.findUnique({
         where: { provider_paymentId: { provider: providerId, paymentId: alias } },
-        select: { id: true, paymentId: true, totalReceivedOverride: true },
+        select: { id: true, paymentId: true },
       })
     : null;
 }
@@ -622,7 +658,7 @@ function validatePaymentSnapshot(
     }
     refs.add(row.reference);
     if (isValidCourierConsignmentId(row.consignmentId)) {
-      const key = row.consignmentId!.toLowerCase();
+      const key = row.consignmentId!.trim();
       if (consignmentIds.has(key)) {
         throw new DomainError(`Courier payment detail contains duplicate consignment ID ${row.consignmentId}. Nothing was changed.`, 'PAYMENT_SNAPSHOT_INCOMPLETE');
       }
@@ -740,10 +776,17 @@ async function matchConsignments(
 
     const active = await tx.orderPaymentAssociation.findFirst({
       where: { orderId: order.id, isActive: true },
-      select: { id: true, courierPaymentId: true, matchedBy: true, courierPayment: { select: { paymentId: true } } },
+      select: {
+        id: true,
+        courierPaymentId: true,
+        matchedBy: true,
+        courierPayment: { select: { paymentId: true } },
+        inStorePayment: { select: { reference: true } },
+      },
     });
     if (active && active.courierPaymentId !== payment.id) {
-      unmatched.push({ consignment, reason: `Order is already associated with courier payment ${active.courierPayment.paymentId}.` });
+      const owner = active.courierPayment?.paymentId ?? active.inStorePayment?.reference ?? 'another payment';
+      unmatched.push({ consignment, reason: `Order is already associated with payment ${owner}.` });
       continue;
     }
     if (!active) {
@@ -835,6 +878,7 @@ async function previewConsignmentMatches(
           courierPaymentId: true,
           suppressAutomaticMatch: true,
           courierPayment: { select: { paymentId: true } },
+          inStorePayment: { select: { reference: true } },
         },
       },
     },
@@ -868,7 +912,8 @@ async function previewConsignmentMatches(
     }
     const active = order.paymentAssociations.find((association) => association.isActive);
     if (active && active.courierPaymentId !== payment.id) {
-      unmatched.push({ consignment, reason: `Order is already associated with courier payment ${active.courierPayment.paymentId}.` });
+      const owner = active.courierPayment?.paymentId ?? active.inStorePayment?.reference ?? 'another payment';
+      unmatched.push({ consignment, reason: `Order is already associated with payment ${owner}.` });
       continue;
     }
     const suppressed = order.paymentAssociations.some((association) =>
@@ -895,9 +940,17 @@ export async function getCourierPaymentReconciliationDetails(paymentId: string):
 }> {
   const stored = await prisma.courierPayment.findUnique({
     where: { id: paymentId },
-    select: { id: true, provider: true, paymentId: true, matchedOrderCount: true, totalOrderCount: true },
+    select: { id: true, provider: true, paymentId: true, matchedOrderCount: true, totalOrderCount: true, accountingStatus: true },
   });
   if (!stored) throw new NotFoundError('Courier payment');
+  if (stored.accountingStatus === 'ACCOUNTED') {
+    return {
+      matchedCount: stored.matchedOrderCount ?? 0,
+      totalOrderCount: stored.totalOrderCount,
+      unmatchedRows: [],
+      error: 'This payment is Accounted; live courier details are not fetched so its historical reconciliation remains unchanged.',
+    };
+  }
   if (stored.provider === 'manual') {
     return {
       matchedCount: stored.matchedOrderCount ?? 0,
@@ -950,7 +1003,15 @@ async function syncOrderSettlement(tx: Tx, orderId: string): Promise<void> {
   });
   const association = await tx.orderPaymentAssociation.findFirst({
     where: { orderId, isActive: true },
-    select: { amount: true, allocatedDeduction: true, allocatedDelivery: true, allocatedCod: true, allocatedOther: true, allocatedReturn: true },
+    select: {
+      amount: true,
+      courierPaymentId: true,
+      allocatedDeduction: true,
+      allocatedDelivery: true,
+      allocatedCod: true,
+      allocatedOther: true,
+      allocatedReturn: true,
+    },
   });
 
   if (order.channel === 'IN_STORE') {
@@ -965,7 +1026,7 @@ async function syncOrderSettlement(tx: Tx, orderId: string): Promise<void> {
         version: { increment: 1 },
       },
     });
-    await recalculateOrderProfitLoss(tx, orderId);
+    await recalculateOrderFinancials(tx, orderId);
     return;
   }
 
@@ -973,11 +1034,15 @@ async function syncOrderSettlement(tx: Tx, orderId: string): Promise<void> {
   const courierCollected = money(dec(association?.amount ?? 0));
   const totalCollected = money(advance.plus(courierCollected));
   const collectable = money(dec(order.customerCollectable));
-  const settlement = totalCollected.greaterThanOrEqualTo(collectable)
+  // Exact consignment matching is the system's settlement event; do not infer
+  // order settlement from the courier's API payment status or payment Accounting Status.
+  const settlement = association?.courierPaymentId
     ? 'SETTLED'
-    : totalCollected.greaterThan(0)
-      ? 'IN_PAYMENT'
-      : 'UNSETTLED';
+    : totalCollected.greaterThanOrEqualTo(collectable)
+      ? 'SETTLED'
+      : totalCollected.greaterThan(0)
+        ? 'IN_PAYMENT'
+        : 'UNSETTLED';
   const courierDeductionOther = association
     ? association.allocatedOther === null && association.allocatedDeduction.isZero()
       ? null
@@ -998,7 +1063,7 @@ async function syncOrderSettlement(tx: Tx, orderId: string): Promise<void> {
       version: { increment: 1 },
     },
   });
-  await recalculateOrderProfitLoss(tx, orderId);
+  await recalculateOrderFinancials(tx, orderId);
 }
 
 export type SyncPaymentsResult = {
@@ -1043,20 +1108,71 @@ type SnapshotApplyResult = {
   unmatchedRows: UnmatchedPaymentReference[];
 };
 
+/** Lock exact-match system orders before the payment row to serialize association changes safely. */
+async function lockOrdersForPaymentSnapshots(
+  tx: Tx,
+  providerId: string,
+  snapshots: CourierPaymentSnapshot[],
+): Promise<string[]> {
+  const consignmentIds = [...new Set(snapshots.flatMap((snapshot) => snapshot.consignments)
+    .map((consignment) => isValidCourierConsignmentId(consignment.consignmentId) ? consignment.consignmentId!.trim() : null)
+    .filter((consignmentId): consignmentId is string => consignmentId !== null))];
+  const [orders, existingPayments] = await Promise.all([
+    consignmentIds.length === 0
+      ? Promise.resolve([])
+      : tx.order.findMany({
+        where: { consignment: { is: { provider: providerId, consignmentId: { in: consignmentIds } } } },
+        select: { id: true },
+      }),
+    Promise.all(snapshots.map((snapshot) => findPaymentBySnapshotId(tx, providerId, snapshot.paymentId))),
+  ]);
+  const paymentIds = [...new Set(existingPayments.filter((payment) => payment !== null).map((payment) => payment.id))].sort();
+  const existingAssociations = paymentIds.length === 0
+    ? []
+    : await tx.orderPaymentAssociation.findMany({
+      where: { courierPaymentId: { in: paymentIds }, isActive: true },
+      select: { orderId: true },
+    });
+  const orderIds = [...new Set([
+    ...orders.map((order) => order.id),
+    ...existingAssociations.map((association) => association.orderId),
+  ])].sort();
+  // Matching a new snapshot may also remove associations that disappeared from
+  // the provider response, so lock both exact-ID matches and currently-linked
+  // orders in one stable order before taking any payment-row locks.
+  for (const orderId of orderIds) await lockOrderRow(tx, orderId);
+  return paymentIds;
+}
+
+async function lockExistingPaymentRowsForSnapshots(tx: Tx, paymentIds: string[]): Promise<void> {
+  for (const paymentId of [...paymentIds].sort()) {
+    if (!(await lockCourierPaymentRow(tx, paymentId))) throw new NotFoundError('Courier payment');
+  }
+}
+
 /** Writes a validated provider snapshot and its order reconciliation in one transaction. */
 async function applyProviderSnapshot(
   tx: Tx,
   user: SessionUser,
   providerId: string,
   snapshot: CourierPaymentSnapshot,
+  ordersAlreadyLocked = false,
 ): Promise<SnapshotApplyResult> {
+  if (!ordersAlreadyLocked) await lockOrdersForPaymentSnapshots(tx, providerId, [snapshot]);
   const existing = await findPaymentBySnapshotId(tx, providerId, snapshot.paymentId);
+  if (existing) {
+    const accountingStatus = await lockCourierPaymentRow(tx, existing.id);
+    if (!accountingStatus) throw new NotFoundError('Courier payment');
+    if (accountingStatus === 'ACCOUNTED') {
+      throw new DomainError('This courier payment is Accounted and locked. Resync would change historical financial data.', 'ACCOUNTED_RECORD_LOCKED');
+    }
+  }
   const paymentId = existing
     ? preferredPaymentId(providerId, existing.paymentId, snapshot.paymentId)
     : snapshot.paymentId;
   const apiTotalCollected = apiPaymentLevelCollectedTotal(snapshot);
   const apiTotalReceived = money(dec(snapshot.totalReceived ?? snapshot.amount));
-  const effectiveTotalReceived = existing?.totalReceivedOverride ?? apiTotalReceived;
+  const effectiveTotalReceived = apiTotalReceived;
   const data: Prisma.CourierPaymentUpdateInput = {
     paymentId,
     status: toPaymentStatus(snapshot.status),
@@ -1074,7 +1190,6 @@ async function applyProviderSnapshot(
     dueBills: snapshot.dueBills ?? null,
     isVerified: true,
     verificationError: null,
-    ...(existing ? {} : { totalCollectedOverride: null, totalReceivedOverride: null }),
   };
   const payment = existing
     ? await tx.courierPayment.update({ where: { id: existing.id }, data, select: { id: true } })
@@ -1094,6 +1209,7 @@ async function applyProviderSnapshot(
     data: { matchedOrderCount: match.matched.length, unmatchedOrderCount: match.unmatched.length },
   });
   await recomputePaymentTotals(tx, payment.id);
+  await refreshCourierPaymentSummary(tx, payment.id);
   const unmatchedRows = match.unmatched.map(({ consignment, reason }) => toUnmatchedPaymentReference(consignment, reason));
   return {
     id: payment.id,
@@ -1188,11 +1304,15 @@ export async function syncCourierPayments(user: SessionUser, providerId: string)
 
   try {
     return await withTransaction(async (tx) => {
+      // Lock every exact-match order in one globally sorted pass before locking
+      // any payment row; this prevents cross-payment deadlocks during batch sync.
+      const existingPaymentIds = await lockOrdersForPaymentSnapshots(tx, providerId, snapshots);
+      await lockExistingPaymentRowsForSnapshots(tx, existingPaymentIds);
       let newCount = 0;
       let updatedCount = 0;
       let unmatchedCount = 0;
       for (const snapshot of snapshots) {
-        const imported = await applyProviderSnapshot(tx, user, providerId, snapshot);
+        const imported = await applyProviderSnapshot(tx, user, providerId, snapshot, true);
         if (imported.created) newCount += 1;
         else updatedCount += 1;
         unmatchedCount += imported.unmatched;
@@ -1366,77 +1486,6 @@ export async function resyncCourierPayment(
 }
 
 /**
- * Staff may override only the payment's collected and received totals. Raw API
- * figures remain untouched and the effective received amount is recalculated in
- * the same transaction as its unmatched balance.
- */
-export async function updateCourierPaymentTotals(
-  user: SessionUser,
-  input: { paymentId: string; totalCollectedOverride: string | null; totalReceivedOverride: string | null; reason: string; confirmed: true },
-): Promise<void> {
-  if (input.confirmed !== true || input.reason.trim().length < 5) throw new ValidationError('Confirm the totals change and provide a reason.');
-  const collectedOverride = input.totalCollectedOverride === null ? null : money(dec(input.totalCollectedOverride));
-  const receivedOverride = input.totalReceivedOverride === null ? null : money(dec(input.totalReceivedOverride));
-  if (collectedOverride?.lessThan(0) || receivedOverride?.lessThan(0)) throw new ValidationError('Payment totals cannot be negative.');
-
-  await withTransaction(async (tx) => {
-    const payment = await tx.courierPayment.findUnique({
-      where: { id: input.paymentId },
-      select: {
-        id: true,
-        provider: true,
-        paymentId: true,
-        amount: true,
-        apiTotalCollected: true,
-        totalCollectedOverride: true,
-        apiTotalReceived: true,
-        totalReceivedOverride: true,
-      },
-    });
-    if (!payment) throw new NotFoundError('Courier payment');
-    const collectedUnchanged =
-      (payment.totalCollectedOverride === null && collectedOverride === null) ||
-      (payment.totalCollectedOverride !== null && collectedOverride !== null && payment.totalCollectedOverride.equals(collectedOverride));
-    const receivedUnchanged =
-      (payment.totalReceivedOverride === null && receivedOverride === null) ||
-      (payment.totalReceivedOverride !== null && receivedOverride !== null && payment.totalReceivedOverride.equals(receivedOverride));
-    if (collectedUnchanged && receivedUnchanged) throw new ValidationError('Change at least one total before saving.');
-
-    const apiBaseReceived = payment.apiTotalReceived ?? payment.amount;
-    const effectiveReceived = receivedOverride ?? apiBaseReceived;
-    await tx.courierPayment.update({
-      where: { id: payment.id },
-      data: {
-        totalCollectedOverride: collectedOverride,
-        totalReceivedOverride: receivedOverride,
-        amount: effectiveReceived,
-      },
-    });
-    await recomputePaymentTotals(tx, payment.id);
-    await recordActivity(tx, user, {
-      module: 'payments',
-      action: 'COURIER_PAYMENT_TOTALS_OVERRIDDEN',
-      entityType: 'CourierPayment',
-      entityId: payment.id,
-      entityRef: `${payment.provider}/${payment.paymentId}`,
-      reason: input.reason,
-      beforeData: {
-        apiTotalCollected: payment.apiTotalCollected?.toString() ?? null,
-        totalCollectedOverride: payment.totalCollectedOverride?.toString() ?? null,
-        apiTotalReceived: payment.apiTotalReceived?.toString() ?? null,
-        totalReceivedOverride: payment.totalReceivedOverride?.toString() ?? null,
-      },
-      afterData: {
-        apiTotalCollected: payment.apiTotalCollected?.toString() ?? null,
-        totalCollectedOverride: collectedOverride?.toString() ?? null,
-        apiTotalReceived: payment.apiTotalReceived?.toString() ?? null,
-        totalReceivedOverride: receivedOverride?.toString() ?? null,
-      },
-    });
-  });
-}
-
-/**
  * Allocates part of a payment's aggregate deductions to one order (spec 12.4).
  *
  * Couriers that report only a batch-level total leave the deduction unattributed.
@@ -1451,6 +1500,10 @@ export async function allocateDeduction(
   if (!amount.greaterThan(0)) throw new ValidationError('Enter the amount to allocate.', { amount: ['Must be greater than zero'] });
 
   await withTransaction(async (tx) => {
+    if (!(await lockOrderRow(tx, input.orderId))) throw new NotFoundError('Order');
+    const accountingStatus = await lockCourierPaymentRow(tx, input.paymentId);
+    if (!accountingStatus) throw new NotFoundError('Courier payment');
+    if (accountingStatus === 'ACCOUNTED') throw new DomainError('Accounted courier payments and their financial allocations are locked.', 'ACCOUNTED_RECORD_LOCKED');
     const payment = await tx.courierPayment.findUnique({
       where: { id: input.paymentId },
       select: { id: true, provider: true, paymentId: true, deliveryCharge: true, codCharge: true, otherCharge: true, returnCharge: true },

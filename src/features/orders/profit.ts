@@ -11,97 +11,95 @@ type ProfitOrder = {
   channel: string;
   collectedAmount: Prisma.Decimal | null;
   amountPaid: Prisma.Decimal | null;
-  deliveryCharge: Prisma.Decimal;
   courierDeductionDelivery: Prisma.Decimal | null;
   courierDeductionCod: Prisma.Decimal | null;
-  courierDeductionOther: Prisma.Decimal | null;
-  courierDeductionReturn: Prisma.Decimal | null;
-  refundedAmount: Prisma.Decimal | null;
+  refundedAmount?: Prisma.Decimal | null;
+  exchangeItemCost?: Prisma.Decimal | null;
   lines: ProfitOrderLine[];
 };
 
 export type OrderProfitSnapshot = {
-  /** True when every line outcome is delivered/returned/exchanged/damaged/lost. */
+  /** True when every line has a final delivered, cancelled, return, damage, or loss outcome. */
   resolved: boolean;
-  /** Total inventory cost of resolved line-item quantities (delivered/returned/exchanged/damaged/lost). */
+  /** Historical cost of qualifying Delivered, Exchanged, and Exchange Processing quantities. */
   resolvedLineItemCost: Prisma.Decimal;
-  /**
-   * Profit/loss amount when resolved; null when unresolved.
-   * Formula: Courier Collected + Paid So Far - customer delivery charge (when delivered) - all courier deductions - Resolved Line-Item Cost - Refunded Amount
-   */
-  profitLossAmount: Prisma.Decimal | null;
-  /** Customer-facing delivery charge recognized as a cost only when an online order was delivered. */
-  customerDeliveryCharge: Prisma.Decimal;
-  /** Actual amount collected by the courier (or 0 for in-store). */
+  /** The shared order contribution, including partial delivered quantities. */
+  profitLossAmount: Prisma.Decimal;
+  /** Total system collection; collectedAmount already includes any pre-collected amount. */
+  totalCollected: Prisma.Decimal;
+  /** Collection split retained for order-detail display. */
   courierCollected: Prisma.Decimal;
-  /** Total customer payments received (advance / direct payment). */
   paidSoFar: Prisma.Decimal;
+  courierDeliveryCharge: Prisma.Decimal;
+  codCharge: Prisma.Decimal;
+  exchangeItemCost: Prisma.Decimal;
+  refundedAmount: Prisma.Decimal;
 };
 
-const RESOLVED_LINE_OUTCOMES = new Set(['DELIVERED', 'RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST']);
+const COST_BEARING_DELIVERED_STATUSES = new Set(['DELIVERED', 'EXCHANGED', 'EXCHANGE_PROCESSING']);
+const FINAL_LINE_STATUSES = new Set([
+  'DELIVERED',
+  'EXCHANGED',
+  'EXCHANGE_PROCESSING',
+  'CANCELLED',
+  'RETURNED',
+  'DAMAGED',
+  'LOST',
+]);
 
 /**
- * Computes the order-level profit/loss snapshot.
+ * One shared financial contribution for every order source.
  *
- * Definitions follow the Financial Summary spec:
- * - Courier Collected: actual amount collected by the courier.
- * - Paid So Far: total customer payments received.
- * - Customer delivery charge: recognized only when an online order has delivered lines.
- * - Courier charges: delivery, COD, other, and return amounts reported for the order.
- * - Resolved Line-Item Cost: inventory cost of line-item quantities whose
- *   outcomes are delivered, returned, exchanged, damaged, or lost. Lost stock
- *   is a final outcome and remains a cost even though it earned no revenue.
+ * Total Collected uses the order's recorded total when present. In this schema,
+ * `collectedAmount` already includes the advance/pre-collected amount; adding
+ * `amountPaid` to it would count that money twice. `amountPaid` is only a fallback
+ * for older rows where the total collection was not stored.
  *
- * Money-in is split to avoid double-counting when collectedAmount already
- * includes an advance (amountPaid) in this system's storage model.
+ * P/L = Total Collected + Exchange Item Cost - COD Charge - Courier Delivery
+ * Charge - Refunds - Historical cost of qualifying delivered quantities.
+ * Missing or non-applicable fields are zero. Partial delivery is supported
+ * because each line row carries the quantity in its single current status.
  */
 export function computeOrderProfitSnapshot(order: ProfitOrder): OrderProfitSnapshot {
   const isInStore = order.channel === 'IN_STORE';
-  const totalCollectedAmount = dec(order.collectedAmount ?? 0);
   const amountPaid = dec(order.amountPaid ?? 0);
-
-  const paidSoFar = isInStore ? totalCollectedAmount : amountPaid;
+  const totalCollected = money(order.collectedAmount === null ? amountPaid : dec(order.collectedAmount));
+  const paidSoFar = isInStore ? totalCollected : amountPaid;
   const courierCollected = isInStore
     ? dec(0)
-    : (totalCollectedAmount.greaterThan(amountPaid) ? totalCollectedAmount.minus(amountPaid) : dec(0));
+    : money(totalCollected.minus(amountPaid).greaterThan(0) ? totalCollected.minus(amountPaid) : 0);
 
-  const resolved = order.lines.length > 0 && order.lines.every((line) => RESOLVED_LINE_OUTCOMES.has(line.status));
-  const resolvedLineItemCost = order.lines.reduce((sum, line) => {
-    if (!RESOLVED_LINE_OUTCOMES.has(line.status)) return sum;
-    return sum.plus(dec(line.productCostSnapshot ?? 0).mul(line.quantity));
-  }, dec(0));
-  const hasDeliveredLines = order.lines.some((line) => line.status === 'DELIVERED' || line.status === 'EXCHANGED');
-  const customerDeliveryCharge = !isInStore && hasDeliveredLines ? dec(order.deliveryCharge) : dec(0);
+  const resolvedLineItemCost = money(order.lines.reduce((sum, line) => {
+    if (!COST_BEARING_DELIVERED_STATUSES.has(line.status) || line.quantity <= 0) return sum;
+    return sum.plus(dec(line.productCostSnapshot ?? 0).times(line.quantity));
+  }, dec(0)));
+  const resolved = order.lines.length > 0 && order.lines.every((line) => FINAL_LINE_STATUSES.has(line.status));
 
-  if (!resolved) {
-    return {
-      resolved: false,
-      resolvedLineItemCost: money(resolvedLineItemCost),
-      profitLossAmount: null,
-      customerDeliveryCharge: money(customerDeliveryCharge),
-      courierCollected: money(courierCollected),
-      paidSoFar: money(paidSoFar),
-    };
-  }
-
-  const courierCharges = dec(order.courierDeductionDelivery ?? 0)
-    .plus(dec(order.courierDeductionCod ?? 0))
-    .plus(dec(order.courierDeductionOther ?? 0))
-    .plus(dec(order.courierDeductionReturn ?? 0));
-  const refundedAmount = dec(order.refundedAmount ?? 0);
-  const profitLossAmount = courierCollected
-    .plus(paidSoFar)
-    .minus(customerDeliveryCharge)
-    .minus(courierCharges)
-    .minus(resolvedLineItemCost)
-    .minus(refundedAmount);
+  // An exchange cost is a historical snapshot captured at exchange initiation;
+  // regular orders and sources without that field contribute zero.
+  const exchangeItemCost = money(dec(order.exchangeItemCost ?? 0));
+  const courierDeliveryCharge = isInStore ? dec(0) : money(dec(order.courierDeductionDelivery ?? 0));
+  const codCharge = isInStore ? dec(0) : money(dec(order.courierDeductionCod ?? 0));
+  const refundedAmount = money(dec(order.refundedAmount ?? 0));
+  const profitLossAmount = money(
+    totalCollected
+      .plus(exchangeItemCost)
+      .minus(codCharge)
+      .minus(courierDeliveryCharge)
+      .minus(refundedAmount)
+      .minus(resolvedLineItemCost),
+  );
 
   return {
-    resolved: true,
-    resolvedLineItemCost: money(resolvedLineItemCost),
-    profitLossAmount: money(profitLossAmount),
-    customerDeliveryCharge: money(customerDeliveryCharge),
-    courierCollected: money(courierCollected),
-    paidSoFar: money(paidSoFar),
+    resolved,
+    resolvedLineItemCost,
+    profitLossAmount,
+    totalCollected,
+    courierCollected,
+    paidSoFar,
+    courierDeliveryCharge,
+    codCharge,
+    exchangeItemCost,
+    refundedAmount,
   };
 }

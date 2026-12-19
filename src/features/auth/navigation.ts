@@ -61,7 +61,15 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'API documentation', href: '/ecommerce/docs', icon: 'FileText', permission: 'ecommerce.view' },
     ],
   },
-  { label: 'Payments', items: [{ label: 'Courier Payment', href: '/payments', icon: 'Wallet', permission: 'payments.view' }] },
+  {
+    label: 'Finance',
+    items: [
+      { label: 'Courier Payments', href: '/payments', icon: 'Wallet', permission: 'payments.view' },
+      { label: 'In-Store Payments', href: '/in-store-payments', icon: 'CreditCard', permission: 'payments.in_store.view' },
+      { label: 'Expenses', href: '/expenses', icon: 'Receipt', permission: 'expenses.view' },
+      { label: 'Accounting Batches', href: '/accounting-batches', icon: 'Layers', permission: 'accounting_batches.view' },
+    ],
+  },
   { label: 'Insight', items: [{ label: 'Reports', href: '/reports', icon: 'BarChart3', permission: 'reports.view' }] },
   {
     label: 'Administration',

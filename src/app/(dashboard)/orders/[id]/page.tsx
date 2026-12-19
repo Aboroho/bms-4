@@ -455,12 +455,10 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     channel: order.channel,
     collectedAmount: order.collectedAmount,
     amountPaid: order.amountPaid,
-    deliveryCharge: order.deliveryCharge,
     courierDeductionDelivery: order.courierDeductionDelivery,
     courierDeductionCod: order.courierDeductionCod,
-    courierDeductionOther: order.courierDeductionOther,
-    courierDeductionReturn: order.courierDeductionReturn,
     refundedAmount: order.refundedAmount,
+    exchangeItemCost: order.exchangeItemCost,
     lines: order.lines.map((l) => ({ quantity: l.quantity, status: l.status, productCostSnapshot: l.productCostSnapshot })),
   });
   const canViewFinancialSummary = user.isAdministrator || user.permissions.has('audit.accounting');
@@ -487,7 +485,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const dispatchedCost = order.lines
     .filter((line) => ['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED'].includes(line.status))
     .reduce((sum, line) => sum.plus(dec(line.productCostSnapshot ?? 0).mul(line.quantity)), dec(0));
-  const hasUnresolvedLine = order.lines.some((line) => !['DELIVERED', 'RETURNED', 'EXCHANGED', 'DAMAGED'].includes(line.status));
   const exchangeRelationshipBlocks = [
     ...(previousExchangeOrder ? [{
       key: `prev-${previousExchangeOrder.id}`,
@@ -1138,21 +1135,30 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   ) : null}
                   {order.paymentAssociations.length > 0 ? (
                     <div className="space-y-1.5 border-t pt-2">
-                      <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Matched courier payments</p>
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Payment records</p>
                       {order.paymentAssociations.map((association) => (
                         <div key={association.id} className="text-[11px]">
                           <p className="flex items-center justify-between gap-2">
-                            <span className="flex items-center gap-1">
-                              <Link href={`/payments/${association.courierPayment.id}`} className="font-mono underline-offset-2 hover:underline">{association.courierPayment.paymentId}</Link>
-                              <CopyButton value={association.courierPayment.paymentId} label="Courier payment ID" />
+                            <span>
+                              {association.courierPayment ? (
+                                <Link href={`/payments/${association.courierPayment.id}`} className="font-mono underline-offset-2 hover:underline">
+                                  Courier · {association.courierPayment.paymentId}
+                                </Link>
+                              ) : association.inStorePayment ? (
+                                <Link href={`/in-store-payments/${association.inStorePayment.id}`} className="font-mono underline-offset-2 hover:underline">
+                                  In-store · {association.inStorePayment.reference}
+                                </Link>
+                              ) : 'Payment record'}
                             </span>
                             <span className="tabular-nums">{formatMoney(association.amount)}</span>
                           </p>
-                          <p className="text-muted-foreground">
-                            {Number(association.allocatedDeduction) > 0
-                              ? `Charges allocated: ${formatMoney(association.allocatedDeduction)}`
-                              : 'No allocated charges'}
-                          </p>
+                          {association.courierPayment ? (
+                            <p className="text-muted-foreground">
+                              {Number(association.allocatedDeduction) > 0
+                                ? `Charges allocated: ${formatMoney(association.allocatedDeduction)}`
+                                : 'No allocated charges'}
+                            </p>
+                          ) : null}
                         </div>
                       ))}
                     </div>
@@ -1170,9 +1176,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 </CardHeader>
                 <CardContent className="space-y-2 text-sm">
                   <Row label="Total product cost of quantities dispatched from the store" value={formatMoney(dispatchedCost)} />
-                  <Row label="Resolved line-item cost (delivered/returned/exchanged/damaged)" value={formatMoney(profitSnapshot.resolvedLineItemCost)} />
+                  <Row label="Qualifying delivered/exchange item cost" value={formatMoney(profitSnapshot.resolvedLineItemCost)} />
                   <p className="text-[11px] text-muted-foreground">
-                    Resolved line-item cost includes only quantities whose outcomes are delivered, returned, exchanged, or damaged.
+                    Uses historical cost for Delivered, Exchanged, and Exchange Processing quantities only; returned, cancelled, damaged, and lost quantities are excluded.
                   </p>
                 </CardContent>
               </Card>
@@ -1182,24 +1188,16 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   <CardTitle className="text-base">Profit / loss</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-2 text-sm">
-                  {hasUnresolvedLine || !profitSnapshot.resolved ? (
-                    <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-3 text-sm">
-                      <p className="font-medium text-foreground">Order is not resolved yet.</p>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Profit/loss is not final while any line item has an outcome other than delivered, returned, exchanged, or damaged.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className={`rounded-md border px-3 py-3 ${profitSnapshot.profitLossAmount && dec(profitSnapshot.profitLossAmount).greaterThanOrEqualTo(0) ? 'border-success/30 bg-success/5' : 'border-destructive/30 bg-destructive/5'}`}>
-                      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Calculated profit / loss</p>
-                      <p className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(profitSnapshot.profitLossAmount ?? 0)}</p>
-                    </div>
-                  )}
+                  <div className={`rounded-md border px-3 py-3 ${profitSnapshot.profitLossAmount.greaterThanOrEqualTo(0) ? 'border-success/30 bg-success/5' : 'border-destructive/30 bg-destructive/5'}`}>
+                    <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Calculated profit / loss</p>
+                    <p className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(profitSnapshot.profitLossAmount)}</p>
+                    {!profitSnapshot.resolved ? <p className="mt-1 text-[11px] text-muted-foreground">Current contribution from recorded collections and qualifying delivered/exchange quantities; open quantities are not costed yet.</p> : null}
+                  </div>
                   <div className="space-y-1.5 rounded-md bg-muted/30 p-3 text-xs text-muted-foreground">
                     <p className="font-medium text-foreground/80">Calculation</p>
-                    <p>Courier collected + Paid so far − customer delivery charge (when delivered) − courier delivery, COD, other, and return deductions − Resolved line-item cost − Refunded amount</p>
+                    <p>Total collected + Exchange item cost − COD charge − Courier delivery charge − Refunds − qualifying historical item cost</p>
                     <p className="tabular-nums text-foreground/80">
-                      {formatMoney(profitSnapshot.courierCollected)} + {formatMoney(profitSnapshot.paidSoFar)} − {formatMoney(profitSnapshot.customerDeliveryCharge)} − {formatMoney(order.courierDeductionDelivery ?? 0)} − {formatMoney(order.courierDeductionCod ?? 0)} − {formatMoney(order.courierDeductionOther ?? 0)} − {formatMoney(order.courierDeductionReturn ?? 0)} − {formatMoney(profitSnapshot.resolvedLineItemCost)} − {formatMoney(order.refundedAmount ?? 0)}
+                      {formatMoney(profitSnapshot.totalCollected)} + {formatMoney(profitSnapshot.exchangeItemCost)} − {formatMoney(profitSnapshot.codCharge)} − {formatMoney(profitSnapshot.courierDeliveryCharge)} − {formatMoney(profitSnapshot.refundedAmount)} − {formatMoney(profitSnapshot.resolvedLineItemCost)}
                     </p>
                   </div>
                 </CardContent>

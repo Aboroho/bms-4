@@ -24,14 +24,6 @@ export const unallocatePaymentSchema = z.object({
   confirmed: z.literal(true),
 });
 
-export const updatePaymentTotalsSchema = z.object({
-  paymentId: z.string().min(1),
-  totalCollectedOverride: optionalMoney,
-  totalReceivedOverride: optionalMoney,
-  reason: reasonField,
-  confirmed: z.literal(true),
-});
-
 export const resyncPaymentSchema = z.object({
   paymentId: z.string().min(1),
 });

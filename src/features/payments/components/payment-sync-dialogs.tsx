@@ -12,10 +12,7 @@ import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { importCourierPaymentAction, resyncCourierPaymentAction, syncCourierPaymentsAction, updateCourierPaymentTotalsAction, verifyCourierPaymentAction } from '@/features/payments/actions';
-import { formatMoney } from '@/lib/money';
+import { importCourierPaymentAction, resyncCourierPaymentAction, syncCourierPaymentsAction, verifyCourierPaymentAction } from '@/features/payments/actions';
 
 type Provider = { id: string; name: string; supportsPayments: boolean };
 
@@ -432,123 +429,6 @@ export function ResyncCourierPaymentButton({ paymentId }: { paymentId: string })
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </>
-  );
-}
-
-/** Manual overrides are separate from immutable API figures and require a second confirmation. */
-export function EditCourierPaymentTotalsDialog({
-  paymentId,
-  apiTotalCollected,
-  totalCollectedOverride,
-  apiTotalReceived,
-  totalReceivedOverride,
-  effectiveTotalReceived,
-}: {
-  paymentId: string;
-  apiTotalCollected: string | null;
-  totalCollectedOverride: string | null;
-  apiTotalReceived: string | null;
-  totalReceivedOverride: string | null;
-  effectiveTotalReceived: string;
-}) {
-  const router = useRouter();
-  const [open, setOpen] = React.useState(false);
-  const [confirmOpen, setConfirmOpen] = React.useState(false);
-  const [collected, setCollected] = React.useState(totalCollectedOverride ?? '');
-  const [received, setReceived] = React.useState(totalReceivedOverride ?? '');
-  const [pending, setPending] = React.useState(false);
-  const collectedChanged = collected.trim() !== (totalCollectedOverride ?? '');
-  const receivedChanged = received.trim() !== (totalReceivedOverride ?? '');
-  const changed = collectedChanged || receivedChanged;
-  const validOverride = [collected, received].every((value) => !value.trim() || /^\d+(\.\d{1,2})?$/.test(value.trim()));
-
-  React.useEffect(() => {
-    if (open) {
-      setCollected(totalCollectedOverride ?? '');
-      setReceived(totalReceivedOverride ?? '');
-    }
-  }, [open, totalCollectedOverride, totalReceivedOverride]);
-
-  const apply = async (reason: string) => {
-    setPending(true);
-    const response = await updateCourierPaymentTotalsAction({
-      paymentId,
-      totalCollectedOverride: collected.trim() || null,
-      totalReceivedOverride: received.trim() || null,
-      reason,
-      confirmed: true,
-    });
-    setPending(false);
-    if (!response.ok) {
-      toast.error(response.error);
-      return;
-    }
-    toast.success('Payment totals updated. API-reported values were preserved.');
-    setConfirmOpen(false);
-    setOpen(false);
-    router.refresh();
-  };
-
-  const shown = (value: string | null) => (value === null ? 'Not reported' : formatMoney(value));
-
-  return (
-    <>
-      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
-        Edit totals
-      </Button>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Edit payment totals</DialogTitle>
-            <DialogDescription>Only total collected and total received can be overridden. Original courier API values remain stored and visible.</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <div className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs">
-              <p className="flex items-center gap-2 font-semibold text-destructive">
-                <AlertTriangle className="size-4" /> Financial override — check the courier statement first
-              </p>
-              <p className="mt-1 text-muted-foreground">These figures affect reconciliation. A reason and a separate confirmation are required. A blank field clears its override; if no received total was reported by the courier, the current manual total remains effective.</p>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="override-total-collected">Total collected</Label>
-              <Input id="override-total-collected" inputMode="decimal" value={collected} onChange={(event) => setCollected(event.target.value)} placeholder={apiTotalCollected ?? 'No API figure'} />
-              <p className="text-xs text-muted-foreground">Courier API: {shown(apiTotalCollected)} · Current override: {shown(totalCollectedOverride)}</p>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="override-total-received">Total received</Label>
-              <Input id="override-total-received" inputMode="decimal" value={received} onChange={(event) => setReceived(event.target.value)} placeholder={apiTotalReceived ?? 'Enter manual total'} />
-              <p className="text-xs text-muted-foreground">Courier API: {shown(apiTotalReceived)} · Effective currently: {formatMoney(effectiveTotalReceived)}</p>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>Cancel</Button>
-            <Button type="button" variant="destructive" onClick={() => setConfirmOpen(true)} disabled={!changed || !validOverride || pending}>
-              Review override
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      <ConfirmDialog
-        open={confirmOpen}
-        onOpenChange={setConfirmOpen}
-        title="Confirm payment total override"
-        description="You are changing the effective totals used by payment reconciliation. Verify the source figures before confirming."
-        effects={
-          <ul className="space-y-1 text-xs">
-            <li>Total collected: {collected.trim() ? formatMoney(collected) : shown(apiTotalCollected)} (API remains {shown(apiTotalCollected)})</li>
-            <li>Total received: {received.trim() ? formatMoney(received) : apiTotalReceived === null ? formatMoney(effectiveTotalReceived) : shown(apiTotalReceived)} (API remains {shown(apiTotalReceived)})</li>
-            <li>Only these two overrides will change; order matches and courier charges are not edited.</li>
-          </ul>
-        }
-        confirmLabel="Apply totals override"
-        tone="destructive"
-        requireReason
-        reasonLabel="Reason for financial override"
-        reasonPlaceholder="Cite the statement correction or source document (5+ characters)"
-        loading={pending}
-        onConfirm={(reason) => void apply(reason)}
-      />
     </>
   );
 }

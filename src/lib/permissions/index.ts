@@ -79,6 +79,18 @@ export type PermissionKey =
   | 'payments.sync'
   | 'payments.create'
   | 'payments.match'
+  | 'payments.in_store.view'
+  | 'payments.in_store.create'
+  | 'payments.in_store.manage'
+  | 'expenses.view'
+  | 'expenses.create'
+  | 'expenses.edit'
+  | 'expenses.delete'
+  | 'accounting_batches.view'
+  | 'accounting_batches.create'
+  | 'accounting_batches.finalize'
+  | 'accounting_batches.revert'
+  | 'accounting_batches.delete'
   | 'reports.view'
   | 'reports.export'
   | 'reports.profit'
@@ -195,8 +207,20 @@ export const PERMISSIONS: PermissionDefinition[] = [
   // Payments
   { key: 'payments.view', label: 'View courier payments', group: 'Payments', adminOnly: false },
   { key: 'payments.sync', label: 'Sync courier payments', group: 'Payments', adminOnly: false },
-  { key: 'payments.create', label: 'Enter payments manually', group: 'Payments', adminOnly: false },
-  { key: 'payments.match', label: 'Match payments to orders', group: 'Payments', adminOnly: false },
+  { key: 'payments.create', label: 'Enter courier payment references', group: 'Payments', adminOnly: false },
+  { key: 'payments.match', label: 'Match courier payments to orders', group: 'Payments', adminOnly: false },
+  { key: 'payments.in_store.view', label: 'View in-store payments', group: 'In-Store Payments', adminOnly: false },
+  { key: 'payments.in_store.create', label: 'Create in-store payments', group: 'In-Store Payments', adminOnly: false },
+  { key: 'payments.in_store.manage', label: 'Manage in-store payment associations', group: 'In-Store Payments', adminOnly: false },
+  { key: 'expenses.view', label: 'View expenses', group: 'Expenses', adminOnly: false },
+  { key: 'expenses.create', label: 'Create expenses', group: 'Expenses', adminOnly: false },
+  { key: 'expenses.edit', label: 'Edit expenses', group: 'Expenses', adminOnly: false },
+  { key: 'expenses.delete', label: 'Delete expenses', group: 'Expenses', adminOnly: false },
+  { key: 'accounting_batches.view', label: 'View accounting batches', group: 'Accounting Batches', adminOnly: false },
+  { key: 'accounting_batches.create', label: 'Create accounting batches', group: 'Accounting Batches', adminOnly: false },
+  { key: 'accounting_batches.finalize', label: 'Finalize accounting batches', group: 'Accounting Batches', adminOnly: false },
+  { key: 'accounting_batches.revert', label: 'Revert accounted batches (elevated)', group: 'Accounting Batches', adminOnly: true },
+  { key: 'accounting_batches.delete', label: 'Delete unaccounted accounting batches', group: 'Accounting Batches', adminOnly: false },
 
   // Insight
   { key: 'reports.view', label: 'View reports', group: 'Insight', adminOnly: false },

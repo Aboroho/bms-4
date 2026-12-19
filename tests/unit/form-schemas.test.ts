@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { bookConsignmentSchema, courierAccountSchema, manualTrackingSchema } from '@/features/courier/schemas';
 import { createReturnSchema, markReturnedSchema, recordRefundSchema } from '@/features/returns/schemas';
 import { changeOrderStatusSchema, createOrderSchema, recordLineStatusChangesSchema } from '@/features/orders/schemas';
-import { recordCourierPaymentSchema, unallocatePaymentSchema, updatePaymentTotalsSchema } from '@/features/payments/schemas';
+import { recordCourierPaymentSchema, unallocatePaymentSchema } from '@/features/payments/schemas';
 import { createUserSchema } from '@/features/admin/schemas';
 
 /**
@@ -178,20 +178,10 @@ describe('order, payment and admin form schemas accept cleared fields', () => {
     if (parsed.success) expect(parsed.data.deliveryCharge).toBeNull();
   });
 
-  it('requires confirmation and a reason for unallocations and total overrides', () => {
+  it('requires confirmation and a reason for payment unallocations', () => {
     const remove = { paymentId: 'payment-1', associationId: 'association-1', reason: 'Wrong batch entry', confirmed: true };
     expect(unallocatePaymentSchema.safeParse(remove).success).toBe(true);
     expect(unallocatePaymentSchema.safeParse({ ...remove, confirmed: false }).success).toBe(false);
-
-    const totals = {
-      paymentId: 'payment-1',
-      totalCollectedOverride: '500.00',
-      totalReceivedOverride: null,
-      reason: 'Courier statement correction',
-      confirmed: true,
-    };
-    expect(updatePaymentTotalsSchema.safeParse(totals).success).toBe(true);
-    expect(updatePaymentTotalsSchema.safeParse({ ...totals, totalReceivedOverride: '-1.00' }).success).toBe(false);
   });
 
   it('parses staff and role forms with blank optional fields', () => {

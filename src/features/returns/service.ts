@@ -15,7 +15,8 @@ import { parseBusinessDate } from '@/lib/dates';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import type { PermissionKey } from '@/lib/permissions';
 import { assertOrderNotCancelledExchange, recordLineStatusChangesTx, recalculateOrderTotals, type LineStatusChange } from '@/features/orders/service';
-import { recalculateOrderProfitLoss, rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/line-service';
+import { rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/line-service';
+import { lockCourierPaymentRow, lockInStorePaymentRow, lockOrderRow, recalculateOrderFinancials } from '@/features/financials/recalculation';
 import { applyLineTransitions } from '@/features/orders/line-service';
 import { canTransitionLine, LINE_STATUS_LABELS } from '@/features/orders/status';
 import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/status-rules';
@@ -47,6 +48,23 @@ function requireExchangePermissions(user: SessionUser, ...permissions: Permissio
     if (!user.permissions.has(permission)) {
       throw new ForbiddenError(`You need the "${permission}" permission for this action.`);
     }
+  }
+}
+
+/** A refund and its order P/L must not land after an associated payment is finalized. */
+async function assertNoAccountedPaymentForRefund(tx: Tx, orderId: string): Promise<void> {
+  const association = await tx.orderPaymentAssociation.findFirst({
+    where: { orderId, isActive: true },
+    select: { courierPaymentId: true, inStorePaymentId: true },
+  });
+  if (!association) return;
+  const status = association.courierPaymentId
+    ? await lockCourierPaymentRow(tx, association.courierPaymentId)
+    : association.inStorePaymentId
+      ? await lockInStorePaymentRow(tx, association.inStorePaymentId)
+      : null;
+  if (status === 'ACCOUNTED') {
+    throw new DomainError('A refund cannot be recorded for an order linked to an Accounted payment. Reverse the accounting batch first.', 'ACCOUNTED_PAYMENT_REFUND_BLOCKED');
   }
 }
 
@@ -363,12 +381,14 @@ export async function recordRefund(
 ): Promise<{ id: string; code: string; amount: string; refundedTotal: string }> {
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'refund.record');
+    if (!(await lockOrderRow(tx, input.orderId))) throw new NotFoundError('Order');
     const order = await tx.order.findUnique({
       where: { id: input.orderId },
       select: { id: true, code: true, storeId: true, status: true, isExchange: true, customerCollectable: true, collectedAmount: true, amountPaid: true, refundedAmount: true },
     });
     if (!order) throw new NotFoundError('Order');
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    await assertNoAccountedPaymentForRefund(tx, input.orderId);
     assertOrderNotCancelledExchange(order);
     if (!REFUNDABLE_ORDER_STATUSES.includes(order.status)) {
       throw new DomainError('A refund can only be recorded once the order has been dispatched or delivered.', 'ORDER_NOT_REFUNDABLE');
@@ -568,7 +588,24 @@ export async function createExchangeOrder(
       });
     }
 
-    await tx.order.update({ where: { id: created.id }, data: { isExchange: true, originalOrderId: original.id } });
+    const replacementLines = await tx.orderLine.findMany({
+      where: { orderId: created.id },
+      select: { quantity: true, productCostSnapshot: true },
+    });
+    const exchangeItemCost = money(replacementLines.reduce(
+      (total, line) => total.plus(dec(line.productCostSnapshot ?? 0).times(line.quantity)),
+      dec(0),
+    ));
+    await tx.order.update({
+      where: { id: created.id },
+      data: {
+        isExchange: true,
+        originalOrderId: original.id,
+        exchangeItemCost,
+        exchangeItemCostSnapshotAt: new Date(),
+      },
+    });
+    await recalculateOrderFinancials(tx, created.id);
     await rederiveOrderStatusTx(tx, original.id, { user, reason: `Exchange order ${created.code} created` });
     const detail = selectedLines
       .map(({ selection, line }) => `${line.productTitle}${line.variantLabel ? ` · ${line.variantLabel}` : ''} ×${selection.quantity}`)
@@ -591,6 +628,7 @@ export async function createExchangeOrder(
         originalOrderId: original.id,
         originalOrderCode: original.code,
         replacementStoreId: input.storeId,
+        exchangeItemCost: exchangeItemCost.toString(),
         selections: selectedLines.map(({ selection, line }) => ({ orderLineId: line.id, productTitle: line.productTitle, quantity: selection.quantity })),
       },
     });
@@ -810,7 +848,7 @@ async function cancelExchangeOrderTx(
     await restoreCancelledExchangeLineTx(tx, user, original, link, line, reason);
   }
   await rederiveOrderStatusTx(tx, original.id, { user, reason: `Exchange order ${order.code} cancelled` });
-  await recalculateOrderProfitLoss(tx, original.id);
+  await recalculateOrderFinancials(tx, original.id);
 
   const activeCourierBooking = Boolean(order.consignment && !order.consignment.cancelledAt && order.courierStatus !== 'CANCELLED');
   if (activeCourierBooking) {
@@ -936,7 +974,7 @@ export async function receiveExchangeGoods(
       },
     );
     await rederiveOrderStatusTx(tx, original.id, { user, reason: 'Exchange goods received' });
-    await recalculateOrderProfitLoss(tx, original.id);
+    await recalculateOrderFinancials(tx, original.id);
     await recordActivity(tx, user, {
       module: 'exchanges',
       action: 'EXCHANGE_GOODS_RECEIVED',

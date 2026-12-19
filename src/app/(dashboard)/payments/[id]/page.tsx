@@ -11,7 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EmptyState } from '@/components/ui/empty-state';
 import { RemovePaymentOrderButton } from '@/features/payments/components/allocate-dialog';
 import { AllocateDeductionDialog } from '@/features/payments/components/payment-match-dialogs';
-import { EditCourierPaymentTotalsDialog, PaymentWarningChips, ResyncCourierPaymentButton, VerifyPaymentButton } from '@/features/payments/components/payment-sync-dialogs';
+import { PaymentWarningChips, ResyncCourierPaymentButton, VerifyPaymentButton } from '@/features/payments/components/payment-sync-dialogs';
 import { getCourierPayment, getCourierPaymentReconciliationDetails, paymentWarnings } from '@/features/payments/service';
 import { formatMoney } from '@/lib/money';
 import { formatDate, formatDateTime } from '@/lib/dates';
@@ -37,7 +37,6 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
   const canMatch = user.isAdministrator || user.permissions.has('payments.match');
   const canVerify = user.isAdministrator || user.permissions.has('payments.create');
   const canResync = user.isAdministrator || user.permissions.has('payments.sync');
-  const canEditTotals = user.isAdministrator || user.permissions.has('payments.create');
 
   const deductions =
     Number(payment.deliveryCharge ?? 0) + Number(payment.codCharge ?? 0) + Number(payment.otherCharge ?? 0) + Number(payment.returnCharge ?? 0);
@@ -50,8 +49,8 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
   );
   const matchedCollected = payment.associations.reduce((total, association) => total + Number(association.amount), 0);
   const discrepancy = expectedTotal - matchedCollected;
-  const effectiveTotalCollected = payment.totalCollectedOverride ?? payment.apiTotalCollected;
-  const effectiveTotalReceived = payment.totalReceivedOverride ?? payment.apiTotalReceived ?? payment.amount;
+  const effectiveTotalCollected = payment.apiTotalCollected;
+  const effectiveTotalReceived = payment.apiTotalReceived ?? payment.amount;
   const totalOrderCount = reconciliation.totalOrderCount ?? payment.totalOrderCount ?? matchedCount + unmatchedCount;
 
   return (
@@ -72,16 +71,6 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
           <div className="flex flex-wrap gap-2">
             {canVerify && (!payment.isVerified || payment.status === 'UNVERIFIED') ? <VerifyPaymentButton paymentId={payment.id} /> : null}
             {canResync ? <ResyncCourierPaymentButton paymentId={payment.id} /> : null}
-            {canEditTotals ? (
-              <EditCourierPaymentTotalsDialog
-                paymentId={payment.id}
-                apiTotalCollected={payment.apiTotalCollected?.toFixed(2) ?? null}
-                totalCollectedOverride={payment.totalCollectedOverride?.toFixed(2) ?? null}
-                apiTotalReceived={payment.apiTotalReceived?.toFixed(2) ?? null}
-                totalReceivedOverride={payment.totalReceivedOverride?.toFixed(2) ?? null}
-                effectiveTotalReceived={effectiveTotalReceived.toFixed(2)}
-              />
-            ) : null}
           </div>
         }
       />
@@ -106,7 +95,6 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
             <p className="text-xl font-semibold tabular-nums">{effectiveTotalCollected === null ? '—' : formatMoney(effectiveTotalCollected)}</p>
             <p className="mt-1 text-[11px] text-muted-foreground">
               API: {payment.apiTotalCollected === null ? 'Not reported' : formatMoney(payment.apiTotalCollected)}
-              {payment.totalCollectedOverride !== null ? ' · manual override' : ''}
             </p>
           </CardContent>
         </Card>
@@ -116,7 +104,6 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
             <p className="text-xl font-semibold tabular-nums">{formatMoney(effectiveTotalReceived)}</p>
             <p className="mt-1 text-[11px] text-muted-foreground">
               API: {payment.apiTotalReceived === null ? 'Not reported' : formatMoney(payment.apiTotalReceived)}
-              {payment.totalReceivedOverride !== null ? ' · manual override' : ''}
             </p>
           </CardContent>
         </Card>

@@ -213,7 +213,7 @@ export const REPORTS: ReportDefinition[] = [
     title: 'Profit and loss',
     category: 'Profit and loss',
     description:
-      'Operational profit/loss projection: collected sales less carried product cost (including dispatched units and Ready Parcel packages physically off-rack while awaiting courier handoff), customer delivery charges, courier deductions and refunds. Restocked returns release cost; online orders count what the courier actually collected and in-store orders count the till.',
+      'Shared order profit/loss: total collected (pre-collected amount counted once) plus captured exchange item cost, less courier delivery and COD charges, recorded refunds, and historical cost of Delivered, Exchanged, and Exchange Processing quantities. Cancelled, Returned, Damaged, and Lost quantities are excluded.',
     needsProfit: true,
     filters: [],
   },

@@ -31,7 +31,8 @@ import {
   ORDER_STATUS_LABELS,
   permissionForLineTransition,
 } from '@/features/orders/status';
-import { applyLineTransitions, recalculateOrderProfitLoss, rederiveOrderStatus as rederiveOrderStatusTx, splitLineTx } from '@/features/orders/line-service';
+import { applyLineTransitions, rederiveOrderStatus as rederiveOrderStatusTx, splitLineTx } from '@/features/orders/line-service';
+import { recalculateOrderFinancials } from '@/features/financials/recalculation';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import { canResolveDeliveryAttention } from '@/features/orders/permissions';
 import { hasOrderStatusOverride } from '@/lib/permissions';
@@ -501,7 +502,7 @@ export async function createOrder(
       storeId: input.storeId,
       afterData: { collectable: totals.customerCollectable.toString(), lines: input.lines.length, status },
     });
-    await recalculateOrderProfitLoss(tx, order.id);
+    await recalculateOrderFinancials(tx, order.id);
     if (ecommerce) await enqueueEcommerceTrackingEvent(tx, order.id, 'order.created');
     return order;
   };
@@ -847,7 +848,7 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
           reason: holdUntilDateKey ? `Order hold until - ${holdUntilDateKey}` : 'Order placed on hold with a requested date',
         }, tx)
       : null;
-    if (!statusChange) await recalculateOrderProfitLoss(tx, order.id);
+    if (!statusChange) await recalculateOrderFinancials(tx, order.id);
     await recordActivity(tx, user, {
       module: 'orders',
       action: dispatchedOrLater ? 'ORDER_EDITED_AFTER_DISPATCH' : 'ORDER_UPDATED',
@@ -1179,7 +1180,7 @@ async function dispatchOrderTx(
   await tx.orderDeliveryLog.create({
     data: { orderId: order.id, event: 'DISPATCHED', detail: reason, actorId: user.id, actorName: user.name },
   });
-  await recalculateOrderProfitLoss(tx, order.id);
+  await recalculateOrderFinancials(tx, order.id);
   await recordActivity(tx, user, {
     module: 'orders',
     action: 'ORDER_DISPATCHED',
@@ -1391,7 +1392,7 @@ export async function changeOrderStatus(
     }
 
     await rederiveOrderStatusTx(tx, order.id, { user, reason: reasonText || `Order moved to ${ORDER_STATUS_LABELS[input.status]}` });
-    await recalculateOrderProfitLoss(tx, order.id);
+    await recalculateOrderFinancials(tx, order.id);
     const after = await tx.order.findUniqueOrThrow({ where: { id: order.id }, select: { status: true } });
     await recordActivity(tx, user, {
       module: 'orders',
@@ -1544,7 +1545,7 @@ export async function recordLineStatusChangesTx(
     reason: input.reason,
   });
   const derived = await rederiveOrderStatusTx(tx, order.id, { user, reason: `Line outcome recorded: ${input.reason}` });
-  await recalculateOrderProfitLoss(tx, order.id);
+  await recalculateOrderFinancials(tx, order.id);
   if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: order.id } });
   await recordActivity(tx, user, {
     module: 'orders',
@@ -1939,7 +1940,7 @@ export async function recalculateOrderTotals(tx: Tx, orderId: string): Promise<v
       customerCollectable: totals.customerCollectable,
     },
   });
-  await recalculateOrderProfitLoss(tx, orderId);
+  await recalculateOrderFinancials(tx, orderId);
 }
 
 export async function recordEcommerceOnlinePayment(
@@ -1985,7 +1986,7 @@ export async function recordEcommerceOnlinePayment(
       beforeData: { amountPaid: order.amountPaid?.toString() ?? null, collectedAmount: order.collectedAmount?.toString() ?? null },
       afterData: { amountPaid: paid.toFixed(2), collectedAmount: paid.toFixed(2), provider: input.provider, transactionId: input.transactionId },
     });
-    await recalculateOrderProfitLoss(tx, order.id);
+    await recalculateOrderFinancials(tx, order.id);
   };
 
   if (transaction) await apply(transaction);
@@ -2016,7 +2017,7 @@ export async function recordCollectedAmount(user: SessionUser, orderId: string, 
       beforeData: { collected: order.collectedAmount?.toString() ?? null },
       afterData: { collected: collected.toString() },
     });
-    await recalculateOrderProfitLoss(tx, orderId);
+    await recalculateOrderFinancials(tx, orderId);
   });
 }
 
@@ -2219,7 +2220,7 @@ export async function splitOrderLine(tx: Tx, input: { lineId: string; quantity: 
 
 export async function rederiveOrderStatus(tx: Tx, orderId: string, options: { user?: SessionUser | null; reason: string }) {
   const result = await rederiveOrderStatusTx(tx, orderId, { user: options.user ?? null, reason: options.reason });
-  if (result) await recalculateOrderProfitLoss(tx, orderId);
+  if (result) await recalculateOrderFinancials(tx, orderId);
   return result;
 }
 
