@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  assertHttpsPublicWebhookUrl,
-  isPublicEcommerceWebhookIp,
-  resolveSafeEcommerceWebhookTarget,
-} from '@/features/ecommerce/infrastructure/webhook-security';
+import { assertHttpsPublicWebhookUrl, isPublicEcommerceWebhookIp, resolveSafeEcommerceWebhookTarget } from '@/features/ecommerce/server';
 
 describe('Ecommerce webhook SSRF protections', () => {
   it('recognizes loopback, private, link-local, reserved and public IP ranges', () => {

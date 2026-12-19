@@ -3,12 +3,12 @@ import { notFound } from 'next/navigation';
 import { requireUser, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { OrderForm, type OrderFormInitial } from '@/features/orders/ui/components//order-form';
-import { assertOrderEditable, getOrderDetail } from '@/features/orders/service';
-import { purchasePickerFilters } from '@/features/purchases/application/queries/picker';
-import { getAvailability } from '@/features/inventory/application/movement.service';
+import { assertOrderEditable, getOrderDetail } from '@/features/orders/server';
+import { purchasePickerFilters } from '@/features/purchases/server';
+import { getAvailability } from '@/features/inventory/server';
 import { dec } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
-import { lineStatusHoldsReservation } from '@/features/orders/domain/status';
+import { lineStatusHoldsReservation } from '@/features/orders/shared';
 import { isDomainError } from '@/lib/errors';
 
 export const metadata: Metadata = { title: 'Edit order' };

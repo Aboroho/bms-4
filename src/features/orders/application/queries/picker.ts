@@ -2,8 +2,8 @@ import 'server-only';
 
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
-import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/domain/image-inheritance';
-import { getAvailability } from '@/features/inventory/application/movement.service';
+import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
+import { getAvailability } from '@/features/inventory/server';
 
 /**
  * Order product picker data (spec 7.4 C).

@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { cn } from '@/lib/utils';
 import { formatMoney } from '@/lib/money';
-import type { ReportResult } from '@/features/reports/engine';
+import type { ReportResult } from '@/features/reports/application/report-engine';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
 function display(value: string | number | null | undefined, money: boolean, percent: boolean): string {

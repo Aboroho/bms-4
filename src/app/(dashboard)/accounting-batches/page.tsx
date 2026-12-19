@@ -3,7 +3,7 @@ import { Layers } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
 import { requirePermission } from '@/lib/auth/session';
 import { AccountingBatchesWorkspace } from '@/features/accounting-batches/ui/components//accounting-batches-workspace';
-import { listAccountingBatchCandidates, listAccountingBatches } from '@/features/accounting-batches/service';
+import { listAccountingBatchCandidates, listAccountingBatches } from '@/features/accounting-batches/server';
 import { businessDateKey } from '@/lib/dates';
 
 export const metadata: Metadata = { title: 'Accounting Batches' };

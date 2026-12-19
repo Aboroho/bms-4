@@ -3,8 +3,8 @@ import { requirePermission, getStoreContext, requireStoreAccess } from '@/lib/au
 import { PageHeader } from '@/components/shared/page-header';
 import { PurchaseForm } from '@/features/purchases/ui/components//purchase-form';
 import { getSettings } from '@/lib/settings';
-import { activeSupplierOptions } from '@/features/suppliers/service';
-import { purchasePickerFilters } from '@/features/purchases/application/queries/picker';
+import { activeSupplierOptions } from '@/features/suppliers/server';
+import { purchasePickerFilters } from '@/features/purchases/server';
 
 export const metadata: Metadata = { title: 'New purchase' };
 

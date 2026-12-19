@@ -3,7 +3,7 @@ import { ArrowLeftRight } from 'lucide-react';
 import { requireUser, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { EmptyState } from '@/components/ui/empty-state';
-import { getRackStoreSelection, listRackOptions, listRackTransferItems, parseRackPageNumber } from '@/features/inventory/application/queries/rack-queries';
+import { getRackStoreSelection, listRackOptions, listRackTransferItems, parseRackPageNumber } from '@/features/inventory/server';
 import { RackTransferWorkspace } from '@/features/inventory/ui/components//rack-transfer-workspace';
 import type { RackSectionKey } from '@/features/inventory/ui/components//rack-page-header';
 

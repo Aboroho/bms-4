@@ -7,7 +7,7 @@ import { canonicalDistrict, isKnownDistrict } from '@/lib/geo/bd-locations';
 import { dec } from '@/lib/money';
 import { findConfiguredOrderStore, isAggregateStockSufficient } from '@/features/ecommerce/domain/policies/store.policy';
 import { calculateEcommerceDeliveryCharge, previewEcommerceDistrictDeliveryRates } from '@/features/ecommerce/domain/policies/delivery.policy';
-import { priceOrder } from '@/features/orders/domain/pricing';
+import { priceOrder } from '@/features/orders/shared';
 import { type EcommerceApiContext } from '@/features/ecommerce/infrastructure/credentials';
 import type { EcommerceCartQuoteInput, EcommerceDeliveryRatesPreviewInput } from '@/features/ecommerce/schemas/ecommerce.schema';
 import { assertPermission } from './site-admin-queries';

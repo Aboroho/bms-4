@@ -6,7 +6,7 @@ import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { nextDocumentNumber } from '@/lib/documents';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
-import { lockInStorePaymentRow, lockOrderRow, refreshInStorePaymentSummary } from '@/features/financials/application/workflows/recalculation';
+import { lockInStorePaymentRow, lockOrderRow, refreshInStorePaymentSummary } from '@/features/financials/server';
 import { addInStorePaymentOrdersSchema, createInStorePaymentSchema, removeInStorePaymentOrdersSchema } from '@/features/in-store-payments/schemas/in-store-payments.schema';
 import { ORDER_FINANCIAL_SELECT, OrderFinancialRow, requireInStorePermission, snapshotOrder } from './queries';
 

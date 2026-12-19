@@ -1,21 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import {
-  INTERNAL_STATUS_LABELS,
-  LINE_STATUS_LABELS,
-  allowedLineTransitions,
-  canTransitionCourier,
-  canTransitionLine,
-  deriveOrderStatusFromLines,
-  lineStatusHoldsReservation,
-  settlementApplicable,
-  allowedOrderTransitions,
-  canTransitionOrder,
-  DERIVED_ONLY_ORDER_STATUSES,
-  DISPATCHED_ORDER_STATUSES,
-  IN_FLIGHT_LINE_STATUSES,
-  POST_DISPATCH_ORDER_STATUSES,
-} from '@/features/orders/domain/status';
-import { LINE_STATUS_FILTERS, RETURN_DELIVERY_TRANSITIONS, canTransitionReturnDelivery } from '@/features/orders/domain/policies/order-status.policy';
+import { INTERNAL_STATUS_LABELS, LINE_STATUS_LABELS, allowedLineTransitions, canTransitionCourier, canTransitionLine, deriveOrderStatusFromLines, lineStatusHoldsReservation, settlementApplicable, allowedOrderTransitions, canTransitionOrder, DERIVED_ONLY_ORDER_STATUSES, DISPATCHED_ORDER_STATUSES, IN_FLIGHT_LINE_STATUSES, POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/shared';
+import { LINE_STATUS_FILTERS, RETURN_DELIVERY_TRANSITIONS, canTransitionReturnDelivery } from '@/features/orders/shared';
 
 /*
  * Order & Line-Item Status Policy (2026-12-14).

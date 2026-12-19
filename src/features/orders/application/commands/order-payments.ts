@@ -5,7 +5,7 @@ import { ConflictError, DomainError, NotFoundError, ValidationError } from '@/li
 import { recordActivity } from '@/lib/activity';
 import { dec, money } from '@/lib/money';
 import { priceOrder } from '@/features/orders/domain/pricing';
-import { recalculateOrderFinancials } from '@/features/financials/application/workflows/recalculation';
+import { recalculateOrderFinancials } from '@/features/financials/server';
 import { type SessionUser } from '@/lib/auth/session';
 import { assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
 

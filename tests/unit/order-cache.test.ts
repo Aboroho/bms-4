@@ -1,19 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Prisma } from '@prisma/client';
-import {
-  createOrderDetailCache,
-  mergeOrderCacheIndexRefs,
-  parseOrderCacheEntry,
-  orderCacheIndexKeys,
-  orderConsignmentIndexKey,
-  orderPhoneIndexKey,
-  serializeOrderCacheEntry,
-  type OrderCacheIndexRefs,
-  type OrderCacheState,
-  type OrderDetailCacheInvalidation,
-  type OrderDetailCacheStore,
-  type OrderDetailCacheWrite,
-} from '@/features/orders/infrastructure/cache/order-cache-core';
+import { createOrderDetailCache, mergeOrderCacheIndexRefs, parseOrderCacheEntry, orderCacheIndexKeys, orderConsignmentIndexKey, orderPhoneIndexKey, serializeOrderCacheEntry, type OrderCacheIndexRefs, type OrderCacheState, type OrderDetailCacheInvalidation, type OrderDetailCacheStore, type OrderDetailCacheWrite } from '@/features/orders/server';
 
 const secret = 'order-cache-test-secret-that-is-long-enough';
 const prefix = 'unit';

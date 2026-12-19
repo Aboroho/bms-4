@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { holdUntilDateInput } from '@/features/orders/schemas/orders.schema';
+import { holdUntilDateInput } from '@/features/orders/shared';
 import { idempotencyKey, optionalMoney, optionalText, positiveInt, requiredMoney } from '@/lib/validation/primitives';
 
 const reasonKind = z.enum(['CUSTOMER_REJECTED', 'WRONG_SIZE', 'DEFECTIVE', 'WRONG_ITEM', 'COURIER_RETURN', 'OTHER']);

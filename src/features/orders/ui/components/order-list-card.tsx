@@ -9,7 +9,7 @@ import { formatDate } from '@/lib/dates';
 import { formatPhone } from '@/lib/validation/phone';
 import { cn } from '@/lib/utils';
 import { ORDER_STATUS_LABELS, allowedOrderTransitions } from '@/features/orders/domain/status';
-import type { OrderListRow } from '@/features/orders/service';
+import type { OrderListRow } from '@/features/orders/application/queries/order-list';
 
 const ACTION_EFFECTS: Partial<Record<OrderStatus, string>> = {
   CONFIRMED: 'Stock is re-checked and the reservation is kept. The order is now ready to book with a courier.',

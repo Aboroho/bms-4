@@ -1,7 +1,7 @@
 import 'server-only';
 import { prisma } from '@/lib/db';
 import { DomainError, ForbiddenError } from '@/lib/errors';
-import { assertOrderNotCancelledExchange } from '@/features/orders/service';
+import { assertOrderNotCancelledExchange } from '@/features/orders/shared';
 import { type CourierProviderStatus } from '@/integrations/courier/types';
 import { demoTrackingAt, demoWebhookPayload, demoWebhookSignature, isCourierDemoAllowed } from '@/integrations/courier/demo';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';

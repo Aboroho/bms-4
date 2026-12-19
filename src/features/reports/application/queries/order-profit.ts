@@ -5,7 +5,7 @@ import { NotFoundError } from '@/lib/errors';
 import { businessDateKey } from '@/lib/dates';
 import { prisma } from '@/lib/db';
 import { dec, money } from '@/lib/money';
-import { computeOrderProfitSnapshot } from '@/features/orders/domain/profit';
+import { computeOrderProfitSnapshot } from '@/features/orders/shared';
 
 /** Shared order P/L plus an outcome-classified line breakdown. */
 export type OrderProfit = Awaited<ReturnType<typeof orderProfitDetail>>;

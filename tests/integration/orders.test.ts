@@ -2,45 +2,17 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createPurchaseMovementReference, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
-import { createProduct } from '@/features/catalogue/service';
-import { applyMovements, getAvailability } from '@/features/inventory/application/movement.service';
-import { applyRackTask, createRack } from '@/features/inventory/application/racks';
-import {
-  confirmReadyParcelBatch,
-  getReadyParcelPageData,
-  navigateReadyParcelBatch,
-  pauseReadyParcelBatch,
-  resetReadyParcelAllocation,
-  resumeReadyParcelBatch,
-  setReadyParcelDecision,
-  skipReadyParcelOrder,
-  startReadyParcelBatch,
-} from '@/features/inventory/application/ready-parcel';
-import { bookConsignment, cancelConsignment } from '@/features/courier/service';
-import { loadCourierInvoicePrintRows, searchCourierInvoiceOrders } from '@/features/pos/application/queries/courier-invoice';
+import { createProduct } from '@/features/catalogue/server';
+import { applyMovements, getAvailability } from '@/features/inventory/server';
+import { applyRackTask, createRack } from '@/features/inventory/server';
+import { confirmReadyParcelBatch, getReadyParcelPageData, navigateReadyParcelBatch, pauseReadyParcelBatch, resetReadyParcelAllocation, resumeReadyParcelBatch, setReadyParcelDecision, skipReadyParcelOrder, startReadyParcelBatch } from '@/features/inventory/server';
+import { bookConsignment, cancelConsignment } from '@/features/courier/server';
+import { loadCourierInvoicePrintRows, searchCourierInvoiceOrders } from '@/features/pos/server';
 import { withTransaction } from '@/lib/db-utils';
 import { businessDateKey, parseBusinessDate } from '@/lib/dates';
-import { bulkChangeStatus, bulkBookCourier, commonTargets, overridePreview, previewBulkStatus } from '@/features/orders/application/commands/order-bulk';
-import { canTransitionLine, deriveOrderStatusFromLines, permissionForTransition } from '@/features/orders/domain/status';
-import {
-  addManualOrderLabel,
-  assertOrderEditable,
-  changeOrderStatus,
-  createOrder,
-  deleteCancelledOrder,
-  getOrderDetail,
-  listOrders,
-  orderStatusCountsFor,
-  markOrderDispatched,
-  recordCollectedAmount,
-  recordLineStatusChanges,
-  removeManualOrderLabel,
-  removeSystemOrderLabel,
-  setCourierStatusFromProvider,
-  upsertSystemOrderLabel,
-  stockShortagesFor,
-  updateOrder,
-} from '@/features/orders/service';
+import { bulkChangeStatus, bulkBookCourier, commonTargets, overridePreview, previewBulkStatus } from '@/features/orders/server';
+import { canTransitionLine, deriveOrderStatusFromLines, permissionForTransition } from '@/features/orders/shared';
+import { addManualOrderLabel, assertOrderEditable, changeOrderStatus, createOrder, deleteCancelledOrder, getOrderDetail, listOrders, orderStatusCountsFor, markOrderDispatched, recordCollectedAmount, recordLineStatusChanges, removeManualOrderLabel, removeSystemOrderLabel, setCourierStatusFromProvider, upsertSystemOrderLabel, stockShortagesFor, updateOrder } from '@/features/orders/server';
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;

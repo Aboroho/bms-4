@@ -11,7 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ReAddPaymentOrderButton, RemovePaymentOrderButton } from '@/features/payments/ui/components//allocate-dialog';
 import { PaymentWarningChips, ResyncCourierPaymentButton, VerifyPaymentButton } from '@/features/payments/ui/components//payment-sync-dialogs';
-import { getCourierPayment, getCourierPaymentReconciliationDetails, paymentWarnings } from '@/features/payments/service';
+import { getCourierPayment, getCourierPaymentReconciliationDetails, paymentWarnings } from '@/features/payments/server';
 import { dec, formatMoney, money, type Decimal } from '@/lib/money';
 import { formatDateTime } from '@/lib/dates';
 import { loadOr404 } from '@/lib/not-found';

@@ -10,7 +10,7 @@ import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-f
 import { filterInputClass } from '@/components/shared/filters-bar';
 import { Button } from '@/components/ui/button';
 import { StatusBadge } from '@/components/shared/status-badge';
-import { listCustomers } from '@/features/customers/service';
+import { listCustomers } from '@/features/customers/server';
 import { CustomerBulkBar } from '@/features/customers/ui/components//customer-bulk-bar';
 import { formatPhone } from '@/lib/validation/phone';
 import { formatDate } from '@/lib/dates';

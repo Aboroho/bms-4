@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { PageHeader } from '@/components/shared/page-header';
 import { EcommerceSiteNav, EcommerceStoresForm } from '@/features/ecommerce/ui/components//admin';
-import { getEcommerceSiteAdmin, listEcommerceStoreOptions } from '@/features/ecommerce/service';
+import { getEcommerceSiteAdmin, listEcommerceStoreOptions } from '@/features/ecommerce/server';
 import { requirePermission } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Ecommerce site stores' };

@@ -8,7 +8,7 @@ import { formatDate } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 import { formatPhone } from '@/lib/validation/phone';
 import { cn } from '@/lib/utils';
-import type { OrderListRow } from '@/features/orders/service';
+import type { OrderListRow } from '@/features/orders/server';
 
 const CHANNELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other', WEBSITE: 'Website' };
 

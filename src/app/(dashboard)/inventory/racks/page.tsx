@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Pagination } from '@/components/shared/pagination';
 import { RackPageHeader, type RackSectionKey } from '@/features/inventory/ui/components//rack-page-header';
 import { RackListWorkspace } from '@/features/inventory/ui/components//rack-list-workspace';
-import { getRackStoreSelection, listRackPage, listRackVariantPage, parseRackPageNumber } from '@/features/inventory/application/queries/rack-queries';
+import { getRackStoreSelection, listRackPage, listRackVariantPage, parseRackPageNumber } from '@/features/inventory/server';
 
 export const metadata: Metadata = { title: 'Rack list' };
 const PAGE_SIZE = 12;

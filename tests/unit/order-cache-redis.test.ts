@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import Redis from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { CacheBackend } from '@/lib/cache/core';
-import { createRedisOrderDetailCacheStore } from '@/features/orders/infrastructure/cache/order-cache-redis';
-import { mergeOrderCacheIndexRefs, orderCacheIndexKeys, type OrderCacheIndexRefs } from '@/features/orders/infrastructure/cache/order-cache-core';
+import { createRedisOrderDetailCacheStore } from '@/features/orders/server';
+import { mergeOrderCacheIndexRefs, orderCacheIndexKeys, type OrderCacheIndexRefs } from '@/features/orders/server';
 
 const redisUrl = process.env.REDIS_TEST_URL;
 const redisDescribe = redisUrl ? describe : describe.skip;

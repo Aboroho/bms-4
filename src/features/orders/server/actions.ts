@@ -17,21 +17,17 @@ import {
   transitionOrderLineAllocationSchema,
   updateOrderSchema,
 } from '@/features/orders/schemas/orders.schema';
-import {
-  addManualOrderLabel,
-  assertOrderEditable,
-  changeOrderStatus,
-  createOrder,
-  markOrderDispatched,
-  removeManualOrderLabel,
-  deleteCancelledOrder,
-  recordCollectedAmount,
-  resolveDeliveryAttention,
-  stockShortagesFor,
-  updateOrder,
-} from '@/features/orders/service';
+import { addManualOrderLabel, removeManualOrderLabel } from '@/features/orders/application/commands/order-labels';
+import { assertOrderEditable, updateOrder } from '@/features/orders/application/commands/update-order';
+import { changeOrderStatus } from '@/features/orders/application/commands/change-order-status';
+import { createOrder } from '@/features/orders/application/commands/create-order';
+import { markOrderDispatched } from '@/features/orders/application/commands/dispatch-order';
+import { deleteCancelledOrder } from '@/features/orders/application/commands/cancel-order';
+import { recordCollectedAmount } from '@/features/orders/application/commands/order-payments';
+import { resolveDeliveryAttention } from '@/features/orders/application/commands/order-delivery-outcomes';
+import { stockShortagesFor } from '@/features/orders/application/queries/order-detail';
 import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, confirmedCourierCandidates, overridePreview, previewBulkStatus } from '@/features/orders/application/commands/order-bulk';
-import { recordReturnAwareLineChanges } from '@/features/returns/service';
+import { recordReturnAwareLineChanges } from '@/features/returns/server';
 import { permissionForTransition } from '@/features/orders/domain/status';
 import { hasOrderStatusOverride } from '@/lib/permissions';
 import { reasonField } from '@/lib/validation/primitives';

@@ -1,11 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  suggestReadyParcelAllocation,
-  validateReadyParcelAllocation,
-  virtualRackQuantities,
-  type ReadyParcelAllocation,
-  type ReadyParcelRackStock,
-} from '@/features/inventory/domain/policies/ready-parcel.policy';
+import { suggestReadyParcelAllocation, validateReadyParcelAllocation, virtualRackQuantities, type ReadyParcelAllocation, type ReadyParcelRackStock } from '@/features/inventory/shared';
 
 const stock: ReadyParcelRackStock[] = [
   { rackId: 'rack-1', rackNumber: 1, stockItemId: 'item-a', quantity: 5, version: 2 },

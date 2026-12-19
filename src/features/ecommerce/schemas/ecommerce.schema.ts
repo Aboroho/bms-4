@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { customerAddressSchema } from '@/features/customers/schemas/customers.schema';
+import { customerAddressSchema } from '@/features/customers/shared';
 import { canonicalDistrict, isKnownDistrict, isUpazilaOf } from '@/lib/geo/bd-locations';
 import { idempotencyKey, moneyString, optionalMoney, optionalPhoneField, optionalText, phoneField, positiveInt } from '@/lib/validation/primitives';
 

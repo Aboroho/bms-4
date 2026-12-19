@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Pagination } from '@/components/shared/pagination';
 import { RackPageHeader, type RackSectionKey } from '@/features/inventory/ui/components//rack-page-header';
 import { RackPendingWorkspace } from '@/features/inventory/ui/components//rack-pending-workspace';
-import { getRackStoreSelection, listPendingRackPage, listRackOptions, parseRackPageNumber } from '@/features/inventory/application/queries/rack-queries';
+import { getRackStoreSelection, listPendingRackPage, listRackOptions, parseRackPageNumber } from '@/features/inventory/server';
 
 export const metadata: Metadata = { title: 'Pending rack assign' };
 const PAGE_SIZE = 20;

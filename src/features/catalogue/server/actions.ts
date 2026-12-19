@@ -2,13 +2,10 @@
 
 import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
-import {
-  archiveProduct,
-  createProduct,
-  restoreProduct,
-  setVariantCost,
-  updateProduct,
-} from '@/features/catalogue/service';
+import { archiveProduct, restoreProduct } from '@/features/catalogue/application/commands/product-lifecycle';
+import { createProduct } from '@/features/catalogue/application/commands/create-product';
+import { setVariantCost } from '@/features/catalogue/application/commands/set-variant-cost';
+import { updateProduct } from '@/features/catalogue/application/commands/update-product';
 import {
   archiveProductSchema,
   createProductSchema,

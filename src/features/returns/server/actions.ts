@@ -10,14 +10,9 @@ import {
   receiveExchangeGoodsSchema,
   recordRefundSchema,
 } from '@/features/returns/schemas/returns.schema';
-import {
-  cancelExchange,
-  cancelExchangeOrder,
-  createExchangeOrder,
-  markReturned,
-  receiveExchangeGoods,
-  recordRefund,
-} from '@/features/returns/service';
+import { cancelExchange, cancelExchangeOrder, receiveExchangeGoods } from '@/features/returns/application/commands/exchange-lifecycle';
+import { createExchangeOrder } from '@/features/returns/application/workflows/create-exchange';
+import { markReturned, recordRefund } from '@/features/returns/application/commands/process-return';
 
 const orderRefresh = (orderId: string) => {
   revalidatePath(`/orders/${orderId}`);

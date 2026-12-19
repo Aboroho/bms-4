@@ -6,7 +6,7 @@ import { withTransaction } from '@/lib/db-utils';
 import { ConflictError } from '@/lib/errors';
 import { ApiRequestError } from '@/lib/api/http';
 import { normalizePhone } from '@/lib/validation/phone';
-import { createCustomer } from '@/features/customers/service';
+import { createCustomer } from '@/features/customers/server';
 import { sha256, type EcommerceApiContext } from '@/features/ecommerce/infrastructure/credentials';
 import type { EcommerceRegisterInput } from '@/features/ecommerce/schemas/ecommerce.schema';
 import type { EcommerceCustomerIdentity } from './cart';

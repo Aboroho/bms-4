@@ -6,9 +6,10 @@ import { prisma } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
 import { ConflictError, ForbiddenError, IntegrationError, NotFoundError, ValidationError } from '@/lib/errors';
 import { dec, type DecimalValue } from '@/lib/money';
-import { recordEcommerceOnlinePayment } from '@/features/orders/service';
+import { recordEcommerceOnlinePayment } from '@/features/orders/server';
 import { enqueueEcommercePurchaseEventForSite } from '@/features/ecommerce/application/event-tracking';
-import { placeEcommerceOrder, stableEcommercePurchaseEventId } from '@/features/ecommerce/service';
+import { placeEcommerceOrder } from '@/features/ecommerce/application/workflows/place-order';
+import { stableEcommercePurchaseEventId } from '@/features/ecommerce/domain/purchase-event';
 import type { EcommerceApiContext } from '@/features/ecommerce/infrastructure/credentials';
 import type { EcommerceBkashCheckoutInput } from '@/features/ecommerce/schemas/ecommerce.schema';
 import {

@@ -2,8 +2,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
-import { createProduct } from '@/features/catalogue/service';
-import { createOrder, updateOrder } from '@/features/orders/service';
+import { createProduct } from '@/features/catalogue/server';
+import { createOrder, updateOrder } from '@/features/orders/server';
 
 /**
  * The delivery district/upazila is captured for the courier on the order, but it

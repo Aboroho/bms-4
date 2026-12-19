@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-let ecommerceService: typeof import('@/features/ecommerce/service');
+let ecommerceService: typeof import('@/features/ecommerce/server');
 let ecommercePrisma: typeof import('@/lib/db')['prisma'];
 const previousCacheEnabled = process.env.CACHE_ENABLED;
 const previousDatabaseUrl = process.env.DATABASE_URL;
@@ -8,7 +8,7 @@ const previousDatabaseUrl = process.env.DATABASE_URL;
 beforeAll(async () => {
   process.env.DATABASE_URL = 'postgresql://unit:unit@127.0.0.1:5432/bms_unit_test';
   process.env.CACHE_ENABLED = 'false';
-  ecommerceService = await import('@/features/ecommerce/service');
+  ecommerceService = await import('@/features/ecommerce/server');
   ecommercePrisma = (await import('@/lib/db')).prisma;
 });
 

@@ -42,7 +42,7 @@ export async function withTransaction<T>(fn: (tx: Tx) => Promise<T>, attempts = 
       // into an apparent failure, and the durable outbox is retried on reads.
       if (process.env.CACHE_ENABLED?.trim().toLowerCase() === 'true') {
         try {
-          const { processOrderCacheOutbox } = await import('@/features/orders/infrastructure/cache/order-cache');
+          const { processOrderCacheOutbox } = await import('@/features/orders/server');
           await processOrderCacheOutbox(100);
         } catch {
           // The outbox remains pending for the worker/request retry path.

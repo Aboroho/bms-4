@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import { OrderExpandedRow } from '@/features/orders/ui/components//order-expanded-row';
-import type { OrderListRow } from '@/features/orders/service';
+import type { OrderListRow } from '@/features/orders/server';
 
 afterEach(() => cleanup());
 

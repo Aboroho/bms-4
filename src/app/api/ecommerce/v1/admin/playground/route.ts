@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { apiFailure, apiSuccess, ApiRequestError, requireApiPermission, requireApiUser } from '@/lib/api/http';
 import { withApiCors } from '@/lib/api/cors';
 import { handleEcommerceApiRequest } from '@/lib/ecommerce/api';
-import { createShortLivedPlaygroundCredential, deleteShortLivedPlaygroundCredential } from '@/features/ecommerce/service';
-import { getEcommercePlaygroundRoutes } from '@/features/ecommerce/domain/playground-catalog';
+import { createShortLivedPlaygroundCredential, deleteShortLivedPlaygroundCredential } from '@/features/ecommerce/server';
+import { getEcommercePlaygroundRoutes } from '@/features/ecommerce/shared';
 
 export const dynamic = 'force-dynamic';
 

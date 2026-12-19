@@ -11,7 +11,7 @@ import type { SessionUser } from '@/lib/auth/session';
 import type { CourierPaymentInput } from '@/features/payments/schemas/payments.schema';
 import { getProvider } from '@/integrations/courier';
 import { normalizeCourierPaymentId } from '@/integrations/courier/service';
-import { lockCourierPaymentRow, lockOrderRow, refreshCourierPaymentSummary } from '@/features/financials/application/workflows/recalculation';
+import { lockCourierPaymentRow, lockOrderRow, refreshCourierPaymentSummary } from '@/features/financials/server';
 
 export type CourierPaymentRow = Prisma.CourierPaymentGetPayload<{ select: typeof PAYMENT_SELECT }>;
 

@@ -12,18 +12,12 @@ import {
   syncCourierSchema,
   testCourierConnectionSchema,
 } from '@/features/courier/schemas/courier.schema';
-import {
-  bookConsignment,
-  cancelConsignment,
-  clearCourierAccount,
-  recordManualConsignment,
-  resumeBookedOrder,
-  saveCourierAccount,
-  simulateDemoCourierTick,
-  syncCourierStatus,
-  retryCourierWebhookEvent,
-  testCourierConnection,
-} from '@/features/courier/service';
+import { bookConsignment, recordManualConsignment } from '@/features/courier/application/commands/book-consignment';
+import { cancelConsignment, resumeBookedOrder } from '@/features/courier/application/commands/cancel-consignment';
+import { clearCourierAccount, saveCourierAccount, testCourierConnection } from '@/features/courier/application/commands/courier-accounts';
+import { simulateDemoCourierTick } from '@/features/courier/application/commands/courier-demo';
+import { syncCourierStatus } from '@/features/courier/application/commands/courier-status-sync';
+import { retryCourierWebhookEvent } from '@/features/courier/application/workflows/courier-webhooks';
 import { z } from 'zod';
 
 const refreshOrder = (orderId: string) => {

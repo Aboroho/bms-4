@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { bookConsignmentSchema, courierAccountSchema, manualTrackingSchema } from '@/features/courier/schemas/courier.schema';
-import { createReturnSchema, markReturnedSchema, recordRefundSchema } from '@/features/returns/schemas/returns.schema';
-import { changeOrderStatusSchema, createOrderSchema, recordLineStatusChangesSchema } from '@/features/orders/schemas/orders.schema';
-import { recordCourierPaymentSchema, unallocatePaymentSchema } from '@/features/payments/schemas/payments.schema';
-import { createUserSchema } from '@/features/admin/schemas/admin.schema';
+import { bookConsignmentSchema, courierAccountSchema, manualTrackingSchema } from '@/features/courier/shared';
+import { createReturnSchema, markReturnedSchema, recordRefundSchema } from '@/features/returns/shared';
+import { changeOrderStatusSchema, createOrderSchema, recordLineStatusChangesSchema } from '@/features/orders/shared';
+import { recordCourierPaymentSchema, unallocatePaymentSchema } from '@/features/payments/shared';
+import { createUserSchema } from '@/features/admin/shared';
 
 /**
  * Forms submit the whole dialog, including the fields the user left blank, and a

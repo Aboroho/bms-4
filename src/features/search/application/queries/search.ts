@@ -2,9 +2,9 @@ import 'server-only';
 
 import { prisma } from '@/lib/db';
 import { normalizePhone, isValidPhone } from '@/lib/validation/phone';
-import { ORDER_LIST_SELECT, type OrderListRow } from '@/features/orders/service';
-import { getAvailability } from '@/features/inventory/application/movement.service';
-import { getInventoryOverview, type ProductStockRow } from '@/features/inventory/application/queries/stock-list';
+import { ORDER_LIST_SELECT, type OrderListRow } from '@/features/orders/server';
+import { getAvailability } from '@/features/inventory/server';
+import { getInventoryOverview, type ProductStockRow } from '@/features/inventory/server';
 
 export type SearchKind = 'phone' | 'order_code' | 'sku';
 

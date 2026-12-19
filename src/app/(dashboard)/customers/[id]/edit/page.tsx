@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { CustomerForm } from '@/features/customers/ui/components//customer-form';
-import { getCustomer } from '@/features/customers/service';
+import { getCustomer } from '@/features/customers/server';
 import { loadOr404 } from '@/lib/not-found';
 
 export const metadata: Metadata = { title: 'Edit customer' };

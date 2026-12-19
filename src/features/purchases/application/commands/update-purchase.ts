@@ -6,8 +6,8 @@ import { DomainError, ForbiddenError, NotFoundError, ValidationError, VersionCon
 import { recordActivity } from '@/lib/activity';
 import { dec } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
-import { applyMovements } from '@/features/inventory/application/movement.service';
-import type { MovementInput } from '@/features/inventory/domain/types';
+import { applyMovements } from '@/features/inventory/server';
+import type { MovementInput } from '@/features/inventory/shared';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import type { PurchaseEditInput, PurchaseHeaderInput } from '@/features/purchases/schemas/purchases.schema';
 import { derivePurchaseStatus, pendingOf } from '../../domain/purchase-rules';

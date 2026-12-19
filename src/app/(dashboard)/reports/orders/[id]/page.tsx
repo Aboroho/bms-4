@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatMoney } from '@/lib/money';
-import { orderProfitDetail } from '@/features/reports/application/queries/order-profit';
+import { orderProfitDetail } from '@/features/reports/server';
 import { StatusBadge } from '@/components/shared/status-badge';
 
 export const metadata: Metadata = { title: 'Order profit' };

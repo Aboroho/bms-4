@@ -1,4 +1,4 @@
-import type { OrderListRow } from '@/features/orders/service';
+import type { OrderListRow } from '@/features/orders/application/queries/order-list';
 import type { RowActionTarget } from '@/features/orders/ui/components//order-row-actions';
 import { fromPrismaOrderLabelType } from '@/features/orders/application/queries/order-labels';
 import type { OrderLabelDisplay } from '@/features/orders/ui/components//order-label-badges';

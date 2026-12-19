@@ -10,17 +10,7 @@ import {
   generalSettingsSchema,
   toggleActiveSchema,
 } from '@/features/settings/schemas/settings.schema';
-import {
-  addAttributeValue,
-  createAttribute,
-  createBrand,
-  createCategory,
-  saveGeneralSettings,
-  setAttributeActive,
-  setAttributeValueActive,
-  updateBrand,
-  updateCategory,
-} from '@/features/settings/service';
+import { addAttributeValue, createAttribute, createBrand, createCategory, saveGeneralSettings, setAttributeActive, setAttributeValueActive, updateBrand, updateCategory } from '@/features/settings/application/commands';
 import { requirePermission } from '@/lib/auth/session';
 
 const refreshCatalogue = () => {

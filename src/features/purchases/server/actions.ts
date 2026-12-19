@@ -16,7 +16,11 @@ import {
   purchaseSchema,
   receivePurchaseSchema,
 } from '@/features/purchases/schemas/purchases.schema';
-import { cancelPurchase, completePurchase, correctPurchaseReceipt, createPurchase, deletePurchaseReceipt, editPurchase, editPurchaseReceipt, receivePurchase, recordExtraReceived, updatePurchase, updatePurchaseEdit } from '@/features/purchases/service';
+import { cancelPurchase, completePurchase } from '@/features/purchases/application/commands/complete-purchase';
+import { correctPurchaseReceipt, deletePurchaseReceipt, editPurchaseReceipt, recordExtraReceived } from '@/features/purchases/application/commands/receipt-corrections';
+import { createPurchase } from '@/features/purchases/application/commands/create-purchase';
+import { editPurchase, updatePurchase, updatePurchaseEdit } from '@/features/purchases/application/commands/update-purchase';
+import { receivePurchase } from '@/features/purchases/application/commands/receive-purchase';
 
 export const createPurchaseAction = guardedAction(
   { permissions: ['purchases.create'], schema: purchaseSchema, module: 'purchases', action: 'CREATE', entityType: 'Purchase' },

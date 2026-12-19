@@ -1,0 +1,11 @@
+// Feature shared barrel — client-safe contracts (domain rules, schemas,
+// and named ui exports). Regenerate with scripts/refactor/barrels.mjs --generate.
+export * from './domain/hold-until';
+export * from './domain/permissions';
+export * from './domain/policies/order-status.policy';
+export * from './domain/policies/order-workflow.policy';
+export * from './domain/pricing';
+export * from './domain/profit';
+export * from './domain/status';
+export * from './schemas/orders.schema';
+export * from './ui/view-models/order-list-card-data';

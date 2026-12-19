@@ -11,7 +11,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { SupplierDialog } from '@/features/suppliers/ui/components//supplier-dialog';
 import { SupplierRowActions } from '@/features/suppliers/ui/components//supplier-actions';
-import { listSuppliers } from '@/features/suppliers/service';
+import { listSuppliers } from '@/features/suppliers/server';
 import { formatPhone } from '@/lib/validation/phone';
 
 export const metadata: Metadata = { title: 'Suppliers' };

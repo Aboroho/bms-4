@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { processCourierWebhook } from '@/features/courier/service';
+import { processCourierWebhook } from '@/features/courier/server';
 
 const MAX_WEBHOOK_BYTES = 256 * 1024;
 

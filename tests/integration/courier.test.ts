@@ -3,19 +3,9 @@ import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it } from
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
-import { createProduct } from '@/features/catalogue/service';
-import { createOrder } from '@/features/orders/service';
-import {
-  bookConsignment,
-  cancelConsignment,
-  getCourierSettings,
-  processCourierWebhook,
-  recordManualConsignment,
-  retryCourierWebhookEvent,
-  saveCourierAccount,
-  simulateDemoCourierTick,
-  syncCourierStatus,
-} from '@/features/courier/service';
+import { createProduct } from '@/features/catalogue/server';
+import { createOrder } from '@/features/orders/server';
+import { bookConsignment, cancelConsignment, getCourierSettings, processCourierWebhook, recordManualConsignment, retryCourierWebhookEvent, saveCourierAccount, simulateDemoCourierTick, syncCourierStatus } from '@/features/courier/server';
 import { demoWebhookPayload, demoWebhookSignature, demoTrackingAt } from '@/integrations/courier/demo';
 import { toCourierStatus } from '@/integrations/courier/status-map';
 import { decryptCourierSecret, isEncryptedCourierSecret } from '@/lib/courier-credentials';

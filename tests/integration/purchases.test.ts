@@ -2,10 +2,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createAttribute, createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
-import { createProduct } from '@/features/catalogue/service';
-import { applyMovements } from '@/features/inventory/application/movement.service';
-import { cancelPurchase, completePurchase, correctPurchaseReceipt, createPurchase, deletePurchaseReceipt, editPurchase, editPurchaseReceipt, getPurchaseDetail, listPurchases, pendingOf, receivePurchase, recordExtraReceived, updatePurchase } from '@/features/purchases/service';
-import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/domain/image-inheritance';
+import { createProduct } from '@/features/catalogue/server';
+import { applyMovements } from '@/features/inventory/server';
+import { cancelPurchase, completePurchase, correctPurchaseReceipt, createPurchase, deletePurchaseReceipt, editPurchase, editPurchaseReceipt, getPurchaseDetail, listPurchases, receivePurchase, recordExtraReceived, updatePurchase } from '@/features/purchases/server';
+import { pendingOf } from '@/features/purchases/shared';
+import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;

@@ -12,9 +12,9 @@ import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Package } from 'lucide-react';
-import { listProducts } from '@/features/catalogue/application/queries';
+import { listProducts } from '@/features/catalogue/server';
 import { formatMoney } from '@/lib/money';
-import { getCatalogueOptions } from '@/features/catalogue/application/queries';
+import { getCatalogueOptions } from '@/features/catalogue/server';
 
 export const metadata: Metadata = { title: 'Products' };
 

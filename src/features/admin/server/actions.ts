@@ -11,15 +11,7 @@ import {
   updateRoleSchema,
   updateUserSchema,
 } from '@/features/admin/schemas/admin.schema';
-import {
-  createRole,
-  createUser,
-  resetUserPassword,
-  saveEmployee,
-  toggleEmployee,
-  updateRole,
-  updateUser,
-} from '@/features/admin/service';
+import { createRole, createUser, resetUserPassword, saveEmployee, toggleEmployee, updateRole, updateUser } from '@/features/admin/application/commands';
 
 const refreshAdmin = () => {
   revalidatePath('/admin/users');

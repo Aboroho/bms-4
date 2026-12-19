@@ -6,18 +6,8 @@ import { guardedAction } from '@/lib/action-guard';
 import { ok, toActionResult, type ActionResult } from '@/lib/errors';
 import { requirePermission } from '@/lib/auth/session';
 import { customerLookupSchema, customerSchema, customerSearchSchema } from '@/features/customers/schemas/customers.schema';
-import {
-  archiveCustomer,
-  bulkSetCustomerStatus,
-  createCustomer,
-  deleteCustomer,
-  findCustomersByPhone,
-  pendingOrdersForPhone,
-  searchCustomers,
-  getCustomer,
-  restoreCustomer,
-  updateCustomer,
-} from '@/features/customers/service';
+import { archiveCustomer, bulkSetCustomerStatus, createCustomer, deleteCustomer, restoreCustomer, updateCustomer } from '@/features/customers/application/commands';
+import { findCustomersByPhone, pendingOrdersForPhone, searchCustomers, getCustomer } from '@/features/customers/application/queries';
 
 export const createCustomerAction = guardedAction(
   { permissions: ['customers.create'], schema: customerSchema, module: 'customers', action: 'CREATE', entityType: 'Customer' },

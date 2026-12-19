@@ -14,8 +14,9 @@ import { PurchaseActions } from '@/features/purchases/ui/components//purchase-ac
 import { ExtraReceivedForm } from '@/features/purchases/ui/components//extra-received-form';
 import { ReceiptCorrectionForm } from '@/features/purchases/ui/components//receipt-correction-form';
 import { DeleteReceiptButton, ReceiptItemEditor } from '@/features/purchases/ui/components//receipt-management';
-import { getPurchaseDetail, pendingOf, receivedValueOf } from '@/features/purchases/service';
-import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/domain/image-inheritance';
+import { getPurchaseDetail } from '@/features/purchases/server';
+import { pendingOf, receivedValueOf } from '@/features/purchases/shared';
+import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
 import { formatMoney } from '@/lib/money';
 import { formatDate, formatDateTime } from '@/lib/dates';
 import { loadOr404 } from '@/lib/not-found';

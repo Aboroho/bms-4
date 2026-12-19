@@ -1,8 +1,8 @@
 import type { Metadata } from 'next';
 import { PageHeader } from '@/components/shared/page-header';
 import { EcommerceSiteNav, EcommerceTrackingAdmin, EcommerceTrackingLogs } from '@/features/ecommerce/ui/components//admin';
-import { getEcommerceSiteAdmin, listEcommerceTrackingLogs } from '@/features/ecommerce/service';
-import { getEcommerceTrackingSettings, listEcommerceTrackingEventLogs } from '@/features/ecommerce/application/event-tracking';
+import { getEcommerceSiteAdmin, listEcommerceTrackingLogs } from '@/features/ecommerce/server';
+import { getEcommerceTrackingSettings, listEcommerceTrackingEventLogs } from '@/features/ecommerce/server';
 import { requirePermission } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Ecommerce tracking configuration and logs' };

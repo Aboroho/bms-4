@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { rackInSchema, rackManagementSchema, rackNumberSchema, rackOutPlanSchema, rackOutSchema, rackTransferSchema } from '@/features/inventory/schemas/rack.schema';
+import { rackInSchema, rackManagementSchema, rackNumberSchema, rackOutPlanSchema, rackOutSchema, rackTransferSchema } from '@/features/inventory/shared';
 
 describe('rack number validation', () => {
   it.each(['1', '9', '10', '2147483647'])('accepts canonical positive integer %s', (value) => {

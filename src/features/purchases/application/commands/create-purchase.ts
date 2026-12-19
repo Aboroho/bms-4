@@ -6,7 +6,7 @@ import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
 import { dec } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
-import { applyMovements } from '@/features/inventory/application/movement.service';
+import { applyMovements } from '@/features/inventory/server';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import type { PurchaseInput } from '@/features/purchases/schemas/purchases.schema';
 

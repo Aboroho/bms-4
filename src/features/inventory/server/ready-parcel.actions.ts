@@ -22,7 +22,7 @@ import {
   setReadyParcelDecision,
   skipReadyParcelOrder,
   startReadyParcelBatch,
-} from '@/features/inventory/application/ready-parcel';
+} from '@/features/inventory/application/workflows/ready-parcel';
 
 export const startReadyParcelBatchAction = guardedAction(
   { permissions: ['inventory.ready_parcel.start'], schema: readyParcelStartSchema, module: 'inventory.ready-parcel', action: 'START_BATCH', entityType: 'ReadyParcelBatch' },

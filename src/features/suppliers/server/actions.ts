@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
 import { supplierDeleteSchema, supplierSchema, supplierToggleSchema } from '@/features/suppliers/schemas/suppliers.schema';
-import { createSupplier, deleteSupplier, setSupplierActive, updateSupplier } from '@/features/suppliers/service';
+import { createSupplier, deleteSupplier, setSupplierActive, updateSupplier } from '@/features/suppliers/application/commands';
 
 const revalidate = () => {
   revalidatePath('/suppliers');

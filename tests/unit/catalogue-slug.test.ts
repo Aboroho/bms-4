@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { slugifyProductTitle } from '@/features/catalogue/domain/slug';
+import { slugifyProductTitle } from '@/features/catalogue/shared';
 
 describe('product slug generation', () => {
   it('turns title changes into a URL-safe slug', () => {

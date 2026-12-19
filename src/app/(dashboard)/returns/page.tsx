@@ -8,7 +8,7 @@ import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-f
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { filterInputClass } from '@/components/shared/filters-bar';
-import { listReturns } from '@/features/returns/service';
+import { listReturns } from '@/features/returns/server';
 import { formatDateTime } from '@/lib/dates';
 import { cn } from '@/lib/utils';
 

@@ -7,8 +7,8 @@ import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { ReceiveForm } from '@/features/purchases/ui/components//receive-form';
-import { getPurchaseDetail } from '@/features/purchases/service';
-import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/domain/image-inheritance';
+import { getPurchaseDetail } from '@/features/purchases/server';
+import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
 import { toDateInputValue } from '@/lib/dates';
 import { loadOr404 } from '@/lib/not-found';
 

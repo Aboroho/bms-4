@@ -6,7 +6,7 @@ import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Badge } from '@/components/ui/badge';
 import { Users } from 'lucide-react';
 import { ResetPasswordDialog, UserDialog } from '@/features/admin/ui/components//user-dialog';
-import { listRoles, listStores, listUsers } from '@/features/admin/service';
+import { listRoles, listStores, listUsers } from '@/features/admin/server';
 import { formatDate, formatRelative } from '@/lib/dates';
 
 export const metadata: Metadata = { title: 'Staff accounts' };

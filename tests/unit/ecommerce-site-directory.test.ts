@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '@/lib/db';
-import { listEcommerceSitesPage } from '@/features/ecommerce/service';
+import { listEcommerceSitesPage } from '@/features/ecommerce/server';
 
 const administrator = { isAdministrator: true, permissions: new Set() } as never;
 

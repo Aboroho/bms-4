@@ -8,12 +8,7 @@ import {
   deleteAccountingBatchSchema,
   reverseAccountingBatchSchema,
 } from '@/features/accounting-batches/schemas/accounting-batches.schema';
-import {
-  createAccountingBatch,
-  deleteAccountingBatch,
-  finalizeAccountingBatch,
-  reverseAccountingBatch,
-} from '@/features/accounting-batches/service';
+import { createAccountingBatch, deleteAccountingBatch, finalizeAccountingBatch, reverseAccountingBatch } from '@/features/accounting-batches/application/commands';
 
 function refresh(batchId?: string) {
   revalidatePath('/accounting-batches');

@@ -11,7 +11,7 @@ import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { finalizeAccountingBatchAction, deleteAccountingBatchAction, reverseAccountingBatchAction } from '@/features/accounting-batches/server/actions';
-import { EXPENSE_TYPES } from '@/features/expenses/domain/types';
+import { EXPENSE_TYPES } from '@/features/expenses/shared';
 import { formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 

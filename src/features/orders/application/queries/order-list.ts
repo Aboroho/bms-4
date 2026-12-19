@@ -5,7 +5,7 @@ import { prisma } from '@/lib/db';
 import { ValidationError } from '@/lib/errors';
 import { endOfBusinessDay, parseBusinessDate } from '@/lib/dates';
 import { isCalendarDate } from '@/features/orders/domain/hold-until';
-import { getAvailability } from '@/features/inventory/application/movement.service';
+import { getAvailability } from '@/features/inventory/server';
 
 export type OrderListRow = Prisma.OrderGetPayload<{ select: typeof ORDER_LIST_SELECT }> & {
   preOrderAvailability: 'AVAILABLE' | 'UNAVAILABLE' | null;

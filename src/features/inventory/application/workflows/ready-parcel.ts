@@ -6,7 +6,7 @@ import { ConflictError, DomainError, NotFoundError, ValidationError, VersionConf
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
 import { type SessionUser } from '@/lib/auth/session';
-import { applyReadyParcelRackOutInTransaction } from '@/features/inventory/application/racks';
+import { applyReadyParcelRackOutInTransaction } from '@/features/inventory/application/commands/racks';
 import { rackStockKey, suggestReadyParcelAllocation, validateReadyParcelAllocation, type ReadyParcelAllocation } from '@/features/inventory/domain/policies/ready-parcel.policy';
 import type { ReadyParcelCompletedOrderSnapshot, ReadyParcelFinalSnapshot, ReadyParcelOrderSnapshot } from '@/features/inventory/domain/ready-parcel.types';
 import { READY_ORDER_INCLUDE, RackState, ReadyParcelEntryRecord, ReadyParcelOrderRecord, UNFINISHED, allocationFrom, assertStoreAccess, entryRecord, loadRackState, orderSnapshot, packagedAllocations, readOrderSnapshot, requireCapability, snapshotLines } from '../queries/ready-parcel-page';

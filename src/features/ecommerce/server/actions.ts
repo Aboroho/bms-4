@@ -17,18 +17,10 @@ import {
   updateEcommerceSiteSchema,
   updateEcommerceStoresSchema,
 } from '@/features/ecommerce/schemas/ecommerce.schema';
-import {
-  correctEcommerceOrderSiteAttribution,
-  createEcommerceSite,
-  issueEcommerceCredential,
-  issueEcommerceFeedToken,
-  previewEcommerceDeliveryRates,
-  retryEcommerceTracking,
-  revokeEcommerceCredential,
-  updateEcommerceProducts,
-  updateEcommerceSite,
-  updateEcommerceStores,
-} from '@/features/ecommerce/service';
+import { correctEcommerceOrderSiteAttribution, createEcommerceSite, updateEcommerceProducts, updateEcommerceSite, updateEcommerceStores } from '@/features/ecommerce/application/commands/site-admin';
+import { issueEcommerceCredential, issueEcommerceFeedToken, revokeEcommerceCredential } from '@/features/ecommerce/application/commands/site-credentials';
+import { previewEcommerceDeliveryRates } from '@/features/ecommerce/application/queries/public-offers';
+import { retryEcommerceTracking } from '@/features/ecommerce/application/commands/site-tracking';
 import { issueEcommercePublicTrackingToken } from '@/features/ecommerce/application/queries/analytics';
 import { testEcommerceBkashCredentials, updateEcommercePaymentSettings } from '@/features/ecommerce/application/payments';
 import {

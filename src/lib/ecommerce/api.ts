@@ -5,77 +5,14 @@ import { z } from 'zod';
 import { DomainError } from '@/lib/errors';
 import { ApiRequestError, apiFailure, apiSuccess, statusForApiCode } from '@/lib/api/http';
 import { isUniqueConstraintError } from '@/lib/db-utils';
-import {
-  authenticateEcommerceFeedRequest,
-  authenticateEcommercePublicTrackingRequest,
-  authenticateEcommerceRequest,
-  requireEcommerceScope,
-  type EcommerceApiContext,
-} from '@/features/ecommerce/infrastructure/credentials';
-import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/domain/openapi';
-import {
-  ecommerceAddressSchema,
-  ecommerceBkashCheckoutSchema,
-  ecommercePaymentStatusSchema,
-  ecommerceVisitorHeartbeatSchema,
-  ecommerceCartMergeSchema,
-  ecommerceCartPatchSchema,
-  ecommerceCartQuoteSchema,
-  ecommerceCouponValidateSchema,
-  ecommerceCustomerPasswordSchema,
-  ecommerceGuestTrackingSchema,
-  ecommerceInventoryBulkSchema,
-  ecommerceInventoryQuerySchema,
-  ecommerceLoginSchema,
-  ecommerceOrderQuerySchema,
-  ecommercePathIdSchema,
-  ecommercePlaceOrderSchema,
-  ecommerceProfilePatchSchema,
-  ecommerceRegisterSchema,
-  ecommerceTrackingBatchSchema,
-  ecommerceTrackingEventSchema,
-} from '@/features/ecommerce/schemas/ecommerce.schema';
+import { authenticateEcommerceFeedRequest, authenticateEcommercePublicTrackingRequest, authenticateEcommerceRequest, requireEcommerceScope, type EcommerceApiContext } from '@/features/ecommerce/server';
+import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/shared';
+import { ecommerceAddressSchema, ecommerceBkashCheckoutSchema, ecommercePaymentStatusSchema, ecommerceVisitorHeartbeatSchema, ecommerceCartMergeSchema, ecommerceCartPatchSchema, ecommerceCartQuoteSchema, ecommerceCouponValidateSchema, ecommerceCustomerPasswordSchema, ecommerceGuestTrackingSchema, ecommerceInventoryBulkSchema, ecommerceInventoryQuerySchema, ecommerceLoginSchema, ecommerceOrderQuerySchema, ecommercePathIdSchema, ecommercePlaceOrderSchema, ecommerceProfilePatchSchema, ecommerceRegisterSchema, ecommerceTrackingBatchSchema, ecommerceTrackingEventSchema } from '@/features/ecommerce/shared';
 import { DISTRICTS, DIVISIONS, upazilasOf } from '@/lib/geo/bd-locations';
-import {
-  addEcommerceCustomerAddress,
-  buildMetaCommerceFeed,
-  cancelEcommerceCustomerOrder,
-  changeEcommerceCustomerPassword,
-  createEcommerceCart,
-  deleteEcommerceCart,
-  deleteEcommerceCustomerAddress,
-  getEcommerceCart,
-  getEcommerceCustomerIdentity,
-  getEcommerceCustomerOrder,
-  getEcommerceCustomerOrderTracking,
-  getEcommerceGuestOrderTracking,
-  getEcommerceCustomerProfile,
-  getEcommerceShippingQuote,
-  getPublicEcommerceConfig,
-  getPublicEcommerceInventory,
-  getPublicEcommerceInventoryBulk,
-  getPublicEcommerceProduct,
-  getPublicEcommerceRelatedProducts,
-  getPublicEcommerceSearchSuggestions,
-  listPublicEcommerceBrands,
-  listPublicEcommerceCategories,
-  listPublicEcommerceCoupons,
-  listEcommerceCustomerOrders,
-  listPublicEcommerceProducts,
-  loginEcommerceCustomer,
-  logoutEcommerceCustomer,
-  mergeEcommerceCart,
-  placeEcommerceOrder,
-  quoteEcommerceCart,
-  registerEcommerceCustomer,
-  updateEcommerceCart,
-  updateEcommerceCustomerProfile,
-  validateEcommerceCart,
-  validatePublicEcommerceCoupon,
-} from '@/features/ecommerce/service';
-import { getPublicEcommerceTrackingConfig, storeEcommerceTrackingEvent, storeEcommerceTrackingEvents } from '@/features/ecommerce/application/event-tracking';
-import { assertEcommerceStorefrontOrigin, recordEcommerceVisitorHeartbeat } from '@/features/ecommerce/application/queries/analytics';
-import { completeEcommerceBkashCallback, getEcommerceBkashPaymentStatus, listEcommercePaymentMethods, startEcommerceBkashCheckout } from '@/features/ecommerce/application/payments';
+import { addEcommerceCustomerAddress, buildMetaCommerceFeed, cancelEcommerceCustomerOrder, changeEcommerceCustomerPassword, createEcommerceCart, deleteEcommerceCart, deleteEcommerceCustomerAddress, getEcommerceCart, getEcommerceCustomerIdentity, getEcommerceCustomerOrder, getEcommerceCustomerOrderTracking, getEcommerceGuestOrderTracking, getEcommerceCustomerProfile, getEcommerceShippingQuote, getPublicEcommerceConfig, getPublicEcommerceInventory, getPublicEcommerceInventoryBulk, getPublicEcommerceProduct, getPublicEcommerceRelatedProducts, getPublicEcommerceSearchSuggestions, listPublicEcommerceBrands, listPublicEcommerceCategories, listPublicEcommerceCoupons, listEcommerceCustomerOrders, listPublicEcommerceProducts, loginEcommerceCustomer, logoutEcommerceCustomer, mergeEcommerceCart, placeEcommerceOrder, quoteEcommerceCart, registerEcommerceCustomer, updateEcommerceCart, updateEcommerceCustomerProfile, validateEcommerceCart, validatePublicEcommerceCoupon } from '@/features/ecommerce/server';
+import { getPublicEcommerceTrackingConfig, storeEcommerceTrackingEvent, storeEcommerceTrackingEvents } from '@/features/ecommerce/server';
+import { assertEcommerceStorefrontOrigin, recordEcommerceVisitorHeartbeat } from '@/features/ecommerce/server';
+import { completeEcommerceBkashCallback, getEcommerceBkashPaymentStatus, listEcommercePaymentMethods, startEcommerceBkashCheckout } from '@/features/ecommerce/server';
 import { recordRuntimeOperation } from '@/lib/db-query-profiler';
 
 const MAX_JSON_BYTES = 1_048_576;

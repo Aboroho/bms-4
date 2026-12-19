@@ -3,7 +3,8 @@ import 'server-only';
 import type { CourierStatus, OrderStatus, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import type { SessionUser } from '@/lib/auth/session';
-import { changeOrderStatus, stockShortagesFor } from '@/features/orders/service';
+import { changeOrderStatus } from '@/features/orders/application/commands/change-order-status';
+import { stockShortagesFor } from '@/features/orders/application/queries/order-detail';
 import { allowedOrderTransitions, lineStatusHoldsReservation, MANUAL_ORDER_STATUSES, ORDER_STATUS_LABELS } from '@/features/orders/domain/status';
 import { canAccessStore } from '@/lib/auth/session';
 import { DomainError, NotFoundError } from '@/lib/errors';
@@ -397,7 +398,7 @@ export async function bulkBookCourier(
   user: SessionUser,
   input: { orderIds: string[]; provider?: string; consignmentIds?: Record<string, string | null | undefined> },
 ): Promise<BulkResult> {
-  const { bookConsignmentsBulk } = await import('@/features/courier/service');
+  const { bookConsignmentsBulk } = await import('@/features/courier/server');
   return bookConsignmentsBulk(user, input.orderIds, input.provider, input.consignmentIds);
 }
 

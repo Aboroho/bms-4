@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { describe, expect, it } from 'vitest';
-import { computeOrderProfitSnapshot } from '@/features/orders/domain/profit';
+import { computeOrderProfitSnapshot } from '@/features/orders/shared';
 
 const money = (value: string | number) => new Prisma.Decimal(value);
 const line = (status: string, quantity: number, cost = 100) => ({ status, quantity, productCostSnapshot: money(cost) });

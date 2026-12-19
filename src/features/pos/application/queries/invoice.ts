@@ -2,7 +2,7 @@ import 'server-only';
 
 import { prisma } from '@/lib/db';
 import { dec, money } from '@/lib/money';
-import { payableAfterAdvance } from '@/features/orders/domain/pricing';
+import { payableAfterAdvance } from '@/features/orders/shared';
 
 export type InvoiceLineItem = {
   id: string;

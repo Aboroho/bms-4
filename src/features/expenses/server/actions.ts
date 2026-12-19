@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
 import { deleteExpenseSchema, validatedCreateExpenseSchema, validatedUpdateExpenseSchema } from '@/features/expenses/schemas/expenses.schema';
-import { createExpense, deleteExpense, updateExpense } from '@/features/expenses/service';
+import { createExpense, deleteExpense, updateExpense } from '@/features/expenses/application/commands';
 
 const refresh = () => {
   revalidatePath('/expenses');

@@ -5,12 +5,12 @@ import { withTransaction } from '@/lib/db-utils';
 import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
-import { reverseMovements } from '@/features/inventory/application/movement.service';
+import { reverseMovements } from '@/features/inventory/server';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
-import { rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/application/commands/order-lines';
-import { recalculateOrderFinancials } from '@/features/financials/application/workflows/recalculation';
-import { applyLineTransitions } from '@/features/orders/application/commands/order-lines';
-import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/domain/policies/order-status.policy';
+import { rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/server';
+import { recalculateOrderFinancials } from '@/features/financials/server';
+import { applyLineTransitions } from '@/features/orders/server';
+import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/shared';
 import type { ReceiveExchangeGoodsInput } from '@/features/returns/schemas/returns.schema';
 import { requireExchangePermissions } from '../workflows/create-exchange';
 
@@ -340,7 +340,7 @@ async function cancelExchangeOrderTx(
   // consignment is preserved and shown as an operational warning instead.
   const hasOpenReplacementLines = order.lines.some((line) => line.status !== 'CANCELLED');
   if (order.status !== 'CANCELLED' || hasOpenReplacementLines) {
-    await import('@/features/orders/service').then((module) => module.changeOrderStatus(
+    await import('@/features/orders/server').then((module) => module.changeOrderStatus(
       user,
       { orderId: order.id, status: 'CANCELLED', reason },
       tx,

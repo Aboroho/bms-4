@@ -4,8 +4,8 @@ import { prisma } from '@/lib/db';
 import { NotFoundError } from '@/lib/errors';
 import { dec, money, sum } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
-import { ORDER_FINANCIAL_SELECT } from '@/features/financials/application/workflows/recalculation';
-import { computeOrderProfitSnapshot } from '@/features/orders/domain/profit';
+import { ORDER_FINANCIAL_SELECT } from '@/features/financials/server';
+import { computeOrderProfitSnapshot } from '@/features/orders/shared';
 import { PAYMENT_SELECT } from '../commands/payment-allocation';
 
 export type PaymentListFilters = {

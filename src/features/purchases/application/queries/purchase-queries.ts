@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import type { PurchaseStatus } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
-import { PRODUCT_ATTRIBUTE_IMAGE_SELECT } from '@/features/catalogue/domain/image-inheritance';
+import { PRODUCT_ATTRIBUTE_IMAGE_SELECT } from '@/features/catalogue/shared';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 
 export async function getPurchaseDetail(id: string, user?: SessionUser) {

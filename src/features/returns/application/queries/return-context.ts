@@ -4,7 +4,7 @@ import { prisma } from '@/lib/db';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
 import { dec, money } from '@/lib/money';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
-import { LINE_STATUS_LABELS } from '@/features/orders/domain/status';
+import { LINE_STATUS_LABELS } from '@/features/orders/shared';
 import { REFUNDABLE_ORDER_STATUSES, RETURN_HOME_STATUSES } from '../commands/process-return';
 
 export async function getReturnContext(orderId: string, user: SessionUser) {

@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
 import { requireStoreAccess } from '@/lib/auth/session';
 import { approveAdjustmentSchema, createAdjustmentSchema, deleteAdjustmentDraftSchema, postAdjustmentSchema, reverseAdjustmentSchema, updateAdjustmentDraftSchema } from '@/features/inventory/schemas/inventory.schema';
-import { approveAdjustment, createAdjustment, deleteAdjustmentDraft, postAdjustment, reverseAdjustment, updateAdjustmentDraft } from '@/features/inventory/application/adjustments';
+import { approveAdjustment, createAdjustment, deleteAdjustmentDraft, postAdjustment, reverseAdjustment, updateAdjustmentDraft } from '@/features/inventory/application/commands/adjustments';
 
 export const createAdjustmentAction = guardedAction(
   { permissions: ['inventory.adjust'], schema: createAdjustmentSchema, module: 'inventory', action: 'ADJUST', entityType: 'InventoryAdjustment' },

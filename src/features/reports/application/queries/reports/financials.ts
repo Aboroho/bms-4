@@ -5,7 +5,7 @@ import { dec, money } from '@/lib/money';
 import { businessDateKey } from '@/lib/dates';
 import type { SessionUser } from '@/lib/auth/session';
 import { reportBySlug } from '@/features/reports/domain/report-catalogue';
-import { computeOrderProfitSnapshot } from '@/features/orders/domain/profit';
+import { computeOrderProfitSnapshot } from '@/features/orders/shared';
 import type { ReportFilters, ReportRange, ReportResult } from '../../report-engine';
 import { toStr } from './sales';
 import { pct } from './inventory';

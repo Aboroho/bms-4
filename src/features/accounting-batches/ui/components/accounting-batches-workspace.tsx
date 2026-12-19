@@ -13,7 +13,7 @@ import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { createAccountingBatchAction } from '@/features/accounting-batches/server/actions';
-import { EXPENSE_TYPES } from '@/features/expenses/domain/types';
+import { EXPENSE_TYPES } from '@/features/expenses/shared';
 import { formatDate, formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 import { generateIdempotencyKey } from '@/lib/utils';

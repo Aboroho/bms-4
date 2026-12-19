@@ -1,7 +1,12 @@
 import { defineConfig } from 'vitest/config';
+import react from '@vitejs/plugin-react';
 import path from 'node:path';
 
 export default defineConfig({
+  // The app tsconfig keeps `jsx: preserve` for Next; shared feature barrels
+  // re-export ui/*.tsx, so the React plugin must compile JSX before Vite's
+  // import analysis sees it (same rationale as vitest.ui.config.mts).
+  plugins: [react()],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, 'src'),

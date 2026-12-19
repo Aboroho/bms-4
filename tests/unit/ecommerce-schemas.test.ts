@@ -1,14 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  createEcommerceSiteSchema,
-  ecommerceCartQuoteSchema,
-  ecommercePlaceOrderSchema,
-  ecommerceRegisterSchema,
-  ecommerceProfilePatchSchema,
-  ecommerceInventoryQuerySchema,
-  shippingRulesSchema,
-  updateEcommerceSiteSchema,
-} from '@/features/ecommerce/schemas/ecommerce.schema';
+import { createEcommerceSiteSchema, ecommerceCartQuoteSchema, ecommercePlaceOrderSchema, ecommerceRegisterSchema, ecommerceProfilePatchSchema, ecommerceInventoryQuerySchema, shippingRulesSchema, updateEcommerceSiteSchema } from '@/features/ecommerce/shared';
 
 describe('Ecommerce request schemas', () => {
   it('validates site identity and requires an HTTPS public URL', () => {

@@ -11,15 +11,8 @@ import {
   unallocatePaymentSchema,
   verifyPaymentSchema,
 } from '@/features/payments/schemas/payments.schema';
-import {
-  importCourierPayment,
-  recordCourierPayment,
-  resyncCourierPayment,
-  setPaymentOrderIncluded,
-  syncCourierPayments,
-  unallocatePayment,
-  verifyCourierPayment,
-} from '@/features/payments/service';
+import { importCourierPayment, resyncCourierPayment, syncCourierPayments, verifyCourierPayment } from '@/features/payments/application/commands/payment-sync';
+import { recordCourierPayment, setPaymentOrderIncluded, unallocatePayment } from '@/features/payments/application/commands/payment-allocation';
 
 const refresh = (paymentId?: string) => {
   revalidatePath('/payments');

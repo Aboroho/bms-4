@@ -4,8 +4,8 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/shared/page-header';
 import { RackPageHeader, type RackSectionKey } from '@/features/inventory/ui/components//rack-page-header';
 import { ReadyParcelWorkspace } from '@/features/inventory/ui/components//ready-parcel-workspace';
-import { getRackStoreSelection } from '@/features/inventory/application/queries/rack-queries';
-import { getReadyParcelPageData } from '@/features/inventory/application/ready-parcel';
+import { getRackStoreSelection } from '@/features/inventory/server';
+import { getReadyParcelPageData } from '@/features/inventory/server';
 import { requireUser, getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Ready Parcel' };

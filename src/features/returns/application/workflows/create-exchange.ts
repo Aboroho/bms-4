@@ -7,9 +7,9 @@ import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { dec, money } from '@/lib/money';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import type { PermissionKey } from '@/lib/permissions';
-import { rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/application/commands/order-lines';
-import { recalculateOrderFinancials } from '@/features/financials/application/workflows/recalculation';
-import { applyLineTransitions } from '@/features/orders/application/commands/order-lines';
+import { rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/server';
+import { recalculateOrderFinancials } from '@/features/financials/server';
+import { applyLineTransitions } from '@/features/orders/server';
 import type { CreateExchangeOrderInput } from '@/features/returns/schemas/returns.schema';
 
 /**
@@ -68,7 +68,7 @@ export async function createExchangeOrder(
     const claimed = await tx.order.updateMany({ where: { id: original.id, version: original.version }, data: { version: { increment: 1 } } });
     if (claimed.count !== 1) throw new VersionConflictError('original order');
 
-    const created = await import('@/features/orders/service').then((module) => module.createOrder(
+    const created = await import('@/features/orders/server').then((module) => module.createOrder(
       user,
       {
         storeId: input.storeId,

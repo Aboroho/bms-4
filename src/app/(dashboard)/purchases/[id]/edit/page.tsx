@@ -3,9 +3,9 @@ import { notFound } from 'next/navigation';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { PurchaseForm, type PurchaseFormInitial } from '@/features/purchases/ui/components//purchase-form';
-import { getPurchaseDetail } from '@/features/purchases/service';
-import { activeSupplierOptions } from '@/features/suppliers/service';
-import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/domain/image-inheritance';
+import { getPurchaseDetail } from '@/features/purchases/server';
+import { activeSupplierOptions } from '@/features/suppliers/server';
+import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
 import { toDateInputValue } from '@/lib/dates';
 
 export const metadata: Metadata = { title: 'Edit purchase' };

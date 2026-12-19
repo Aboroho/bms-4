@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { FormField } from '@/components/shared/form-field';
 import { DistrictSelect, UpazilaSelect } from '@/components/shared/location-selects';
 import { lookupCustomersAction, searchCustomersAction } from '@/features/customers/server/actions';
-import type { CustomerMatch } from '@/features/customers/service';
+import type { CustomerMatch } from '@/features/customers/server';
 import { formatPhone, isValidPhone } from '@/lib/validation/phone';
 import { formatRelative } from '@/lib/dates';
 import { findDistrict } from '@/lib/geo/bd-locations';

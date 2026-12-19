@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { zipSync, strToU8 } from 'fflate';
-import type { ReportResult } from '@/features/reports/engine';
+import type { ReportResult } from '@/features/reports/application/report-engine';
 import { formatMoney } from '@/lib/money';
 
 /**

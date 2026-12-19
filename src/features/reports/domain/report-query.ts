@@ -1,4 +1,4 @@
-import type { ReportFilters } from '@/features/reports/engine';
+import type { ReportFilters } from '@/features/reports/application/report-engine';
 
 /**
  * Serialises the active report filters back into the query string the export

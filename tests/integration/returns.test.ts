@@ -2,37 +2,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
-import { createProduct } from '@/features/catalogue/service';
-import { getAvailability } from '@/features/inventory/application/movement.service';
-import { bulkChangeStatus, previewBulkStatus } from '@/features/orders/application/commands/order-bulk';
-import {
-  assertOrderEditable,
-  changeOrderStatus,
-  createOrder,
-  deleteCancelledOrder,
-  markOrderDispatched,
-  recordCollectedAmount,
-  recordLineStatusChanges,
-  resolveDeliveryAttention,
-  updateOrder,
-} from '@/features/orders/service';
-import { bookConsignment, cancelConsignment, processCourierWebhook, recordManualConsignment, simulateDemoCourierTick, syncCourierStatus } from '@/features/courier/service';
+import { createProduct } from '@/features/catalogue/server';
+import { getAvailability } from '@/features/inventory/server';
+import { bulkChangeStatus, previewBulkStatus } from '@/features/orders/server';
+import { assertOrderEditable, changeOrderStatus, createOrder, deleteCancelledOrder, markOrderDispatched, recordCollectedAmount, recordLineStatusChanges, resolveDeliveryAttention, updateOrder } from '@/features/orders/server';
+import { bookConsignment, cancelConsignment, processCourierWebhook, recordManualConsignment, simulateDemoCourierTick, syncCourierStatus } from '@/features/courier/server';
 import { demoWebhookPayload, demoWebhookSignature } from '@/integrations/courier/demo';
-import {
-  cancelExchange,
-  cancelExchangeOrder,
-  createExchangeOrder,
-  createReturn,
-  getExchangeDraft,
-  getReturnContext,
-  listReturns,
-  markReturned,
-  receiveExchangeGoods,
-  recordRefund,
-  recordReturnAwareLineChanges,
-  returnsAndExchanges,
-} from '@/features/returns/service';
-import type { CreateExchangeOrderInput } from '@/features/returns/schemas/returns.schema';
+import { cancelExchange, cancelExchangeOrder, createExchangeOrder, createReturn, getExchangeDraft, getReturnContext, listReturns, markReturned, receiveExchangeGoods, recordRefund, recordReturnAwareLineChanges, returnsAndExchanges } from '@/features/returns/server';
+import type { CreateExchangeOrderInput } from '@/features/returns/shared';
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;

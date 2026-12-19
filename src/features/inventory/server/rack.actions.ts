@@ -14,7 +14,7 @@ import {
   deleteRack,
   renumberRack,
   transferRackStock,
-} from '@/features/inventory/application/racks';
+} from '@/features/inventory/application/commands/racks';
 import {
   createRackOutPlan,
   getRackCardDetails,

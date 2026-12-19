@@ -2,9 +2,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
-import { createProduct } from '@/features/catalogue/service';
-import { createOrder } from '@/features/orders/service';
-import { pendingOrdersForPhone } from '@/features/customers/service';
+import { createProduct } from '@/features/catalogue/server';
+import { createOrder } from '@/features/orders/server';
+import { pendingOrdersForPhone } from '@/features/customers/server';
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;

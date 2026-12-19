@@ -1,7 +1,7 @@
 import 'server-only';
 import { prisma } from '@/lib/db';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
-import { getAvailability } from '@/features/inventory/application/movement.service';
+import { getAvailability } from '@/features/inventory/server';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import { getCachedOrderIdByCode, getOrderDetailAggregate, loadOrderActivityLogs } from '@/features/orders/infrastructure/cache/order-cache';
 

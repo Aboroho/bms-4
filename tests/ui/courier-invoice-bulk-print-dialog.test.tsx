@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { searchCourierInvoiceOrdersAction } from '@/features/pos/server/actions';
+import { searchCourierInvoiceOrdersAction } from '@/features/pos/server';
 import { CourierInvoiceBulkPrintDialog } from '@/features/pos/ui/components//courier-invoice-bulk-print-dialog';
-import { DEFAULT_INVOICE_SETTINGS } from '@/features/pos/schemas/invoice-settings.schema';
+import { DEFAULT_INVOICE_SETTINGS } from '@/features/pos/shared';
 
 vi.mock('@/features/pos/server/actions', () => ({
   searchCourierInvoiceOrdersAction: vi.fn(),

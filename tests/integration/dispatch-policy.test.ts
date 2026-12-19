@@ -2,25 +2,15 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createPurchaseMovementReference, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
-import { createProduct } from '@/features/catalogue/service';
-import { applyMovements, getAvailability } from '@/features/inventory/application/movement.service';
-import { bookConsignment, resumeBookedOrder } from '@/features/courier/service';
+import { createProduct } from '@/features/catalogue/server';
+import { applyMovements, getAvailability } from '@/features/inventory/server';
+import { bookConsignment, resumeBookedOrder } from '@/features/courier/server';
 import { DomainError } from '@/lib/errors';
 import { withTransaction } from '@/lib/db-utils';
-import {
-  changeOrderStatus,
-  createOrder,
-  deleteCancelledOrder,
-  getOrderDetail,
-  listOrders,
-  markOrderDispatched,
-  recordCollectedAmount,
-  recordLineStatusChanges,
-  updateOrder,
-} from '@/features/orders/service';
-import { allowedLineTransitions, deriveOrderStatus, POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/domain/status';
-import { getReturnContext } from '@/features/returns/service';
-import { orderProfitDetail } from '@/features/reports/application/queries/order-profit';
+import { changeOrderStatus, createOrder, deleteCancelledOrder, getOrderDetail, listOrders, markOrderDispatched, recordCollectedAmount, recordLineStatusChanges, updateOrder } from '@/features/orders/server';
+import { allowedLineTransitions, deriveOrderStatus, POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/shared';
+import { getReturnContext } from '@/features/returns/server';
+import { orderProfitDetail } from '@/features/reports/server';
 
 /*
  * Dispatch policy (2026-12-14).
@@ -420,7 +410,7 @@ describe('returns, exchanges and money on a dispatched order', () => {
     });
     expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 0, complete: 2 });
 
-    const { createReturn } = await import('@/features/returns/service');
+    const { createReturn } = await import('@/features/returns/application/commands/process-return');
     await createReturn(admin, {
       orderId: created.id,
       lines: [{ orderLineId: line.id, quantity: 1 }],

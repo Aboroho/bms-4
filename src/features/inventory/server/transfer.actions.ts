@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
 import { requireStoreAccess } from '@/lib/auth/session';
 import { createTransferSchema, reverseTransferSchema } from '@/features/inventory/schemas/transfer.schema';
-import { createTransfer, reverseTransfer } from '@/features/inventory/application/transfers';
+import { createTransfer, reverseTransfer } from '@/features/inventory/application/commands/transfers';
 
 const paths = (id?: string) => {
   revalidatePath('/transfers');

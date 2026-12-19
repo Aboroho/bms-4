@@ -35,8 +35,8 @@ vi.mock('@/features/inventory/server/ready-parcel.actions', () => ({
 
 import { ReadyParcelWorkspace } from '@/features/inventory/ui/components//ready-parcel-workspace';
 import { lineStatusSummary, rowTargets } from '@/features/orders/ui/components//order-list-card';
-import type { OrderListRow } from '@/features/orders/service';
-import type { ReadyParcelEntryView, ReadyParcelPageData } from '@/features/inventory/domain/ready-parcel.types';
+import type { OrderListRow } from '@/features/orders/server';
+import type { ReadyParcelEntryView, ReadyParcelPageData } from '@/features/inventory/shared';
 
 afterEach(() => {
   cleanup();

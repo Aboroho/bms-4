@@ -2,8 +2,9 @@ import type { Metadata } from 'next';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { ProductForm } from '@/features/catalogue/ui/components//product-form';
-import { getCatalogueOptions } from '@/features/catalogue/application/queries';
-import { getProductDetail, costVisible } from '@/features/catalogue/service';
+import { getCatalogueOptions } from '@/features/catalogue/server';
+import { getProductDetail } from '@/features/catalogue/server';
+import { costVisible } from '@/features/catalogue/shared';
 import { prisma } from '@/lib/db';
 import { loadOr404 } from '@/lib/not-found';
 

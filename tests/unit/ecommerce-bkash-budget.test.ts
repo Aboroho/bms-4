@@ -62,7 +62,7 @@ vi.mock('@/features/ecommerce/infrastructure/credentials', () => ({
   sha256: (value: string) => `sha256:${value}`,
 }));
 
-import { BkashProviderError, createBkashProviderPayment, testBkashCredentials } from '@/features/ecommerce/infrastructure/bkash';
+import { BkashProviderError, createBkashProviderPayment, testBkashCredentials } from '@/features/ecommerce/server';
 
 function makeConfig(siteId: string, environment: TestConfig['bkashEnvironment'] = 'SANDBOX', appKey = 'shared-app-key'): TestConfig {
   return {

@@ -9,10 +9,11 @@ import { nextDocumentNumber } from '@/lib/documents';
 import { dec, money } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
-import { assertOrderNotCancelledExchange, recordLineStatusChangesTx, recalculateOrderTotals, type LineStatusChange } from '@/features/orders/service';
-import { lockCourierPaymentRow, lockInStorePaymentRow, lockOrderRow } from '@/features/financials/application/workflows/recalculation';
-import { canTransitionLine, LINE_STATUS_LABELS } from '@/features/orders/domain/status';
-import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/domain/policies/order-status.policy';
+import { assertOrderNotCancelledExchange } from '@/features/orders/shared';
+import { recordLineStatusChangesTx, recalculateOrderTotals, type LineStatusChange } from '@/features/orders/server';
+import { lockCourierPaymentRow, lockInStorePaymentRow, lockOrderRow } from '@/features/financials/server';
+import { canTransitionLine, LINE_STATUS_LABELS } from '@/features/orders/shared';
+import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/shared';
 import type { CreateReturnInput, RecordRefundInput } from '@/features/returns/schemas/returns.schema';
 
 /** Route external order-line changes through the return audit and store rules. */

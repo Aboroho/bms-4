@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { PageHeader } from '@/components/shared/page-header';
 import { Button } from '@/components/ui/button';
 import { EcommerceSiteList } from '@/features/ecommerce/ui/components//admin';
-import { listEcommerceSitesPage } from '@/features/ecommerce/service';
+import { listEcommerceSitesPage } from '@/features/ecommerce/server';
 import { requirePermission } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Ecommerce sites' };

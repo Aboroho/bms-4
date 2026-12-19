@@ -5,7 +5,7 @@ import { prisma } from '@/lib/db';
 import { isUniqueConstraintError } from '@/lib/db-utils';
 import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
-import { refreshAccountingBatchSummary } from '@/features/financials/application/workflows/recalculation';
+import { refreshAccountingBatchSummary } from '@/features/financials/server';
 import { deleteExpenseSchema, validatedCreateExpenseSchema, validatedUpdateExpenseSchema } from '@/features/expenses/schemas/expenses.schema';
 import { EXPENSE_SELECT, ExpenseRecord, requireExpensePermission } from './queries';
 

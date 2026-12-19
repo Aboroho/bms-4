@@ -1,18 +1,18 @@
 import 'server-only';
-import type { CourierStatus, OrderLineStatus, OrderStatus } from '@prisma/client';
+import type { OrderLineStatus, OrderStatus } from '@prisma/client';
 import { type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
-import { DomainError, ForbiddenError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
+import { DomainError, ForbiddenError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
-import { applyMovements } from '@/features/inventory/application/movement.service';
-import type { MovementInput } from '@/features/inventory/domain/types';
+import { applyMovements } from '@/features/inventory/server';
+import type { MovementInput } from '@/features/inventory/shared';
 import { canTransitionOrder, POST_DISPATCH_ORDER_STATUSES, lineStatusForOrderTarget, ORDER_STATUS_LABELS, permissionForLineTransition } from '@/features/orders/domain/status';
 import { applyLineTransitions, rederiveOrderStatus as rederiveOrderStatusTx, splitLineTx } from '@/features/orders/application/commands/order-lines';
-import { recalculateOrderFinancials } from '@/features/financials/application/workflows/recalculation';
+import { recalculateOrderFinancials } from '@/features/financials/server';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import { hasOrderStatusOverride } from '@/lib/permissions';
-import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/infrastructure/tracking';
+import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/server';
 import { ORDER_WORKFLOW_TARGETS, assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
 import { PRE_DISPATCH_LINE_STATUSES } from '@/features/orders/domain/status';
 import { loadOrderForTransition, readyParcelMovementIds, requirePermission } from './order-transitions';
@@ -387,11 +387,5 @@ export async function recordLineStatusChangesTx(
  */
 export async function splitOrderLine(tx: Tx, input: { lineId: string; quantity: number; status: OrderLineStatus; label?: string }) {
   return splitLineTx(tx, { lineId: input.lineId, quantity: input.quantity, status: input.status, label: input.label });
-}
-
-export async function rederiveOrderStatus(tx: Tx, orderId: string, options: { user?: SessionUser | null; reason: string }) {
-  const result = await rederiveOrderStatusTx(tx, orderId, { user: options.user ?? null, reason: options.reason });
-  if (result) await recalculateOrderFinancials(tx, orderId);
-  return result;
 }
 

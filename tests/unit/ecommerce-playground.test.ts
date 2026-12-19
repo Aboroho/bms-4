@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getEcommercePlaygroundRoutes } from '@/features/ecommerce/domain/playground-catalog';
+import { getEcommercePlaygroundRoutes } from '@/features/ecommerce/shared';
 
 const mocks = vi.hoisted(() => {
   class TestApiRequestError extends Error {
@@ -35,7 +35,7 @@ vi.mock('@/lib/api/http', () => ({
 }));
 vi.mock('@/lib/api/cors', () => ({ withApiCors: (handler: (request: Request) => Response | Promise<Response>) => handler }));
 vi.mock('@/lib/ecommerce/api', () => ({ handleEcommerceApiRequest: mocks.handleApi }));
-vi.mock('@/features/ecommerce/service', () => ({
+vi.mock('@/features/ecommerce/server', () => ({
   createShortLivedPlaygroundCredential: mocks.createCredential,
   deleteShortLivedPlaygroundCredential: mocks.deleteCredential,
 }));

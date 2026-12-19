@@ -94,7 +94,7 @@ vi.mock('@/features/ecommerce/infrastructure/webhook-security', () => ({
   postEcommerceWebhook: async () => { mocks.deliveries += 1; return 204; },
 }));
 
-import { processEcommerceTrackingRetries } from '@/features/ecommerce/infrastructure/tracking';
+import { processEcommerceTrackingRetries } from '@/features/ecommerce/server';
 
 function makeRecord(overrides: Partial<TestRecord> = {}): TestRecord {
   return {

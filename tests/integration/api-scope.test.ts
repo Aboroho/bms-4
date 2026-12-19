@@ -3,7 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import { serializeSignedCookie } from 'better-call';
 import { createTestClient } from './setup';
 import { createCategory, createPurchaseMovementReference, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
-import { createProduct } from '@/features/catalogue/service';
+import { createProduct } from '@/features/catalogue/server';
 import { handleApiV1Request } from '@/lib/api/v1/router';
 
 const testRequestContext = vi.hoisted(() => ({

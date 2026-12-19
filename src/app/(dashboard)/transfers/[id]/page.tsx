@@ -7,7 +7,7 @@ import { StatusBadge } from '@/components/shared/status-badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TransferActions } from '@/features/inventory/ui/components//transfer-actions';
-import { getTransferDetail } from '@/features/inventory/application/transfers';
+import { getTransferDetail } from '@/features/inventory/server';
 import { formatDateTime } from '@/lib/dates';
 import { loadOr404 } from '@/lib/not-found';
 

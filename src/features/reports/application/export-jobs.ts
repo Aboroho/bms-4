@@ -5,7 +5,7 @@ import { prisma } from '@/lib/db';
 import type { SessionUser } from '@/lib/auth/session';
 import { ForbiddenError, NotFoundError, DomainError } from '@/lib/errors';
 import { raiseNotification } from '@/lib/notifications';
-import { canRunReport, runReport, scopeReportFilters, type ReportFilters, type ReportRange } from '@/features/reports/engine';
+import { canRunReport, runReport, scopeReportFilters, type ReportFilters, type ReportRange } from '@/features/reports/application/report-engine';
 import { exportBytes, reportFileName, type ExportFormat } from '@/features/reports/server/report-export';
 import { reportBySlug } from '@/features/reports/domain/report-catalogue';
 

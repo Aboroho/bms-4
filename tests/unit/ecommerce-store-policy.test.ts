@@ -1,11 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  buildAssociatedAvailabilityMap,
-  findConfiguredOrderStore,
-  isAggregateStockSufficient,
-  storefrontOrderStatus,
-  sumAssociatedAvailable,
-} from '@/features/ecommerce/domain/policies/store.policy';
+import { buildAssociatedAvailabilityMap, findConfiguredOrderStore, isAggregateStockSufficient, storefrontOrderStatus, sumAssociatedAvailable } from '@/features/ecommerce/shared';
 
 describe('Ecommerce store policy', () => {
   it('sums only Available quantities from active associated stores', () => {

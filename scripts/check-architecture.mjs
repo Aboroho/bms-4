@@ -169,7 +169,8 @@ function isApprovedAppTarget(spec, feature) {
     spec.startsWith(`${base}/ui/`) ||
     spec.startsWith(`${base}/schemas`) ||
     spec === `${base}/schemas` ||
-    spec.startsWith(`${base}/server/actions`)
+    spec.startsWith(`${base}/server/actions`) ||
+    (/^@\/features\/[^/]+\/server\/[\w.-]+\.actions$/.test(spec) && spec.startsWith(`${base}/server/`))
   );
 }
 
@@ -198,11 +199,14 @@ for (const file of srcFiles) {
     // -- resolve alias imports to graph nodes (src only) -------------------
     if (kind === 'type') {
       // keep boundary rules below, but do not add graph edges for types
+    } else if (/^src\/features\/[^/]+\/(server|shared)\.ts$/.test(modulePath(file))) {
+      // barrel files are re-export hubs; their edges are not cycle-relevant
     } else if (spec.startsWith('@/')) {
       const target = path.join(SRC, spec.slice(2));
       for (const cand of [target + '.ts', target + '.tsx', path.join(target, 'index.ts'), path.join(target, 'index.tsx')]) {
         if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
-          neighbors.add(modulePath(cand));
+          const candPath = modulePath(cand);
+          if (!/^src\/features\/[^/]+\/(server|shared)\.ts$/.test(candPath)) neighbors.add(candPath);
           break;
         }
       }
@@ -230,22 +234,52 @@ for (const file of srcFiles) {
 
     // -- R1: cross-feature boundaries --------------------------------------
     const crossMatch = /^@\/features\/([^/]+)(\/.*)?$/.exec(spec);
+    // Client files (feature ui, components/, 'use client' app files) may only
+    // use the client-approved targets, whoever imports them.
+    if (crossMatch && !feat && client && crossMatch[1]) {
+      const targetFeature = crossMatch[1];
+      const base = `@/features/${targetFeature}`;
+      const serverActionsPath =
+        spec === `${base}/server/actions` || /^@\/features\/[^/]+\/server\/[\w.-]+\.actions$/.test(spec);
+      const ok =
+        spec === `${base}/shared` ||
+        spec === `${base}/domain` ||
+        spec.startsWith(`${base}/domain/`) ||
+        spec.startsWith(`${base}/ui/`) ||
+        serverActionsPath ||
+        (kind === 'type' && spec === `${base}/server`);
+      if (!ok) {
+        report(
+          file,
+          'R1-cross-feature',
+          spec === `${base}/server`
+            ? `client file imports server barrel '${spec}' as a value (use 'shared' or server actions)`
+            : `client file must import approved interface, got '${spec}'`,
+        );
+      }
+    }
     if (crossMatch && feat && crossMatch[1] !== feat) {
       const targetFeature = crossMatch[1];
       if (client) {
-        // client files may use shared + domain (+ server actions RPC stubs)
+        // client files may use shared + domain + ui, and may import server
+        // action files as RPC stubs. Type-only imports may reference the
+        // server barrel (erased at compile time); value imports may not.
+        const base = `@/features/${targetFeature}`;
+        const serverActionsPath =
+          spec === `${base}/server/actions` || /^@\/features\/[^/]+\/server\/[\w.-]+\.actions$/.test(spec);
         const ok =
-          spec === `@/features/${targetFeature}/shared` ||
-          spec === `@/features/${targetFeature}/domain` ||
-          spec.startsWith(`@/features/${targetFeature}/domain/`) ||
-          spec.startsWith(`@/features/${targetFeature}/ui/`) ||
-          spec.startsWith(`@/features/${targetFeature}/server/actions`);
+          spec === `${base}/shared` ||
+          spec === `${base}/domain` ||
+          spec.startsWith(`${base}/domain/`) ||
+          spec.startsWith(`${base}/ui/`) ||
+          serverActionsPath ||
+          (kind === 'type' && spec === `${base}/server`);
         if (!ok) {
           report(
             file,
             'R1-cross-feature',
-            client && spec === `@/features/${targetFeature}/server`
-              ? `client file imports server barrel '${spec}' (use 'shared')`
+            spec === `${base}/server`
+              ? `client file imports server barrel '${spec}' as a value (use 'shared' or server actions)`
               : `client file must import approved interface, got '${spec}'`,
           );
         }

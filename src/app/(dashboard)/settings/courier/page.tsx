@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { CourierSettings } from '@/features/courier/ui/components//courier-settings';
 import { DemoSimulator } from '@/features/courier/ui/components//demo-simulator';
 import { CourierEventList } from '@/features/courier/ui/components//courier-event-list';
-import { demoParcelsAwaitingEvent, getCourierSettings, recentCourierEvents } from '@/features/courier/service';
+import { demoParcelsAwaitingEvent, getCourierSettings, recentCourierEvents } from '@/features/courier/server';
 
 export const metadata: Metadata = { title: 'Courier settings' };
 

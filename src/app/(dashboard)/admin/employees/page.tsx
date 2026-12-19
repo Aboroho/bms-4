@@ -6,7 +6,7 @@ import { SectionTabs } from '@/components/shared/section-tabs';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Badge } from '@/components/ui/badge';
 import { EmployeeDialog } from '@/features/admin/ui/components//employee-dialog';
-import { listEmployees, listUsers } from '@/features/admin/service';
+import { listEmployees, listUsers } from '@/features/admin/server';
 import { formatDate } from '@/lib/dates';
 
 export const metadata: Metadata = { title: 'Employees' };

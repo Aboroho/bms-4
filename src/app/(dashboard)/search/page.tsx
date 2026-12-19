@@ -6,7 +6,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { EmptyState } from '@/components/ui/empty-state';
-import { searchGlobalExact } from '@/features/search/application/queries/search';
+import { searchGlobalExact } from '@/features/search/server';
 import { OrderSearchCard } from '@/features/search/ui/components//order-search-card';
 import { MobileProductCard } from '@/features/inventory/ui/components//inventory-table';
 

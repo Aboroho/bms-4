@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { SectionTabs } from '@/components/shared/section-tabs';
-import { getPriceTagSettings } from '@/features/pos/application/queries';
+import { getPriceTagSettings } from '@/features/pos/server';
 import { PriceTagSettingsForm } from '@/features/pos/ui/components//price-tag-settings-form';
 
 export const metadata: Metadata = { title: 'Price tag settings' };

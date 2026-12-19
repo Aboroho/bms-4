@@ -8,7 +8,7 @@ import { resolveNotificationTx } from '@/lib/notifications';
 import { IN_FLIGHT_LINE_STATUSES } from '@/features/orders/domain/status';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import { canResolveDeliveryAttention } from '@/features/orders/domain/permissions';
-import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/infrastructure/tracking';
+import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/server';
 import { assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
 
 /**

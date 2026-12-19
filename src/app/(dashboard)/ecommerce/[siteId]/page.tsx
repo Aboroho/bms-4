@@ -4,7 +4,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { EcommerceSiteNav } from '@/features/ecommerce/ui/components//admin';
-import { getEcommerceSiteAdmin } from '@/features/ecommerce/service';
+import { getEcommerceSiteAdmin } from '@/features/ecommerce/server';
 import { requirePermission } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Ecommerce site' };

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createUserContext, resetDatabase, unique } from '../helpers/factories';
-import { createSupplier, deleteSupplier, getSupplier, listSuppliers, setSupplierActive, updateSupplier } from '@/features/suppliers/service';
+import { createSupplier, deleteSupplier, getSupplier, listSuppliers, setSupplierActive, updateSupplier } from '@/features/suppliers/server';
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;

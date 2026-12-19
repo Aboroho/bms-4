@@ -4,8 +4,8 @@ import { PageHeader } from '@/components/shared/page-header';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EcommerceSiteNav } from '@/features/ecommerce/ui/components//admin';
-import { getEcommerceSiteAnalytics } from '@/features/ecommerce/application/queries/analytics';
-import { getEcommerceSiteAdmin } from '@/features/ecommerce/service';
+import { getEcommerceSiteAnalytics } from '@/features/ecommerce/server';
+import { getEcommerceSiteAdmin } from '@/features/ecommerce/server';
 import { requirePermission } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Ecommerce site analytics' };

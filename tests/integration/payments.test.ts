@@ -2,22 +2,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
-import { createProduct } from '@/features/catalogue/service';
-import { createOrder, setCourierStatusFromProvider } from '@/features/orders/service';
-import { computeOrderProfitSnapshot } from '@/features/orders/domain/profit';
-import {
-  getCourierPayment,
-  getCourierPaymentReconciliationDetails,
-  importCourierPayment,
-  listCourierPayments,
-  paymentQuickCounts,
-  paymentWarnings,
-  recordCourierPayment,
-  resyncCourierPayment,
-  syncCourierPayments,
-  setPaymentOrderIncluded,
-  unallocatePayment,
-} from '@/features/payments/service';
+import { createProduct } from '@/features/catalogue/server';
+import { createOrder, setCourierStatusFromProvider } from '@/features/orders/server';
+import { computeOrderProfitSnapshot } from '@/features/orders/shared';
+import { getCourierPayment, getCourierPaymentReconciliationDetails, importCourierPayment, listCourierPayments, paymentQuickCounts, paymentWarnings, recordCourierPayment, resyncCourierPayment, syncCourierPayments, setPaymentOrderIncluded, unallocatePayment } from '@/features/payments/server';
 import { demoPaymentSnapshot, demoProvider } from '@/integrations/courier/demo';
 import type { CourierPaymentSnapshot } from '@/integrations/courier/types';
 import { encryptCourierSecret } from '@/lib/courier-credentials';

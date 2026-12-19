@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { attributeImageMap, resolveVariantImage } from '@/features/catalogue/domain/image-inheritance';
+import { attributeImageMap, resolveVariantImage } from '@/features/catalogue/shared';
 
 /**
  * The inheritance ladder is what makes an attribute photo worth setting: it has

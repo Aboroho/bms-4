@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isCalendarDate, isFutureBusinessDate, nextBusinessDateInput, synchronizeHoldUntilNote } from '@/features/orders/domain/hold-until';
+import { isCalendarDate, isFutureBusinessDate, nextBusinessDateInput, synchronizeHoldUntilNote } from '@/features/orders/shared';
 
 describe('order Hold until dates', () => {
   it('accepts only real YYYY-MM-DD calendar dates', () => {

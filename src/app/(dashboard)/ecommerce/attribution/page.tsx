@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { PageHeader } from '@/components/shared/page-header';
 import { EcommerceAttributionCorrectionForm } from '@/features/ecommerce/ui/components//admin';
-import { listEcommerceSites } from '@/features/ecommerce/service';
+import { listEcommerceSites } from '@/features/ecommerce/server';
 import { requirePermission } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Ecommerce attribution corrections' };

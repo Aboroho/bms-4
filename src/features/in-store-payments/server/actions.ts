@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
 import { addInStorePaymentOrdersSchema, createInStorePaymentSchema, removeInStorePaymentOrdersSchema } from '@/features/in-store-payments/schemas/in-store-payments.schema';
-import { addOrdersToInStorePayment, createInStorePayment, removeOrdersFromInStorePayment } from '@/features/in-store-payments/service';
+import { addOrdersToInStorePayment, createInStorePayment, removeOrdersFromInStorePayment } from '@/features/in-store-payments/application/commands';
 
 function refresh(paymentId?: string) {
   revalidatePath('/in-store-payments');

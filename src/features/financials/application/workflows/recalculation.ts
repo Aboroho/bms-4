@@ -2,7 +2,7 @@ import 'server-only';
 
 import type { Prisma } from '@prisma/client';
 import type { Tx } from '@/lib/db';
-import { computeOrderProfitSnapshot } from '@/features/orders/domain/profit';
+import { computeOrderProfitSnapshot } from '@/features/orders/shared';
 import { dec, money } from '@/lib/money';
 
 export const ORDER_FINANCIAL_SELECT = {

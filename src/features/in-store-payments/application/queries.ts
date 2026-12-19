@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import type { SessionUser } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
-import { computeOrderProfitSnapshot } from '@/features/orders/domain/profit';
+import { computeOrderProfitSnapshot } from '@/features/orders/shared';
 
 export async function listInStorePayments(user: SessionUser) {
   requireInStorePermission(user, 'payments.in_store.view');

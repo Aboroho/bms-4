@@ -1,9 +1,9 @@
 import { timingSafeEqual } from 'node:crypto';
 import { apiFailure, apiSuccess } from '@/lib/api/http';
 import { withApiCors } from '@/lib/api/cors';
-import { processEcommerceTrackingRetries } from '@/features/ecommerce/infrastructure/tracking';
-import { processEcommerceTrackingEventRetries } from '@/features/ecommerce/application/event-tracking';
-import { pruneEcommerceVisitorSessions } from '@/features/ecommerce/application/queries/analytics';
+import { processEcommerceTrackingRetries } from '@/features/ecommerce/server';
+import { processEcommerceTrackingEventRetries } from '@/features/ecommerce/server';
+import { pruneEcommerceVisitorSessions } from '@/features/ecommerce/server';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;

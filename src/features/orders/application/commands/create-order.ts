@@ -12,14 +12,14 @@ import { businessDateKey, parseBusinessDate } from '@/lib/dates';
 import { isFutureBusinessDate, synchronizeHoldUntilNote } from '@/features/orders/domain/hold-until';
 import { normalizePhone } from '@/lib/validation/phone';
 import { canonicalDistrict } from '@/lib/geo/bd-locations';
-import { getAvailability } from '@/features/inventory/application/movement.service';
+import { getAvailability } from '@/features/inventory/server';
 import { priceOrder } from '@/features/orders/domain/pricing';
 import { deriveOrderStatus } from '@/features/orders/domain/status';
-import { recalculateOrderFinancials } from '@/features/financials/application/workflows/recalculation';
+import { recalculateOrderFinancials } from '@/features/financials/server';
 import { type SessionUser } from '@/lib/auth/session';
 import type { CreateOrderInput } from '@/features/orders/schemas/orders.schema';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas/orders.schema';
-import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/infrastructure/tracking';
+import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/server';
 
 export type EcommerceOrderCreateContext = {
   /** Derived from the authenticated Ecommerce API credential; never from the request body. */
@@ -260,7 +260,7 @@ export async function createOrder(
           }))
         : [];
     if (openingMovements.length > 0) {
-      const { applyMovements } = await import('@/features/inventory/application/movement.service');
+      const { applyMovements } = await import('@/features/inventory/server');
       await applyMovements(tx, openingMovements, { actorId: user.id, actorName: user.name, referenceLabel: order.code });
     }
 

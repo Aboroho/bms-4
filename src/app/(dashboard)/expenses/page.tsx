@@ -3,7 +3,7 @@ import { Receipt } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
 import { requirePermission } from '@/lib/auth/session';
 import { ExpensesWorkspace } from '@/features/expenses/ui/components//expenses-workspace';
-import { listExpenseSalaryUsers, listExpenses } from '@/features/expenses/service';
+import { listExpenseSalaryUsers, listExpenses } from '@/features/expenses/server';
 
 export const metadata: Metadata = { title: 'Expenses' };
 

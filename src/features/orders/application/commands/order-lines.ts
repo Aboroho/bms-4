@@ -4,8 +4,8 @@ import type { OrderLineStatus, Prisma } from '@prisma/client';
 import type { Tx } from '@/lib/db';
 import { ConflictError, DomainError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { dec, money } from '@/lib/money';
-import { applyMovements, validateMovements } from '@/features/inventory/application/movement.service';
-import type { MovementInput } from '@/features/inventory/domain/types';
+import { applyMovements, validateMovements } from '@/features/inventory/server';
+import type { MovementInput } from '@/features/inventory/shared';
 import { canTransitionLine, deriveOrderStatus, RESERVING_LINE_STATUSES } from '@/features/orders/domain/policies/order-status.policy';
 
 /**
