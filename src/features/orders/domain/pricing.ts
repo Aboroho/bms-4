@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import { dec, discountAmount, lineAmount, money, sum, type DecimalValue } from '@/lib/money';
 
 /**

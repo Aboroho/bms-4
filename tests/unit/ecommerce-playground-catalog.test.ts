@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/server/openapi';
+import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/domain/openapi';
 import { getEcommercePlaygroundRoutes } from '@/features/ecommerce/domain/playground-catalog';
 
 describe('Ecommerce OpenAPI-driven playground catalog', () => {

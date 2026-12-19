@@ -193,8 +193,12 @@ for (const file of srcFiles) {
   const neighbors = new Set();
 
   for (const { spec, kind } of imports) {
+    // Type-only edges are erased at runtime; R7 tracks runtime cycles only.
+    // (they are still validated for boundaries by the other rules)
     // -- resolve alias imports to graph nodes (src only) -------------------
-    if (spec.startsWith('@/')) {
+    if (kind === 'type') {
+      // keep boundary rules below, but do not add graph edges for types
+    } else if (spec.startsWith('@/')) {
       const target = path.join(SRC, spec.slice(2));
       for (const cand of [target + '.ts', target + '.tsx', path.join(target, 'index.ts'), path.join(target, 'index.tsx')]) {
         if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
@@ -359,7 +363,9 @@ for (const file of srcFiles) {
 for (const file of srcFiles) {
   const name = path.basename(file);
   const stem = name.replace(/\.(ts|tsx)$/, '');
-  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(stem)) {
+  // Kebab-case segments optionally separated by dots for layer markers
+  // (`order-status.policy.ts`, `expenses.schema.ts`, `movement.service.ts`).
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*(\.[a-z0-9]+(-[a-z0-9]+)*)*$/.test(stem)) {
     report(file, 'R8-naming', `file name '${name}' is not kebab-case`);
   }
   if (/^use[A-Z]/.test(stem) && !/^use-[a-z0-9-]+$/.test(stem)) {

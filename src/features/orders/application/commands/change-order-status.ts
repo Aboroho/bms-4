@@ -14,7 +14,8 @@ import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import { hasOrderStatusOverride } from '@/lib/permissions';
 import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/infrastructure/tracking';
 import { ORDER_WORKFLOW_TARGETS, assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
-import { PRE_DISPATCH_LINE } from './update-order';
+import { PRE_DISPATCH_LINE_STATUSES } from '@/features/orders/domain/status';
+import { loadOrderForTransition, readyParcelMovementIds, requirePermission } from './order-transitions';
 import { dispatchOrderTx } from './dispatch-order';
 
 /**
@@ -146,7 +147,7 @@ export async function changeOrderStatus(
        * Cancelled counts as movable here even though it is not a pre-dispatch
        * status. A settled line (delivered, returned, …) is never pulled back.
        */
-      const active = order.lines.filter((line) => PRE_DISPATCH_LINE.includes(line.status) || line.status === 'CANCELLED');
+      const active = order.lines.filter((line) => PRE_DISPATCH_LINE_STATUSES.includes(line.status) || line.status === 'CANCELLED');
       if (active.length === 0) throw new DomainError('There is nothing left to move on this order.', 'NOTHING_TO_MOVE');
       /*
        * This is an order-level move, so the *order* matrix decides whether it is
@@ -394,44 +395,3 @@ export async function rederiveOrderStatus(tx: Tx, orderId: string, options: { us
   return result;
 }
 
-export type OrderForTransition = {
-  id: string;
-  code: string;
-  storeId: string;
-  status: OrderStatus;
-  version: number;
-  readyParcelRackOutBatchId: string | null;
-  isExchange: boolean;
-  courierStatus: CourierStatus;
-  consignment: { id: string; cancelledAt: Date | null } | null;
-  lines: Array<{ id: string; stockItemId: string; status: OrderLineStatus; quantity: number; returnedQuantity: number; exchangedQuantity: number }>;
-};
-
-export async function loadOrderForTransition(tx: Tx, orderId: string): Promise<OrderForTransition> {
-  const order = await tx.order.findUnique({
-    where: { id: orderId },
-    select: {
-      id: true, code: true, storeId: true, status: true, version: true, readyParcelRackOutBatchId: true, isExchange: true, courierStatus: true,
-      consignment: { select: { id: true, cancelledAt: true } },
-      lines: { orderBy: { position: 'asc' }, select: { id: true, stockItemId: true, status: true, quantity: true, returnedQuantity: true, exchangedQuantity: true } },
-    },
-  });
-  if (!order) throw new NotFoundError('Order');
-  return order;
-}
-
-/** Non-empty movementIds identify batches confirmed under the former in-transit-on-pack semantics. */
-export async function readyParcelMovementIds(tx: Tx, orderId: string, batchId: string): Promise<string[]> {
-  const entry = await tx.readyParcelBatchOrder.findFirst({
-    where: { orderId, batchId },
-    select: { movementIds: true },
-  });
-  if (!entry || !Array.isArray(entry.movementIds)) return [];
-  return entry.movementIds.filter((value): value is string => typeof value === 'string');
-}
-
-export function requirePermission(user: SessionUser, permission: string): void {
-  if (!user.isAdministrator && !user.permissions.has(permission as never)) {
-    throw new ForbiddenError(`You need the "${permission}" permission for this action.`);
-  }
-}

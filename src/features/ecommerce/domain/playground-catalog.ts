@@ -1,4 +1,4 @@
-import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/server/openapi';
+import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/domain/openapi';
 
 export type EcommercePlaygroundMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export type EcommercePlaygroundRoute = {

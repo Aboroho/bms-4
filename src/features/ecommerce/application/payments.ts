@@ -20,7 +20,7 @@ import {
 import { decryptEcommerceSecret, encryptEcommerceSecret, sha256 } from '@/features/ecommerce/infrastructure/credentials';
 import type { SessionUser } from '@/lib/auth/session';
 import { recordActivity } from '@/lib/activity';
-import { getEcommercePaymentProviderAdapter } from '@/features/ecommerce/domain/payment-provider';
+import { getEcommercePaymentProviderAdapter } from '@/features/ecommerce/infrastructure/payment-provider';
 
 const PAYMENT_TTL_MS = 15 * 60_000;
 const PAYMENT_REFERENCE_PREFIX = 'EC-';

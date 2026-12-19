@@ -12,7 +12,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { generateIdempotencyKey } from '@/lib/utils';
-import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/server/openapi';
+import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/domain/openapi';
 import { getEcommercePlaygroundRoutes } from '@/features/ecommerce/domain/playground-catalog';
 import {
   correctEcommerceOrderSiteAttributionAction,

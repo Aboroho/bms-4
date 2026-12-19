@@ -10,8 +10,8 @@ import { recalculateOrderFinancials } from '@/features/financials/application/wo
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/infrastructure/tracking';
 import { assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
-import { OrderForTransition, loadOrderForTransition, readyParcelMovementIds, requirePermission } from './change-order-status';
-import { PRE_DISPATCH_LINE } from './update-order';
+import { OrderForTransition, loadOrderForTransition, readyParcelMovementIds, requirePermission } from './order-transitions';
+import { PRE_DISPATCH_LINE_STATUSES } from '@/features/orders/domain/status';
 
 /**
  * Moves an order's lines to Ready to dispatch after a courier booking.
@@ -29,7 +29,7 @@ export async function moveLinesToReady(
   reason: string,
 ): Promise<{ moved: number }> {
   const order = await loadOrderForTransition(tx, orderId);
-  const candidates = order.lines.filter((line) => PRE_DISPATCH_LINE.includes(line.status) && line.status !== 'READY_TO_DISPATCH');
+  const candidates = order.lines.filter((line) => PRE_DISPATCH_LINE_STATUSES.includes(line.status) && line.status !== 'READY_TO_DISPATCH');
   if (candidates.length === 0) return { moved: 0 };
   const results = await applyLineTransitions(tx, { userId: user.id, userName: user.name, isSystem: user.id === null }, {
     orderId,
@@ -57,7 +57,7 @@ export async function markLinesReadyToDispatch(
   detail: { providerName: string; trackingCode?: string | null },
 ): Promise<{ moved: number }> {
   const order = await loadOrderForTransition(tx, orderId);
-  const candidates = order.lines.filter((line) => PRE_DISPATCH_LINE.includes(line.status) && line.status !== 'READY_TO_DISPATCH');
+  const candidates = order.lines.filter((line) => PRE_DISPATCH_LINE_STATUSES.includes(line.status) && line.status !== 'READY_TO_DISPATCH');
   if (candidates.length === 0) return { moved: 0 };
   const results = await applyLineTransitions(tx, { userId: actor.id, userName: actor.name, isSystem: actor.id === null }, {
     orderId: order.id,

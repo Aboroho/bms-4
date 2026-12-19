@@ -13,7 +13,7 @@ import { toCourierStatus } from '@/integrations/courier/status-map';
 import { DEMO_PROVIDER_ID, isCourierDemoAllowed } from '@/integrations/courier/demo';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import { normalizePhone } from '@/lib/validation/phone';
-import { integrationDomainError } from './courier-accounts';
+import { integrationDomainError } from './courier-errors';
 
 export async function bookConsignment(
   user: SessionUser,

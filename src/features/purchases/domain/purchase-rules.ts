@@ -1,5 +1,5 @@
 import 'server-only';
-import { Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import type { PurchaseStatus } from '@prisma/client';
 import { dec } from '@/lib/money';
 

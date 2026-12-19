@@ -10,6 +10,7 @@ import { decryptCourierSecret, encryptCourierSecret } from '@/lib/courier-creden
 import { isCourierDemoAllowed } from '@/integrations/courier/demo';
 import { type SessionUser } from '@/lib/auth/session';
 import { resolveSpecific } from './book-consignment';
+import { integrationDomainError } from './courier-errors';
 import { LEGACY_SECRET_FIELDS, storedCourierField } from '../queries/courier-settings';
 
 /** Save one registered provider account; declared secret values are encrypted before persistence. */
@@ -246,10 +247,3 @@ function encryptCredential(value: string | null): string | null {
   }
 }
 
-export function integrationDomainError(providerName: string, error: CourierIntegrationError): DomainError {
-  const code = error.code ?? (error.status ? `COURIER_HTTP_${error.status}` : 'COURIER_BOOKING_FAILED');
-  return new DomainError(`${providerName}: ${error.message}`, code, {
-    fieldErrors: error.fieldErrors,
-    details: { httpStatus: error.status, retryable: error.retryable, providerCode: error.code },
-  });
-}

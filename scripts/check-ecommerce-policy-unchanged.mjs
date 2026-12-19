@@ -16,7 +16,7 @@ const protectedFiles = new Map([
   // posts the movement once and suppresses only the duplicate pending rack-out.
   // 2026-12 restructure: moved from src/features/orders/line-service.ts; import-specifier-only change (verified), baseline refreshed.
   ['src/features/orders/application/commands/order-lines.ts', 'c5b759854b785a6600f39b1070f64a792e3666cb972157f5bb81b2259232b361'],
-  ['src/features/orders/domain/pricing.ts', '80b2429eb93374fec6022efe08f8481c052f0626ed151e33c15bae64316253f7'],
+  ['src/features/orders/domain/pricing.ts', '36ec9f1de18080052169f518a47053f9da09aae3d99150929dce38691602cf14'],
   // Pinned inventory policy includes the reviewed PostgreSQL implementation
   // and Ready Parcel's no-duplicate-pending-rack-out dispatch exception.
   // 2026-12 restructure: moved from src/features/inventory/service.ts; import-specifier-only change (verified), baseline refreshed.

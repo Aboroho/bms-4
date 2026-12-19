@@ -1,6 +1,9 @@
 import 'server-only';
 
-import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomBytes, timingSafeEqual } from 'node:crypto';
+import { sha256 } from '@/lib/hash';
+
+export { sha256 };
 import { prisma } from '@/lib/db';
 import { ApiRequestError } from '@/lib/api/http';
 
@@ -50,9 +53,6 @@ function encryptionKey(): Buffer {
   return decoded;
 }
 
-export function sha256(value: string): string {
-  return createHash('sha256').update(value, 'utf8').digest('hex');
-}
 
 export function createApiCredentialSecret(mode: 'live' | 'test' = 'live'): string {
   return `ec_${mode}_${randomBytes(32).toString('base64url')}`;

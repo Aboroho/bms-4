@@ -12,7 +12,7 @@ import {
   requireEcommerceScope,
   type EcommerceApiContext,
 } from '@/features/ecommerce/infrastructure/credentials';
-import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/server/openapi';
+import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/domain/openapi';
 import {
   ecommerceAddressSchema,
   ecommerceBkashCheckoutSchema,
