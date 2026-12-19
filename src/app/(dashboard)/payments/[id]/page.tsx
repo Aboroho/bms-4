@@ -10,7 +10,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ReAddPaymentOrderButton, RemovePaymentOrderButton } from '@/features/payments/components/allocate-dialog';
-import { AllocateDeductionDialog } from '@/features/payments/components/payment-match-dialogs';
 import { PaymentWarningChips, ResyncCourierPaymentButton, VerifyPaymentButton } from '@/features/payments/components/payment-sync-dialogs';
 import { getCourierPayment, getCourierPaymentReconciliationDetails, paymentWarnings } from '@/features/payments/service';
 import { dec, formatMoney, money, type Decimal } from '@/lib/money';
@@ -32,9 +31,7 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
   const removedAssociations = payment.associations.filter((association) => !association.isIncluded);
   const matchedCount = matchedAssociations.length;
   const removedCount = removedAssociations.length;
-  const unmatchedCount = reconciliation.error === null
-    ? reconciliation.unmatchedRows.length
-    : payment.unmatchedOrderCount ?? 0;
+  const unmatchedCount = Math.max(reconciliation.unmatchedRows.length, payment.unmatchedOrderCount ?? 0);
   const totalOrderCount = reconciliation.totalOrderCount
     ?? payment.totalOrderCount
     ?? matchedCount + removedCount + unmatchedCount;
@@ -52,9 +49,6 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
     payment.otherCharge,
     payment.returnCharge,
   ]));
-  const allocatedDeductions = money(dec(payment.allocatedDeductions));
-  const remainingDeductions = deductions.minus(allocatedDeductions);
-  const unallocatedDeductions = remainingDeductions.greaterThan(0) ? remainingDeductions : dec(0);
   const warnings = paymentWarnings({ ...payment, unmatchedOrderCount: unmatchedCount });
   const apiReceived = payment.apiTotalReceived
     ?? (!payment.isVerified && dec(payment.amount).greaterThan(0) ? payment.amount : null);
@@ -232,83 +226,60 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
             <CardHeader><CardTitle className="text-base">Unmatched courier consignments</CardTitle></CardHeader>
             <CardContent className="space-y-2">
               <p className="text-xs text-muted-foreground">
-                These are live API references with no eligible exact consignment ID match. They are never saved as local orders and never enter financial calculations.
+                These are the latest saved unmatched consignment details. Resync fetches the current courier detail, matches exact consignment IDs again, and replaces this list. Unmatched consignments are never saved as local orders or included in order totals.
               </p>
               {reconciliation.error ? (
                 <p role="status" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-xs text-muted-foreground">
                   {reconciliation.error}
-                  {payment.unmatchedOrderCount ? ` The last saved reconciliation recorded ${payment.unmatchedOrderCount} unmatched row(s).` : ''}
                 </p>
-              ) : reconciliation.unmatchedRows.length === 0 ? (
-                <EmptyState icon={Wallet} title="No unmatched consignments" description="Every current courier consignment either has an exact system-order match or has already been reconciled." />
+              ) : null}
+              {reconciliation.unmatchedRows.length === 0 ? (
+                unmatchedCount > 0 ? (
+                  <p className="rounded-md border p-3 text-xs text-muted-foreground">{unmatchedCount} unmatched consignment(s) are recorded, but their details are not available in this saved snapshot.</p>
+                ) : reconciliation.hasSavedSnapshot || !reconciliation.error ? (
+                  <EmptyState icon={Wallet} title="No unmatched consignments" description="Every current courier consignment either has an exact system-order match or has already been reconciled." />
+                ) : null
               ) : (
-                <div className="space-y-1.5">
-                  {reconciliation.unmatchedRows.map((record) => (
-                    <div key={record.reference} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs">
-                      <div className="min-w-0 space-y-0.5">
-                        <p className="font-mono font-medium">{record.reference}</p>
-                        <p className="break-all text-muted-foreground">
-                          {record.consignmentId ? `Consignment ${record.consignmentId}` : 'No consignment ID'}
-                          {record.invoice ? ` · invoice ${record.invoice}` : ''}
-                          {record.trackingCode ? ` · tracking ${record.trackingCode}` : ''}
-                        </p>
-                        {record.recipientName || record.recipientPhone ? (
-                          <p className="break-words text-muted-foreground">
-                            {[record.recipientName, record.recipientPhone].filter(Boolean).join(' · ')}
-                          </p>
-                        ) : null}
-                        {record.recipientAddress ? <p className="break-words text-muted-foreground">{record.recipientAddress}</p> : null}
-                        <p className="flex flex-wrap gap-x-2 text-muted-foreground">
-                          {record.status ? <span>Courier delivery: {record.status.toLowerCase().replaceAll('_', ' ')}</span> : null}
-                          {record.totalLot !== null && record.totalLot !== undefined ? <span>Pieces: {record.totalLot}</span> : null}
-                          {record.codAmount !== null && record.codAmount !== undefined ? <span>COD value: {formatMoney(record.codAmount)}</span> : null}
-                          {record.exchange ? <span>Exchange: {record.exchange}</span> : null}
-                        </p>
-                        {record.trackingLink ? <p className="break-all text-muted-foreground">Tracking link: {record.trackingLink}</p> : null}
-                        {record.note ? <p className="break-words text-muted-foreground">Note: {record.note}</p> : null}
-                        {record.createdAt || record.updatedAt ? (
-                          <p className="text-[11px] text-muted-foreground">
-                            {record.createdAt ? `Consignment created ${formatDateTime(record.createdAt)}` : ''}
-                            {record.createdAt && record.updatedAt ? ' · ' : ''}
-                            {record.updatedAt ? `Updated ${formatDateTime(record.updatedAt)}` : ''}
-                          </p>
-                        ) : null}
-                        <p className="text-muted-foreground">{record.reason}</p>
-                      </div>
-                    </div>
-                  ))}
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="bg-muted/40 hover:bg-muted/40">
+                        <TableHead>Order ID (invoice)</TableHead>
+                        <TableHead>Consignment ID</TableHead>
+                        <TableHead>Customer</TableHead>
+                        <TableHead className="text-right">COD</TableHead>
+                        <TableHead className="text-right">Collected</TableHead>
+                        <TableHead className="text-right">Delivery charge</TableHead>
+                        <TableHead className="text-right">COD charge</TableHead>
+                        <TableHead className="text-right">Total received</TableHead>
+                        <TableHead>Reason</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {reconciliation.unmatchedRows.map((record, index) => (
+                        <TableRow key={`${record.invoice ?? record.consignmentId ?? 'unmatched'}-${index}`}>
+                          <TableCell className="font-mono">{record.invoice ?? 'Not reported'}</TableCell>
+                          <TableCell className="font-mono">{record.consignmentId ?? 'Not reported'}</TableCell>
+                          <TableCell>
+                            <p>{record.customerName ?? 'Name not reported'}</p>
+                            <p className="text-[11px] text-muted-foreground">{record.customerPhone ?? 'Phone not reported'}</p>
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">{record.codAmount === null ? 'Not reported' : formatMoney(record.codAmount)}</TableCell>
+                          <TableCell className="text-right tabular-nums">{record.collectedAmount === null ? 'Not reported' : formatMoney(record.collectedAmount)}</TableCell>
+                          <TableCell className="text-right tabular-nums">{record.deliveryCharge === null ? 'Not reported' : formatMoney(record.deliveryCharge)}</TableCell>
+                          <TableCell className="text-right tabular-nums">{record.codCharge === null ? 'Not reported' : formatMoney(record.codCharge)}</TableCell>
+                          <TableCell className="text-right font-medium tabular-nums">{record.totalReceived === null ? 'Not reported' : formatMoney(record.totalReceived)}</TableCell>
+                          <TableCell className="max-w-xs text-xs text-muted-foreground">{record.reason}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
                 </div>
               )}
             </CardContent>
           </Card>
         </TabsContent>
       </Tabs>
-
-      <Card>
-        <CardHeader className="flex-row items-center justify-between space-y-0">
-          <div>
-            <CardTitle className="text-base">Deduction allocation</CardTitle>
-            <p className="text-xs text-muted-foreground">
-              Allocation only affects included matched orders. API-reported charges themselves remain read-only.
-            </p>
-          </div>
-          {canMatch ? (
-            <AllocateDeductionDialog
-              paymentId={payment.id}
-              orders={matchedAssociations.map((association) => ({ id: association.order.id, code: association.order.code }))}
-              unallocated={unallocatedDeductions.toFixed(2)}
-            />
-          ) : null}
-        </CardHeader>
-        <CardContent className="grid gap-2 text-sm sm:grid-cols-3">
-          <SummaryAmount label="Total API deductions" value={deductions} />
-          <SummaryAmount label="Allocated to included orders" value={allocatedDeductions} />
-          <div className={`rounded-md border p-2 ${unallocatedDeductions.greaterThan(0) ? 'border-warning/40 bg-warning/10' : ''}`}>
-            <p className="text-xs text-muted-foreground">Unallocated deductions</p>
-            <p className="font-medium tabular-nums">{formatMoney(unallocatedDeductions)}</p>
-          </div>
-        </CardContent>
-      </Card>
 
       {payment.replaced.length > 0 ? (
         <Card>
@@ -359,6 +330,7 @@ function PaymentOrdersTable({
             <TableHead className="text-right">Courier collected</TableHead>
             <TableHead className="text-right">Courier delivery</TableHead>
             <TableHead className="text-right">Courier COD</TableHead>
+            <TableHead className="text-right">Received from courier</TableHead>
             <TableHead className="pr-6 text-right">Individual P/L</TableHead>
             {canMatch ? <TableHead className="pr-6 text-right">Inclusion</TableHead> : null}
           </TableRow>
@@ -413,6 +385,11 @@ function PaymentOrdersTable({
                     ? <span className="text-muted-foreground">Not reported</span>
                     : formatMoney(association.allocatedCod)}
                 </TableCell>
+                <TableCell className="text-right font-medium tabular-nums">
+                  {association.receivedFromCourier === null
+                    ? <span className="text-muted-foreground">Not reported</span>
+                    : formatMoney(association.receivedFromCourier)}
+                </TableCell>
                 <TableCell className={`pr-6 text-right font-medium tabular-nums ${profit.lessThan(0) ? 'text-destructive' : ''}`}>
                   {formatMoney(profit)}
                   <p className="text-[10px] font-normal text-muted-foreground">
@@ -433,6 +410,9 @@ function PaymentOrdersTable({
           })}
         </TableBody>
       </Table>
+      <p className="px-6 py-2 text-[11px] text-muted-foreground">
+        Received from courier = courier collected − courier delivery charge − courier COD charge. It is not shown when any component was not reported.
+      </p>
     </div>
   );
 }
@@ -502,15 +482,6 @@ function CountRow({ label, value }: { label: string; value: number }) {
       <span className="text-muted-foreground">{label}</span>
       <span className="tabular-nums">{value}</span>
     </p>
-  );
-}
-
-function SummaryAmount({ label, value }: { label: string; value: Decimal }) {
-  return (
-    <div className="rounded-md border p-2">
-      <p className="text-xs text-muted-foreground">{label}</p>
-      <p className="font-medium tabular-nums">{formatMoney(value)}</p>
-    </div>
   );
 }
 

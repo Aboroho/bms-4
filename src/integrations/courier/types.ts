@@ -179,25 +179,18 @@ export type CourierPaymentConsignment = {
   responsePayload?: unknown;
 };
 
-/** A live-only unmatched row. These details are never written as local orders or records. */
-export type CourierPaymentUnmatchedRow = Pick<
-  CourierPaymentConsignment,
-  | 'reference'
-  | 'consignmentId'
-  | 'invoice'
-  | 'trackingCode'
-  | 'trackingLink'
-  | 'recipientName'
-  | 'recipientPhone'
-  | 'recipientAddress'
-  | 'totalLot'
-  | 'codAmount'
-  | 'exchange'
-  | 'status'
-  | 'note'
-  | 'createdAt'
-  | 'updatedAt'
-> & {
+/** Latest unmatched consignment detail saved with its courier payment. */
+export type CourierPaymentUnmatchedRow = {
+  invoice: string | null;
+  consignmentId: string | null;
+  customerName: string | null;
+  customerPhone: string | null;
+  codAmount: string | null;
+  collectedAmount: string | null;
+  deliveryCharge: string | null;
+  codCharge: string | null;
+  /** Collected amount less the per-consignment delivery and COD charges. */
+  totalReceived: string | null;
   reason: string;
 };
 

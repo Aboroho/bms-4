@@ -1138,31 +1138,39 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   {order.paymentAssociations.length > 0 ? (
                     <div className="space-y-1.5 border-t pt-2">
                       <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Payment records</p>
-                      {order.paymentAssociations.map((association) => (
-                        <div key={association.id} className="text-[11px]">
-                          <p className="flex items-center justify-between gap-2">
-                            <span>
-                              {association.courierPayment ? (
-                                <Link href={`/payments/${association.courierPayment.id}`} className="font-mono underline-offset-2 hover:underline">
-                                  Courier · {association.courierPayment.paymentId}
-                                </Link>
-                              ) : association.inStorePayment ? (
-                                <Link href={`/in-store-payments/${association.inStorePayment.id}`} className="font-mono underline-offset-2 hover:underline">
-                                  In-store · {association.inStorePayment.reference}
-                                </Link>
-                              ) : 'Payment record'}
-                            </span>
-                            <span className="tabular-nums">{formatMoney(association.amount)}</span>
-                          </p>
-                          {association.courierPayment ? (
-                            <p className="text-muted-foreground">
-                              {Number(association.allocatedDeduction) > 0
-                                ? `Charges allocated: ${formatMoney(association.allocatedDeduction)}`
-                                : 'No allocated charges'}
+                      {order.paymentAssociations.map((association) => {
+                        const receivedFromCourier = association.courierCollectedAmount === null
+                          || association.courierCollectedAmount === undefined
+                          || association.allocatedDelivery === null
+                          || association.allocatedDelivery === undefined
+                          || association.allocatedCod === null
+                          || association.allocatedCod === undefined
+                          ? null
+                          : dec(association.courierCollectedAmount).minus(association.allocatedDelivery).minus(association.allocatedCod);
+                        return (
+                          <div key={association.id} className="text-[11px]">
+                            <p className="flex items-center justify-between gap-2">
+                              <span>
+                                {association.courierPayment ? (
+                                  <Link href={`/payments/${association.courierPayment.id}`} className="font-mono underline-offset-2 hover:underline">
+                                    Courier · {association.courierPayment.paymentId}
+                                  </Link>
+                                ) : association.inStorePayment ? (
+                                  <Link href={`/in-store-payments/${association.inStorePayment.id}`} className="font-mono underline-offset-2 hover:underline">
+                                    In-store · {association.inStorePayment.reference}
+                                  </Link>
+                                ) : 'Payment record'}
+                              </span>
+                              <span className="tabular-nums">{formatMoney(association.amount)}</span>
                             </p>
-                          ) : null}
-                        </div>
-                      ))}
+                            {association.courierPayment ? (
+                              <p className="text-muted-foreground">
+                                Received from courier: {receivedFromCourier === null ? 'Not reported' : formatMoney(receivedFromCourier)}
+                              </p>
+                            ) : null}
+                          </div>
+                        );
+                      })}
                     </div>
                   ) : order.settlementStatus !== 'NOT_APPLICABLE' ? (
                     <p className="border-t pt-2 text-[11px] text-muted-foreground">Not yet matched to a courier payment. Settlement stays unsettled until it is.</p>

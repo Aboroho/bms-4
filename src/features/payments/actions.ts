@@ -3,7 +3,6 @@
 import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
 import {
-  allocateDeductionSchema,
   importPaymentSchema,
   recordCourierPaymentSchema,
   resyncPaymentSchema,
@@ -13,7 +12,6 @@ import {
   verifyPaymentSchema,
 } from '@/features/payments/schemas';
 import {
-  allocateDeduction,
   importCourierPayment,
   recordCourierPayment,
   resyncCourierPayment,
@@ -93,15 +91,5 @@ export const resyncCourierPaymentAction = guardedAction(
     const result = await resyncCourierPayment(user, input.paymentId);
     refresh(input.paymentId);
     return result;
-  },
-);
-
-export const allocateDeductionAction = guardedAction(
-  { permissions: ['payments.match'], schema: allocateDeductionSchema, module: 'payments', action: 'ALLOCATE_DEDUCTION', entityType: 'Order' },
-  async ({ input, user }) => {
-    await allocateDeduction(user, input);
-    refresh(input.paymentId);
-    revalidatePath(`/orders/${input.orderId}`);
-    return { paymentId: input.paymentId };
   },
 );

@@ -24,6 +24,7 @@ describe('courier payment associated-order details', () => {
       'Courier collected',
       'Courier delivery',
       'Courier COD',
+      'Received from courier',
       'Individual P/L',
     ]) {
       expect(orderTable).toContain(label);
@@ -42,9 +43,25 @@ describe('courier payment associated-order details', () => {
 
   it('selects the per-consignment collection and customer/order details for the page', () => {
     expect(paymentDetailQuery).toContain('courierCollectedAmount: true');
+    expect(paymentDetailQuery).toContain('receivedFromCourier: association.courierCollectedAmount');
+    expect(paymentDetailQuery).toContain('.minus(association.allocatedDelivery).minus(association.allocatedCod)');
     expect(paymentDetailQuery).toContain('customerPhone: true');
     expect(paymentDetailQuery).toContain('deliveryDistrict: true');
     expect(paymentDetailQuery).toContain('consignment: { select: { consignmentId: true } }');
     expect(paymentDetailQuery).not.toContain('trackingCode: true');
+  });
+
+  it('persists and displays the latest unmatched consignment money and contact fields', () => {
+    expect(service).toContain('data: { unmatchedRows: unmatchedRows as Prisma.InputJsonValue }');
+    expect(service).toContain('totalReceived,');
+    for (const label of ['Order ID (invoice)', 'Consignment ID', 'Customer', 'COD', 'Collected', 'Delivery charge', 'COD charge', 'Total received']) {
+      expect(page).toContain(label);
+    }
+    expect(page).toContain('Resync fetches the current courier detail');
+  });
+
+  it('has no manual aggregate deduction-allocation surface or service', () => {
+    expect(page).not.toContain('Deduction allocation');
+    expect(service).not.toContain('allocateDeduction');
   });
 });

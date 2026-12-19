@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { importCourierPaymentAction, resyncCourierPaymentAction, syncCourierPaymentsAction, verifyCourierPaymentAction } from '@/features/payments/actions';
+import type { CourierPaymentUnmatchedRow } from '@/integrations/courier/types';
 
 type Provider = { id: string; name: string; supportsPayments: boolean };
 
@@ -338,13 +339,7 @@ export function ResyncCourierPaymentButton({ paymentId }: { paymentId: string })
     unmatched: number;
     totalOrderCount: number;
     matchedOrders: string[];
-    unmatchedRows: Array<{
-      reference: string;
-      consignmentId: string | null;
-      invoice: string | null;
-      trackingCode: string | null;
-      reason: string;
-    }>;
+    unmatchedRows: CourierPaymentUnmatchedRow[];
   } | null>(null);
 
   const resync = async () => {
@@ -374,7 +369,7 @@ export function ResyncCourierPaymentButton({ paymentId }: { paymentId: string })
           <ul className="list-disc space-y-1 pl-4 text-xs">
             <li>Stale automatic matches will be removed and courier-payment data on those orders cleared.</li>
             <li>Existing non-automatic associations and their recorded amounts remain unchanged.</li>
-            <li>Unmatched courier rows are shown in the results but are not saved as local orders.</li>
+            <li>Unmatched courier details are saved as the latest snapshot, but are not saved as local orders.</li>
             <li>If fetching or validation fails, the payment and its orders remain unchanged.</li>
           </ul>
         }
@@ -389,7 +384,7 @@ export function ResyncCourierPaymentButton({ paymentId }: { paymentId: string })
             <DialogTitle>Payment resync complete</DialogTitle>
             <DialogDescription>
               {result?.matched ?? 0} matched and {result?.unmatched ?? 0} unmatched of {result?.totalOrderCount ?? 0} courier order(s).
-              Unmatched details are transient and were not saved.
+              The latest unmatched details were saved with this payment.
             </DialogDescription>
           </DialogHeader>
           {result ? (
@@ -410,15 +405,15 @@ export function ResyncCourierPaymentButton({ paymentId }: { paymentId: string })
               <TabsContent value="unmatched" className="max-h-64 space-y-2 overflow-y-auto">
                 {result.unmatchedRows.length === 0 ? (
                   <p className="rounded-md border p-3 text-sm text-muted-foreground">No unmatched courier orders.</p>
-                ) : result.unmatchedRows.map((row) => (
-                  <div key={row.reference} className="rounded-md border p-3 text-xs">
-                    <p className="font-mono font-medium">{row.reference}</p>
-                    <p className="break-all text-muted-foreground">
-                      {row.consignmentId ? `Consignment ${row.consignmentId}` : 'No consignment ID'}
-                      {row.invoice ? ` · invoice ${row.invoice}` : ''}
-                      {row.trackingCode ? ` · tracking ${row.trackingCode}` : ''}
+                ) : result.unmatchedRows.map((row, index) => (
+                  <div key={`${row.invoice ?? row.consignmentId ?? 'unmatched'}-${index}`} className="rounded-md border p-3 text-xs">
+                    <p className="font-mono font-medium">Order ID: {row.invoice ?? 'Not reported'}</p>
+                    <p className="break-all text-muted-foreground">Consignment ID: {row.consignmentId ?? 'Not reported'}</p>
+                    <p className="text-muted-foreground">{row.customerName ?? 'Name not reported'} · {row.customerPhone ?? 'Phone not reported'}</p>
+                    <p className="mt-1 text-muted-foreground">
+                      COD {row.codAmount ?? '—'} · Collected {row.collectedAmount ?? '—'} · Delivery {row.deliveryCharge ?? '—'} · COD charge {row.codCharge ?? '—'} · Total received {row.totalReceived ?? '—'}
                     </p>
-                    <p className="text-muted-foreground">{row.reason}</p>
+                    <p className="mt-1 text-muted-foreground">{row.reason}</p>
                   </div>
                 ))}
               </TabsContent>

@@ -2020,12 +2020,13 @@ model CourierPayment {
   matchedOrderCount   Int?
   removedOrderCount   Int?
   unmatchedOrderCount Int?
+  /// The latest unmatched consignment details only; replaced atomically on each complete provider sync.
+  unmatchedRows       Json?
   /// Batch-level courier delivery deductions; this is not a customer's order deliveryCharge.
   deliveryCharge      Decimal?                  @db.Decimal(14, 2)
   codCharge           Decimal?                  @db.Decimal(14, 2)
   otherCharge         Decimal?                  @db.Decimal(14, 2)
   returnCharge        Decimal?                  @db.Decimal(14, 2)
-  allocatedDeductions Decimal                   @default(0) @db.Decimal(14, 2)
   unallocatedAmount   Decimal?                  @db.Decimal(14, 2)
   isVerified          Boolean                   @default(false)
   /// Sum of matched system-order profit/loss; courier settlement totals are not profit.
@@ -2064,13 +2065,10 @@ model OrderPaymentAssociation {
   allocatedCod       Decimal?       @db.Decimal(14, 2)
   allocatedOther     Decimal?       @db.Decimal(14, 2)
   allocatedReturn    Decimal?       @db.Decimal(14, 2)
-  /// Amount of the payment's aggregate deductions allocated to this order (spec 12.4).
-  allocatedDeduction Decimal        @default(0) @db.Decimal(14, 2)
   /// Matching provenance: AUTOMATIC from a valid consignment ID, MANUAL by staff.
   matchedBy          String         @default("MANUAL") @db.VarChar(20)
   /// Courier reference used by staff to reconcile a manual association, if any.
   courierReference   String?        @db.VarChar(80)
-  allocationNote     String?        @db.VarChar(500)
   isActive           Boolean        @default(true)
   /// Inclusion in this payment's financial reconciliation; matching remains active when false.
   isIncluded         Boolean        @default(true)

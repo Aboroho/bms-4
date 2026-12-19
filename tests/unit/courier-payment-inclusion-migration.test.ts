@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 const migration = readFileSync('prisma/migrations/20261213192000_courier_payment_inclusion_and_api_fields/migration.sql', 'utf8');
 const collectionMigration = readFileSync('prisma/migrations/20261213193000_courier_association_collected_amount/migration.sql', 'utf8');
+const unmatchedMigration = readFileSync('prisma/migrations/20261213200000_persist_unmatched_courier_details_remove_manual_deduction_allocation/migration.sql', 'utf8');
 
 describe('courier payment inclusion migration', () => {
   it('backfills legacy removals as audited exclusions without discarding their exact match', () => {
@@ -34,5 +35,15 @@ describe('courier payment inclusion migration', () => {
     expect(migration).toContain('"isIncluded" = TRUE');
     expect(migration).toContain('"isIncluded" = FALSE');
     expect(migration).toContain('"accountingStatus" <> \'ACCOUNTED\' OR "accountingBatchId" IS NOT NULL');
+  });
+
+  it('stores the latest unmatched detail snapshot and removes aggregate deduction-allocation storage', () => {
+    expect(unmatchedMigration).toContain('ADD COLUMN "unmatchedRows" JSONB');
+    expect(unmatchedMigration).toContain('SET "courierDeductionOther" = active_association."allocatedOther"');
+    expect(unmatchedMigration).toContain('DROP COLUMN "allocatedDeductions"');
+    expect(unmatchedMigration).toContain('DROP COLUMN "allocatedDeduction"');
+    expect(unmatchedMigration).toContain('DROP COLUMN "allocationNote"');
+    expect(unmatchedMigration).not.toContain('DROP COLUMN "allocatedDelivery"');
+    expect(unmatchedMigration).not.toContain('DROP COLUMN "allocatedCod"');
   });
 });

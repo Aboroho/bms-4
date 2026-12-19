@@ -159,7 +159,9 @@ const ORDER_DETAIL_SELECT = {
     select: {
       id: true,
       amount: true,
-      allocatedDeduction: true,
+      courierCollectedAmount: true,
+      allocatedDelivery: true,
+      allocatedCod: true,
       matchedBy: true,
       createdAt: true,
       courierPayment: { select: { id: true, paymentId: true, paidAt: true, amount: true, status: true } },

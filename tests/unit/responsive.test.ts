@@ -172,7 +172,6 @@ describe('responsive layout', () => {
     for (const file of [
       'src/features/admin/components/role-editor.tsx',
       'src/features/courier/components/courier-panel.tsx',
-      'src/features/payments/components/payment-match-dialogs.tsx',
       'src/features/returns/components/refunds-panel.tsx',
       'src/features/orders/components/line-outcomes-panel.tsx',
     ]) {

@@ -283,7 +283,6 @@ All routes below are `POST /api/v1/actions/{action}` and take the JSON body show
 | `payments/sync-provider` | `payments.sync` | `{"provider":"steadfast"}` | Existing provider sync summary. |
 | `payments/import-provider-payment` | `payments.create` | `{"provider":"steadfast","paymentId":"PMT-123"}` | `{id,verified,message}`. A complete provider snapshot is imported atomically and matched only by exact provider plus consignment ID. |
 | `payments/verify-provider-payment` | `payments.create` | `{"paymentId":"payment_1"}` | `{verified,message}`. |
-| `payments/allocate-deduction` | `payments.match` | `{"paymentId":"payment_1","orderId":"order_1","amount":"100.00","reason":"Allocate courier fee"}` | `{paymentId}`. Deduction allocation is audited and validated by the service. |
 | `reports/queue-export` | `reports.export`; export execution also needs `reports.view`, profit reports need `reports.profit`, and `purchase-costs` needs `costs.view` | `{"slug":"sales-by-date","format":"csv","from":"2026-12-01","to":"2026-12-09","query":"storeIds=store_1"}` | `{token,queued}`. The v1 wrapper restricts requested store IDs to accessible active stores; omitted scope defaults to the current store for non-admins, while `storeIds=all` is administrator-only. Existing export queue, user ownership, report permissions, and notification behavior apply. |
 | `reports/process-export-queue` | `reports.export` | `{}` | `{processed}`. Runs the existing bounded queue drain; queued reports are still executed using each requester’s current permissions. |
 

@@ -50,10 +50,3 @@ export const importPaymentSchema = z.object({
 export const verifyPaymentSchema = z.object({
   paymentId: z.string().min(1),
 });
-
-export const allocateDeductionSchema = z.object({
-  paymentId: z.string().min(1),
-  orderId: z.string().min(1),
-  amount: requiredMoney,
-  reason: z.string().trim().min(5, 'Give a reason (5+ characters)').max(500),
-});
