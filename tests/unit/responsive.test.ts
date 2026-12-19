@@ -292,7 +292,7 @@ describe('responsive layout', () => {
     expect(expanded).not.toContain('order.customerPhone');
     expect(expanded).not.toContain('order.deliveryAddress');
     expect(expanded).not.toContain('order.refunds');
-    expect(read('src/features/orders/service.ts')).toContain('createdByName: true');
+    expect(read('src/features/orders/application/queries/order-list.ts')).toContain('createdByName: true');
     expect(expanded).not.toContain('truncate');
     expect(expanded).not.toContain('order.settlementStatus');
     expect(expanded).not.toContain('order.collectedAmount');

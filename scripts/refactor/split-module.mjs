@@ -377,6 +377,10 @@ function renderImport(decl, keep) {
   return `${prefix}${parts.join(', ')} from '${modPath}';`;
 }
 
+// Strip comments before identifier scanning so doc-comment mentions do not
+// keep unused imports alive.
+const stripComments = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/g, '$1');
+
 // Figure out which specifiers each group needs (based on the final statement
 // assignment, which is already done).
 for (const decl of importDecls) {
@@ -390,7 +394,7 @@ for (const decl of importDecls) {
   for (const spec of specifiers) {
     const local = spec.kind === 'named' ? spec.local : spec.text;
     const users = groups.filter((g) =>
-      new RegExp(`\\b${local}\\b`).test(g.stmts.map((s) => s.text).join('\n')),
+      new RegExp(`\\b${local}\\b`).test(stripComments(g.stmts.map((s) => s.text).join("\n"))),
     );
     if (users.length === 0) {
       console.log(`  (dropped unused import '${local}' from ${decl.stmt.moduleSpecifier.text})`);
@@ -421,7 +425,7 @@ function relImport(fromPath, toPath) {
 }
 
 for (const g of groups) {
-  const text = g.stmts.map((s) => s.text).join('\n');
+  const text = stripComments(g.stmts.map((s) => s.text).join("\n"));
   const wanted = new Map(); // name -> group path
   for (const [name, targetPath] of nameToGroup) {
     if (targetPath === g.path) continue;
