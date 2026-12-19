@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
-import { InventoryTable, MobileProductCard } from '@/features/inventory/ui/components//inventory-table';
+import { InventoryTable } from '@/features/inventory/ui/components//inventory-table';
+import { MobileProductCard } from '@/features/inventory/ui/components//mobile-product-card';
 import type { ProductStockRow } from '@/features/inventory/server';
 
 const row: ProductStockRow = {
