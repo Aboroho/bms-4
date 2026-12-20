@@ -29,7 +29,29 @@ const ROOT = resolve(process.cwd());
 const PG_PORT = Number(process.env.E2E_PG_PORT ?? 5434);
 const WEB_PORT = Number(process.env.E2E_WEB_PORT ?? 3100);
 const PG_DIR = process.env.E2E_PG_DIR ?? '/tmp/bms-e2e-pg';
-const DATABASE_URL = `postgresql://bms:bmspass@127.0.0.1:${PG_PORT}/bms_e2e_test?schema=public`;
+/**
+ * Isolation contract: the orchestrator only ever talks to a localhost
+ * database whose name contains "e2e" and "test", never port 55439. An
+ * operator-supplied E2E_DATABASE_URL must satisfy the same checks or the
+ * run refuses to start (Stage 2 safety requirement).
+ */
+function assertDisposableUrl(url) {
+  const parsed = new URL(url);
+  if (!['localhost', '127.0.0.1', '::1'].includes(parsed.hostname)) {
+    throw new Error(`E2E refusing non-local database host: ${parsed.hostname}`);
+  }
+  if (parsed.port === '55439') {
+    throw new Error('E2E refusing the documented test service on port 55439.');
+  }
+  const name = decodeURIComponent(parsed.pathname.replace(/^\//, ''));
+  if (!/e2e/i.test(name) || !/test/i.test(name)) {
+    throw new Error(`E2E refusing database "${name}": must contain "e2e" and "test".`);
+  }
+}
+
+const DATABASE_URL = process.env.E2E_DATABASE_URL
+  ?? `postgresql://bms:bmspass@127.0.0.1:${PG_PORT}/bms_e2e_test?schema=public`;
+assertDisposableUrl(DATABASE_URL);
 const CHROMIUM_PATH = '/tmp/chromium';
 const AL_LIBS = '/tmp/al2023/lib';
 
@@ -255,6 +277,7 @@ async function main() {
       ...process.env,
       ...serverEnv,
       E2E_BASE: `http://127.0.0.1:${WEB_PORT}`,
+      E2E_DATABASE_URL: DATABASE_URL,
       E2E_CHROMIUM: CHROMIUM_PATH,
       E2E_AL_LIBS: AL_LIBS,
     },
