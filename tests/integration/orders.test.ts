@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { PrismaClient } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createPurchaseMovementReference, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/server';
@@ -139,14 +139,14 @@ beforeEach(async () => {
 describe('createOrder', () => {
   it('prices the order, snapshots the customer and books stock without touching on-hand', async () => {
     const { id } = await createOrder(clerk, baseOrder());
-    const order = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+    const order = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true, collectable: true } });
 
     expect(order.status).toBe('PENDING');
     expect(order.courierStatus).toBe('NOT_BOOKED');
     expect(order.settlementStatus).toBe('UNSETTLED');
     expect(order.grossAmount.toString()).toBe('2000');
     expect(order.deliveryCharge.toString()).toBe('60');
-    expect(order.customerCollectable.toString()).toBe('2060');
+    expect(order.collectable?.amount.toString()).toBe('2060');
     expect(order.code).toMatch(/^ORD-/);
     expect(order.lines).toHaveLength(1);
     expect(order.lines[0]).toMatchObject({ quantity: 2, status: 'PENDING' });
@@ -186,13 +186,13 @@ describe('createOrder', () => {
       orderDiscountType: 'FIXED',
       orderDiscountValue: '50.00',
     });
-    const order = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+    const order = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true, collectable: true } });
 
     expect(order.lines[0].isPriceOverridden).toBe(true);
     expect(order.lines[0].lineDiscount.toString()).toBe('180');
     expect(order.lines[0].lineTotal.toString()).toBe('1620');
     expect(order.orderDiscountAmount.toString()).toBe('50');
-    expect(order.customerCollectable.toString()).toBe('1630');
+    expect(order.collectable?.amount.toString()).toBe('1630');
   });
 
   it('records a counter sale as handed over: delivered, settled and off the shelf', async () => {
@@ -202,7 +202,10 @@ describe('createOrder', () => {
     expect(detail.status).toBe('DELIVERED');
     expect(detail.settlementStatus).toBe('SETTLED');
     expect(detail.deliveryCharge.toFixed(2)).toBe('0.00');
-    expect(detail.amountPaid?.toFixed(2)).toBe(detail.customerCollectable.toFixed(2));
+    // The counter sale created a full collection; nothing is outstanding.
+    expect(detail.collections.reduce((total, collection) => total + Number(collection.amount), 0).toFixed(2))
+      .toBe(Number(detail.collectable?.amount ?? 0).toFixed(2));
+    expect(detail.collectable?.amount.toNumber()).toBeGreaterThan(0);
     expect(detail.lines.every((line) => line.status === 'DELIVERED')).toBe(true);
 
     // Goods left the shop: On hand drops and nothing is booked.
@@ -1042,7 +1045,8 @@ describe('settlement and courier fields', () => {
     const { id } = await createOrder(clerk, baseOrder());
     await expect(recordCollectedAmount(clerk, id, '5000.00')).rejects.toMatchObject({ code: 'OVER_COLLECTION' });
     await recordCollectedAmount(clerk, id, '2060.00', 'Cash on delivery');
-    expect((await prisma.order.findUniqueOrThrow({ where: { id } })).collectedAmount?.toString()).toBe('2060');
+    const collections = await prisma.orderCollection.findMany({ where: { orderId: id }, select: { amount: true } });
+    expect(collections.reduce((total, collection) => total.plus(collection.amount), new Prisma.Decimal(0)).toString()).toBe('2060');
     await expect(recordCollectedAmount(clerk, id, '-1')).rejects.toMatchObject({ code: 'VALIDATION' });
   });
 
@@ -1541,7 +1545,9 @@ describe('cancelling, reinstating and deleting', () => {
     await expect(deleteCancelledOrder(admin, { orderId: live.id, reason: 'Mistake' })).rejects.toMatchObject({ code: 'NOT_CANCELLED' });
 
     const paid = await createOrder(clerk, { ...baseOrder(), amountPaid: '500.00' });
-    await recordCollectedAmount(admin, paid.id, '100.00', 'Counter payment');
+    // Collections are append-only: reducing the recorded total is refused here.
+    await expect(recordCollectedAmount(admin, paid.id, '100.00', 'Counter payment'))
+      .rejects.toMatchObject({ code: 'VALIDATION' });
     await changeOrderStatus(admin, { orderId: paid.id, status: 'CANCELLED', reason: 'No longer wanted' });
     await expect(deleteCancelledOrder(admin, { orderId: paid.id, reason: 'Tidy up' })).rejects.toMatchObject({ code: 'HAS_MONEY' });
     expect(await prisma.order.findUnique({ where: { id: paid.id } })).not.toBeNull();

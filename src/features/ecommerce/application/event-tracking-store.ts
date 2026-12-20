@@ -45,7 +45,7 @@ export async function enqueueEcommercePurchaseEvent(context: TrackingDeliveryCon
   const order = await prisma.order.findFirst({
     where: { id: orderId, ecommerceOrder: { siteId: context.siteId } },
     select: {
-      id: true, code: true, customerCollectable: true, customerPhone: true, customerAltPhone: true,
+      id: true, code: true, collectable: { select: { amount: true } }, customerPhone: true, customerAltPhone: true,
       ecommerceOrder: { select: { customerAccount: { select: { email: true } } } },
       lines: { select: { sku: true, quantity: true, unitPrice: true }, orderBy: { position: 'asc' } },
     },
@@ -56,7 +56,7 @@ export async function enqueueEcommercePurchaseEvent(context: TrackingDeliveryCon
     event_id: eventId,
     event_time: Math.floor(Date.now() / 1000),
     currency: 'BDT' as const,
-    value: Number(order.customerCollectable),
+    value: Number(order.collectable?.amount ?? 0),
     customer: {
       ...(order.ecommerceOrder?.customerAccount?.email ? { email: order.ecommerceOrder.customerAccount.email } : {}),
       ...(order.customerPhone ? { phone: order.customerPhone } : order.customerAltPhone ? { phone: order.customerAltPhone } : {}),
@@ -64,7 +64,7 @@ export async function enqueueEcommercePurchaseEvent(context: TrackingDeliveryCon
     order: {
       id: order.id,
       code: order.code,
-      value: Number(order.customerCollectable),
+      value: Number(order.collectable?.amount ?? 0),
       currency: 'BDT' as const,
       items: order.lines.map((line) => ({ sku: line.sku, quantity: line.quantity, price: Number(line.unitPrice) })),
     },

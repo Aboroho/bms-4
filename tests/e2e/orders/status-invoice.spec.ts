@@ -108,9 +108,10 @@ test.describe('Order status and invoice document', () => {
       deliveryCharge: '40',
     });
 
-    const order = await one<{ code: string; customercollectable: string; deliverycharge: string; customerphone: string }>(
-      `SELECT code, "customerCollectable" AS customercollectable, "deliveryCharge" AS deliverycharge, "customerPhone" AS customerphone
-         FROM "Order" WHERE id = $1`, [orderId]);
+    const order = await one<{ code: string; collectable: string; deliverycharge: string; customerphone: string }>(
+      `SELECT o.code, oc.amount AS collectable, o."deliveryCharge" AS deliverycharge, o."customerPhone" AS customerphone
+         FROM "Order" o JOIN "OrderCollectable" oc ON oc."orderId" = o.id
+        WHERE o.id = $1`, [orderId]);
 
     // The print route serves the real invoice document (HTML print view — the
     // app has no PDF engine; print-to-PDF happens in the browser).

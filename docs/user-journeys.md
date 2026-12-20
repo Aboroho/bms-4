@@ -75,6 +75,16 @@ This guide describes the operational paths implemented in the App Router and fea
 - An Ecommerce storefront instead uses a site-bound API credential. Site order store, store set, low-stock policy, server-calculated price/shipping, and site-scoped idempotency apply. Website orders run through the normal order transaction.
 - Never embed a BMS integration secret in public storefront JavaScript. The admin playground uses a server-side short-lived test credential when no key is pasted, but test orders can still reserve real inventory and profile writes persist.
 
+## 10. Close a period with payment batches and accounting
+
+1. An operator with `payments.batches.view` opens **Payment Batches**, chooses one store, and sees the store's orders with each rejection reason (not yet delivered/returned, missing a cost snapshot, unresolved profit/loss, already batched).
+2. Selecting eligible orders creates a batch with a `PBT-…` reference. Each member order stores its totals plus the evidence breakdown; the batch header shows the summed collected, charges, refunds, cost and profit/loss.
+3. Normal courier and refund activity continues. If any member order's records change, its snapshot is marked **stale** and the batch cannot be accounted; the operator re-syncs the batch, which recalculates every member snapshot and clears the flags. Snapshots are never silently rewritten.
+4. An order may be removed with a reason (it becomes eligible for a new batch), the batch may be renamed, or an open batch may be deleted to release its orders.
+5. With `accounting_batches.create`, the accountant opens **Accounting Batches**, picks one store and accounting month, and selects unattached payment batches plus unaccounted expenses. Candidates that cannot close are shown with their blockers.
+6. Finalizing the batch with `accounting_batches.finalize` marks it accounted, flips its expenses to Accounted, stores `Σ payment-batch P/L − Σ expenses`, and locks its payment batches against re-sync, removal or deletion.
+7. A mistake is corrected by reopening with `accounting_batches.revert`, a reason, and explicit confirmation. Reopening releases every source and keeps the reversal audit; the historical shell can be deleted, and the corrected sources are closed in a new batch.
+
 ## Recovery principles
 
 When an action fails with a version/state conflict, reload and reconcile the current document rather than replaying the old state blindly. Use the returned domain error, typed reason fields, and audit history to diagnose; do not bypass workflows by editing database rows. For failed courier requests, check whether the provider already accepted the invoice before retrying a booking.

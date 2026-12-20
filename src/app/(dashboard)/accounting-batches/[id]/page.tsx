@@ -22,8 +22,8 @@ export default async function AccountingBatchDetailPage({ params }: { params: Pr
     reference: record.reference,
     accountingPeriod: record.accountingPeriod,
     accountingStatus: record.accountingStatus,
-    totalInStoreProfitLoss: record.totalInStoreProfitLoss.toString(),
-    totalCourierPaymentProfitLoss: record.totalCourierPaymentProfitLoss.toString(),
+    storeName: record.store.name,
+    totalPaymentBatchProfitLoss: record.totalPaymentBatchProfitLoss.toString(),
     totalExpenses: record.totalExpenses.toString(),
     profitLossAmount: record.profitLossAmount.toString(),
     createdByName: record.createdByName,
@@ -33,23 +33,25 @@ export default async function AccountingBatchDetailPage({ params }: { params: Pr
     lastRevertedAt: record.lastRevertedAt?.toISOString() ?? null,
     lastRevertedByName: record.lastRevertedByName,
     lastReversalReason: record.lastReversalReason,
-    courierPayments: record.courierPayments.map((payment) => ({
-      id: payment.id,
-      provider: payment.provider,
-      paymentId: payment.paymentId,
-      status: payment.status,
-      amount: payment.amount.toString(),
-      apiTotalCollected: payment.apiTotalCollected?.toString() ?? null,
-      apiTotalReceived: payment.apiTotalReceived?.toString() ?? null,
-      profitLossAmount: payment.profitLossAmount.toString(),
-      associations: payment.associations,
-    })),
-    inStorePayments: record.inStorePayments.map((payment) => ({
-      id: payment.id,
-      reference: payment.reference,
-      totalCollected: payment.totalCollected.toString(),
-      profitLossAmount: payment.profitLossAmount.toString(),
-      associations: payment.associations,
+    paymentBatches: record.paymentBatches.map((source) => ({
+      id: source.id,
+      reference: source.reference,
+      title: source.title,
+      totalCollected: source.totalCollected.toString(),
+      totalCharges: source.totalCharges.toString(),
+      totalRefunds: source.totalRefunds.toString(),
+      totalProductCost: source.totalProductCost.toString(),
+      profitLossAmount: source.profitLossAmount.toString(),
+      isResolved: source.isResolved,
+      staleOrderCount: source.staleOrderCount,
+      lastSyncedAt: source.lastSyncedAt?.toISOString() ?? null,
+      orderCount: source._count.orders,
+      orders: source.orders.map((order) => ({
+        orderCode: order.orderCode,
+        profitLoss: order.profitLoss?.toString() ?? null,
+        resolved: order.resolved,
+        isStale: order.isStale,
+      })),
     })),
     expenses: record.expenses.map((expense) => ({
       id: expense.id,
@@ -60,8 +62,8 @@ export default async function AccountingBatchDetailPage({ params }: { params: Pr
     })),
   };
   const canFinalize = user.isAdministrator || user.permissions.has('accounting_batches.finalize');
-  const canReverse = user.isAdministrator || user.permissions.has('accounting_batches.revert');
+  const canReopen = user.isAdministrator || user.permissions.has('accounting_batches.revert');
   const canDelete = user.isAdministrator || user.permissions.has('accounting_batches.delete');
 
-  return <AccountingBatchDetailWorkspace batch={batch} canFinalize={canFinalize} canReverse={canReverse} canDelete={canDelete} />;
+  return <AccountingBatchDetailWorkspace batch={batch} canFinalize={canFinalize} canReopen={canReopen} canDelete={canDelete} />;
 }

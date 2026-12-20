@@ -54,34 +54,36 @@ describe('courier payment associated-order details', () => {
     expect(orderTable).toContain('association.order.deliveryDistrict');
     expect(orderTable).toContain('association.order.settlementStatus');
     expect(orderTable).toContain('association.order.status');
-    expect(orderTable).toContain('association.order.amountPaid');
+    expect(orderTable).toContain("association.order.collections.filter((collection) => collection.source !== 'COURIER')");
     expect(orderTable).toContain('const reconciliationDisplay = association.reconciliationDisplay');
     expect(orderTable).toContain('reconciliationDisplay.courierCollected');
     expect(orderTable).toContain('reconciliationDisplay.deliveryCharge');
     expect(orderTable).toContain('reconciliationDisplay.codCharge');
     expect(orderTable).toContain('reconciliationDisplay.receivedFromCourier');
     expect(orderTable).toContain("'Matched order'");
-    expect(orderTable).toContain('association.financials.profitLossAmount');
+    expect(orderTable).toContain('association.financials.profitLoss');
   });
 
   it('selects the per-consignment collection and customer/order details for the page', () => {
-    expect(paymentDetailQuery).toContain('courierCollectedAmount: true');
-    expect(paymentDetailQuery).toContain('receivedFromCourier: hasCourierReportedComponents');
-    expect(paymentDetailQuery).toContain('association.courierCollectedAmount ?? financials.courierCollected');
-    expect(paymentDetailQuery).toContain('association.allocatedDelivery ?? financials.courierDeliveryCharge');
-    expect(paymentDetailQuery).toContain('association.allocatedCod ?? financials.codCharge');
-    expect(paymentDetailQuery).toContain('money(displayCollected.minus(displayDelivery).minus(displayCod))');
+    // The courier's own reported components win; without them the amount the
+    // association still owes is used instead of hiding the received total.
+    expect(paymentDetailQuery).toContain('const courierCollected = hasCourierReportedComponents ? financials.courierCollected : money(association.amount);');
+    expect(paymentDetailQuery).toContain('money(courierCollected.minus(financials.courierDeliveryCharge).minus(financials.courierCodCharge))');
+    expect(paymentDetailQuery).toContain('financials.courierDeliveryCharge');
+    expect(paymentDetailQuery).toContain('financials.courierCodCharge');
     expect(paymentDetailQuery).toContain('customerPhone: true');
     expect(paymentDetailQuery).toContain('deliveryDistrict: true');
-    expect(paymentDetailQuery).toContain('consignment: { select: { consignmentId: true } }');
+    expect(paymentDetailQuery).toContain('consignment: { select: { consignmentId: true, codAmount: true } }');
     expect(paymentDetailQuery).not.toContain('trackingCode: true');
   });
 
   it('uses matched-order financial projections instead of hiding received amounts when courier fields are absent', () => {
-    expect(orderPage).toContain('profitSnapshot.courierCollected.minus(profitSnapshot.courierDeliveryCharge).minus(profitSnapshot.codCharge)');
-    expect(orderPage).toContain("'Matched order projection'");
-    expect(orderPage).toContain('formatMoney(receivedFromCourier)} · {receivedSource}');
-    expect(orderPage).not.toContain("receivedFromCourier === null ? 'Not reported'");
+    // The order financial tab reads the shared financial projection, so a
+    // missing courier report can never blank out money that was received.
+    expect(orderPage).toContain('formatMoney(financials.courierCollected)');
+    expect(orderPage).toContain('formatMoney(financials.netReceived)');
+    expect(orderPage).toContain('Collections, charges &amp; refunds');
+    expect(orderPage).not.toContain('profitSnapshot');
   });
 
   it('persists and displays the latest unmatched consignment money and contact fields', () => {

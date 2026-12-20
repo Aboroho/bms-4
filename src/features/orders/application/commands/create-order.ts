@@ -15,7 +15,7 @@ import { canonicalDistrict } from '@/lib/geo/bd-locations';
 import { getAvailability } from '@/features/inventory/server';
 import { priceOrder } from '@/features/orders/domain/pricing';
 import { deriveOrderStatus } from '@/features/orders/domain/status';
-import { recalculateOrderFinancials } from '@/features/financials/server';
+import { recalculateOrderFinancials, recordOrderCollection, syncOrderCollectable } from '@/features/financials/server';
 import { type SessionUser } from '@/lib/auth/session';
 import type { CreateOrderInput } from '@/features/orders/schemas/orders.schema';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas/orders.schema';
@@ -171,9 +171,6 @@ export async function createOrder(
         orderDiscountValue: input.orderDiscountValue ? dec(input.orderDiscountValue) : null,
         orderDiscountAmount: totals.orderDiscountAmount,
         deliveryCharge: totals.deliveryCharge,
-        customerCollectable: totals.customerCollectable,
-        amountPaid: inStore ? totals.customerCollectable : input.amountPaid ? dec(input.amountPaid) : null,
-        collectedAmount: inStore ? totals.customerCollectable : input.amountPaid ? dec(input.amountPaid) : dec(0),
         isPriceOverridden: input.lines.some((line) => line.discountType === 'FIXED' && dec(line.discountValue ?? 0).greaterThan(0)),
         createdById: user.id,
         createdByName: user.name,
@@ -291,6 +288,42 @@ export async function createOrder(
             ? `Order hold until - ${requestedHoldUntil}`
             : undefined,
     });
+    /*
+     * The authoritative collectable amount and the money actually received are
+     * separate records. A counter sale always collects the full amount at the
+     * counter (Cash unless the cashier picked another method); an online order
+     * records whatever advance the customer paid as one manual collection.
+     */
+    const collectableAmount = await syncOrderCollectable(tx, order.id);
+    if (inStore) {
+      await recordOrderCollection(tx, {
+        orderId: order.id,
+        amount: collectableAmount,
+        source: 'MANUAL',
+        paymentMethod: input.paymentMethod ?? 'CASH',
+        collectedAt: new Date(),
+        metadata: { channel: 'IN_STORE' },
+        actor: { id: user.id, name: user.name },
+      });
+    } else if (input.amountPaid) {
+      const advance = dec(input.amountPaid);
+      if (advance.greaterThan(collectableAmount)) {
+        throw new ValidationError('The advance cannot exceed the amount payable.', {
+          amountPaid: [`At most ${collectableAmount.toFixed(2)} can be paid in advance.`],
+        });
+      }
+      if (advance.greaterThan(0)) {
+        await recordOrderCollection(tx, {
+          orderId: order.id,
+          amount: advance,
+          source: 'MANUAL',
+          paymentMethod: input.paymentMethod ?? 'CASH',
+          collectedAt: new Date(),
+          metadata: { advance: true },
+          actor: { id: user.id, name: user.name },
+        });
+      }
+    }
     if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: order.id } });
     await recordActivity(tx, user, {
       module: 'orders',

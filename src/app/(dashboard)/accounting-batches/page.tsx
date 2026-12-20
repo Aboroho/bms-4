@@ -13,15 +13,16 @@ export default async function AccountingBatchesPage() {
   const canCreate = user.isAdministrator || user.permissions.has('accounting_batches.create');
   const [records, candidates] = await Promise.all([
     listAccountingBatches(user),
-    canCreate ? listAccountingBatchCandidates(user) : Promise.resolve({ courierPayments: [], inStorePayments: [], expenses: [] }),
+    canCreate ? listAccountingBatchCandidates(user) : Promise.resolve({ stores: [], paymentBatches: [], expenses: [] }),
   ]);
   const batches = records.map((batch) => ({
     id: batch.id,
     reference: batch.reference,
     accountingPeriod: batch.accountingPeriod,
     accountingStatus: batch.accountingStatus,
-    totalInStoreProfitLoss: batch.totalInStoreProfitLoss.toString(),
-    totalCourierPaymentProfitLoss: batch.totalCourierPaymentProfitLoss.toString(),
+    storeId: batch.storeId,
+    store: batch.store,
+    totalPaymentBatchProfitLoss: batch.totalPaymentBatchProfitLoss.toString(),
     totalExpenses: batch.totalExpenses.toString(),
     profitLossAmount: batch.profitLossAmount.toString(),
     createdByName: batch.createdByName,
@@ -38,7 +39,7 @@ export default async function AccountingBatchesPage() {
     <div className="space-y-6">
       <PageHeader
         title="Accounting Batches"
-        description="Track monthly reporting periods and lock selected payment and expense snapshots. No journal entries or ledger postings are created."
+        description="Group one store's resolved payment batches and expenses into an accounting period, then finalize to lock the summary. No journal entries or ledger postings are created."
         badge={<Layers className="size-5 text-primary" aria-hidden />}
       />
       <AccountingBatchesWorkspace

@@ -21,7 +21,14 @@ export async function paymentReconciliation(filters: ReportFilters, range: Repor
       amount: true,
       matchedBy: true,
       createdAt: true,
-      order: { select: { code: true, customerCollectable: true, settlementStatus: true } },
+      order: {
+        select: {
+          code: true,
+          settlementStatus: true,
+          collectable: { select: { amount: true } },
+          collections: { select: { amount: true } },
+        },
+      },
       courierPayment: { select: { provider: true, paymentId: true } },
     },
     orderBy: { createdAt: 'desc' },
@@ -33,12 +40,20 @@ export async function paymentReconciliation(filters: ReportFilters, range: Repor
   });
   const unmatchedCount = unmatchedPayments.reduce((count, payment) => count + (payment.unmatchedOrderCount ?? 0), 0);
   const unmatchedReferences = unmatchedPayments.slice(0, 5).map((payment) => `${payment.provider}/${payment.paymentId} (${payment.unmatchedOrderCount ?? 0})`);
+  // Expected is the authoritative collectable amount minus everything already
+  // received; the courier should only ever have collected what is outstanding.
+  const expectedFor = (entry: (typeof associations)[number]) => {
+    const collected = entry.order.collections.reduce((sum, collection) => sum.plus(collection.amount), dec(0));
+    const outstanding = dec(entry.order.collectable?.amount ?? 0).minus(collected);
+    return outstanding.lessThan(0) ? dec(0) : outstanding;
+  };
   const rows = associations.map((entry) => {
-    const difference = dec(entry.order.customerCollectable).minus(dec(entry.amount));
+    const expectedAmount = expectedFor(entry);
+    const difference = expectedAmount.minus(dec(entry.amount));
     return {
       payment: entry.courierPayment ? `${entry.courierPayment.provider}/${entry.courierPayment.paymentId}` : '—',
       order: entry.order.code,
-      expected: toStr(entry.order.customerCollectable),
+      expected: toStr(expectedAmount),
       collected: toStr(entry.amount),
       difference: toStr(difference),
       matchedBy: entry.matchedBy.toLowerCase(),
@@ -46,7 +61,7 @@ export async function paymentReconciliation(filters: ReportFilters, range: Repor
     };
   });
   const totalCollected = associations.reduce((sum, entry) => sum.plus(dec(entry.amount)), dec(0));
-  const totalExpected = associations.reduce((sum, entry) => sum.plus(dec(entry.order.customerCollectable)), dec(0));
+  const totalExpected = associations.reduce((sum, entry) => sum.plus(expectedFor(entry)), dec(0));
   return {
     definition: reportBySlug('payment-reconciliation')!,
     table: {

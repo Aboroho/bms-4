@@ -114,21 +114,31 @@ export async function deliveryPerformance(filters: ReportFilters, range: ReportR
 }
 
 export async function courierCharges(filters: ReportFilters, range: ReportRange): Promise<ReportResult> {
+  /*
+   * Courier charges are OrderCharge records with source COURIER, attributed to a
+   * provider through the order's consignment. That is the same data the courier
+   * synchronization writes, so the report can never drift from the ledger.
+   */
   const orders = await prisma.order.findMany({
     where: orderScope(filters, range, {
       ...(filters.courier ? { consignment: { provider: filters.courier } } : {}),
-      OR: [{ courierDeductionDelivery: { not: null } }, { courierDeductionCod: { not: null } }, { courierDeductionOther: { not: null } }, { courierDeductionReturn: { not: null } }],
+      charges: { some: { source: 'COURIER' } },
     }),
-    select: { courierDeductionDelivery: true, courierDeductionCod: true, courierDeductionOther: true, courierDeductionReturn: true, consignment: { select: { provider: true } } },
+    select: {
+      consignment: { select: { provider: true } },
+      charges: { where: { source: 'COURIER' }, select: { amount: true, chargeType: true } },
+    },
   });
   const map = new Map<string, { delivery: Prisma.Decimal; cod: Prisma.Decimal; other: Prisma.Decimal; returns: Prisma.Decimal; orders: number }>();
   for (const order of orders) {
     const provider = order.consignment?.provider ?? 'Unknown';
     const entry = map.get(provider) ?? { delivery: dec(0), cod: dec(0), other: dec(0), returns: dec(0), orders: 0 };
-    entry.delivery = entry.delivery.plus(dec(order.courierDeductionDelivery));
-    entry.cod = entry.cod.plus(dec(order.courierDeductionCod));
-    entry.other = entry.other.plus(dec(order.courierDeductionOther));
-    entry.returns = entry.returns.plus(dec(order.courierDeductionReturn));
+    for (const charge of order.charges) {
+      if (charge.chargeType === 'COURIER_DELIVERY') entry.delivery = entry.delivery.plus(charge.amount);
+      else if (charge.chargeType === 'COURIER_COD') entry.cod = entry.cod.plus(charge.amount);
+      else if (charge.chargeType === 'COURIER_RETURN') entry.returns = entry.returns.plus(charge.amount);
+      else entry.other = entry.other.plus(charge.amount);
+    }
     entry.orders += 1;
     map.set(provider, entry);
   }

@@ -139,7 +139,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
                     </div>
                     <div className="flex items-center gap-2">
                       <StatusBadge status={order.status} />
-                      <span className="tabular-nums">{formatMoney(order.customerCollectable)}</span>
+                      <span className="tabular-nums">{formatMoney(order.collectable?.amount ?? 0)}</span>
                     </div>
                   </Link>
                 ))}

@@ -61,7 +61,7 @@ export default async function OrderProfitPage({ params }: { params: Promise<{ id
           label={isProfit ? 'Profit' : 'Loss'}
           value={formatMoney(totals.profit.abs())}
           tone={isProfit ? 'success' : 'destructive'}
-          hint={totals.marginOnCollected === null ? 'No collected amount' : `${totals.marginOnCollected}% of collected`}
+          hint={totals.marginOnNetReceived === null ? 'No received amount' : `${totals.marginOnNetReceived}% of net received`}
         />
         <StatCard
           label="Courier charges"
@@ -75,8 +75,12 @@ export default async function OrderProfitPage({ params }: { params: Promise<{ id
           <CardTitle className="text-base">How this number is built</CardTitle>
         </CardHeader>
         <CardContent className="space-y-1.5 text-sm">
-          <Line label="Total collected (pre-collected amount counted once)" value={formatMoney(totals.collected)} />
-          <Line label="+ Captured exchange item cost" value={formatMoney(totals.exchangeItemCost)} />
+          <Line label="Total collected (every source)" value={formatMoney(totals.collected)} />
+          <Line label="− Total charges (courier, manual, system)" value={formatMoney(totals.collected.minus(totals.netReceived))} />
+          <Line label="= Net received" value={formatMoney(totals.netReceived)} />
+          {totals.originalExchangedCost.greaterThan(0) ? (
+            <Line label="+ Original exchanged item cost (captured at exchange creation)" value={formatMoney(totals.originalExchangedCost)} />
+          ) : null}
           {order.mode === 'Online' ? (
             <>
               <Line label="− Courier delivery charge" value={formatMoney(totals.courierDeliveryCharge)} />
@@ -84,8 +88,11 @@ export default async function OrderProfitPage({ params }: { params: Promise<{ id
             </>
           ) : null}
           <Line label="− Qualifying historical item cost" value={formatMoney(totals.productCost)} />
-          {totals.refunds.greaterThan(0) ? <Line label="Refunds tracked separately (not deducted in this P/L)" value={formatMoney(totals.refunds)} /> : null}
+          <Line label="− Refunds" value={formatMoney(totals.refunds)} />
           {totals.customerDeliveryCharge.greaterThan(0) ? <Line label="Customer-billed delivery charge (not deducted)" value={formatMoney(totals.customerDeliveryCharge)} /> : null}
+          {!totals.resolved ? (
+            <p className="text-[11px] text-destructive">{totals.unresolvedReasons.join(' ')}</p>
+          ) : null}
           <div className="mt-2 flex items-center justify-between border-t pt-2 font-semibold">
             <span>{isProfit ? 'Profit' : 'Loss'}</span>
             <span className={`tabular-nums ${isProfit ? 'text-success' : 'text-destructive'}`}>{formatMoney(totals.profit)}</span>
@@ -144,7 +151,7 @@ export default async function OrderProfitPage({ params }: { params: Promise<{ id
       {refunds.length > 0 ? (
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Refunds tracked separately</CardTitle>
+            <CardTitle className="text-base">Refund records</CardTitle>
           </CardHeader>
           <CardContent className="space-y-1.5 text-sm">
             {refunds.map((refund) => (

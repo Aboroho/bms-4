@@ -6,12 +6,12 @@ import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationEr
 import { recordActivity } from '@/lib/activity';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { nextDocumentNumber } from '@/lib/documents';
-import { dec, money } from '@/lib/money';
+import { dec, money, sum } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import { assertOrderNotCancelledExchange } from '@/features/orders/shared';
-import { recordLineStatusChangesTx, recalculateOrderTotals, type LineStatusChange } from '@/features/orders/server';
-import { lockCourierPaymentRow, lockInStorePaymentRow, lockOrderRow } from '@/features/financials/server';
+import { recordLineStatusChangesTx, type LineStatusChange } from '@/features/orders/server';
+import { lockAccountingBatchRow, lockOrderRow, recalculateOrderFinancials } from '@/features/financials/server';
 import { canTransitionLine, LINE_STATUS_LABELS } from '@/features/orders/shared';
 import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/shared';
 import type { CreateReturnInput, RecordRefundInput } from '@/features/returns/schemas/returns.schema';
@@ -137,7 +137,15 @@ export async function recordRefund(
     if (!(await lockOrderRow(tx, input.orderId))) throw new NotFoundError('Order');
     const order = await tx.order.findUnique({
       where: { id: input.orderId },
-      select: { id: true, code: true, storeId: true, status: true, isExchange: true, customerCollectable: true, collectedAmount: true, amountPaid: true, refundedAmount: true },
+      select: {
+        id: true,
+        code: true,
+        storeId: true,
+        status: true,
+        isExchange: true,
+        collections: { select: { amount: true } },
+        refunds: { select: { amount: true } },
+      },
     });
     if (!order) throw new NotFoundError('Order');
     if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
@@ -147,10 +155,12 @@ export async function recordRefund(
       throw new DomainError('A refund can only be recorded once the order has been dispatched or delivered.', 'ORDER_NOT_REFUNDABLE');
     }
 
-    const paid = order.collectedAmount ?? order.amountPaid ?? dec(0);
+    // Refunds are capped by money actually collected (every source), and the
+    // refund records themselves are the authoritative refunded total.
+    const paid = money(sum(order.collections.map((collection) => collection.amount)));
     const amount = money(dec(input.amount));
     if (amount.lessThanOrEqualTo(0)) throw new ValidationError('Enter a refund amount greater than zero.');
-    const alreadyRefunded = money(dec(order.refundedAmount));
+    const alreadyRefunded = money(sum(order.refunds.map((refund) => refund.amount)));
     const nextTotal = money(alreadyRefunded.plus(amount));
     const overcollect = nextTotal.greaterThan(paid);
 
@@ -188,8 +198,7 @@ export async function recordRefund(
       },
       select: { id: true, code: true },
     });
-    await tx.order.update({ where: { id: order.id }, data: { refundedAmount: nextTotal, version: { increment: 1 } } });
-    await recalculateOrderTotals(tx, order.id);
+    await recalculateOrderFinancials(tx, order.id);
     await tx.orderDeliveryLog.create({
       data: { orderId: order.id, event: 'REFUND_RECORDED', detail: `${refund.code} · ${amount.toFixed(2)} via ${input.method}`, actorId: user.id, actorName: user.name },
     });
@@ -214,18 +223,16 @@ export const REFUNDABLE_ORDER_STATUSES: OrderStatus[] = POST_DISPATCH_ORDER_STAT
 
 /** A refund and its order P/L must not land after an associated payment is finalized. */
 async function assertNoAccountedPaymentForRefund(tx: Tx, orderId: string): Promise<void> {
-  const association = await tx.orderPaymentAssociation.findFirst({
-    where: { orderId, isActive: true },
-    select: { courierPaymentId: true, inStorePaymentId: true },
+  // A closed accounting period is immutable. The check reads the order's payment
+  // batch snapshot, which is the source an accounting batch was closed on.
+  const snapshot = await tx.paymentBatchOrder.findUnique({
+    where: { orderId },
+    select: { paymentBatchId: true, paymentBatch: { select: { accountingBatchId: true, accountingBatch: { select: { accountingStatus: true } } } } },
   });
-  if (!association) return;
-  const status = association.courierPaymentId
-    ? await lockCourierPaymentRow(tx, association.courierPaymentId)
-    : association.inStorePaymentId
-      ? await lockInStorePaymentRow(tx, association.inStorePaymentId)
-      : null;
-  if (status === 'ACCOUNTED') {
-    throw new DomainError('A refund cannot be recorded for an order linked to an Accounted payment. Reverse the accounting batch first.', 'ACCOUNTED_PAYMENT_REFUND_BLOCKED');
+  if (!snapshot?.paymentBatch.accountingBatchId) return;
+  const status = await lockAccountingBatchRow(tx, snapshot.paymentBatch.accountingBatchId);
+  if (status?.accountingStatus === 'ACCOUNTED') {
+    throw new DomainError('A refund cannot be recorded for an order in a closed accounting batch. Reopen the accounting batch first.', 'ACCOUNTED_PAYMENT_REFUND_BLOCKED');
   }
 }
 

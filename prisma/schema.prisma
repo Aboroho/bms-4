@@ -183,6 +183,42 @@ enum AccountingStatus {
   ACCOUNTED
 }
 
+/// Where a collection's money came from. Deliberately distinct from how it was paid.
+enum CollectionSource {
+  /// Taken at the counter or entered by staff.
+  MANUAL
+  /// Reported by the courier for its consignment (provider synchronization).
+  COURIER
+  /// Captured by an online payment provider (ecommerce gateway).
+  ONLINE
+}
+
+/// How a collection was paid. Independent of CollectionSource.
+enum PaymentMethod {
+  CASH
+  BKASH
+  NAGAD
+  BANK_TRANSFER
+  OTHER
+}
+
+/// What an order charge is for.
+enum ChargeType {
+  COURIER_DELIVERY
+  COURIER_COD
+  COURIER_OTHER
+  COURIER_RETURN
+  MANUAL
+  SYSTEM
+}
+
+/// Who produced an order charge. Independent of ChargeType.
+enum ChargeSource {
+  COURIER
+  MANUAL
+  SYSTEM
+}
+
 enum ExpenseType {
   ADVERTISEMENT
   SALARY
@@ -418,6 +454,9 @@ model Store {
   movementsOut    InventoryMovement[]   @relation("MovementSourceStore")
   movementsIn     InventoryMovement[]   @relation("MovementDestinationStore")
   orders          Order[]
+  paymentBatches  PaymentBatch[]
+  accountingBatches AccountingBatch[]
+  expenses        Expense[]
   purchases       Purchase[]
   transfersOut    Transfer[]            @relation("TransferFromStore")
   transfersIn     Transfer[]            @relation("TransferToStore")
@@ -1624,29 +1663,16 @@ model Order {
   courierNote  String? @db.VarChar(500)
 
   // money
+  // Pricing inputs. The authoritative collectable amount lives in OrderCollectable,
+  // collections in OrderCollection and charges in OrderCharge; nothing financial is
+  // recomputed from a cached column on this row.
   grossAmount              Decimal  @default(0) @db.Decimal(14, 2)
   lineDiscountTotal        Decimal  @default(0) @db.Decimal(14, 2)
   orderDiscountType        String?  @db.VarChar(10)
   orderDiscountValue       Decimal? @db.Decimal(14, 2)
   orderDiscountAmount      Decimal  @default(0) @db.Decimal(14, 2)
-  /// Customer-facing delivery charge entered with the order; included in customerCollectable.
+  /// Customer-facing delivery charge entered with the order; always zero for in-store sales.
   deliveryCharge           Decimal  @default(0) @db.Decimal(14, 2)
-  customerCollectable      Decimal  @default(0) @db.Decimal(14, 2)
-  amountPaid               Decimal? @db.Decimal(14, 2)
-  collectedAmount          Decimal? @db.Decimal(14, 2)
-  refundedAmount           Decimal  @default(0) @db.Decimal(14, 2)
-  /// Historical replacement-item cost captured when this order is initiated as an exchange.
-  exchangeItemCost           Decimal   @default(0) @db.Decimal(14, 2)
-  exchangeItemCostSnapshotAt DateTime? @db.Timestamptz(3)
-  /// Delivery fee reported/retained by the courier for this order; independent of deliveryCharge.
-  courierDeductionDelivery Decimal? @db.Decimal(14, 2)
-  courierDeductionCod      Decimal? @db.Decimal(14, 2)
-  courierDeductionOther    Decimal? @db.Decimal(14, 2)
-  courierDeductionReturn   Decimal? @db.Decimal(14, 2)
-  /// Persisted order-level profit/loss snapshot. Recomputed when order/payment/refund/courier/line outcomes change.
-  profitLossAmount         Decimal? @db.Decimal(14, 2)
-  profitLossResolved       Boolean  @default(false)
-  resolvedLineItemCost     Decimal? @db.Decimal(14, 2)
   isPriceOverridden        Boolean  @default(false)
 
   /// Independent flag for courier delivery reports that conflict with recorded line outcomes.
@@ -1676,6 +1702,10 @@ model Order {
   labels              OrderLabel[]
   consignment         CourierConsignment?
   paymentAssociations OrderPaymentAssociation[]
+  collectable         OrderCollectable?
+  collections         OrderCollection[]
+  charges             OrderCharge[]
+  paymentBatchOrder   PaymentBatchOrder?
   refunds             Refund[]
   exchangeLinks       ExchangeLink[]            @relation("ExchangeOriginalOrder")
   returnEntries       ReturnEntry[]
@@ -1861,6 +1891,12 @@ model ExchangeLink {
   exchangeOrderId String?
   exchangeOrder   Order?    @relation("ExchangeLinkExchangeOrder", fields: [exchangeOrderId], references: [id])
   quantity        Int
+  /// Historical cost of the original item captured when the exchange was created.
+  /// Immutable: never recomputed from live product costs or from the replacement lines.
+  originalUnitCostSnapshot Decimal? @db.Decimal(14, 2)
+  /// originalUnitCostSnapshot × quantity, captured with the unit snapshot for audit.
+  originalCostSnapshot     Decimal? @db.Decimal(14, 2)
+  costSnapshotAt           DateTime? @db.Timestamptz(3)
   /// PROCESSING → EXCHANGED (original received & accepted) or CANCELLED (replacement cancelled).
   status          String    @default("PROCESSING") @db.VarChar(20)
   transitStoreId  String?
@@ -2028,12 +2064,9 @@ model CourierPayment {
   otherCharge         Decimal?                  @db.Decimal(14, 2)
   returnCharge        Decimal?                  @db.Decimal(14, 2)
   unallocatedAmount   Decimal?                  @db.Decimal(14, 2)
+  /// Courier payments are provider reconciliation records only: they are never
+  /// an accounting source, never carry a P/L, and never hold a batch pointer.
   isVerified          Boolean                   @default(false)
-  /// Sum of matched system-order profit/loss; courier settlement totals are not profit.
-  profitLossAmount       Decimal                   @default(0) @db.Decimal(14, 2)
-  accountingStatus       AccountingStatus          @default(NOT_ACCOUNTED)
-  accountingBatchId      String?
-  accountingBatch        AccountingBatch?          @relation(fields: [accountingBatchId], references: [id], onDelete: SetNull)
   rawPayload          Json?
   metadata            Json?
   createdAt           DateTime                  @default(now()) @db.Timestamptz(3)
@@ -2049,22 +2082,15 @@ model OrderPaymentAssociation {
   id                 String         @id @default(cuid())
   orderId            String
   order              Order          @relation(fields: [orderId], references: [id])
-  /// Exactly one payment owner is set: courierPaymentId or inStorePaymentId.
+  /// Couriers are the only payment owner: in-store sales collect through
+  /// OrderCollection, so no in-store payment record exists to associate.
   courierPaymentId       String?
   courierPayment         CourierPayment? @relation(fields: [courierPaymentId], references: [id])
-  inStorePaymentId       String?
-  inStorePayment         InStorePayment? @relation(fields: [inStorePaymentId], references: [id])
-  /// Shared nullable uniqueness key: populated iff active, enforcing one payment of either type per order.
+  /// Shared nullable uniqueness key: populated iff active, enforcing one courier payment per order.
   activeOrderId      String?        @unique @db.VarChar(191)
   /// System-calculated matched order balance after pre-collection; not a courier-reported amount.
+  /// The authoritative collected/charge amounts live in OrderCollection/OrderCharge.
   amount             Decimal        @db.Decimal(14, 2)
-  /// Explicit per-consignment courier collection; never inferred from the order balance or COD value.
-  courierCollectedAmount Decimal?   @db.Decimal(14, 2)
-  /// Per-order courier delivery deduction; never the customer's Order.deliveryCharge.
-  allocatedDelivery  Decimal?       @db.Decimal(14, 2)
-  allocatedCod       Decimal?       @db.Decimal(14, 2)
-  allocatedOther     Decimal?       @db.Decimal(14, 2)
-  allocatedReturn    Decimal?       @db.Decimal(14, 2)
   /// Matching provenance: AUTOMATIC from a valid consignment ID, MANUAL by staff.
   matchedBy          String         @default("MANUAL") @db.VarChar(20)
   /// Courier reference used by staff to reconcile a manual association, if any.
@@ -2088,31 +2114,141 @@ model OrderPaymentAssociation {
 
   @@index([orderId, isActive])
   @@index([courierPaymentId])
-  @@index([inStorePaymentId])
 }
 
-model InStorePayment {
-  id                String                    @id @default(cuid())
-  reference         String                    @unique @db.VarChar(30)
-  totalCollected    Decimal                   @default(0) @db.Decimal(14, 2)
-  profitLossAmount  Decimal                   @default(0) @db.Decimal(14, 2)
-  accountingStatus  AccountingStatus          @default(NOT_ACCOUNTED)
-  accountingBatchId String?
-  accountingBatch   AccountingBatch?          @relation(fields: [accountingBatchId], references: [id], onDelete: SetNull)
-  createdById       String?
-  createdByName     String?                   @db.VarChar(150)
-  associations      OrderPaymentAssociation[]
-  createdAt         DateTime                  @default(now()) @db.Timestamptz(3)
-  updatedAt         DateTime                  @updatedAt @db.Timestamptz(3)
+/// Authoritative customer-facing amount receivable for an order.
+/// collectable = grossAmount - lineDiscountTotal - orderDiscountAmount + deliveryCharge.
+/// In-store sales always carry a zero delivery charge (enforced server-side).
+model OrderCollectable {
+  id         String   @id @default(cuid())
+  orderId    String   @unique
+  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  amount     Decimal  @db.Decimal(14, 2)
+  computedAt DateTime @db.Timestamptz(3)
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
+}
 
-  @@index([accountingStatus, accountingBatchId])
-  @@index([createdAt])
+/// Money actually received against an order. Append-only: a correction is a new
+/// record (or an explicit void), never an in-place edit of a historical amount.
+model OrderCollection {
+  id            String           @id @default(cuid())
+  orderId       String
+  order         Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  amount        Decimal          @db.Decimal(14, 2)
+  source        CollectionSource
+  paymentMethod PaymentMethod    @default(CASH)
+  /// Stable provider reference (payment id / consignment id / gateway transaction id) for idempotent upserts.
+  sourceKey     String?          @db.VarChar(120)
+  /// Optional human reference supplied by staff (bKash trx id, bank slip number, ...).
+  externalRef   String?          @db.VarChar(120)
+  collectedAt   DateTime         @db.Timestamptz(3)
+  metadata      Json?
+  recordedById  String?
+  recordedByName String?         @db.VarChar(150)
+  createdAt     DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime         @updatedAt @db.Timestamptz(3)
+
+  @@unique([orderId, source, sourceKey])
+  @@index([orderId])
+  @@index([collectedAt])
+}
+
+/// Money retained by a payment provider/courier or otherwise charged against an
+/// order (delivery, COD, return, manual/system adjustments).
+model OrderCharge {
+  id            String       @id @default(cuid())
+  orderId       String
+  order         Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  amount        Decimal      @db.Decimal(14, 2)
+  chargeType    ChargeType
+  source        ChargeSource
+  /// Stable provider reference for idempotent upserts (e.g. courier:payment:consignment:type).
+  sourceKey     String?      @db.VarChar(120)
+  externalRef   String?      @db.VarChar(120)
+  chargedAt     DateTime     @db.Timestamptz(3)
+  metadata      Json?
+  recordedById  String?
+  recordedByName String?     @db.VarChar(150)
+  createdAt     DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime     @updatedAt @db.Timestamptz(3)
+
+  @@unique([orderId, chargeType, sourceKey])
+  @@index([orderId])
+  @@index([chargedAt])
+}
+
+/// A store-scoped, immutable-selection grouping of orders submitted for accounting.
+model PaymentBatch {
+  id                String    @id @default(cuid())
+  reference         String    @unique @db.VarChar(30)
+  title             String?   @db.VarChar(160)
+  storeId           String
+  store             Store     @relation(fields: [storeId], references: [id])
+  /// Set while the batch is submitted to (or locked by) an accounting batch.
+  accountingBatchId String?
+  accountingBatch   AccountingBatch? @relation(fields: [accountingBatchId], references: [id], onDelete: SetNull)
+  totalCollected    Decimal   @default(0) @db.Decimal(14, 2)
+  totalCharges      Decimal   @default(0) @db.Decimal(14, 2)
+  totalRefunds      Decimal   @default(0) @db.Decimal(14, 2)
+  totalProductCost  Decimal   @default(0) @db.Decimal(14, 2)
+  totalOriginalExchangedCost Decimal @default(0) @db.Decimal(14, 2)
+  profitLossAmount  Decimal   @default(0) @db.Decimal(14, 2)
+  /// True when every order in the batch has a fully resolved P/L.
+  isResolved        Boolean   @default(false)
+  /// Number of orders whose persisted snapshot no longer matches the current order data.
+  staleOrderCount   Int       @default(0)
+  lastSyncedAt      DateTime? @db.Timestamptz(3)
+  lastSyncedById    String?
+  lastSyncedByName  String?   @db.VarChar(150)
+  createdById       String?
+  createdByName     String?   @db.VarChar(150)
+  metadata          Json?
+  orders            PaymentBatchOrder[]
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime  @updatedAt @db.Timestamptz(3)
+
+  @@index([storeId, createdAt])
+  @@index([accountingBatchId])
+  @@index([accountingBatchId, isResolved])
+}
+
+/// Per-order snapshot inside a PaymentBatch. The totals are Decimal aggregates and
+/// `breakdown` keeps the immutable JSON evidence the batch was built from.
+model PaymentBatchOrder {
+  id                    String       @id @default(cuid())
+  paymentBatchId        String
+  paymentBatch          PaymentBatch @relation(fields: [paymentBatchId], references: [id], onDelete: Cascade)
+  orderId               String       @unique
+  order                 Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderCode             String       @db.VarChar(30)
+  totalCollected        Decimal      @db.Decimal(14, 2)
+  totalCharges          Decimal      @db.Decimal(14, 2)
+  netReceived           Decimal      @db.Decimal(14, 2)
+  totalRefunds          Decimal      @db.Decimal(14, 2)
+  productCost           Decimal      @db.Decimal(14, 2)
+  originalExchangedCost Decimal      @db.Decimal(14, 2)
+  profitLoss            Decimal      @db.Decimal(14, 2)
+  resolved              Boolean      @default(false)
+  /// Immutable financial breakdown captured at snapshot time.
+  breakdown             Json
+  snapshotAt            DateTime     @db.Timestamptz(3)
+  /// Set when the order changed after the snapshot; resync replaces the snapshot.
+  isStale               Boolean      @default(false)
+  staleReason           String?      @db.VarChar(500)
+  createdAt             DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime     @updatedAt @db.Timestamptz(3)
+
+  @@index([paymentBatchId])
 }
 
 model Expense {
   id                String           @id @default(cuid())
   type              ExpenseType
   amount            Decimal          @db.Decimal(14, 2)
+  /// Store scope. Expenses may only be associated with an accounting batch of the same store.
+  storeId           String
+  store             Store            @relation(fields: [storeId], references: [id])
   notes             String?          @db.VarChar(1000)
   /// Required for SALARY expenses; the referenced system account is preserved by RESTRICT.
   salaryUserId      String?
@@ -2129,6 +2265,7 @@ model Expense {
 
   @@index([accountingStatus, accountingBatchId])
   @@index([createdAt])
+  @@index([storeId, createdAt])
   @@index([salaryUserId])
 }
 
@@ -2138,9 +2275,13 @@ model AccountingBatch {
   /// Calendar accounting period key in YYYY-MM form; not a ledger posting period.
   accountingPeriod              String           @db.VarChar(7)
   accountingStatus              AccountingStatus @default(NOT_ACCOUNTED)
-  totalInStoreProfitLoss        Decimal          @default(0) @db.Decimal(14, 2)
-  totalCourierPaymentProfitLoss Decimal          @default(0) @db.Decimal(14, 2)
+  /// Store scope. Only payment batches and expenses of this store may be associated.
+  storeId                       String
+  store                         Store            @relation(fields: [storeId], references: [id])
+  /// Sum of the associated payment batches' resolved P/L.
+  totalPaymentBatchProfitLoss   Decimal          @default(0) @db.Decimal(14, 2)
   totalExpenses                 Decimal          @default(0) @db.Decimal(14, 2)
+  /// totalPaymentBatchProfitLoss - totalExpenses.
   profitLossAmount              Decimal          @default(0) @db.Decimal(14, 2)
   createdById                   String?
   createdByName                 String?          @db.VarChar(150)
@@ -2151,14 +2292,14 @@ model AccountingBatch {
   lastRevertedById              String?
   lastRevertedByName            String?          @db.VarChar(150)
   lastReversalReason            String?          @db.VarChar(500)
-  inStorePayments               InStorePayment[]
-  courierPayments               CourierPayment[]
+  paymentBatches                PaymentBatch[]
   expenses                      Expense[]
   createdAt                     DateTime         @default(now()) @db.Timestamptz(3)
   updatedAt                     DateTime         @updatedAt @db.Timestamptz(3)
 
   @@index([accountingStatus, createdAt])
   @@index([accountingPeriod])
+  @@index([storeId, accountingStatus])
 }
 
 /// Transactional invalidation queue for the optional Redis order-detail cache.

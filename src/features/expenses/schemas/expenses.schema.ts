@@ -6,6 +6,7 @@ export const expenseTypeSchema = z.enum(EXPENSE_TYPE_VALUES);
 
 const expenseFields = z.object({
   type: expenseTypeSchema,
+  storeId: z.string().trim().min(1, 'Choose a store'),
   amount: requiredMoney.refine((value) => Number(value) > 0, 'Expense amount must be greater than zero.'),
   notes: optionalText(1000),
   salaryUserId: z.string().trim().min(1).nullable().optional().transform((value) => value || null),

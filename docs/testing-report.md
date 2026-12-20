@@ -2,21 +2,21 @@
 
 **Repository snapshot:** 2026-12-13 UTC. Counts below distinguish checks rerun for this snapshot from historical integration results. Explicit user approval is required before connecting to or changing any database; a script's exact-name reset confirmation is only a guard, not authorization.
 
-## Rerun results — 2026-12-20 (refactor session)
+## Rerun results — 2026-12-20 (payment batches / collections session)
 
-All checks below were executed in this workspace on 2026-12-20 UTC against the refactored tree (`arena/fd86352e-bms-4`). No connection was made to any pre-existing database; the browser E2E provisions its own disposable embedded PostgreSQL (port 5434, `/tmp`) and never touches port 55439.
+All checks below were executed in this workspace on 2026-12-20 UTC against the refactored tree (`arena/fd86352e-bms-4`) after the payment-batch, order-collection/charge and store-scoped accounting work landed. No connection was made to any pre-existing database: the integration suite used a disposable `bms_integration_test` cluster in `/tmp`, and the browser E2E provisions its own embedded PostgreSQL on a separate data directory and port. Port 55439 was never touched.
 
 | Suite / check | Result | Notes |
 |---|---|---|
-| Unit + policy | **58 files passed, 1 skipped; 378 tests passed, 1 skipped** (`npm run test:unit`), exit 0 | Includes the ecommerce policy guard (5 pins) and the four new behaviour suites (purchase corrective reversals, payment reconciliation math, Ready Parcel single-writer, checkout idempotency/tracking retries). No database connection. |
+| Unit + policy | **60 files, 59 passed + 1 skipped; 394 tests passed, 1 skipped** (`npx vitest run tests/unit`), exit 0 | Includes the ecommerce policy guard (5 pins), the four refactor behaviour suites, and two new suites for this feature: `order-financials.test.ts` (records → net received / product cost / P&L / outstanding, unresolved handling, settlement derivation, in-store delivery-charge violation) and `payment-batch.test.ts` (eligibility reasons, snapshot breakdown, courier metrics, totals, accounting blockers). No database connection. |
 | UI (jsdom) | **24 files passed; 90 tests passed** (`npm run test:ui`), exit 0 | React plugin required by `vitest.config.ts`; no browser, no database. |
 | TypeScript | `npm run typecheck` exit 0 | Includes `tests/e2e` and `playwright.config.ts`. |
-| ESLint | `npm run lint`: **0 errors, 7 warnings** | The seven warnings are the pre-existing set (responsive-audit unused vars, `<img>` perf). |
-| Architecture checker | `node scripts/check-architecture.mjs` exit 0 — **668 files, 21 features** | R1–R9 with fixtures (`tests/fixtures/architecture`, 17 negative + 1 positive) and `tests/unit/architecture-checker.test.ts`. |
+| ESLint | `npx eslint .`: **0 errors, 10 warnings** | Warnings are the pre-existing `<img>` performance notices in inventory/rack screens; the unused-variable warnings introduced during the refactor were cleaned up. |
+| Architecture checker | `node scripts/check-architecture.mjs` exit 0 — **671 files, 21 features** | R1–R9 with fixtures (`tests/fixtures/architecture`, 17 negative + 1 positive) and `tests/unit/architecture-checker.test.ts`. |
 | Production build | **Passed** (`npm run build`, `DATABASE_URL` set to the disposable E2E database) | Previously recorded as unverified; the E2E orchestrator now builds on every run. |
-| Browser E2E (Playwright) | **40 tests passed (desktop 1280×800 + mobile 390×844), exit 0** (`npm run test:e2e-browser`) | Real Chromium from `@sparticuz/chromium` (npm-hosted). Covers sign-in/wrong-password/guards/sign-out, product create+edit round-trip, order form stages/validation/customer panel/list filters/product picker, nine shell pages without error boundaries, and document-level horizontal-overflow checks at both viewports. Full pipeline: fresh embedded PostgreSQL → migrations (raw SQL, schema-engine binary unreachable) → dev seed → forced-password clear → `next build` → `next start` → both projects → teardown with ports verified free. |
+| Browser E2E (Playwright) | **60 tests passed (58 production + 2 courier; desktop 1280×800 + mobile 390×844), exit 0** (`npm run test:e2e-browser`) | Real Chromium from `@sparticuz/chromium` (npm-hosted). Covers sign-in/wrong-password/guards/sign-out, product create+edit round-trip, order form stages/validation/customer panel/list filters/product picker, nine shell pages without error boundaries, and document-level horizontal-overflow checks at both viewports. Full pipeline: fresh embedded PostgreSQL → migrations (raw SQL, schema-engine binary unreachable) → dev seed → forced-password clear → `next build` → `next start` → both projects → teardown with ports verified free. |
 | HTTP smoke (`scripts/e2e.mjs`) | Not rerun in this session | Superseded for verification purposes by the browser suite above; the script remains available against a running server. |
-| PostgreSQL integration suite | **Not run** | Standing rule: only against a separately authorized disposable database. No authorization was requested or given in this session. |
+| PostgreSQL integration suite | **20 files passed; 385 tests passed**, exit 0 | Disposable `bms_integration_test` on a local `embedded-postgres` cluster; all 10 migrations applied. New `payment-batches.test.ts` (17 tests) covers creation/snapshot totals/breakdown, ineligible and cross-store refusals, double membership, staleness on a money change + re-sync clearing it, order removal, rename/delete, store scoping and permissions, expense creation and accounted immutability, accounting-batch totals and signed P/L, source-readiness refusals, finalize locking its sources, reopen with a reason releasing them, delete rules, candidate listing and per-action permissions. `payments.test.ts` (24 tests) covers the courier record/sync/matching/reconciliation surface on the new records. |
 | Docker Compose runtime | Not run | Docker CLI unavailable. |
 
 ## Recorded results
@@ -53,10 +53,10 @@ The order detail and cache now include the Packaged timestamp/milestone, and cac
 
 ## Coverage map
 
-- Unit: money, dates, Bangladesh phone/location normalization, permission catalogue, order status matrix/pricing/profit, inventory availability, rack policy, courier adapter registry/credentials, Ecommerce policy/schemas/webhook security/tracking, API CORS/HTTP mapping, cache behavior, pagination, upload path containment, and test database URL validation.
-- Integration: admin/auth/API scope, catalogue/customers/suppliers, inventory/adjustments/transfers/racks, Ready Parcel fixed membership/skip/pause/resume/permissions/store scope/allocation reset/package/dispatch and cleanup, purchases, order dispatch/cache/pending orders, courier/payments/returns, and reports.
+- Unit: money, dates, Bangladesh phone/location normalization, permission catalogue, order status matrix/pricing, the order money model and payment-batch domain, inventory availability, rack policy, courier adapter registry/credentials, Ecommerce policy/schemas/webhook security/tracking, API CORS/HTTP mapping, cache behavior, pagination, upload path containment, and test database URL validation.
+- Integration: admin/auth/API scope, catalogue/customers/suppliers, inventory/adjustments/transfers/racks, Ready Parcel fixed membership/skip/pause/resume/permissions/store scope/allocation reset/package/dispatch and cleanup, purchases, order dispatch/cache/pending orders, courier/payments/returns, reports, and payment/accounting batches with expenses (snapshots, staleness, locking, reopen, store scoping).
 - UI: app shell, responsive components, Ecommerce site directory search/status/pagination and reversible deactivation confirmation, priority-template district-rate preview, order form submission/validation, stock badge, exchange and line-outcome panels, inventory cost views, and invoice/picker surfaces.
-- E2E script: route rendering, filtering/forms, exports, role-specific access, and missing-record behavior, but not executed in this audit.
+- E2E script: route rendering, filtering/forms, exports, role-specific access, and missing-record behavior (superseded by the Playwright browser suite).
 
 ## Remaining release checks
 

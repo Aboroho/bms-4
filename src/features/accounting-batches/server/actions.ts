@@ -8,12 +8,16 @@ import {
   deleteAccountingBatchSchema,
   reverseAccountingBatchSchema,
 } from '@/features/accounting-batches/schemas/accounting-batches.schema';
-import { createAccountingBatch, deleteAccountingBatch, finalizeAccountingBatch, reverseAccountingBatch } from '@/features/accounting-batches/application/commands';
+import {
+  createAccountingBatch,
+  deleteAccountingBatch,
+  finalizeAccountingBatch,
+  reopenAccountingBatch,
+} from '@/features/accounting-batches/application/commands';
 
 function refresh(batchId?: string) {
   revalidatePath('/accounting-batches');
-  revalidatePath('/payments');
-  revalidatePath('/in-store-payments');
+  revalidatePath('/payment-batches');
   revalidatePath('/expenses');
   revalidatePath('/orders');
   revalidatePath('/reports');
@@ -38,10 +42,10 @@ export const finalizeAccountingBatchAction = guardedAction(
   },
 );
 
-export const reverseAccountingBatchAction = guardedAction(
-  { permissions: ['accounting_batches.revert'], schema: reverseAccountingBatchSchema, module: 'accounting_batches', action: 'REVERSE', entityType: 'AccountingBatch' },
+export const reopenAccountingBatchAction = guardedAction(
+  { permissions: ['accounting_batches.revert'], schema: reverseAccountingBatchSchema, module: 'accounting_batches', action: 'REOPEN', entityType: 'AccountingBatch' },
   async ({ input, user }) => {
-    const result = await reverseAccountingBatch(user, input);
+    const result = await reopenAccountingBatch(user, input);
     refresh(result.id);
     return result;
   },

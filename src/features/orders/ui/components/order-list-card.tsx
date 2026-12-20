@@ -185,7 +185,7 @@ export function OrderListCard({
 }) {
   const location = [row.deliveryUpazila, row.deliveryDistrict].filter(Boolean).join(', ');
   const lineStatuses = lineStatusSummary(row);
-  const codAmount = formatMoney(row.customerCollectable);
+  const codAmount = formatMoney(row.collectable?.amount ?? 0);
   const bookingDate = row.consignment?.submittedAt ? formatDate(row.consignment.submittedAt) : null;
   const canSelectRow = canSelect && !(row.isExchange && row.status === 'CANCELLED');
 
@@ -332,7 +332,7 @@ export function OrderListCard({
           orderId={row.id}
           code={row.code}
           status={row.status}
-          total={row.customerCollectable.toString()}
+          total={(row.collectable?.amount ?? 0).toString()}
           targets={targets ?? rowTargets(row)}
           warnings={rowWarnings(row)}
         />

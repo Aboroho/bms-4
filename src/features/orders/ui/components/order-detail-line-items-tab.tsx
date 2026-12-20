@@ -5,7 +5,7 @@ import { StatusBadge } from '@/components/shared/status-badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { TabsContent } from '@/components/ui/tabs';
-import { formatMoney, dec } from '@/lib/money';
+import { dec, formatMoney } from '@/lib/money';
 import { OrderLineEditor } from '@/features/orders/ui/components//order-line-editor';
 
 export function OrderDetailLineItemsTab({
@@ -33,7 +33,8 @@ export function OrderDetailLineItemsTab({
                 deliveryCharge={order.deliveryCharge.toString()}
                 orderDiscountType={(order.orderDiscountType as 'FIXED' | 'PERCENT' | null) ?? null}
                 orderDiscountValue={order.orderDiscountValue?.toString() ?? null}
-                amountPaid={order.amountPaid?.toString() ?? null}
+                // What has already come in reduces the amount due on the edited order.
+                amountPaid={order.collections.reduce((total, collection) => total.plus(collection.amount), dec(0)).toString()}
                 lines={orderEditorLines}
                 categories={catalogueOptions.categories}
                 brands={catalogueOptions.brands}

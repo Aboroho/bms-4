@@ -361,8 +361,8 @@ describe('responsive layout', () => {
     expect(cardUi).toContain('<UserRound');
     expect(cardUi).toContain('<Phone');
     expect(cardUi).toContain('COD');
-    expect(cardData).toContain('row.customerCollectable');
-    expect(cardData).toContain('row.collectedAmount');
+    expect(cardData).toContain('row.collectable?.amount');
+    expect(cardData).toContain('row.collections');
     expect(cardData).not.toContain('row.settlementStatus');
     expect(cardUi).not.toContain('data.quantityOutcomes');
     expect(cardUi).not.toContain('data.trackingCode');

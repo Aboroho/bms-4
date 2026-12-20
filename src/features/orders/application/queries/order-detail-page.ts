@@ -10,11 +10,10 @@ import { getReturnContext, exchangeCoverage, returnsAndExchanges } from '@/featu
 import { getOrderDetail, stockShortagesFor } from '@/features/orders/server';
 import { DomainError } from '@/lib/errors';
 import { dec } from '@/lib/money';
-import { computeOrderProfitSnapshot } from '@/features/orders/shared';
+import { computeOrderFinancials, outstandingAfterCollections } from '@/features/financials/shared';
 import { fromPrismaOrderLabelType } from '@/features/orders/server';
 import type { OrderLabelDisplay } from '@/features/orders/ui/components//order-label-badges';
 import { getCatalogueOptions } from '@/features/catalogue/server';
-import { payableAfterAdvance } from '@/features/orders/shared';
 import { hasOrderStatusOverride } from '@/lib/permissions';
 import { POST_DISPATCH_ORDER_STATUSES, RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/features/orders/shared';
 
@@ -429,40 +428,39 @@ export async function loadOrderDetailPage(id: string) {
     }
   }
   const orderEditorLines = [...editorLinesByStock.values()];
-  const codDue = payableAfterAdvance({ customerCollectable: order.customerCollectable, amountPaid: order.amountPaid });
-  const profitSnapshot = computeOrderProfitSnapshot({
+  /*
+   * One shared financial model drives every order-money figure on this page. It
+   * is computed from the authoritative collection/charge/refund records and the
+   * immutable cost snapshots; nothing is read from a cached Order column.
+   */
+  const financials = computeOrderFinancials({
+    id: order.id,
     channel: order.channel,
     isExchange: order.isExchange,
     originalOrderId: order.originalOrderId,
-    collectedAmount: order.collectedAmount,
-    amountPaid: order.amountPaid,
-    courierDeductionDelivery: order.courierDeductionDelivery,
-    courierDeductionCod: order.courierDeductionCod,
-    refundedAmount: order.refundedAmount,
-    exchangeItemCost: order.exchangeItemCost,
-    lines: order.lines.map((l) => ({ quantity: l.quantity, status: l.status, productCostSnapshot: l.productCostSnapshot })),
+    collectable: order.collectable?.amount ?? null,
+    collections: order.collections,
+    charges: order.charges,
+    refunds: order.refunds,
+    lines: order.lines.map((line) => ({
+      id: line.id,
+      status: line.status,
+      quantity: line.quantity,
+      productCostSnapshot: line.productCostSnapshot,
+      lineTotal: line.lineTotal,
+      productTitle: line.productTitle,
+      sku: line.sku,
+    })),
+    exchangeLinks: order.exchangeLinksAsNew.map((link) => ({
+      id: link.id,
+      quantity: link.quantity,
+      status: link.status,
+      originalUnitCostSnapshot: link.originalUnitCostSnapshot,
+      originalCostSnapshot: link.originalCostSnapshot,
+    })),
   });
+  const codDue = outstandingAfterCollections(order.collectable?.amount ?? null, financials.totalCollected);
   const canViewFinancialSummary = user.isAdministrator || user.permissions.has('audit.accounting');
-  // Persist the profit/loss snapshot at order level (spec: not UI-only). Service mutations also
-  // recompute it; this keeps existing orders consistent when opened without a triggering mutation.
-  const storedProfit = order.profitLossAmount?.toString() ?? null;
-  const storedResolvedCost = order.resolvedLineItemCost?.toString() ?? null;
-  const nextProfit = profitSnapshot.profitLossAmount?.toString() ?? null;
-  const nextResolvedCost = profitSnapshot.resolvedLineItemCost.toString();
-  const profitChanged =
-    order.profitLossResolved !== profitSnapshot.resolved ||
-    storedProfit !== nextProfit ||
-    storedResolvedCost !== nextResolvedCost;
-  if (profitChanged) {
-    await prisma.order.update({
-      where: { id: order.id },
-      data: {
-        profitLossAmount: profitSnapshot.profitLossAmount,
-        profitLossResolved: profitSnapshot.resolved,
-        resolvedLineItemCost: profitSnapshot.resolvedLineItemCost,
-      },
-    });
-  }
   const dispatchedCost = order.lines
     .filter((line) => ['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED'].includes(line.status))
     .reduce((sum, line) => sum.plus(dec(line.productCostSnapshot ?? 0).mul(line.quantity)), dec(0));
@@ -612,7 +610,7 @@ export async function loadOrderDetailPage(id: string) {
     defaultRecipientAddress,
     orderEditorLines,
     codDue,
-    profitSnapshot,
+    financials,
     canViewFinancialSummary,
     dispatchedCost,
     exchangeRelationshipBlocks,

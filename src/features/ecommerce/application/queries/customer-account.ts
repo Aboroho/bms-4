@@ -24,7 +24,7 @@ export async function listEcommerceCustomerOrders(context: EcommerceApiContext, 
       orderBy: { createdAt: 'desc' },
       skip: (page - 1) * pageSize,
       take: pageSize,
-      select: { id: true, code: true, status: true, courierStatus: true, customerCollectable: true, deliveryCharge: true, createdAt: true, lines: { select: { id: true, productTitle: true, variantLabel: true, sku: true, quantity: true, unitPrice: true, lineTotal: true, status: true }, orderBy: { position: 'asc' } }, consignment: { select: { provider: true, trackingCode: true, trackingUrl: true } }, ecommerceOrder: { select: { paymentMethod: true, paymentStatus: true } } },
+      select: { id: true, code: true, status: true, courierStatus: true, collectable: { select: { amount: true } }, deliveryCharge: true, createdAt: true, lines: { select: { id: true, productTitle: true, variantLabel: true, sku: true, quantity: true, unitPrice: true, lineTotal: true, status: true }, orderBy: { position: 'asc' } }, consignment: { select: { provider: true, trackingCode: true, trackingUrl: true } }, ecommerceOrder: { select: { paymentMethod: true, paymentStatus: true } } },
     }),
     prisma.order.count({ where }),
   ]);

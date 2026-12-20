@@ -22,6 +22,8 @@ type ExpenseRow = {
   id: string;
   type: ExpenseType;
   amount: string;
+  storeId: string;
+  store: { id: string; name: string } | null;
   notes: string | null;
   salaryUserId: string | null;
   salaryUser: { id: string; name: string } | null;
@@ -34,17 +36,20 @@ type ExpenseRow = {
 };
 
 type SalaryUserOption = { id: string; name: string };
+type StoreOption = { id: string; name: string; code: string };
 
 const TYPE_LABELS = Object.fromEntries(EXPENSE_TYPES.map((type) => [type.id, type.label])) as Record<ExpenseType, string>;
 
 export function ExpensesWorkspace({
   expenses,
+  stores,
   salaryUsers,
   canCreate,
   canEdit,
   canDelete,
 }: {
   expenses: ExpenseRow[];
+  stores: StoreOption[];
   salaryUsers: SalaryUserOption[];
   canCreate: boolean;
   canEdit: boolean;
@@ -55,17 +60,19 @@ export function ExpensesWorkspace({
   const [editorOpen, setEditorOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<ExpenseRow | null>(null);
   const [type, setType] = React.useState<ExpenseType>('OTHER');
+  const [storeId, setStoreId] = React.useState(stores[0]?.id ?? '');
   const [amount, setAmount] = React.useState('');
   const [notes, setNotes] = React.useState('');
   const [salaryUserId, setSalaryUserId] = React.useState('');
   const [deleteTarget, setDeleteTarget] = React.useState<ExpenseRow | null>(null);
   const idempotencyKey = React.useRef(generateIdempotencyKey());
   const isSalary = type === 'SALARY';
-  const canSubmit = Number.isFinite(Number(amount)) && Number(amount) > 0 && (!isSalary || Boolean(salaryUserId));
+  const canSubmit = Number.isFinite(Number(amount)) && Number(amount) > 0 && Boolean(storeId) && (!isSalary || Boolean(salaryUserId));
 
   const openCreate = () => {
     setEditing(null);
     setType('OTHER');
+    setStoreId(stores[0]?.id ?? '');
     setAmount('');
     setNotes('');
     setSalaryUserId('');
@@ -76,6 +83,7 @@ export function ExpensesWorkspace({
   const openEdit = (expense: ExpenseRow) => {
     setEditing(expense);
     setType(expense.type);
+    setStoreId(expense.storeId);
     setAmount(expense.amount);
     setNotes(expense.notes ?? '');
     setSalaryUserId(expense.salaryUserId ?? '');
@@ -86,7 +94,7 @@ export function ExpensesWorkspace({
     event.preventDefault();
     if (!canSubmit || pending) return;
     startTransition(async () => {
-      const payload = { type, amount, notes: notes.trim() || null, salaryUserId: isSalary ? salaryUserId : null };
+      const payload = { type, storeId, amount, notes: notes.trim() || null, salaryUserId: isSalary ? salaryUserId : null };
       const result = editing
         ? await updateExpenseAction({ ...payload, expenseId: editing.id })
         : await createExpenseAction({ ...payload, idempotencyKey: idempotencyKey.current });
@@ -134,12 +142,13 @@ export function ExpensesWorkspace({
       ) : (
         <>
           <div className="hidden overflow-hidden rounded-xl border bg-card md:block">
-            <div className="grid grid-cols-[1.05fr_1.2fr_1fr_1.4fr_1fr_1fr_auto] gap-3 border-b bg-muted/40 px-4 py-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-              <span>Type</span><span>Amount</span><span>Salary user</span><span>Notes</span><span>Accounting</span><span>Created</span><span className="text-right">Actions</span>
+            <div className="grid grid-cols-[1.05fr_0.9fr_1.2fr_1fr_1.4fr_1fr_1fr_auto] gap-3 border-b bg-muted/40 px-4 py-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              <span>Type</span><span>Store</span><span>Amount</span><span>Salary user</span><span>Notes</span><span>Accounting</span><span>Created</span><span className="text-right">Actions</span>
             </div>
             {expenses.map((expense) => (
-              <div key={expense.id} className="grid grid-cols-[1.05fr_1.2fr_1fr_1.4fr_1fr_1fr_auto] items-center gap-3 border-b px-4 py-3 text-sm last:border-b-0">
+              <div key={expense.id} className="grid grid-cols-[1.05fr_0.9fr_1.2fr_1fr_1.4fr_1fr_1fr_auto] items-center gap-3 border-b px-4 py-3 text-sm last:border-b-0">
                 <span className="font-medium">{TYPE_LABELS[expense.type]}</span>
+                <span className="truncate text-muted-foreground">{expense.store?.name ?? '—'}</span>
                 <span className="font-semibold tabular-nums">{formatMoney(expense.amount)}</span>
                 <span className="truncate text-muted-foreground">{expense.salaryUser?.name ?? '—'}</span>
                 <span className="truncate text-muted-foreground" title={expense.notes ?? undefined}>{expense.notes ?? '—'}</span>
@@ -158,7 +167,7 @@ export function ExpensesWorkspace({
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="font-semibold">{TYPE_LABELS[expense.type]}</p>
-                    <p className="mt-1 text-xs text-muted-foreground">{formatDateTime(expense.createdAt)}{expense.createdByName ? ` · ${expense.createdByName}` : ''}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">{expense.store?.name ?? 'No store'} · {formatDateTime(expense.createdAt)}{expense.createdByName ? ` · ${expense.createdByName}` : ''}</p>
                   </div>
                   <p className="shrink-0 font-semibold tabular-nums">{formatMoney(expense.amount)}</p>
                 </div>
@@ -189,6 +198,16 @@ export function ExpensesWorkspace({
         )}
       >
         <form id="expense-form" className="space-y-4" onSubmit={submit}>
+          <div className="space-y-1.5">
+            <Label htmlFor="expense-store">Store <span className="text-destructive">*</span></Label>
+            <Select value={storeId} onValueChange={setStoreId}>
+              <SelectTrigger id="expense-store" className="w-full"><SelectValue placeholder="Choose a store" /></SelectTrigger>
+              <SelectContent>
+                {stores.map((store) => <SelectItem key={store.id} value={store.id}>{store.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">Expenses are store-scoped; an accounting batch only accepts expenses from its own store.</p>
+          </div>
           <div className="space-y-1.5">
             <Label htmlFor="expense-type">Expense type</Label>
             <Select value={type} onValueChange={(value) => {

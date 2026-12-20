@@ -92,9 +92,8 @@ async function makeOrder(storeId: string, stockItemId: string, customerId?: stri
       customerPhone: '01712345678',
       status: 'DELIVERED',
       courierStatus: 'DELIVERED',
-      customerCollectable: '100.00',
-      amountPaid: '80.00',
-      collectedAmount: '80.00',
+      collectable: { create: { amount: '100.00', computedAt: new Date('2026-12-01T00:00:00.000Z') } },
+      collections: { create: { amount: '80.00', source: 'ONLINE', paymentMethod: 'BKASH', collectedAt: new Date('2026-12-01T00:00:00.000Z') } },
       lines: {
         create: {
           stockItemId,
@@ -291,7 +290,10 @@ describe('v1 query store and financial visibility', () => {
     const returnResponse = await queryApi('orders/returns-context', storeBBearer, `?orderId=${order.id}`);
     expect(returnResponse.status).toBe(200);
     const returnData = (await returnResponse.json()).data;
-    expect(returnData.order.customerCollectable).toBe('100');
+    // The order payload carries the authoritative collectable record, not a
+    // denormalised money column.
+    expect(returnData.order.collectable.amount).toBe('100');
+    expect(returnData.paid).toBe('80');
     expect(returnData.order.lines[0].productCostSnapshot).toBeUndefined();
     expect(returnData.lines[0].lineTotal).toBe('100');
 

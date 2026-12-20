@@ -28,14 +28,15 @@ The system distinguishes **sellable Available stock** from **Booked**, **in-tran
 3. Sales staff create an order for a store and channel. If a non-counter order cannot be fully covered by Available stock, the whole order becomes a pre-order (unless intentionally parked On hold); normal orders reserve stock immediately. In-store sales hand the product to the customer and settle at the counter.
 4. The store books the parcel with a courier. Booking and physical dispatch are separate actions. A store may use the persistent Ready Parcel workflow to prepare and rack out a batch of booked orders before handoff; Packaged records that inventory movement, while later dispatch records only the courier handoff. Courier updates are tracked independently from internal order outcomes and settlement.
 5. Staff record delivered/returned/exchanged/damaged/lost quantity outcomes. Received sellable returns may return to Available; damaged/lost dispositions remain visible in the ledger.
-6. Courier payment batches are recorded/synced and matched against orders, deductions, and any unmatched references. Refunds are separate records and are ordinarily limited to money collected.
-7. Reports summarize order-book value, realized sales, stock, courier performance/charges, and operational profit/loss using stored amounts and cost snapshots.
+6. Courier payment batches are recorded/synced and matched against orders; provider-reported collections and charges are written as explicit order money records, and unmatched references stay review-only. Refunds are separate records ordinarily limited to money collected.
+7. Finished orders are grouped into a store-scoped **payment batch** whose snapshots freeze their profit/loss evidence. Payment batches and **expenses** are then closed into a monthly **accounting batch** for one store, producing the period's accounting profit/loss.
+8. Reports summarize order-book value, realized sales, stock, courier performance/charges, and operational profit/loss using the same money records and cost snapshots.
 
 ## Sales channels and money
 
 Supported order channels are Facebook, in-store, other, and website. Amounts use BDT and PostgreSQL `DECIMAL(14,2)` values with decimal arithmetic and half-up money rounding. The customer-facing collectable is based on item prices, line discounts, order discount, and customer delivery charge. That delivery charge is distinct from the delivery/COD/return deductions a courier later retains from a payout.
 
-An order line snapshots its product-cost input at sale time, so a later change to the variant's current cost does not retroactively rewrite historic order cost. Purchase receipt cost is also historical and does not update catalogue cost automatically. Refunds and courier payout associations preserve their own audit trails.
+An order line snapshots its product-cost input at sale time, so a later change to the variant's current cost does not retroactively rewrite historic order cost. Purchase receipt cost is also historical and does not update catalogue cost automatically. Collected money, courier charges and refunds are separate records with their own audit trails; outstanding amount and settlement status are derived from them, and payment/accounting batches snapshot the derived figures rather than the live ones.
 
 ## Optional storefronts
 

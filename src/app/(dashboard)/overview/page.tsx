@@ -116,7 +116,7 @@ export default async function OverviewPage() {
                     <p className="font-medium leading-tight">{order.code}</p>
                     <p className="mt-0.5 truncate text-xs text-muted-foreground">{order.customerName}</p>
                   </div>
-                  <Badge variant="outline" className="shrink-0 tabular-nums">{formatMoney(order.customerCollectable)}</Badge>
+                  <Badge variant="outline" className="shrink-0 tabular-nums">{formatMoney(order.collectable?.amount ?? 0)}</Badge>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <StatusBadge status={order.status} />

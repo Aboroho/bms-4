@@ -5,7 +5,7 @@ import { dec, money } from '@/lib/money';
 import { businessDateKey } from '@/lib/dates';
 import type { SessionUser } from '@/lib/auth/session';
 import { reportBySlug } from '@/features/reports/domain/report-catalogue';
-import { computeOrderProfitSnapshot } from '@/features/orders/shared';
+import { computeOrderFinancials } from '@/features/financials/shared';
 import type { ReportFilters, ReportRange, ReportResult } from '../../report-engine';
 import { toStr } from './sales';
 import { pct } from './inventory';
@@ -31,13 +31,15 @@ export async function profitAndLoss(filters: ReportFilters, range: ReportRange, 
       status: true,
       isExchange: true,
       originalOrderId: true,
-      amountPaid: true,
-      collectedAmount: true,
-      courierDeductionDelivery: true,
-      courierDeductionCod: true,
-      refundedAmount: true,
-      exchangeItemCost: true,
-      lines: { select: { quantity: true, status: true, productCostSnapshot: true } },
+      collectable: { select: { amount: true } },
+      collections: { select: { id: true, amount: true, source: true, paymentMethod: true, sourceKey: true, collectedAt: true } },
+      charges: { select: { id: true, amount: true, chargeType: true, source: true, sourceKey: true, chargedAt: true } },
+      refunds: { select: { id: true, amount: true, method: true, refundDate: true } },
+      exchangeLinksAsNew: {
+        where: { status: { not: 'CANCELLED' } },
+        select: { id: true, quantity: true, status: true, originalUnitCostSnapshot: true, originalCostSnapshot: true },
+      },
+      lines: { select: { id: true, quantity: true, status: true, productCostSnapshot: true } },
     },
   });
 
@@ -66,7 +68,18 @@ export async function profitAndLoss(filters: ReportFilters, range: ReportRange, 
   };
 
   for (const order of orders) {
-    const snapshot = computeOrderProfitSnapshot(order);
+    const snapshot = computeOrderFinancials({
+      id: order.id,
+      channel: order.channel,
+      isExchange: order.isExchange,
+      originalOrderId: order.originalOrderId,
+      collectable: order.collectable?.amount ?? null,
+      collections: order.collections,
+      charges: order.charges,
+      refunds: order.refunds,
+      lines: order.lines,
+      exchangeLinks: order.exchangeLinksAsNew,
+    });
     const row = {
       id: order.id,
       order: order.code,
@@ -74,12 +87,12 @@ export async function profitAndLoss(filters: ReportFilters, range: ReportRange, 
       mode: order.channel === 'IN_STORE' ? ('In store' as const) : ('Online' as const),
       status: order.status,
       collected: snapshot.totalCollected,
-      exchangeItemCost: snapshot.exchangeItemCost,
-      productCost: snapshot.resolvedLineItemCost,
+      exchangeItemCost: snapshot.originalExchangedCost,
+      productCost: snapshot.productCost,
       courierDeliveryCharge: snapshot.courierDeliveryCharge,
-      codCharge: snapshot.codCharge,
-      refunds: snapshot.refundedAmount,
-      profit: snapshot.profitLossAmount,
+      codCharge: snapshot.courierCodCharge,
+      refunds: snapshot.totalRefunds,
+      profit: snapshot.profitLoss,
     };
     rows.push(row);
     totals.collected = totals.collected.plus(row.collected);
@@ -117,7 +130,7 @@ export async function profitAndLoss(filters: ReportFilters, range: ReportRange, 
         { key: 'mode', label: 'Mode' },
         { key: 'status', label: 'Status' },
         { key: 'collected', label: 'Total collected', numeric: true, money: true },
-        { key: 'exchangeItemCost', label: 'Exchange item cost', numeric: true, money: true },
+        { key: 'exchangeItemCost', label: 'Original exchanged item cost', numeric: true, money: true },
         { key: 'productCost', label: 'Qualifying historical item cost', numeric: true, money: true },
         { key: 'courierDeliveryCharge', label: 'Courier delivery charge', numeric: true, money: true },
         { key: 'codCharge', label: 'COD charge', numeric: true, money: true },
@@ -138,13 +151,13 @@ export async function profitAndLoss(filters: ReportFilters, range: ReportRange, 
         refunds: toStr(totals.refunds),
         profit: toStr(totals.profit),
       },
-      note: 'Shared order P/L: total collected (pre-collected funds counted once) + captured exchange item cost − COD charge − courier delivery charge − recorded refunds − historical cost of Delivered, Exchanged, and Exchange Processing quantities. Partial quantities use their recorded line quantities; Cancelled, Returned, Damaged, and Lost quantities are excluded.',
+      note: 'Shared order P/L: Σ collections − Σ charges − Σ refunds − historical cost of Delivered, Exchanged, and Exchange Processing quantities + the original exchanged item cost captured at exchange creation. Cancelled, Returned, Damaged, and Lost quantities are excluded from cost.',
     },
     headline: [
       { label: totals.profit.greaterThanOrEqualTo(0) ? 'Profit' : 'Loss', value: money(totals.profit.abs()).toFixed(2), tone: totals.profit.greaterThanOrEqualTo(0) ? 'success' : 'destructive' },
       { label: 'Collected', value: money(totals.collected).toFixed(2) },
       { label: 'Qualifying item cost', value: money(totals.productCost).toFixed(2) },
-      { label: 'Margin', value: `${pct(totals.profit, totals.collected)}%`, hint: 'Profit as a share of collected' },
+      { label: 'Margin', value: `${pct(totals.profit, totals.collected)}%`, hint: 'Profit as a share of collected (before charges and refunds)' },
     ],
     chart: {
       label: 'Profit by mode',

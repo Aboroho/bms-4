@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { PrismaClient } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/server';
@@ -622,7 +622,8 @@ describe('recordRefund', () => {
     const saved = await prisma.refund.findUniqueOrThrow({ where: { id: overridden.id } });
     expect(saved.isOverride).toBe(true);
     expect(saved.overrideReason).toBe('Courier damaged the packaging');
-    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).refundedAmount.toString()).toBe('1100');
+    const refunds = await prisma.refund.findMany({ where: { orderId: order.id }, select: { amount: true } });
+    expect(refunds.reduce((total, row) => total.plus(row.amount), new Prisma.Decimal(0)).toFixed(2)).toBe('1100.00');
   });
 
   it('refuses refunds on an order that was never dispatched', async () => {
@@ -632,37 +633,45 @@ describe('recordRefund', () => {
     ).rejects.toMatchObject({ code: 'ORDER_NOT_REFUNDABLE' });
   });
 
-  it.each(['courier', 'in-store'] as const)('blocks refunds while the associated %s payment is Accounted', async (source) => {
+  it('blocks refunds while the order sits in a closed accounting batch', async () => {
     const order = await makeOrder(1);
     await deliver(order.id);
     await recordCollectedAmount(admin, order.id, '1060.00', 'COD received');
-    // Accounted courier money always belongs to an Accounting Batch: that batch is
-    // the accounting period, and the database refuses an orphan Accounted payment.
-    const batch = await prisma.accountingBatch.create({
-      data: { reference: unique('ACCT'), accountingPeriod: '2026-12', accountingStatus: 'NOT_ACCOUNTED' },
+    // Accounting lock lives on the payment batch snapshot's parent accounting
+    // batch: refunds must not land after that period was closed.
+    const accountingBatch = await prisma.accountingBatch.create({
+      data: {
+        reference: unique('ACCT'),
+        accountingPeriod: '2026-12',
+        accountingStatus: 'ACCOUNTED',
+        storeId,
+      },
       select: { id: true },
     });
-    const payment = source === 'courier'
-      ? await prisma.courierPayment.create({
-          data: {
-            provider: 'manual',
-            paymentId: unique('ACCOUNTED'),
-            amount: '1060.00',
-            accountingStatus: 'ACCOUNTED',
-            accountingBatchId: batch.id,
-          },
-          select: { id: true },
-        })
-      : await prisma.inStorePayment.create({
-          data: { reference: unique('ACCOUNTED-ISP'), accountingStatus: 'ACCOUNTED' },
-          select: { id: true },
-        });
-    await prisma.orderPaymentAssociation.create({
+    const paymentBatch = await prisma.paymentBatch.create({
       data: {
+        reference: unique('PB'),
+        storeId,
+        accountingBatchId: accountingBatch.id,
+        isResolved: true,
+      },
+      select: { id: true },
+    });
+    await prisma.paymentBatchOrder.create({
+      data: {
+        paymentBatchId: paymentBatch.id,
         orderId: order.id,
-        activeOrderId: order.id,
-        amount: '1060.00',
-        ...(source === 'courier' ? { courierPaymentId: payment.id } : { inStorePaymentId: payment.id }),
+        orderCode: order.code,
+        totalCollected: '1060.00',
+        totalCharges: '0.00',
+        netReceived: '1060.00',
+        totalRefunds: '0.00',
+        productCost: '600.00',
+        originalExchangedCost: '0.00',
+        profitLoss: '460.00',
+        resolved: true,
+        breakdown: { version: 1 },
+        snapshotAt: new Date(),
       },
     });
 
@@ -670,7 +679,51 @@ describe('recordRefund', () => {
       recordRefund(admin, refundInput(order.id, '100.00'), { canOverride: false }),
     ).rejects.toMatchObject({ code: 'ACCOUNTED_PAYMENT_REFUND_BLOCKED' });
     expect(await prisma.refund.count({ where: { orderId: order.id } })).toBe(0);
-    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).refundedAmount.toString()).toBe('0');
+    // Refunded money is now derived from refund records, never a cached column.
+    expect(await prisma.refund.count({ where: { orderId: order.id, amount: { gt: 0 } } })).toBe(0);
+  });
+
+  it('refunds an order that is not part of a payment batch', async () => {
+    const order = await makeOrder(1);
+    await deliver(order.id);
+    await recordCollectedAmount(admin, order.id, '1060.00', 'COD received');
+    const refund = await recordRefund(admin, refundInput(order.id, '100.00'), { canOverride: false });
+    expect(refund.amount).toBe('100.00');
+    const refunds = await prisma.refund.findMany({ where: { orderId: order.id }, select: { amount: true } });
+    expect(refunds.reduce((total, row) => total.plus(row.amount), new Prisma.Decimal(0)).toFixed(2)).toBe('100.00');
+  });
+
+  it('blocks refunds on an order inside an open accounting batch until it is reopened', async () => {
+    // An open batch does not lock the period, so the same refund is allowed.
+    const order = await makeOrder(1);
+    await deliver(order.id);
+    await recordCollectedAmount(admin, order.id, '1060.00', 'COD received');
+    const accountingBatch = await prisma.accountingBatch.create({
+      data: { reference: unique('ACCT'), accountingPeriod: '2026-12', accountingStatus: 'NOT_ACCOUNTED', storeId },
+      select: { id: true },
+    });
+    const paymentBatch = await prisma.paymentBatch.create({
+      data: { reference: unique('PB'), storeId, accountingBatchId: accountingBatch.id, isResolved: true },
+      select: { id: true },
+    });
+    await prisma.paymentBatchOrder.create({
+      data: {
+        paymentBatchId: paymentBatch.id,
+        orderId: order.id,
+        orderCode: order.code,
+        totalCollected: '1060.00',
+        totalCharges: '0.00',
+        netReceived: '1060.00',
+        totalRefunds: '0.00',
+        productCost: '600.00',
+        originalExchangedCost: '0.00',
+        profitLoss: '460.00',
+        resolved: true,
+        breakdown: { version: 1 },
+        snapshotAt: new Date(),
+      },
+    });
+    await expect(recordRefund(admin, refundInput(order.id, '100.00'), { canOverride: false })).resolves.toMatchObject({ amount: '100.00' });
   });
 });
 

@@ -1,58 +1,120 @@
 import 'server-only';
-import type { Prisma } from '@prisma/client';
 import type { SessionUser } from '@/lib/auth/session';
+import { canAccessStore } from '@/lib/auth/session';
 import { recordActivity } from '@/lib/activity';
 import { prisma, type Tx } from '@/lib/db';
 import { nextDocumentNumber } from '@/lib/documents';
-import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
-import { dec, money } from '@/lib/money';
-import { lockCourierPaymentRow, lockInStorePaymentRow, refreshAccountingBatchSummary, refreshCourierPaymentSummary, refreshInStorePaymentSummary } from '@/features/financials/server';
-import { accountingBatchIdSchema, createAccountingBatchSchema, deleteAccountingBatchSchema, reverseAccountingBatchSchema } from '@/features/accounting-batches/schemas/accounting-batches.schema';
+import { money } from '@/lib/money';
+import {
+  lockAccountingBatchRow,
+  lockPaymentBatchRow,
+  refreshAccountingBatchSummary,
+} from '@/features/financials/server';
+import {
+  accountingBatchIdSchema,
+  createAccountingBatchSchema,
+  deleteAccountingBatchSchema,
+  reverseAccountingBatchSchema,
+} from '@/features/accounting-batches/schemas/accounting-batches.schema';
 import { requireBatchPermission } from './queries';
+
+/**
+ * Accounting batches.
+ *
+ * Sources are payment batches and expenses, all from one store. A payment batch
+ * must be resolved and free of stale snapshots before it can be closed; a closed
+ * parent locks its sources against resync, removal, deletion and editing.
+ *
+ * Accounting P/L = Σ payment batch P/L − Σ expenses.
+ */
+
+async function lockSources(tx: Tx, batchId: string): Promise<{ paymentBatchIds: string[]; expenseIds: string[] }> {
+  const paymentBatchIds = (await tx.paymentBatch.findMany({
+    where: { accountingBatchId: batchId },
+    select: { id: true },
+    orderBy: { id: 'asc' },
+  })).map((row) => row.id);
+  // Stable lock order: payment batches, then expenses.
+  for (const paymentBatchId of paymentBatchIds) await lockPaymentBatchRow(tx, paymentBatchId);
+  const expenses = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT "id" FROM "Expense" WHERE "accountingBatchId" = ${batchId} ORDER BY "id" FOR UPDATE
+  `;
+  return { paymentBatchIds, expenseIds: expenses.map((row) => row.id) };
+}
 
 export async function createAccountingBatch(user: SessionUser, raw: unknown): Promise<{ id: string; reference: string }> {
   requireBatchPermission(user, 'accounting_batches.create');
   const input = createAccountingBatchSchema.parse(raw);
-  const sourceIds: BatchSources = {
-    courierPaymentIds: input.courierPaymentIds,
-    inStorePaymentIds: input.inStorePaymentIds,
-    expenseIds: input.expenseIds,
-  };
-  const sourceCount = sourceIds.courierPaymentIds.length + sourceIds.inStorePaymentIds.length + sourceIds.expenseIds.length;
-  if (sourceCount === 0) throw new ValidationError('Select at least one eligible record for the batch.');
+  if (!canAccessStore(user, input.storeId)) throw new ForbiddenError('You do not have access to that store.');
+  if (input.paymentBatchIds.length + input.expenseIds.length === 0) {
+    throw new ValidationError('Select at least one eligible record for the batch.');
+  }
 
   return prisma.$transaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'accounting-batch.create');
+    const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, name: true } });
+    if (!store || !store.isActive) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
+
+    // Cross-store association is rejected here, before anything is written.
+    if (input.paymentBatchIds.length > 0) {
+      const batches = await tx.paymentBatch.findMany({
+        where: { id: { in: input.paymentBatchIds } },
+        select: { id: true, storeId: true, accountingBatchId: true, isResolved: true, staleOrderCount: true, _count: { select: { orders: true } } },
+      });
+      for (const batchId of input.paymentBatchIds) {
+        const batch = batches.find((candidate) => candidate.id === batchId);
+        if (!batch) throw new NotFoundError('Payment batch');
+        if (batch.storeId !== input.storeId) {
+          throw new ConflictError('Every selected payment batch must belong to the chosen store.');
+        }
+        if (batch.accountingBatchId) {
+          throw new ConflictError('One or more selected payment batches are already part of another accounting batch.');
+        }
+        if (batch._count.orders === 0) throw new ConflictError('A payment batch with no orders cannot be accounted.');
+        if (!batch.isResolved) throw new ConflictError('A payment batch with an unresolved profit/loss cannot be accounted.');
+        if (batch.staleOrderCount > 0) throw new ConflictError('A payment batch with stale snapshots must be re-synced before it can be accounted.');
+      }
+    }
+    if (input.expenseIds.length > 0) {
+      const expenses = await tx.expense.findMany({
+        where: { id: { in: input.expenseIds } },
+        select: { id: true, storeId: true, accountingBatchId: true, accountingStatus: true },
+      });
+      for (const expenseId of input.expenseIds) {
+        const expense = expenses.find((candidate) => candidate.id === expenseId);
+        if (!expense) throw new NotFoundError('Expense');
+        if (expense.storeId !== input.storeId) throw new ConflictError('Every selected expense must belong to the chosen store.');
+        if (expense.accountingStatus !== 'NOT_ACCOUNTED') throw new ConflictError('An accounted expense cannot be added to a batch.');
+        if (expense.accountingBatchId) throw new ConflictError('One or more selected expenses are already part of another accounting batch.');
+      }
+    }
+
     const reference = await nextDocumentNumber(tx, 'ACCOUNTING_BATCH');
     const batch = await tx.accountingBatch.create({
       data: {
         reference,
         accountingPeriod: input.accountingPeriod,
+        storeId: input.storeId,
         createdById: user.id,
         createdByName: user.name,
       },
       select: { id: true, reference: true },
     });
 
-    const courierResult = sourceIds.courierPaymentIds.length === 0 ? { count: 0 } : await tx.courierPayment.updateMany({
-      where: { id: { in: sourceIds.courierPaymentIds }, accountingStatus: 'NOT_ACCOUNTED', accountingBatchId: null },
+    const paymentBatchResult = input.paymentBatchIds.length === 0 ? { count: 0 } : await tx.paymentBatch.updateMany({
+      where: { id: { in: input.paymentBatchIds }, accountingBatchId: null, storeId: input.storeId },
       data: { accountingBatchId: batch.id },
     });
-    const inStoreResult = sourceIds.inStorePaymentIds.length === 0 ? { count: 0 } : await tx.inStorePayment.updateMany({
-      where: { id: { in: sourceIds.inStorePaymentIds }, accountingStatus: 'NOT_ACCOUNTED', accountingBatchId: null },
+    const expenseResult = input.expenseIds.length === 0 ? { count: 0 } : await tx.expense.updateMany({
+      where: { id: { in: input.expenseIds }, accountingBatchId: null, accountingStatus: 'NOT_ACCOUNTED', storeId: input.storeId },
       data: { accountingBatchId: batch.id },
     });
-    const expenseResult = sourceIds.expenseIds.length === 0 ? { count: 0 } : await tx.expense.updateMany({
-      where: { id: { in: sourceIds.expenseIds }, accountingStatus: 'NOT_ACCOUNTED', accountingBatchId: null },
-      data: { accountingBatchId: batch.id },
-    });
-    if (courierResult.count !== sourceIds.courierPaymentIds.length || inStoreResult.count !== sourceIds.inStorePaymentIds.length || expenseResult.count !== sourceIds.expenseIds.length) {
+    if (paymentBatchResult.count !== input.paymentBatchIds.length || expenseResult.count !== input.expenseIds.length) {
       throw new ConflictError('One or more selected records are no longer eligible or have been assigned to another batch. Nothing was changed.');
     }
 
-    for (const paymentId of [...sourceIds.courierPaymentIds].sort()) await refreshCourierPaymentSummary(tx, paymentId);
-    for (const paymentId of [...sourceIds.inStorePaymentIds].sort()) await refreshInStorePaymentSummary(tx, paymentId);
     await refreshAccountingBatchSummary(tx, batch.id);
     await recordActivity(tx, user, {
       module: 'accounting_batches',
@@ -60,15 +122,13 @@ export async function createAccountingBatch(user: SessionUser, raw: unknown): Pr
       entityType: 'AccountingBatch',
       entityId: batch.id,
       entityRef: batch.reference,
-      afterData: { accountingPeriod: input.accountingPeriod, ...sourceCounts(sourceIds) },
-    });
-    await recordActivity(tx, user, {
-      module: 'accounting_batches',
-      action: 'ACCOUNTING_BATCH_SOURCES_ASSOCIATED',
-      entityType: 'AccountingBatch',
-      entityId: batch.id,
-      entityRef: batch.reference,
-      afterData: sourceIds,
+      storeId: input.storeId,
+      afterData: {
+        accountingPeriod: input.accountingPeriod,
+        storeName: store.name,
+        paymentBatches: input.paymentBatchIds.length,
+        expenses: input.expenseIds.length,
+      },
     });
     if (input.idempotencyKey) {
       await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey, scope: 'accounting-batch.create' }, data: { resultRef: batch.id } });
@@ -81,19 +141,19 @@ export async function finalizeAccountingBatch(user: SessionUser, raw: unknown): 
   requireBatchPermission(user, 'accounting_batches.finalize');
   const input = accountingBatchIdSchema.parse(raw);
   return prisma.$transaction(async (tx) => {
-    const before = await tx.accountingBatch.findUnique({ where: { id: input.batchId }, select: { id: true, reference: true, accountingPeriod: true, accountingStatus: true } });
+    const before = await tx.accountingBatch.findUnique({
+      where: { id: input.batchId },
+      select: { id: true, reference: true, accountingPeriod: true, accountingStatus: true, storeId: true },
+    });
     if (!before) throw new NotFoundError('Accounting batch');
+    if (!canAccessStore(user, before.storeId)) throw new ForbiddenError('You do not have access to that store.');
     if (before.accountingStatus !== 'NOT_ACCOUNTED') throw new ConflictError('This batch has already been accounted.');
-    const sourceIds = await loadBatchSources(tx, before.id);
-    if (!hasAnySource(sourceIds)) throw new ConflictError('This batch has no associated records to finalize.');
-    await lockBatchSourceRows(tx, before.id, sourceIds);
+    if (!(await lockAccountingBatchRow(tx, before.id))) throw new NotFoundError('Accounting batch');
+    const sources = await lockSources(tx, before.id);
+    if (sources.paymentBatchIds.length + sources.expenseIds.length === 0) {
+      throw new ConflictError('This batch has no associated records to finalize.');
+    }
 
-    for (const paymentId of sourceIds.courierPaymentIds) await refreshCourierPaymentSummary(tx, paymentId, { refreshBatch: false });
-    for (const paymentId of sourceIds.inStorePaymentIds) await refreshInStorePaymentSummary(tx, paymentId, { refreshBatch: false });
-
-    const expensesLocked = await tx.$queryRaw<Array<{ id: string }>>`
-      SELECT "id" FROM "Expense" WHERE "accountingBatchId" = ${before.id} ORDER BY "id" FOR UPDATE
-    `;
     const current = await tx.accountingBatch.findUnique({
       where: { id: before.id },
       select: {
@@ -101,37 +161,56 @@ export async function finalizeAccountingBatch(user: SessionUser, raw: unknown): 
         reference: true,
         accountingPeriod: true,
         accountingStatus: true,
-        courierPayments: { select: { id: true, accountingStatus: true, accountingBatchId: true, profitLossAmount: true } },
-        inStorePayments: { select: { id: true, accountingStatus: true, accountingBatchId: true, profitLossAmount: true } },
-        expenses: { select: { id: true, accountingStatus: true, accountingBatchId: true, amount: true } },
+        storeId: true,
+        paymentBatches: {
+          select: {
+            id: true,
+            reference: true,
+            storeId: true,
+            accountingBatchId: true,
+            isResolved: true,
+            staleOrderCount: true,
+            profitLossAmount: true,
+            _count: { select: { orders: true } },
+          },
+        },
+        expenses: { select: { id: true, accountingStatus: true, accountingBatchId: true, storeId: true, amount: true } },
       },
     });
     if (!current) throw new NotFoundError('Accounting batch');
     if (current.accountingStatus !== 'NOT_ACCOUNTED') throw new ConflictError('This batch was changed while finalization was in progress.');
-    if (current.courierPayments.some((record) => record.accountingStatus !== 'NOT_ACCOUNTED' || record.accountingBatchId !== current.id)
-      || current.inStorePayments.some((record) => record.accountingStatus !== 'NOT_ACCOUNTED' || record.accountingBatchId !== current.id)
-      || current.expenses.some((record) => record.accountingStatus !== 'NOT_ACCOUNTED' || record.accountingBatchId !== current.id)) {
-      throw new ConflictError('Every linked record must still be Not Accounted and assigned to this batch. Nothing was finalized.');
-    }
-    if (current.courierPayments.length + current.inStorePayments.length + current.expenses.length === 0) {
-      throw new ConflictError('This batch has no associated records to finalize.');
-    }
-    if (expensesLocked.length !== current.expenses.length) throw new ConflictError('The expense list changed while finalization was in progress.');
 
-    const summary = summarizeSources(current.courierPayments, current.inStorePayments, current.expenses);
-    const courierResult = current.courierPayments.length === 0 ? { count: 0 } : await tx.courierPayment.updateMany({
-      where: { id: { in: current.courierPayments.map((record) => record.id) }, accountingStatus: 'NOT_ACCOUNTED', accountingBatchId: current.id },
-      data: { accountingStatus: 'ACCOUNTED' },
-    });
-    const inStoreResult = current.inStorePayments.length === 0 ? { count: 0 } : await tx.inStorePayment.updateMany({
-      where: { id: { in: current.inStorePayments.map((record) => record.id) }, accountingStatus: 'NOT_ACCOUNTED', accountingBatchId: current.id },
-      data: { accountingStatus: 'ACCOUNTED' },
-    });
+    // Every source must still be attached, in this store, and account-ready.
+    const brokenPaymentBatches = current.paymentBatches.filter((batch) => (
+      batch.accountingBatchId !== current.id
+      || batch.storeId !== current.storeId
+      || !batch.isResolved
+      || batch.staleOrderCount > 0
+      || batch._count.orders === 0
+    ));
+    if (brokenPaymentBatches.length > 0) {
+      const reasons = brokenPaymentBatches.map((batch) => {
+        if (batch.accountingBatchId !== current.id) return `${batch.reference} was detached.`;
+        if (batch.storeId !== current.storeId) return `${batch.reference} belongs to another store.`;
+        if (batch._count.orders === 0) return `${batch.reference} has no orders.`;
+        if (!batch.isResolved) return `${batch.reference} has an unresolved profit/loss.`;
+        return `${batch.reference} has stale snapshots; re-sync it first.`;
+      });
+      throw new ConflictError(`The batch cannot be closed. ${reasons.join(' ')}`);
+    }
+    if (current.expenses.some((expense) => expense.accountingStatus !== 'NOT_ACCOUNTED' || expense.accountingBatchId !== current.id || expense.storeId !== current.storeId)) {
+      throw new ConflictError('Every linked expense must still be Not Accounted and assigned to this batch. Nothing was finalized.');
+    }
+
+    const totalPaymentBatchProfitLoss = money(current.paymentBatches.reduce((total, batch) => total.plus(batch.profitLossAmount), money(0)));
+    const totalExpenses = money(current.expenses.reduce((total, expense) => total.plus(expense.amount), money(0)));
+    const profitLossAmount = money(totalPaymentBatchProfitLoss.minus(totalExpenses));
+
     const expenseResult = current.expenses.length === 0 ? { count: 0 } : await tx.expense.updateMany({
-      where: { id: { in: current.expenses.map((record) => record.id) }, accountingStatus: 'NOT_ACCOUNTED', accountingBatchId: current.id },
+      where: { id: { in: current.expenses.map((expense) => expense.id) }, accountingStatus: 'NOT_ACCOUNTED', accountingBatchId: current.id },
       data: { accountingStatus: 'ACCOUNTED' },
     });
-    if (courierResult.count !== current.courierPayments.length || inStoreResult.count !== current.inStorePayments.length || expenseResult.count !== current.expenses.length) {
+    if (expenseResult.count !== current.expenses.length) {
       throw new ConflictError('One or more source records changed during finalization. Nothing was finalized.');
     }
 
@@ -140,10 +219,9 @@ export async function finalizeAccountingBatch(user: SessionUser, raw: unknown): 
       where: { id: current.id, accountingStatus: 'NOT_ACCOUNTED' },
       data: {
         accountingStatus: 'ACCOUNTED',
-        totalInStoreProfitLoss: summary.totalInStoreProfitLoss,
-        totalCourierPaymentProfitLoss: summary.totalCourierPaymentProfitLoss,
-        totalExpenses: summary.totalExpenses,
-        profitLossAmount: summary.profitLossAmount,
+        totalPaymentBatchProfitLoss,
+        totalExpenses,
+        profitLossAmount,
         finalizedAt,
         finalizedById: user.id,
         finalizedByName: user.name,
@@ -156,66 +234,60 @@ export async function finalizeAccountingBatch(user: SessionUser, raw: unknown): 
       entityType: 'AccountingBatch',
       entityId: current.id,
       entityRef: current.reference,
+      storeId: current.storeId,
       afterData: {
         accountingPeriod: current.accountingPeriod,
         finalizedAt: finalizedAt.toISOString(),
         finalizedById: user.id,
-        ...summary,
-        sourceCounts: { courierPayments: current.courierPayments.length, inStorePayments: current.inStorePayments.length, expenses: current.expenses.length },
+        totalPaymentBatchProfitLoss: totalPaymentBatchProfitLoss.toString(),
+        totalExpenses: totalExpenses.toString(),
+        profitLossAmount: profitLossAmount.toString(),
+        sourceCounts: { paymentBatches: current.paymentBatches.length, expenses: current.expenses.length },
       },
     });
-    return { id: current.id, reference: current.reference, profitLossAmount: summary.profitLossAmount.toString() };
+    return { id: current.id, reference: current.reference, profitLossAmount: profitLossAmount.toString() };
   });
 }
 
-export async function reverseAccountingBatch(user: SessionUser, raw: unknown): Promise<{ id: string; reference: string; released: BatchSources }> {
+/** Reopening requires a reason, releases every source, and keeps the audit trail. */
+export async function reopenAccountingBatch(user: SessionUser, raw: unknown): Promise<{ id: string; reference: string; released: { paymentBatchIds: string[]; expenseIds: string[] } }> {
   requireBatchPermission(user, 'accounting_batches.revert');
   const input = reverseAccountingBatchSchema.parse(raw);
-  if (input.confirmed !== true) throw new ValidationError('Confirm the accounting batch reversal.');
   return prisma.$transaction(async (tx) => {
-    const before = await tx.accountingBatch.findUnique({ where: { id: input.batchId }, select: { id: true, reference: true, accountingStatus: true } });
+    const before = await tx.accountingBatch.findUnique({ where: { id: input.batchId }, select: { id: true, reference: true, accountingStatus: true, storeId: true } });
     if (!before) throw new NotFoundError('Accounting batch');
-    if (before.accountingStatus !== 'ACCOUNTED') throw new ConflictError('Only an Accounted batch can be reversed.');
-    const sourceIds = await loadBatchSources(tx, before.id);
-    await lockBatchSourceRows(tx, before.id, sourceIds);
+    if (!canAccessStore(user, before.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (before.accountingStatus !== 'ACCOUNTED') throw new ConflictError('Only a closed batch can be reopened.');
+    if (!(await lockAccountingBatchRow(tx, before.id))) throw new NotFoundError('Accounting batch');
+    const sources = await lockSources(tx, before.id);
+
     const current = await tx.accountingBatch.findUnique({
       where: { id: before.id },
       select: {
         id: true,
         reference: true,
         accountingStatus: true,
-        courierPayments: { select: { id: true, accountingStatus: true, accountingBatchId: true } },
-        inStorePayments: { select: { id: true, accountingStatus: true, accountingBatchId: true } },
+        paymentBatches: { select: { id: true, accountingBatchId: true } },
         expenses: { select: { id: true, accountingStatus: true, accountingBatchId: true } },
       },
     });
     if (!current) throw new NotFoundError('Accounting batch');
-    if (current.accountingStatus !== 'ACCOUNTED') throw new ConflictError('This batch was changed while reversal was in progress.');
-    if (current.courierPayments.some((record) => record.accountingStatus !== 'ACCOUNTED' || record.accountingBatchId !== current.id)
-      || current.inStorePayments.some((record) => record.accountingStatus !== 'ACCOUNTED' || record.accountingBatchId !== current.id)
-      || current.expenses.some((record) => record.accountingStatus !== 'ACCOUNTED' || record.accountingBatchId !== current.id)) {
-      throw new ConflictError('All source records must still be Accounted and assigned to this batch before reversal.');
+    if (current.accountingStatus !== 'ACCOUNTED') throw new ConflictError('This batch was changed while reopening was in progress.');
+    if (current.paymentBatches.some((batch) => batch.accountingBatchId !== current.id)
+      || current.expenses.some((expense) => expense.accountingStatus !== 'ACCOUNTED' || expense.accountingBatchId !== current.id)) {
+      throw new ConflictError('All source records must still be accounted and assigned to this batch before it can be reopened.');
     }
 
-    const released: BatchSources = {
-      courierPaymentIds: current.courierPayments.map((record) => record.id),
-      inStorePaymentIds: current.inStorePayments.map((record) => record.id),
-      expenseIds: current.expenses.map((record) => record.id),
-    };
-    const courierResult = released.courierPaymentIds.length === 0 ? { count: 0 } : await tx.courierPayment.updateMany({
-      where: { id: { in: released.courierPaymentIds }, accountingStatus: 'ACCOUNTED', accountingBatchId: current.id },
+    const paymentBatchResult = current.paymentBatches.length === 0 ? { count: 0 } : await tx.paymentBatch.updateMany({
+      where: { id: { in: current.paymentBatches.map((batch) => batch.id) }, accountingBatchId: current.id },
+      data: { accountingBatchId: null },
+    });
+    const expenseResult = current.expenses.length === 0 ? { count: 0 } : await tx.expense.updateMany({
+      where: { id: { in: current.expenses.map((expense) => expense.id) }, accountingStatus: 'ACCOUNTED', accountingBatchId: current.id },
       data: { accountingStatus: 'NOT_ACCOUNTED', accountingBatchId: null },
     });
-    const inStoreResult = released.inStorePaymentIds.length === 0 ? { count: 0 } : await tx.inStorePayment.updateMany({
-      where: { id: { in: released.inStorePaymentIds }, accountingStatus: 'ACCOUNTED', accountingBatchId: current.id },
-      data: { accountingStatus: 'NOT_ACCOUNTED', accountingBatchId: null },
-    });
-    const expenseResult = released.expenseIds.length === 0 ? { count: 0 } : await tx.expense.updateMany({
-      where: { id: { in: released.expenseIds }, accountingStatus: 'ACCOUNTED', accountingBatchId: current.id },
-      data: { accountingStatus: 'NOT_ACCOUNTED', accountingBatchId: null },
-    });
-    if (courierResult.count !== released.courierPaymentIds.length || inStoreResult.count !== released.inStorePaymentIds.length || expenseResult.count !== released.expenseIds.length) {
-      throw new ConflictError('One or more source records could not be unlocked. Nothing was reversed.');
+    if (paymentBatchResult.count !== current.paymentBatches.length || expenseResult.count !== current.expenses.length) {
+      throw new ConflictError('One or more source records could not be released. Nothing was reopened.');
     }
 
     const revertedAt = new Date();
@@ -229,62 +301,68 @@ export async function reverseAccountingBatch(user: SessionUser, raw: unknown): P
         lastReversalReason: input.reason,
       },
     });
-    if (batchResult.count !== 1) throw new ConflictError('The batch was changed before reversal could finish.');
+    if (batchResult.count !== 1) throw new ConflictError('The batch was changed before reopening could finish.');
+    const released = {
+      paymentBatchIds: current.paymentBatches.map((batch) => batch.id),
+      expenseIds: current.expenses.map((expense) => expense.id),
+    };
     await recordActivity(tx, user, {
       module: 'accounting_batches',
-      action: 'ACCOUNTING_BATCH_REVERSED',
+      action: 'ACCOUNTING_BATCH_REOPENED',
       entityType: 'AccountingBatch',
       entityId: current.id,
       entityRef: current.reference,
+      storeId: before.storeId,
       reason: input.reason,
       beforeData: { accountingStatus: 'ACCOUNTED' },
       afterData: { accountingStatus: 'NOT_ACCOUNTED', revertedAt: revertedAt.toISOString(), released },
     });
+    await refreshAccountingBatchSummary(tx, current.id);
     return { id: current.id, reference: current.reference, released };
   });
 }
+
+/** @deprecated Use `reopenAccountingBatch`; retained for existing call sites. */
+export const reverseAccountingBatch = reopenAccountingBatch;
 
 export async function deleteAccountingBatch(user: SessionUser, raw: unknown): Promise<{ id: string; reference: string }> {
   requireBatchPermission(user, 'accounting_batches.delete');
   const input = deleteAccountingBatchSchema.parse(raw);
   return prisma.$transaction(async (tx) => {
-    const before = await tx.accountingBatch.findUnique({ where: { id: input.batchId }, select: { id: true, reference: true, accountingStatus: true } });
+    const before = await tx.accountingBatch.findUnique({ where: { id: input.batchId }, select: { id: true, reference: true, accountingStatus: true, storeId: true } });
     if (!before) throw new NotFoundError('Accounting batch');
+    if (!canAccessStore(user, before.storeId)) throw new ForbiddenError('You do not have access to that store.');
     if (before.accountingStatus !== 'NOT_ACCOUNTED') throw new ConflictError('Accounted batches cannot be deleted.');
-    const sourceIds = await loadBatchSources(tx, before.id);
-    await lockBatchSourceRows(tx, before.id, sourceIds);
+    if (!(await lockAccountingBatchRow(tx, before.id))) throw new NotFoundError('Accounting batch');
+    const sources = await lockSources(tx, before.id);
+
     const current = await tx.accountingBatch.findUnique({
       where: { id: before.id },
       select: {
         id: true,
         reference: true,
         accountingStatus: true,
-        courierPayments: { select: { id: true, accountingStatus: true } },
-        inStorePayments: { select: { id: true, accountingStatus: true } },
+        paymentBatches: { select: { id: true } },
         expenses: { select: { id: true, accountingStatus: true } },
       },
     });
     if (!current) throw new NotFoundError('Accounting batch');
     if (current.accountingStatus !== 'NOT_ACCOUNTED') throw new ConflictError('Accounted batches cannot be deleted.');
-    if (current.courierPayments.some((record) => record.accountingStatus !== 'NOT_ACCOUNTED')
-      || current.inStorePayments.some((record) => record.accountingStatus !== 'NOT_ACCOUNTED')
-      || current.expenses.some((record) => record.accountingStatus !== 'NOT_ACCOUNTED')) {
-      throw new ConflictError('A batch with Accounted source records cannot be deleted.');
+    if (current.expenses.some((expense) => expense.accountingStatus !== 'NOT_ACCOUNTED')) {
+      throw new ConflictError('A batch with accounted expenses cannot be deleted.');
     }
 
-    const released: BatchSources = {
-      courierPaymentIds: current.courierPayments.map((record) => record.id),
-      inStorePaymentIds: current.inStorePayments.map((record) => record.id),
-      expenseIds: current.expenses.map((record) => record.id),
-    };
-    if (released.courierPaymentIds.length) {
-      await tx.courierPayment.updateMany({ where: { id: { in: released.courierPaymentIds }, accountingBatchId: current.id, accountingStatus: 'NOT_ACCOUNTED' }, data: { accountingBatchId: null } });
+    if (current.paymentBatches.length > 0) {
+      await tx.paymentBatch.updateMany({
+        where: { id: { in: current.paymentBatches.map((batch) => batch.id) }, accountingBatchId: current.id },
+        data: { accountingBatchId: null },
+      });
     }
-    if (released.inStorePaymentIds.length) {
-      await tx.inStorePayment.updateMany({ where: { id: { in: released.inStorePaymentIds }, accountingBatchId: current.id, accountingStatus: 'NOT_ACCOUNTED' }, data: { accountingBatchId: null } });
-    }
-    if (released.expenseIds.length) {
-      await tx.expense.updateMany({ where: { id: { in: released.expenseIds }, accountingBatchId: current.id, accountingStatus: 'NOT_ACCOUNTED' }, data: { accountingBatchId: null } });
+    if (current.expenses.length > 0) {
+      await tx.expense.updateMany({
+        where: { id: { in: current.expenses.map((expense) => expense.id) }, accountingBatchId: current.id, accountingStatus: 'NOT_ACCOUNTED' },
+        data: { accountingBatchId: null },
+      });
     }
     await recordActivity(tx, user, {
       module: 'accounting_batches',
@@ -292,61 +370,14 @@ export async function deleteAccountingBatch(user: SessionUser, raw: unknown): Pr
       entityType: 'AccountingBatch',
       entityId: current.id,
       entityRef: current.reference,
-      beforeData: { accountingStatus: current.accountingStatus, released },
+      storeId: before.storeId,
+      beforeData: {
+        accountingStatus: current.accountingStatus,
+        released: { paymentBatchIds: current.paymentBatches.map((batch) => batch.id), expenseIds: current.expenses.map((expense) => expense.id) },
+      },
     });
     const deleted = await tx.accountingBatch.deleteMany({ where: { id: current.id, accountingStatus: 'NOT_ACCOUNTED' } });
     if (deleted.count !== 1) throw new ConflictError('The batch changed before it could be deleted.');
     return { id: current.id, reference: current.reference };
   });
-}
-
-type BatchSources = {
-  courierPaymentIds: string[];
-  inStorePaymentIds: string[];
-  expenseIds: string[];
-};
-
-function summarizeSources(
-  courierPayments: Array<{ profitLossAmount: Prisma.Decimal }>,
-  inStorePayments: Array<{ profitLossAmount: Prisma.Decimal }>,
-  expenses: Array<{ amount: Prisma.Decimal }>,
-) {
-  const totalCourierPaymentProfitLoss = money(courierPayments.reduce((sum, payment) => sum.plus(payment.profitLossAmount), dec(0)));
-  const totalInStoreProfitLoss = money(inStorePayments.reduce((sum, payment) => sum.plus(payment.profitLossAmount), dec(0)));
-  const totalExpenses = money(expenses.reduce((sum, expense) => sum.plus(expense.amount), dec(0)));
-  const profitLossAmount = money(totalInStoreProfitLoss.plus(totalCourierPaymentProfitLoss).minus(totalExpenses));
-  return { totalInStoreProfitLoss, totalCourierPaymentProfitLoss, totalExpenses, profitLossAmount };
-}
-
-function sourceCounts(sources: BatchSources) {
-  return {
-    courierPayments: sources.courierPaymentIds.length,
-    inStorePayments: sources.inStorePaymentIds.length,
-    expenses: sources.expenseIds.length,
-  };
-}
-
-async function loadBatchSources(tx: Tx, batchId: string): Promise<BatchSources> {
-  const [courierPayments, inStorePayments, expenses] = await Promise.all([
-    tx.courierPayment.findMany({ where: { accountingBatchId: batchId }, select: { id: true }, orderBy: { id: 'asc' } }),
-    tx.inStorePayment.findMany({ where: { accountingBatchId: batchId }, select: { id: true }, orderBy: { id: 'asc' } }),
-    tx.expense.findMany({ where: { accountingBatchId: batchId }, select: { id: true }, orderBy: { id: 'asc' } }),
-  ]);
-  return {
-    courierPaymentIds: courierPayments.map((payment) => payment.id),
-    inStorePaymentIds: inStorePayments.map((payment) => payment.id),
-    expenseIds: expenses.map((expense) => expense.id),
-  };
-}
-
-async function lockBatchSourceRows(tx: Tx, batchId: string, sources: BatchSources): Promise<void> {
-  for (const paymentId of [...sources.courierPaymentIds].sort()) await lockCourierPaymentRow(tx, paymentId);
-  for (const paymentId of [...sources.inStorePaymentIds].sort()) await lockInStorePaymentRow(tx, paymentId);
-  await tx.$queryRaw<Array<{ id: string }>>`
-    SELECT "id" FROM "Expense" WHERE "accountingBatchId" = ${batchId} ORDER BY "id" FOR UPDATE
-  `;
-}
-
-function hasAnySource(sources: BatchSources): boolean {
-  return sources.courierPaymentIds.length + sources.inStorePaymentIds.length + sources.expenseIds.length > 0;
 }

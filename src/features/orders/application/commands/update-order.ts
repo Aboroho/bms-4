@@ -13,7 +13,7 @@ import { applyMovements } from '@/features/inventory/server';
 import type { MovementInput } from '@/features/inventory/shared';
 import { priceOrder } from '@/features/orders/domain/pricing';
 import { PRE_DISPATCH_ORDER_STATUSES, lineStatusHoldsReservation, ORDER_STATUS_LABELS } from '@/features/orders/domain/status';
-import { recalculateOrderFinancials } from '@/features/financials/server';
+import { recalculateOrderFinancials, syncOrderCollectable } from '@/features/financials/server';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import type { UpdateOrderInput } from '@/features/orders/schemas/orders.schema';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas/orders.schema';
@@ -339,7 +339,6 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
         orderDiscountValue: input.orderDiscountValue ? dec(input.orderDiscountValue) : null,
         orderDiscountAmount: totals.orderDiscountAmount,
         deliveryCharge: totals.deliveryCharge,
-        customerCollectable: totals.customerCollectable,
         isPriceOverridden: input.lines.some((line) => line.discountType === 'FIXED' && dec(line.discountValue ?? 0).greaterThan(0)),
         hasIncompleteCost: input.lines.some((line) => {
           const item = items.find((candidate) => candidate.id === line.stockItemId);
@@ -356,6 +355,9 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
           reason: holdUntilDateKey ? `Order hold until - ${holdUntilDateKey}` : 'Order placed on hold with a requested date',
         }, tx)
       : null;
+    // Pricing inputs changed: recompute the authoritative collectable amount, then
+    // refresh settlement (the recorded collections themselves never move here).
+    await syncOrderCollectable(tx, order.id);
     if (!statusChange) await recalculateOrderFinancials(tx, order.id);
     await recordActivity(tx, user, {
       module: 'orders',

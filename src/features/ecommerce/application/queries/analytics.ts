@@ -96,12 +96,15 @@ export async function getEcommerceSiteAnalytics(user: SessionUser, siteId: strin
   const midnight = new Date(now);
   midnight.setUTCHours(0, 0, 0, 0);
 
-  const [orderTotals, cancelledOrders, topProducts, liveVisitors, todayVisitors, paymentStates] = await Promise.all([
-    prisma.order.aggregate({
-      where: orderWhere,
-      _count: { _all: true },
-      _sum: { customerCollectable: true, amountPaid: true, collectedAmount: true },
+  const [orderCount, orderValue, paidAtOrder, collected, cancelledOrders, topProducts, liveVisitors, todayVisitors, paymentStates] = await Promise.all([
+    prisma.order.count({ where: orderWhere }),
+    // The collectable amount is a record, not an Order column.
+    prisma.orderCollectable.aggregate({ where: { order: { is: orderWhere } }, _sum: { amount: true } }),
+    prisma.orderCollection.aggregate({
+      where: { order: { is: orderWhere }, source: { not: 'COURIER' } },
+      _sum: { amount: true },
     }),
+    prisma.orderCollection.aggregate({ where: { order: { is: orderWhere } }, _sum: { amount: true } }),
     prisma.order.count({ where: { ...orderWhere, status: 'CANCELLED' } }),
     prisma.orderLine.groupBy({
       by: ['sku', 'productTitle'],
@@ -123,11 +126,11 @@ export async function getEcommerceSiteAnalytics(user: SessionUser, siteId: strin
     site,
     range: { from: from.toISOString(), to: now.toISOString(), days: effectiveDays },
     orders: {
-      count: orderTotals._count._all,
+      count: orderCount,
       cancelled: cancelledOrders,
-      orderValue: String(orderTotals._sum.customerCollectable ?? '0.00'),
-      paidAtOrder: String(orderTotals._sum.amountPaid ?? '0.00'),
-      collected: String(orderTotals._sum.collectedAmount ?? '0.00'),
+      orderValue: String(orderValue._sum.amount ?? '0.00'),
+      paidAtOrder: String(paidAtOrder._sum.amount ?? '0.00'),
+      collected: String(collected._sum.amount ?? '0.00'),
     },
     visitors: { liveSessions: liveVisitors, sessionsToday: todayVisitors },
     payments: Object.fromEntries(paymentStates.map((entry) => [entry.paymentStatus, entry._count._all])),

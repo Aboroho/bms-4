@@ -5,7 +5,7 @@ import { NotFoundError } from '@/lib/errors';
 import { businessDateKey } from '@/lib/dates';
 import { prisma } from '@/lib/db';
 import { dec, money } from '@/lib/money';
-import { computeOrderProfitSnapshot } from '@/features/orders/shared';
+import { computeOrderFinancials } from '@/features/financials/shared';
 
 /** Shared order P/L plus an outcome-classified line breakdown. */
 export type OrderProfit = Awaited<ReturnType<typeof orderProfitDetail>>;
@@ -30,14 +30,10 @@ export async function orderProfitDetail(orderId: string) {
       isExchange: true,
       originalOrderId: true,
       store: { select: { name: true } },
-      customerCollectable: true,
-      amountPaid: true,
-      collectedAmount: true,
+      collectable: { select: { amount: true } },
+      collections: { orderBy: { collectedAt: 'asc' }, select: { id: true, amount: true, source: true, paymentMethod: true, sourceKey: true, collectedAt: true } },
+      charges: { orderBy: { chargedAt: 'asc' }, select: { id: true, amount: true, chargeType: true, source: true, sourceKey: true, chargedAt: true } },
       deliveryCharge: true,
-      courierDeductionDelivery: true,
-      courierDeductionCod: true,
-      refundedAmount: true,
-      exchangeItemCost: true,
       lines: {
         orderBy: { position: 'asc' },
         select: {
@@ -55,12 +51,27 @@ export async function orderProfitDetail(orderId: string) {
           productCostSnapshot: true,
         },
       },
-      refunds: { select: { code: true, amount: true, reasonKind: true } },
+      refunds: { select: { id: true, code: true, amount: true, reasonKind: true } },
+      exchangeLinksAsNew: {
+        where: { status: { not: 'CANCELLED' } },
+        select: { id: true, quantity: true, status: true, originalUnitCostSnapshot: true, originalCostSnapshot: true },
+      },
     },
   });
   if (!order) throw new NotFoundError('Order');
 
-  const snapshot = computeOrderProfitSnapshot(order);
+  const snapshot = computeOrderFinancials({
+    id: order.id,
+    channel: order.channel,
+    isExchange: order.isExchange,
+    originalOrderId: order.originalOrderId,
+    collectable: order.collectable?.amount ?? null,
+    collections: order.collections,
+    charges: order.charges,
+    refunds: order.refunds,
+    lines: order.lines,
+    exchangeLinks: order.exchangeLinksAsNew,
+  });
   const lines = order.lines.map((line) => {
     const delivered = line.status === 'DELIVERED' || line.status === 'EXCHANGED';
     const soldUnits = delivered ? line.quantity : 0;
@@ -71,9 +82,9 @@ export async function orderProfitDetail(orderId: string) {
   });
 
   const lineRevenue = lines.reduce((sum, line) => sum.plus(line.revenue), dec(0));
-  const courierCharge = snapshot.courierDeliveryCharge.plus(snapshot.codCharge);
-  const refunds = snapshot.refundedAmount;
-  const profit = snapshot.profitLossAmount;
+  const courierCharge = snapshot.courierDeliveryCharge.plus(snapshot.courierCodCharge);
+  const refunds = snapshot.totalRefunds;
+  const profit = snapshot.profitLoss;
   const inStore = order.channel === 'IN_STORE';
 
   return {
@@ -91,20 +102,22 @@ export async function orderProfitDetail(orderId: string) {
     refunds: order.refunds,
     totals: {
       collected: snapshot.totalCollected,
+      netReceived: snapshot.netReceived,
       lineRevenue,
-      productCost: snapshot.resolvedLineItemCost,
-      exchangeItemCost: snapshot.exchangeItemCost,
+      productCost: snapshot.productCost,
+      originalExchangedCost: snapshot.originalExchangedCost,
       courierCharge,
       courierDeliveryCharge: snapshot.courierDeliveryCharge,
-      codCharge: snapshot.codCharge,
+      codCharge: snapshot.courierCodCharge,
       // Customer-billed delivery is context only and does not change shared P/L.
       customerDeliveryCharge: dec(order.deliveryCharge),
       refunds,
       profit,
       resolved: snapshot.resolved,
-      marginOnCollected: snapshot.totalCollected.isZero() ? null : Number(profit.div(snapshot.totalCollected).times(100).toFixed(1)),
+      unresolvedReasons: snapshot.unresolvedReasons,
+      marginOnNetReceived: snapshot.netReceived.isZero() ? null : Number(profit.div(snapshot.netReceived).times(100).toFixed(1)),
     },
-    formula: 'Total collected (pre-collected amount counted once) + captured linked exchange item cost − COD charge − courier delivery charge − historical cost of Delivered, Exchanged, and Exchange Processing quantities',
+    formula: 'Σ collections − Σ charges − Σ refunds − historical cost of Delivered/Exchanged/Exchange Processing quantities + original exchanged item cost captured at exchange creation',
   };
 }
 

@@ -22,7 +22,7 @@ export async function salesLines(filters: ReportFilters, range: ReportRange) {
       status: true,
       productCostSnapshot: true,
       stockItem: { select: { product: { select: { categoryId: true, brandId: true } } } },
-      order: { select: { id: true, code: true, orderDate: true, channel: true, status: true, deliveryCharge: true, storeId: true, customerCollectable: true } },
+      order: { select: { id: true, code: true, orderDate: true, channel: true, status: true, deliveryCharge: true, storeId: true, collectable: { select: { amount: true } } } },
     },
   });
 }
@@ -211,7 +211,7 @@ export async function discountsReport(filters: ReportFilters, range: ReportRange
       customerName: true,
       lineDiscountTotal: true,
       orderDiscountAmount: true,
-      customerCollectable: true,
+      collectable: { select: { amount: true } },
       grossAmount: true,
       channel: true,
     },
@@ -225,7 +225,7 @@ export async function discountsReport(filters: ReportFilters, range: ReportRange
     lineDiscounts: toStr(order.lineDiscountTotal),
     orderDiscount: toStr(order.orderDiscountAmount),
     total: toStr(dec(order.lineDiscountTotal).plus(order.orderDiscountAmount)),
-    collectable: toStr(order.customerCollectable),
+    collectable: toStr(order.collectable?.amount ?? 0),
   }));
   const total = orders.reduce((sum, order) => sum.plus(dec(order.lineDiscountTotal)).plus(dec(order.orderDiscountAmount)), dec(0));
   return {
@@ -250,7 +250,7 @@ export async function discountsReport(filters: ReportFilters, range: ReportRange
         lineDiscounts: toStr(orders.reduce((sum, order) => sum.plus(dec(order.lineDiscountTotal)), dec(0))),
         orderDiscount: toStr(orders.reduce((sum, order) => sum.plus(dec(order.orderDiscountAmount)), dec(0))),
         total: toStr(total),
-        collectable: toStr(orders.reduce((sum, order) => sum.plus(dec(order.customerCollectable)), dec(0))),
+        collectable: toStr(orders.reduce((sum, order) => sum.plus(dec(order.collectable?.amount ?? 0)), dec(0))),
       },
       note: 'Manual discounts only. Prices below list price that were entered as an overridden unit price are not counted here.',
     },
@@ -274,9 +274,9 @@ export async function orderTotals(filters: ReportFilters, range: ReportRange): P
       status: true,
       channel: true,
       customerName: true,
-      customerCollectable: true,
-      collectedAmount: true,
-      refundedAmount: true,
+      collectable: { select: { amount: true } },
+      collections: { select: { amount: true } },
+      refunds: { select: { amount: true } },
       settlementStatus: true,
     },
     orderBy: { orderDate: 'desc' },
@@ -289,13 +289,13 @@ export async function orderTotals(filters: ReportFilters, range: ReportRange): P
     status: order.status,
     channel: order.channel.replaceAll('_', ' '),
     customer: order.customerName,
-    collectable: toStr(order.customerCollectable),
-    collected: toStr(order.collectedAmount ?? dec(0)),
-    refunded: toStr(order.refundedAmount),
+    collectable: toStr(order.collectable?.amount ?? 0),
+    collected: toStr(order.collections.reduce((total, collection) => total.plus(collection.amount), dec(0))),
+    refunded: toStr(order.refunds.reduce((total, refund) => total.plus(refund.amount), dec(0))),
     settlement: order.settlementStatus,
   }));
-  const collectable = rows.reduce((sum, order) => sum.plus(dec(order.customerCollectable)), dec(0));
-  const collected = rows.reduce((sum, order) => sum.plus(dec(order.collectedAmount)), dec(0));
+  const collectable = rows.reduce((sum, order) => sum.plus(dec(order.collectable?.amount ?? 0)), dec(0));
+  const collected = rows.reduce((sum, order) => sum.plus(order.collections.reduce((total, collection) => total.plus(collection.amount), dec(0))), dec(0));
   return {
     definition: reportBySlug('order-totals')!,
     table: {
@@ -311,7 +311,7 @@ export async function orderTotals(filters: ReportFilters, range: ReportRange): P
         { key: 'settlement', label: 'Settlement' },
       ],
       rows: rowsOut,
-      totals: { order: 'Total', date: null, status: null, channel: null, customer: null, collectable: toStr(collectable), collected: toStr(collected), refunded: toStr(rows.reduce((sum, o) => sum.plus(dec(o.refundedAmount)), dec(0))), settlement: null },
+      totals: { order: 'Total', date: null, status: null, channel: null, customer: null, collectable: toStr(collectable), collected: toStr(collected), refunded: toStr(rows.reduce((sum, o) => sum.plus(dec(o.refunds.reduce((total, refund) => total.plus(refund.amount), dec(0)))), dec(0))), settlement: null },
       note: 'Collectable is what the order book says; collected is what has actually been received. They are shown separately so revenue is never confused with settlement.',
     },
     headline: [

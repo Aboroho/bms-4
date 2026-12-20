@@ -25,7 +25,7 @@ export async function customersQuery(url: URL, user: SessionUser) {
         where: orderWhere,
         orderBy: { createdAt: 'desc' },
         take: 25,
-        select: { id: true, code: true, status: true, customerCollectable: true, createdAt: true, store: { select: { name: true } } },
+        select: { id: true, code: true, status: true, collectable: { select: { amount: true } }, createdAt: true, store: { select: { name: true } } },
       }),
       prisma.order.count({ where: orderWhere }),
       prisma.order.findFirst({ where: orderWhere, orderBy: { createdAt: 'desc' }, select: { createdAt: true } }),

@@ -2,11 +2,11 @@ import 'server-only';
 import type { Prisma } from '@prisma/client';
 import { type Tx } from '@/lib/db';
 import { isUniqueConstraintError, withTransaction } from '@/lib/db-utils';
-import { ConflictError, DomainError, NotFoundError } from '@/lib/errors';
+import { ConflictError, NotFoundError } from '@/lib/errors';
 import { dec, money } from '@/lib/money';
 import type { SessionUser } from '@/lib/auth/session';
 import type { CourierPaymentConsignment, CourierPaymentSnapshot } from '@/integrations/courier/types';
-import { lockCourierPaymentRow, lockOrderRow, refreshCourierPaymentSummary } from '@/features/financials/server';
+import { lockCourierPaymentRow, lockOrderRow } from '@/features/financials/server';
 import { isValidCourierConsignmentId } from '../queries/payment-summary';
 import { findPaymentBySnapshotId, recomputePaymentTotals, refreshCourierPaymentMatchCounts } from './payment-allocation';
 import type { UnmatchedPaymentReference } from '../queries/payment-reconciliation';
@@ -93,13 +93,10 @@ export async function applyProviderSnapshot(
 ): Promise<SnapshotApplyResult> {
   if (!ordersAlreadyLocked) await lockOrdersForPaymentSnapshots(tx, providerId, [snapshot]);
   const existing = await findPaymentBySnapshotId(tx, providerId, snapshot.paymentId);
-  if (existing) {
-    const accountingStatus = await lockCourierPaymentRow(tx, existing.id);
-    if (!accountingStatus) throw new NotFoundError('Courier payment');
-    if (accountingStatus === 'ACCOUNTED') {
-      throw new DomainError('This courier payment is Accounted and locked. Resync would change historical financial data.', 'ACCOUNTED_RECORD_LOCKED');
-    }
-  }
+  // Courier payments are provider reconciliation records. They are not
+  // accounting sources, so a resync can never rewrite an accounted period; the
+  // orders' money facts live in OrderCollection/OrderCharge.
+  if (existing && !(await lockCourierPaymentRow(tx, existing.id))) throw new NotFoundError('Courier payment');
   const paymentId = existing
     ? preferredPaymentId(providerId, existing.paymentId, snapshot.paymentId)
     : snapshot.paymentId;
@@ -128,8 +125,9 @@ export async function applyProviderSnapshot(
     isVerified: true,
     verificationError: null,
   };
+  const paymentSelect = { id: true, provider: true, paymentId: true, paidAt: true, createdAt: true } as const;
   const payment = existing
-    ? await tx.courierPayment.update({ where: { id: existing.id }, data, select: { id: true } })
+    ? await tx.courierPayment.update({ where: { id: existing.id }, data, select: paymentSelect })
     : await tx.courierPayment.create({
         data: {
           ...(data as Prisma.CourierPaymentCreateInput),
@@ -137,13 +135,18 @@ export async function applyProviderSnapshot(
           paymentId,
           unallocatedAmount: effectiveTotalReceived,
         },
-        select: { id: true },
+        select: paymentSelect,
       });
 
-  const match = await matchConsignments(tx, user, { id: payment.id, provider: providerId }, snapshot.consignments);
+  const match = await matchConsignments(tx, user, {
+    id: payment.id,
+    provider: payment.provider,
+    paymentId: payment.paymentId,
+    paidAt: payment.paidAt,
+    createdAt: payment.createdAt,
+  }, snapshot.consignments);
   await refreshCourierPaymentMatchCounts(tx, payment.id, match.unmatched.length);
   await recomputePaymentTotals(tx, payment.id);
-  await refreshCourierPaymentSummary(tx, payment.id);
   const unmatchedRows = match.unmatched.map(({ consignment, reason }) => toUnmatchedPaymentReference(consignment, reason));
   await tx.courierPayment.update({
     where: { id: payment.id },

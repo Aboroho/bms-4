@@ -48,35 +48,37 @@ describe('customer list (spec 6.1)', () => {
 
   it('totals only real sales and keeps the latest order date', async () => {
     const customer = await createCustomer(admin, { ...baseCustomer(), name: 'Value Buyer' });
-    await prisma.order.createMany({
-      data: [
-        {
-          code: unique('ORD').toUpperCase(),
-          storeId: (await prisma.store.findFirstOrThrow()).id,
-          customerId: customer.id,
-          customerName: 'Value Buyer',
-          customerPhone: '01712345678',
-          deliveryAddress: '1 Road',
-          deliveryDistrict: 'Bogura',
-          status: 'DELIVERED',
-          customerCollectable: '1500.00',
-          orderDate: new Date('2026-01-10T00:00:00.000Z'),
-          createdById: admin.id,
-        },
-        {
-          code: unique('ORD').toUpperCase(),
-          storeId: (await prisma.store.findFirstOrThrow()).id,
-          customerId: customer.id,
-          customerName: 'Value Buyer',
-          customerPhone: '01712345678',
-          deliveryAddress: '1 Road',
-          deliveryDistrict: 'Bogura',
-          status: 'CANCELLED',
-          customerCollectable: '900.00',
-          orderDate: new Date('2026-02-01T00:00:00.000Z'),
-          createdById: admin.id,
-        },
-      ],
+    const store = await prisma.store.findFirstOrThrow();
+    // Revenue now comes from the authoritative collectable record, not an order column.
+    await prisma.order.create({
+      data: {
+        code: unique('ORD').toUpperCase(),
+        storeId: store.id,
+        customerId: customer.id,
+        customerName: 'Value Buyer',
+        customerPhone: '01712345678',
+        deliveryAddress: '1 Road',
+        deliveryDistrict: 'Bogura',
+        status: 'DELIVERED',
+        orderDate: new Date('2026-01-10T00:00:00.000Z'),
+        createdById: admin.id,
+        collectable: { create: { amount: '1500.00', computedAt: new Date('2026-01-10T00:00:00.000Z') } },
+      },
+    });
+    await prisma.order.create({
+      data: {
+        code: unique('ORD').toUpperCase(),
+        storeId: store.id,
+        customerId: customer.id,
+        customerName: 'Value Buyer',
+        customerPhone: '01712345678',
+        deliveryAddress: '1 Road',
+        deliveryDistrict: 'Bogura',
+        status: 'CANCELLED',
+        orderDate: new Date('2026-02-01T00:00:00.000Z'),
+        createdById: admin.id,
+        collectable: { create: { amount: '900.00', computedAt: new Date('2026-02-01T00:00:00.000Z') } },
+      },
     });
 
     const { rows } = await listCustomers({ page: 1, pageSize: 25 });

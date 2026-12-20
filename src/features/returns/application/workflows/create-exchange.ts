@@ -42,7 +42,7 @@ export async function createExchangeOrder(
         version: true,
         ecommerceOrder: { select: { siteId: true, customerAccountId: true, isTest: true } },
         lines: {
-          select: { id: true, stockItemId: true, quantity: true, status: true, returnedQuantity: true, exchangedQuantity: true, productTitle: true, variantLabel: true, sku: true },
+          select: { id: true, stockItemId: true, quantity: true, status: true, returnedQuantity: true, exchangedQuantity: true, productTitle: true, variantLabel: true, sku: true, productCostSnapshot: true },
         },
       },
     });
@@ -131,6 +131,14 @@ export async function createExchangeOrder(
       if (selection.quantity < line.quantity) {
         // applyLineTransitions already split the row for a partial quantity.
       }
+      /*
+       * Capture the ORIGINAL item's historical cost now. The exchange P/L credits
+       * this amount back (the customer returned goods the shop had already paid
+       * for), and it must never be recomputed from live costs or from the
+       * replacement lines. A missing snapshot stays NULL so the exchange shows as
+       * unresolved instead of being costed at zero.
+       */
+      const unitCostSnapshot = line.productCostSnapshot ?? null;
       await tx.exchangeLink.create({
         data: {
           originalOrderId: original.id,
@@ -139,28 +147,23 @@ export async function createExchangeOrder(
           quantity: selection.quantity,
           status: 'PROCESSING',
           transitStoreId: input.storeId,
+          originalUnitCostSnapshot: unitCostSnapshot,
+          originalCostSnapshot: unitCostSnapshot === null ? null : money(dec(unitCostSnapshot).times(selection.quantity)),
+          costSnapshotAt: new Date(),
           actorId: user.id,
           actorName: user.name,
         },
       });
     }
 
-    const replacementLines = await tx.orderLine.findMany({
-      where: { orderId: created.id },
-      select: { quantity: true, productCostSnapshot: true },
-    });
-    const exchangeItemCost = money(replacementLines.reduce(
-      (total, line) => total.plus(dec(line.productCostSnapshot ?? 0).times(line.quantity)),
-      dec(0),
-    ));
+    const originalExchangedCost = money(selectedLines.reduce((total, { selection, line }) => (
+      line.productCostSnapshot === null
+        ? total
+        : total.plus(dec(line.productCostSnapshot).times(selection.quantity))
+    ), dec(0)));
     await tx.order.update({
       where: { id: created.id },
-      data: {
-        isExchange: true,
-        originalOrderId: original.id,
-        exchangeItemCost,
-        exchangeItemCostSnapshotAt: new Date(),
-      },
+      data: { isExchange: true, originalOrderId: original.id },
     });
     await recalculateOrderFinancials(tx, created.id);
     await rederiveOrderStatusTx(tx, original.id, { user, reason: `Exchange order ${created.code} created` });
@@ -185,17 +188,20 @@ export async function createExchangeOrder(
         originalOrderId: original.id,
         originalOrderCode: original.code,
         replacementStoreId: input.storeId,
-        exchangeItemCost: exchangeItemCost.toString(),
+        originalExchangedCost: originalExchangedCost.toString(),
         selections: selectedLines.map(({ selection, line }) => ({ orderLineId: line.id, productTitle: line.productTitle, quantity: selection.quantity })),
       },
     });
 
-    const replacement = await tx.order.findUniqueOrThrow({ where: { id: created.id }, select: { customerCollectable: true, code: true } });
+    const replacement = await tx.order.findUniqueOrThrow({
+      where: { id: created.id },
+      select: { code: true, collectable: { select: { amount: true } } },
+    });
     await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey, scope: 'exchange.create' }, data: { resultRef: created.id } });
     return {
       orderId: created.id,
       code: replacement.code,
-      collectable: replacement.customerCollectable.toFixed(2),
+      collectable: (replacement.collectable?.amount ?? dec(0)).toFixed(2),
       originalOrderId: original.id,
       originalOrderCode: original.code,
     };

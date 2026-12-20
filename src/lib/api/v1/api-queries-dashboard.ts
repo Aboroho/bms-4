@@ -25,7 +25,7 @@ export async function overviewQuery(url: URL, user: SessionUser) {
         id: true,
         code: true,
         customerName: true,
-        customerCollectable: true,
+        collectable: { select: { amount: true } },
         status: true,
         courierStatus: true,
         settlementStatus: true,

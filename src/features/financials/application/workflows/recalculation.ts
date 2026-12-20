@@ -1,46 +1,19 @@
 import 'server-only';
 
-import type { Prisma } from '@prisma/client';
 import type { Tx } from '@/lib/db';
-import { computeOrderProfitSnapshot } from '@/features/orders/shared';
 import { dec, money } from '@/lib/money';
+import { deriveOrderSettlement } from '@/features/financials/application/queries/order-financials';
 
-export const ORDER_FINANCIAL_SELECT = {
-  id: true,
-  channel: true,
-  isExchange: true,
-  originalOrderId: true,
-  collectedAmount: true,
-  amountPaid: true,
-  courierDeductionDelivery: true,
-  courierDeductionCod: true,
-  refundedAmount: true,
-  exchangeItemCost: true,
-  lines: { select: { quantity: true, status: true, productCostSnapshot: true } },
-} satisfies Prisma.OrderSelect;
-
-type OrderFinancialRow = Prisma.OrderGetPayload<{ select: typeof ORDER_FINANCIAL_SELECT }>;
-
-/** Locks an order-payment source before reading its accounting status. */
-export async function lockCourierPaymentRow(tx: Tx, paymentId: string): Promise<string | null> {
-  const rows = await tx.$queryRaw<Array<{ accountingStatus: string }>>`
-    SELECT "accountingStatus"::text AS "accountingStatus"
-    FROM "CourierPayment"
-    WHERE "id" = ${paymentId}
-    FOR UPDATE
-  `;
-  return rows[0]?.accountingStatus ?? null;
-}
-
-export async function lockInStorePaymentRow(tx: Tx, paymentId: string): Promise<string | null> {
-  const rows = await tx.$queryRaw<Array<{ accountingStatus: string }>>`
-    SELECT "accountingStatus"::text AS "accountingStatus"
-    FROM "InStorePayment"
-    WHERE "id" = ${paymentId}
-    FOR UPDATE
-  `;
-  return rows[0]?.accountingStatus ?? null;
-}
+/**
+ * Financial refresh workflows.
+ *
+ * Orders no longer cache a profit/loss or collected total. A mutation instead:
+ *   1. re-derives the order's settlement status from its collections, and
+ *   2. flags any payment-batch snapshot of that order as stale.
+ *
+ * Payment batches own their snapshots; accounting batches own their summaries.
+ * Both are recomputed here from the authoritative records.
+ */
 
 export async function lockOrderRow(tx: Tx, orderId: string): Promise<boolean> {
   const rows = await tx.$queryRaw<Array<{ id: string }>>`
@@ -49,28 +22,75 @@ export async function lockOrderRow(tx: Tx, orderId: string): Promise<boolean> {
   return rows.length > 0;
 }
 
-function orderSnapshot(order: OrderFinancialRow) {
-  return computeOrderProfitSnapshot(order);
+/** Locks a courier payment row. Courier payments are reconciliation records, not accounting sources. */
+export async function lockCourierPaymentRow(tx: Tx, paymentId: string): Promise<boolean> {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT "id" FROM "CourierPayment" WHERE "id" = ${paymentId} FOR UPDATE
+  `;
+  return rows.length > 0;
 }
 
-/** Recalculates the shared order P/L and refreshes its unaccounted payment source. */
-export async function recalculateOrderFinancials(tx: Tx, orderId: string): Promise<void> {
-  if (!(await lockOrderRow(tx, orderId))) return;
-  const order = await tx.order.findUnique({ where: { id: orderId }, select: ORDER_FINANCIAL_SELECT });
-  if (!order) return;
-  const snapshot = orderSnapshot(order);
-  await tx.order.update({
-    where: { id: orderId },
-    data: {
-      profitLossResolved: snapshot.resolved,
-      profitLossAmount: snapshot.profitLossAmount,
-      resolvedLineItemCost: snapshot.resolvedLineItemCost,
+export async function lockPaymentBatchRow(
+  tx: Tx,
+  paymentBatchId: string,
+): Promise<{ id: string; storeId: string; accountingStatus: string | null } | null> {
+  const rows = await tx.$queryRaw<Array<{ id: string; storeId: string; accountingStatus: string | null }>>`
+    SELECT pb."id", pb."storeId", ab."accountingStatus"::text AS "accountingStatus"
+    FROM "PaymentBatch" pb
+    LEFT JOIN "AccountingBatch" ab ON ab."id" = pb."accountingBatchId"
+    WHERE pb."id" = ${paymentBatchId}
+    FOR UPDATE OF pb
+  `;
+  return rows[0] ?? null;
+}
+
+export async function lockAccountingBatchRow(
+  tx: Tx,
+  batchId: string,
+): Promise<{ id: string; storeId: string; accountingStatus: string } | null> {
+  const rows = await tx.$queryRaw<Array<{ id: string; storeId: string; accountingStatus: string }>>`
+    SELECT "id", "storeId", "accountingStatus"::text AS "accountingStatus"
+    FROM "AccountingBatch" WHERE "id" = ${batchId} FOR UPDATE
+  `;
+  return rows[0] ?? null;
+}
+
+/**
+ * Flags the payment-batch snapshot of an order as stale.
+ *
+ * Snapshots are historical evidence: they are never silently rewritten. A stale
+ * snapshot blocks the accounting batch from closing until someone resyncs the
+ * payment batch, which replaces every snapshot atomically.
+ */
+export async function markOrderSnapshotStale(tx: Tx, orderId: string, reason: string): Promise<void> {
+  const snapshot = await tx.paymentBatchOrder.findUnique({
+    where: { orderId },
+    select: {
+      id: true,
+      isStale: true,
+      paymentBatchId: true,
+      paymentBatch: { select: { accountingBatch: { select: { accountingStatus: true } } } },
     },
   });
-  await refreshPaymentSummaryForOrder(tx, orderId);
+  if (!snapshot) return;
+  // A closed parent is locked: its snapshot stays exactly as it was accounted.
+  if (snapshot.paymentBatch.accountingBatch?.accountingStatus === 'ACCOUNTED') return;
+  if (!snapshot.isStale) {
+    await tx.paymentBatchOrder.update({
+      where: { id: snapshot.id },
+      data: { isStale: true, staleReason: reason.slice(0, 500) },
+    });
+  }
+  const staleOrderCount = await tx.paymentBatchOrder.count({
+    where: { paymentBatchId: snapshot.paymentBatchId, isStale: true },
+  });
+  await tx.paymentBatch.update({ where: { id: snapshot.paymentBatchId }, data: { staleOrderCount } });
 }
 
-/** Refreshes an unaccounted batch's stored reporting totals. */
+/**
+ * Recomputes an unaccounted accounting batch's stored reporting totals from its
+ * sources: payment batches (already resolved P/L) and expenses.
+ */
 export async function refreshAccountingBatchSummary(tx: Tx, batchId: string): Promise<void> {
   const locked = await tx.$queryRaw<Array<{ id: string }>>`
     SELECT "id" FROM "AccountingBatch" WHERE "id" = ${batchId} FOR UPDATE
@@ -81,99 +101,41 @@ export async function refreshAccountingBatchSummary(tx: Tx, batchId: string): Pr
     select: {
       id: true,
       accountingStatus: true,
-      inStorePayments: { select: { profitLossAmount: true } },
-      courierPayments: { select: { profitLossAmount: true } },
+      paymentBatches: { select: { profitLossAmount: true } },
       expenses: { select: { amount: true } },
     },
   });
   if (!batch || batch.accountingStatus === 'ACCOUNTED') return;
 
-  const totalInStoreProfitLoss = money(batch.inStorePayments.reduce((total, payment) => total.plus(payment.profitLossAmount), dec(0)));
-  const totalCourierPaymentProfitLoss = money(batch.courierPayments.reduce((total, payment) => total.plus(payment.profitLossAmount), dec(0)));
+  const totalPaymentBatchProfitLoss = money(batch.paymentBatches.reduce((total, paymentBatch) => total.plus(paymentBatch.profitLossAmount), dec(0)));
   const totalExpenses = money(batch.expenses.reduce((total, expense) => total.plus(expense.amount), dec(0)));
-  const profitLossAmount = money(totalInStoreProfitLoss.plus(totalCourierPaymentProfitLoss).minus(totalExpenses));
+  const profitLossAmount = money(totalPaymentBatchProfitLoss.minus(totalExpenses));
 
   await tx.accountingBatch.updateMany({
     where: { id: batch.id, accountingStatus: 'NOT_ACCOUNTED' },
-    data: { totalInStoreProfitLoss, totalCourierPaymentProfitLoss, totalExpenses, profitLossAmount },
+    data: { totalPaymentBatchProfitLoss, totalExpenses, profitLossAmount },
   });
-}
-
-/** Recomputes the shared order P/L and immutable-unless-accounted in-store snapshot. */
-export async function refreshInStorePaymentSummary(tx: Tx, paymentId: string, options: { refreshBatch?: boolean } = {}): Promise<void> {
-  const accountingStatus = await lockInStorePaymentRow(tx, paymentId);
-  if (!accountingStatus || accountingStatus === 'ACCOUNTED') return;
-  const payment = await tx.inStorePayment.findUnique({
-    where: { id: paymentId },
-    select: {
-      id: true,
-      accountingStatus: true,
-      accountingBatchId: true,
-      associations: {
-        where: { isActive: true, isIncluded: true },
-        select: { order: { select: ORDER_FINANCIAL_SELECT } },
-      },
-    },
-  });
-  if (!payment || payment.accountingStatus === 'ACCOUNTED') return;
-
-  let totalCollected = dec(0);
-  let profitLossAmount = dec(0);
-  for (const association of payment.associations) {
-    const snapshot = orderSnapshot(association.order);
-    totalCollected = totalCollected.plus(snapshot.totalCollected);
-    profitLossAmount = profitLossAmount.plus(snapshot.profitLossAmount);
-  }
-  totalCollected = money(totalCollected);
-  profitLossAmount = money(profitLossAmount);
-
-  await tx.inStorePayment.update({ where: { id: payment.id }, data: { totalCollected, profitLossAmount } });
-  if (payment.accountingBatchId && options.refreshBatch !== false) await refreshAccountingBatchSummary(tx, payment.accountingBatchId);
-}
-
-/** Recomputes matched-order P/L only; courier gross collections are never profit. */
-export async function refreshCourierPaymentSummary(tx: Tx, paymentId: string, options: { refreshBatch?: boolean } = {}): Promise<void> {
-  const accountingStatus = await lockCourierPaymentRow(tx, paymentId);
-  if (!accountingStatus || accountingStatus === 'ACCOUNTED') return;
-  const payment = await tx.courierPayment.findUnique({
-    where: { id: paymentId },
-    select: {
-      id: true,
-      accountingStatus: true,
-      accountingBatchId: true,
-      associations: {
-        where: { isActive: true, isIncluded: true },
-        select: { order: { select: ORDER_FINANCIAL_SELECT } },
-      },
-    },
-  });
-  if (!payment || payment.accountingStatus === 'ACCOUNTED') return;
-
-  let profitLossAmount = dec(0);
-  for (const association of payment.associations) {
-    const snapshot = orderSnapshot(association.order);
-    profitLossAmount = profitLossAmount.plus(snapshot.profitLossAmount);
-  }
-  profitLossAmount = money(profitLossAmount);
-
-  await tx.courierPayment.update({ where: { id: payment.id }, data: { profitLossAmount } });
-  if (payment.accountingBatchId && options.refreshBatch !== false) await refreshAccountingBatchSummary(tx, payment.accountingBatchId);
 }
 
 /**
- * An order mutation refreshes its one active source payment if that payment has
- * not been accounted. The unique shared association key guarantees there can be
- * at most one such source across courier and in-store payments.
+ * Refreshes an order after any financial mutation.
+ *
+ * Settlement is derived, never stored from a caller's guess. The optimistic
+ * edit version is deliberately *not* touched: `Order.version` is the document
+ * revision that guards concurrent form edits, and recording money (a payment,
+ * a courier charge, a refund) must never invalidate someone's open order form.
  */
-export async function refreshPaymentSummaryForOrder(tx: Tx, orderId: string): Promise<void> {
-  const association = await tx.orderPaymentAssociation.findFirst({
-    where: { orderId, isActive: true },
-    select: { courierPaymentId: true, inStorePaymentId: true },
-  });
-  if (!association) return;
-  if (association.courierPaymentId) {
-    await refreshCourierPaymentSummary(tx, association.courierPaymentId);
-  } else if (association.inStorePaymentId) {
-    await refreshInStorePaymentSummary(tx, association.inStorePaymentId);
-  }
+export async function recalculateOrderFinancials(tx: Tx, orderId: string): Promise<void> {
+  if (!(await lockOrderRow(tx, orderId))) return;
+  const order = await tx.order.findUnique({ where: { id: orderId }, select: { id: true, channel: true } });
+  if (!order) return;
+  const settlementStatus = order.channel === 'IN_STORE'
+    ? 'SETTLED'
+    : await deriveOrderSettlement(tx, orderId);
+  await tx.order.update({ where: { id: orderId }, data: { settlementStatus } });
+  await markOrderSnapshotStale(
+    tx,
+    orderId,
+    'Order financial records changed after this snapshot was taken.',
+  );
 }

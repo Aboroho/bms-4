@@ -1,20 +1,24 @@
 import 'server-only';
-import type { Prisma } from '@prisma/client';
 import type { SessionUser } from '@/lib/auth/session';
+import { canAccessStore } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
 import { accountingBatchIdSchema } from '@/features/accounting-batches/schemas/accounting-batches.schema';
+import { accessibleStoreIds } from '@/features/payment-batches/server';
 
 export async function listAccountingBatches(user: SessionUser) {
   requireBatchPermission(user, 'accounting_batches.view');
+  const storeIds = accessibleStoreIds(user);
   return prisma.accountingBatch.findMany({
+    where: storeIds ? { storeId: { in: storeIds } } : {},
     select: {
       id: true,
       reference: true,
       accountingPeriod: true,
       accountingStatus: true,
-      totalInStoreProfitLoss: true,
-      totalCourierPaymentProfitLoss: true,
+      storeId: true,
+      store: { select: { name: true } },
+      totalPaymentBatchProfitLoss: true,
       totalExpenses: true,
       profitLossAmount: true,
       createdByName: true,
@@ -24,66 +28,86 @@ export async function listAccountingBatches(user: SessionUser) {
       lastRevertedAt: true,
       lastRevertedByName: true,
       lastReversalReason: true,
-      _count: { select: { courierPayments: true, inStorePayments: true, expenses: true } },
+      _count: { select: { paymentBatches: true, expenses: true } },
     },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
   });
 }
 
+/**
+ * Everything an accounting batch can pick up, grouped by store. Payment batches
+ * carry their own blockers so the UI can explain why one cannot be closed yet.
+ */
 export async function listAccountingBatchCandidates(user: SessionUser) {
   requireBatchPermission(user, 'accounting_batches.view');
-  const [courierPayments, inStorePayments, expenses] = await Promise.all([
-    prisma.courierPayment.findMany({
-      where: { accountingStatus: 'NOT_ACCOUNTED', accountingBatchId: null },
-      select: ELIGIBLE_COURIER_SELECT,
-      orderBy: [{ paidAt: 'desc' }, { createdAt: 'desc' }],
-      take: 500,
+  const storeIds = accessibleStoreIds(user);
+  const storeFilter = storeIds ? { storeId: { in: storeIds } } : {};
+  const [stores, paymentBatches, expenses] = await Promise.all([
+    prisma.store.findMany({
+      where: { isActive: true, ...(storeIds ? { id: { in: storeIds } } : {}) },
+      select: { id: true, name: true, code: true },
+      orderBy: { name: 'asc' },
     }),
-    prisma.inStorePayment.findMany({
-      where: { accountingStatus: 'NOT_ACCOUNTED', accountingBatchId: null },
-      select: ELIGIBLE_IN_STORE_SELECT,
+    prisma.paymentBatch.findMany({
+      where: { accountingBatchId: null, ...storeFilter },
+      select: {
+        id: true,
+        reference: true,
+        title: true,
+        storeId: true,
+        totalCollected: true,
+        profitLossAmount: true,
+        isResolved: true,
+        staleOrderCount: true,
+        createdAt: true,
+        createdByName: true,
+        _count: { select: { orders: true } },
+      },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 500,
     }),
     prisma.expense.findMany({
-      where: { accountingStatus: 'NOT_ACCOUNTED', accountingBatchId: null },
-      select: ELIGIBLE_EXPENSE_SELECT,
+      where: { accountingStatus: 'NOT_ACCOUNTED', accountingBatchId: null, ...storeFilter },
+      select: {
+        id: true,
+        type: true,
+        amount: true,
+        notes: true,
+        storeId: true,
+        salaryUser: { select: { id: true, name: true } },
+        createdAt: true,
+      },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 500,
     }),
   ]);
 
   return {
-    courierPayments: courierPayments.map((payment) => ({
-      id: payment.id,
-      provider: payment.provider,
-      paymentId: payment.paymentId,
-      status: payment.status,
-      paidAt: payment.paidAt?.toISOString() ?? null,
-      amount: payment.amount.toString(),
-      apiTotalCollected: payment.apiTotalCollected?.toString() ?? null,
-      apiTotalReceived: payment.apiTotalReceived?.toString() ?? null,
-      profitLossAmount: payment.profitLossAmount.toString(),
-      totalOrderCount: payment.totalOrderCount,
-      matchedOrderCount: payment.matchedOrderCount,
-      unmatchedOrderCount: payment.unmatchedOrderCount,
-      activeOrderCount: payment._count.associations,
-    })),
-    inStorePayments: inStorePayments.map((payment) => ({
-      id: payment.id,
-      reference: payment.reference,
-      totalCollected: payment.totalCollected.toString(),
-      profitLossAmount: payment.profitLossAmount.toString(),
-      createdAt: payment.createdAt.toISOString(),
-      activeOrderCount: payment._count.associations,
+    stores,
+    paymentBatches: paymentBatches.map((batch) => ({
+      id: batch.id,
+      reference: batch.reference,
+      title: batch.title,
+      storeId: batch.storeId,
+      totalCollected: batch.totalCollected.toString(),
+      profitLossAmount: batch.profitLossAmount.toString(),
+      isResolved: batch.isResolved,
+      staleOrderCount: batch.staleOrderCount,
+      orderCount: batch._count.orders,
+      createdAt: batch.createdAt.toISOString(),
+      createdByName: batch.createdByName,
+      // A payment batch is selectable only when it has no blockers.
+      eligible: batch.isResolved && batch.staleOrderCount === 0 && batch._count.orders > 0,
     })),
     expenses: expenses.map((expense) => ({
       id: expense.id,
       type: expense.type,
       amount: expense.amount.toString(),
       notes: expense.notes,
+      storeId: expense.storeId,
       salaryUser: expense.salaryUser,
       createdAt: expense.createdAt.toISOString(),
+      eligible: true,
     })),
   };
 }
@@ -98,8 +122,9 @@ export async function getAccountingBatch(user: SessionUser, rawBatchId: unknown)
       reference: true,
       accountingPeriod: true,
       accountingStatus: true,
-      totalInStoreProfitLoss: true,
-      totalCourierPaymentProfitLoss: true,
+      storeId: true,
+      store: { select: { id: true, name: true } },
+      totalPaymentBatchProfitLoss: true,
       totalExpenses: true,
       profitLossAmount: true,
       createdById: true,
@@ -113,33 +138,24 @@ export async function getAccountingBatch(user: SessionUser, rawBatchId: unknown)
       lastRevertedById: true,
       lastRevertedByName: true,
       lastReversalReason: true,
-      courierPayments: {
-        orderBy: [{ paidAt: 'desc' }, { createdAt: 'desc' }],
-        select: {
-          id: true,
-          provider: true,
-          paymentId: true,
-          status: true,
-          amount: true,
-          apiTotalCollected: true,
-          apiTotalReceived: true,
-          profitLossAmount: true,
-          accountingStatus: true,
-          associations: {
-            where: { isActive: true, isIncluded: true },
-            select: { order: { select: { id: true, code: true } } },
-          },
-        },
-      },
-      inStorePayments: {
+      paymentBatches: {
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         select: {
           id: true,
           reference: true,
+          title: true,
           totalCollected: true,
+          totalCharges: true,
+          totalRefunds: true,
+          totalProductCost: true,
           profitLossAmount: true,
-          accountingStatus: true,
-          associations: { where: { isActive: true }, select: { order: { select: { id: true, code: true } } } },
+          isResolved: true,
+          staleOrderCount: true,
+          lastSyncedAt: true,
+          _count: { select: { orders: true } },
+          orders: {
+            select: { orderCode: true, profitLoss: true, resolved: true, isStale: true },
+          },
         },
       },
       expenses: {
@@ -149,6 +165,7 @@ export async function getAccountingBatch(user: SessionUser, rawBatchId: unknown)
     },
   });
   if (!batch) throw new NotFoundError('Accounting batch');
+  if (!canAccessStore(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
   return batch;
 }
 
@@ -157,38 +174,3 @@ export function requireBatchPermission(user: SessionUser, permission: 'accountin
     throw new ForbiddenError(`You need the "${permission}" permission for this action.`);
   }
 }
-
-const ELIGIBLE_COURIER_SELECT = {
-  id: true,
-  provider: true,
-  paymentId: true,
-  status: true,
-  paidAt: true,
-  amount: true,
-  apiTotalCollected: true,
-  apiTotalReceived: true,
-  profitLossAmount: true,
-  totalOrderCount: true,
-  matchedOrderCount: true,
-  unmatchedOrderCount: true,
-  createdAt: true,
-  _count: { select: { associations: { where: { isActive: true, isIncluded: true } } } },
-} satisfies Prisma.CourierPaymentSelect;
-
-const ELIGIBLE_IN_STORE_SELECT = {
-  id: true,
-  reference: true,
-  totalCollected: true,
-  profitLossAmount: true,
-  createdAt: true,
-  _count: { select: { associations: { where: { isActive: true } } } },
-} satisfies Prisma.InStorePaymentSelect;
-
-const ELIGIBLE_EXPENSE_SELECT = {
-  id: true,
-  type: true,
-  amount: true,
-  notes: true,
-  salaryUser: { select: { id: true, name: true } },
-  createdAt: true,
-} satisfies Prisma.ExpenseSelect;

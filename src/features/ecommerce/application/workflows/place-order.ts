@@ -45,7 +45,7 @@ export async function placeEcommerceOrder(
       if (!existing.orderId) throw new ConflictError('The original order request is still being processed. Retry shortly.');
       const order = await tx.order.findFirst({
         where: { id: existing.orderId, ecommerceOrder: { siteId: context.siteId, customerAccountId: customer?.accountId ?? null } },
-        select: { id: true, code: true, status: true, courierStatus: true, customerCollectable: true, deliveryCharge: true, createdAt: true, lines: { select: { id: true, productTitle: true, variantLabel: true, sku: true, quantity: true, unitPrice: true, lineTotal: true, status: true }, orderBy: { position: 'asc' } }, consignment: { select: { provider: true, trackingCode: true, trackingUrl: true } }, ecommerceOrder: { select: { paymentMethod: true, paymentStatus: true } } },
+        select: { id: true, code: true, status: true, courierStatus: true, collectable: { select: { amount: true } }, deliveryCharge: true, createdAt: true, lines: { select: { id: true, productTitle: true, variantLabel: true, sku: true, quantity: true, unitPrice: true, lineTotal: true, status: true }, orderBy: { position: 'asc' } }, consignment: { select: { provider: true, trackingCode: true, trackingUrl: true } }, ecommerceOrder: { select: { paymentMethod: true, paymentStatus: true } } },
       });
       if (!order) throw new NotFoundError('Order');
       const replayCurrency = context.site.configuration?.currency ?? 'BDT';
@@ -108,7 +108,7 @@ export async function placeEcommerceOrder(
     if (coupon) await consumeEcommerceCoupon(tx, context, coupon);
     const order = await tx.order.findUniqueOrThrow({
       where: { id: created.id },
-      select: { id: true, code: true, status: true, courierStatus: true, customerCollectable: true, deliveryCharge: true, createdAt: true, lines: { select: { id: true, productTitle: true, variantLabel: true, sku: true, quantity: true, unitPrice: true, lineTotal: true, status: true }, orderBy: { position: 'asc' } }, consignment: { select: { provider: true, trackingCode: true, trackingUrl: true } }, ecommerceOrder: { select: { paymentMethod: true, paymentStatus: true } } },
+      select: { id: true, code: true, status: true, courierStatus: true, collectable: { select: { amount: true } }, deliveryCharge: true, createdAt: true, lines: { select: { id: true, productTitle: true, variantLabel: true, sku: true, quantity: true, unitPrice: true, lineTotal: true, status: true }, orderBy: { position: 'asc' } }, consignment: { select: { provider: true, trackingCode: true, trackingUrl: true } }, ecommerceOrder: { select: { paymentMethod: true, paymentStatus: true } } },
     });
     await tx.ecommerceIdempotencyRecord.update({ where: { siteId_key: { siteId: context.siteId, key: idempotencyKey } }, data: { orderId: created.id } });
     return formatOrderFromTransaction(order, config.currency, input.purchaseEventId ?? stableEcommercePurchaseEventId(order.id));
@@ -200,7 +200,8 @@ export function publicOrderShape(order: {
   code: string;
   status: string;
   courierStatus: string;
-  customerCollectable: Prisma.Decimal | string | number;
+  /// The authoritative collectable amount (OrderCollectable); never a cached Order column.
+  collectable: { amount: Prisma.Decimal | string | number } | null;
   deliveryCharge: Prisma.Decimal | string | number;
   createdAt: Date;
   ecommerceOrder?: { paymentMethod: string; paymentStatus: string } | null;
@@ -214,7 +215,7 @@ export function publicOrderShape(order: {
     courierStatus: order.courierStatus,
     paymentMethod: order.ecommerceOrder?.paymentMethod ?? 'COD',
     paymentStatus: order.ecommerceOrder?.paymentStatus ?? 'UNPAID',
-    customerCollectable: String(order.customerCollectable),
+    customerCollectable: String(order.collectable?.amount ?? '0.00'),
     deliveryCharge: String(order.deliveryCharge),
     createdAt: order.createdAt.toISOString(),
     items: order.lines.map((line) => ({
@@ -245,7 +246,7 @@ export async function getSafeOrder(orderId: string, siteId: string, customerAcco
       code: true,
       status: true,
       courierStatus: true,
-      customerCollectable: true,
+      collectable: { select: { amount: true } },
       deliveryCharge: true,
       createdAt: true,
       lines: { select: { id: true, productTitle: true, variantLabel: true, sku: true, quantity: true, unitPrice: true, lineTotal: true, status: true }, orderBy: { position: 'asc' } },
@@ -280,7 +281,7 @@ function formatOrderFromTransaction(order: {
   code: string;
   status: string;
   courierStatus: string;
-  customerCollectable: Prisma.Decimal;
+  collectable: { amount: Prisma.Decimal } | null;
   deliveryCharge: Prisma.Decimal;
   createdAt: Date;
   lines: Array<{ id: string; productTitle: string; variantLabel: string | null; sku: string; quantity: number; unitPrice: Prisma.Decimal; lineTotal: Prisma.Decimal; status: string }>;

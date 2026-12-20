@@ -5,7 +5,7 @@ import { CopyButton } from '@/components/shared/copy-button';
 import { OrderListCard, lineStatusSummary, rowTargets, rowWarnings } from '@/features/orders/ui/components//order-list-card';
 import { OrderRowActions } from '@/features/orders/ui/components//order-row-actions';
 import { formatDate } from '@/lib/dates';
-import { formatMoney } from '@/lib/money';
+import { formatMoney, sum } from '@/lib/money';
 import { formatPhone } from '@/lib/validation/phone';
 import { cn } from '@/lib/utils';
 import type { OrderListRow } from '@/features/orders/server';
@@ -107,7 +107,7 @@ export function OrderSearchCard({ row }: { row: OrderListRow }) {
                   <Wallet className="size-3.5 shrink-0" aria-hidden />
                   <StatusBadge status={row.settlementStatus} />
                 </span>
-                <span className="text-muted-foreground">Collected {formatMoney(row.collectedAmount)}</span>
+                <span className="text-muted-foreground">Collected {formatMoney(sum(row.collections.map((collection) => collection.amount)))}</span>
               </div>
             </div>
 
@@ -130,13 +130,13 @@ export function OrderSearchCard({ row }: { row: OrderListRow }) {
           <div className="flex flex-col items-start gap-2 xl:items-end">
             <div className="xl:text-right">
               <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">COD</p>
-              <p className="text-lg font-semibold tabular-nums text-foreground">{formatMoney(row.customerCollectable)}</p>
+              <p className="text-lg font-semibold tabular-nums text-foreground">{formatMoney(row.collectable?.amount ?? 0)}</p>
             </div>
             <OrderRowActions
               orderId={row.id}
               code={row.code}
               status={row.status}
-              total={row.customerCollectable.toString()}
+              total={(row.collectable?.amount ?? 0).toString()}
               targets={rowTargets(row)}
               warnings={rowWarnings(row)}
             />
@@ -164,7 +164,7 @@ export function OrderSearchCard({ row }: { row: OrderListRow }) {
             <Detail label="Tracking code" value={row.consignment?.trackingCode ?? '—'} mono copyable />
             <Detail label="Consignment" value={row.consignment?.consignmentId ?? '—'} mono copyable />
             <Detail label="Payment / settlement" value={row.settlementStatus.replaceAll('_', ' ').toLowerCase()} />
-            <Detail label="Collected" value={formatMoney(row.collectedAmount)} />
+            <Detail label="Collected" value={formatMoney(sum(row.collections.map((collection) => collection.amount)))} />
             <Detail label="Address" value={row.deliveryAddress || '—'} className="sm:col-span-2 lg:col-span-3" />
           </dl>
 

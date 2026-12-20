@@ -5,9 +5,13 @@ import { DomainError } from '@/lib/errors';
 import { dec, money, sum } from '@/lib/money';
 import type { SessionUser } from '@/lib/auth/session';
 import type { CourierPaymentConsignment, CourierPaymentSnapshot } from '@/integrations/courier/types';
-import { recalculateOrderFinancials } from '@/features/financials/server';
+import {
+  clearCourierPaymentFinancials,
+  recalculateOrderFinancials,
+  syncCourierConsignmentFinancials,
+} from '@/features/financials/server';
+import { outstandingAfterCollections } from '@/features/financials/domain/order-financials';
 import { isValidCourierConsignmentId } from '../queries/payment-summary';
-import { amountDueToCourier } from '../queries/payment-list';
 import { paymentIdIdentityKey, preferredPaymentId, normalizedIdentifier, normalizedOptionalDate, normalizedMoney, normalizedOptionalMoney, type UnmatchedConsignment, type MatchOutcome } from './payment-sync-normalize';
 export function validatePaymentSnapshot(
   providerId: string,
@@ -169,7 +173,7 @@ export function apiPaymentLevelChargeTotal(
 export async function matchConsignments(
   tx: Tx,
   user: SessionUser,
-  payment: { id: string; provider: string },
+  payment: { id: string; provider: string; paymentId: string; paidAt: Date | null; createdAt: Date },
   consignments: CourierPaymentConsignment[],
 ): Promise<MatchOutcome> {
   const matched: string[] = [];
@@ -185,10 +189,10 @@ export async function matchConsignments(
       id: true,
       code: true,
       storeId: true,
-      customerCollectable: true,
-      amountPaid: true,
       channel: true,
       settlementStatus: true,
+      collectable: { select: { amount: true } },
+      collections: { select: { amount: true, source: true } },
       consignment: { select: { consignmentId: true } },
     },
   });
@@ -233,11 +237,10 @@ export async function matchConsignments(
         courierPaymentId: true,
         matchedBy: true,
         courierPayment: { select: { paymentId: true } },
-        inStorePayment: { select: { reference: true } },
       },
     });
     if (active && active.courierPaymentId !== payment.id) {
-      const owner = active.courierPayment?.paymentId ?? active.inStorePayment?.reference ?? 'another payment';
+      const owner = active.courierPayment?.paymentId ?? 'another payment';
       unmatched.push({ consignment, reason: `Order is already associated with payment ${owner}.` });
       continue;
     }
@@ -260,20 +263,26 @@ export async function matchConsignments(
       }
     }
 
-    // The reconciliation amount remains system-calculated. Store the provider's
-    // normalized per-consignment collection separately from the order balance.
-    const amount = amountDueToCourier(order.customerCollectable, order.amountPaid);
+    /*
+     * The association keeps only the matched order balance used for
+     * reconciliation. The courier's own money facts are written to
+     * OrderCollection / OrderCharge keyed by this provider payment and
+     * consignment, so a resync upserts instead of accumulating.
+     *
+     * The balance is what the courier was asked to collect: money already
+     * collected by the courier itself is excluded, otherwise every resync would
+     * subtract its own previous collection and collapse this figure to zero.
+     */
+    const amount = outstandingAfterCollections(
+      order.collectable?.amount ?? null,
+      sum(order.collections.filter((collection) => collection.source !== 'COURIER').map((collection) => collection.amount)),
+    );
     const associationData = {
       activeOrderId: order.id,
       isActive: true,
       amount,
-      courierCollectedAmount: consignment.collectedAmount === null ? null : dec(consignment.collectedAmount),
       matchedBy: 'AUTOMATIC',
       courierReference: reference,
-      allocatedDelivery: consignment.deliveryCharge === null ? null : dec(consignment.deliveryCharge),
-      allocatedCod: consignment.codCharge === null ? null : dec(consignment.codCharge),
-      allocatedOther: consignment.otherCharge === null ? null : dec(consignment.otherCharge),
-      allocatedReturn: consignment.returnCharge === null ? null : dec(consignment.returnCharge),
       suppressAutomaticMatch: false,
       actorId: user.id,
       actorName: user.name,
@@ -287,6 +296,18 @@ export async function matchConsignments(
         data: { ...associationData, orderId: order.id, courierPaymentId: payment.id },
       });
     }
+    await syncCourierConsignmentFinancials(tx, order.id, {
+      providerId: payment.provider,
+      paymentId: payment.paymentId,
+      consignmentId,
+      collectedAmount: consignment.collectedAmount,
+      deliveryCharge: consignment.deliveryCharge,
+      codCharge: consignment.codCharge,
+      otherCharge: consignment.otherCharge,
+      returnCharge: consignment.returnCharge,
+      paidAt: payment.paidAt ?? payment.createdAt,
+      actor: { id: user.id, name: user.name },
+    });
     await syncOrderSettlement(tx, order.id);
     expectedOrderIds.add(order.id);
     matched.push(order.code);
@@ -311,6 +332,7 @@ export async function matchConsignments(
         suppressAutomaticMatch: false,
       },
     });
+    await clearCourierPaymentFinancials(tx, association.orderId, payment.provider, payment.paymentId);
     await syncOrderSettlement(tx, association.orderId);
   }
 
@@ -318,75 +340,9 @@ export async function matchConsignments(
 }
 
 /**
- * Derives settlement and courier-derived order fields from its exact active
- * payment association. Payment inclusion changes never detach this relationship
- * or alter the order's settlement and collected amounts.
+ * Settlement is derived from the authoritative collection records. A courier
+ * match changes which collections exist, never a cached money column.
  */
 async function syncOrderSettlement(tx: Tx, orderId: string): Promise<void> {
-  const order = await tx.order.findUniqueOrThrow({
-    where: { id: orderId },
-    select: { customerCollectable: true, amountPaid: true, channel: true, settlementStatus: true, collectedAmount: true },
-  });
-  const association = await tx.orderPaymentAssociation.findFirst({
-    where: { orderId, isActive: true },
-    select: {
-      amount: true,
-      courierCollectedAmount: true,
-      courierPaymentId: true,
-      allocatedDelivery: true,
-      allocatedCod: true,
-      allocatedOther: true,
-      allocatedReturn: true,
-    },
-  });
-
-  if (order.channel === 'IN_STORE') {
-    await tx.order.update({
-      where: { id: orderId },
-      data: {
-        collectedAmount: order.amountPaid ?? order.collectedAmount ?? dec(0),
-        courierDeductionDelivery: null,
-        courierDeductionCod: null,
-        courierDeductionOther: null,
-        courierDeductionReturn: null,
-        version: { increment: 1 },
-      },
-    });
-    await recalculateOrderFinancials(tx, orderId);
-    return;
-  }
-
-  const advance = money(dec(order.amountPaid ?? 0));
-  // Prefer the latest normalized per-consignment collection for the order
-  // projection. If no collection value is available, retain the order-balance
-  // fallback without presenting that estimate as courier-collected.
-  const courierCollected = money(dec(association?.courierCollectedAmount ?? association?.amount ?? 0));
-  const totalCollected = money(advance.plus(courierCollected));
-  const collectable = money(dec(order.customerCollectable));
-  // Exact consignment matching is the system's settlement event; do not infer
-  // order settlement from the courier's API payment status or payment Accounting Status.
-  const settlement = association?.courierPaymentId
-    ? 'SETTLED'
-    : totalCollected.greaterThanOrEqualTo(collectable)
-      ? 'SETTLED'
-      : totalCollected.greaterThan(0)
-        ? 'IN_PAYMENT'
-        : 'UNSETTLED';
-  const courierDeductionOther = association?.allocatedOther ?? null;
-
-  // Courier-reported fees are written only to courier deduction fields. The
-  // customer-facing Order.deliveryCharge and customerCollectable stay unchanged.
-  await tx.order.update({
-    where: { id: orderId },
-    data: {
-      settlementStatus: settlement,
-      collectedAmount: totalCollected,
-      courierDeductionDelivery: association?.allocatedDelivery ?? null,
-      courierDeductionCod: association?.allocatedCod ?? null,
-      courierDeductionOther,
-      courierDeductionReturn: association?.allocatedReturn ?? null,
-      version: { increment: 1 },
-    },
-  });
   await recalculateOrderFinancials(tx, orderId);
 }

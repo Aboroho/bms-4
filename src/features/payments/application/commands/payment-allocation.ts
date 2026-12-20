@@ -11,7 +11,7 @@ import type { SessionUser } from '@/lib/auth/session';
 import type { CourierPaymentInput } from '@/features/payments/schemas/payments.schema';
 import { getProvider } from '@/integrations/courier';
 import { normalizeCourierPaymentId } from '@/integrations/courier/service';
-import { lockCourierPaymentRow, lockOrderRow, refreshCourierPaymentSummary } from '@/features/financials/server';
+import { lockCourierPaymentRow, lockOrderRow } from '@/features/financials/server';
 
 export type CourierPaymentRow = Prisma.CourierPaymentGetPayload<{ select: typeof PAYMENT_SELECT }>;
 
@@ -76,9 +76,9 @@ export async function setPaymentOrderIncluded(
     if (!observed) throw new NotFoundError('Payment match');
     if (observed.courierPaymentId !== input.paymentId) throw new ConflictError('This order is not associated with the selected courier payment.');
     if (!(await lockOrderRow(tx, observed.orderId))) throw new NotFoundError('Order');
-    const accountingStatus = await lockCourierPaymentRow(tx, input.paymentId);
-    if (!accountingStatus) throw new NotFoundError('Courier payment');
-    if (accountingStatus === 'ACCOUNTED') throw new DomainError('Accounted courier payments and their order inclusion are locked.', 'ACCOUNTED_RECORD_LOCKED');
+    // Courier payments are reconciliation records: there is no accounting lock on
+    // them any more. Inclusion only changes which matched orders report money.
+    if (!(await lockCourierPaymentRow(tx, input.paymentId))) throw new NotFoundError('Courier payment');
 
     const association = await tx.orderPaymentAssociation.findUnique({
       where: { id: input.associationId },
@@ -118,7 +118,6 @@ export async function setPaymentOrderIncluded(
     });
     await refreshCourierPaymentMatchCounts(tx, input.paymentId);
     await recomputePaymentTotals(tx, input.paymentId);
-    await refreshCourierPaymentSummary(tx, input.paymentId);
     await recordActivity(tx, user, {
       module: 'payments',
       action: input.isIncluded ? 'PAYMENT_ORDER_INCLUDED' : 'PAYMENT_ORDER_EXCLUDED',
@@ -174,10 +173,6 @@ export const PAYMENT_SELECT = {
   returnCharge: true,
   unallocatedAmount: true,
   isVerified: true,
-  profitLossAmount: true,
-  accountingStatus: true,
-  accountingBatchId: true,
-  accountingBatch: { select: { id: true, reference: true, accountingPeriod: true } },
   createdAt: true,
 } satisfies Prisma.CourierPaymentSelect;
 
@@ -219,8 +214,7 @@ export async function refreshCourierPaymentMatchCounts(
 }
 
 export async function recomputePaymentTotals(tx: Tx, paymentId: string): Promise<void> {
-  const payment = await tx.courierPayment.findUniqueOrThrow({ where: { id: paymentId }, select: { amount: true, apiTotalReceived: true, accountingStatus: true } });
-  if (payment.accountingStatus === 'ACCOUNTED') throw new DomainError('Accounted courier payments are locked.', 'ACCOUNTED_RECORD_LOCKED');
+  const payment = await tx.courierPayment.findUniqueOrThrow({ where: { id: paymentId }, select: { amount: true, apiTotalReceived: true } });
   const active = await activeAssociationTotals(tx, paymentId);
   const effectiveReceived = payment.apiTotalReceived ?? payment.amount;
   const remaining = money(dec(effectiveReceived).minus(active.matched));

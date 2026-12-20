@@ -2,7 +2,7 @@ import 'server-only';
 import { withTransaction } from '@/lib/db-utils';
 import { DomainError, ForbiddenError, NotFoundError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
-import { dec } from '@/lib/money';
+import { dec, sum } from '@/lib/money';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 
 export async function deleteCancelledOrder(
@@ -21,11 +21,11 @@ export async function deleteCancelledOrder(
         originalOrderId: true,
         customerId: true,
         customerName: true,
-        customerCollectable: true,
-        collectedAmount: true,
+        collectable: { select: { amount: true } },
+        collections: { select: { amount: true } },
         consignment: { select: { id: true } },
         exchangeLinksAsNew: { select: { id: true, status: true } },
-        _count: { select: { refunds: true, returnEntries: true, paymentAssociations: true, exchangeLinks: true } },
+        _count: { select: { refunds: true, returnEntries: true, paymentAssociations: true, exchangeLinks: true, collections: true } },
       },
     });
     if (!order) throw new NotFoundError('Order');
@@ -34,7 +34,7 @@ export async function deleteCancelledOrder(
     if (order.isExchange && !user.isAdministrator) {
       throw new ForbiddenError('Only an administrator can delete a cancelled exchange order.');
     }
-    const collected = dec(order.collectedAmount ?? 0);
+    const collected = sum(order.collections.map((collection) => collection.amount));
     if (collected.greaterThan(0) || order._count.refunds > 0 || order._count.paymentAssociations > 0) {
       throw new DomainError('This order has payments or refunds recorded, so it cannot be deleted. Keep it cancelled instead.', 'HAS_MONEY');
     }
@@ -79,7 +79,7 @@ export async function deleteCancelledOrder(
       entityRef: order.code,
       storeId: order.storeId,
       reason: input.reason,
-      beforeData: { code: order.code, customer: order.customerName, customerId: order.customerId, collectable: order.customerCollectable.toString() },
+      beforeData: { code: order.code, customer: order.customerName, customerId: order.customerId, collectable: (order.collectable?.amount ?? dec(0)).toString() },
     });
     return { originalOrderId: order.isExchange ? order.originalOrderId : null };
   });

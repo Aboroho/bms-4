@@ -4,8 +4,8 @@ import { prisma } from '@/lib/db';
 import { NotFoundError } from '@/lib/errors';
 import { dec, money, sum } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
-import { ORDER_FINANCIAL_SELECT } from '@/features/financials/server';
-import { computeOrderProfitSnapshot } from '@/features/orders/shared';
+import { ORDER_FINANCIAL_SELECT, orderFinancialsFromRow } from '@/features/financials/server';
+import { outstandingAfterCollections } from '@/features/financials/domain/order-financials';
 import { PAYMENT_SELECT } from '../commands/payment-allocation';
 
 export type PaymentListFilters = {
@@ -77,8 +77,8 @@ export async function listCourierPayments(params: PaymentListFilters) {
     });
   }
   const where: Prisma.CourierPaymentWhereInput = conditions.length > 0 ? { AND: conditions } : {};
-  const hasDiscrepancy = (row: { associations: Array<{ isIncluded: boolean; amount: Prisma.Decimal; order: { customerCollectable: Prisma.Decimal; amountPaid: Prisma.Decimal | null } }> }) =>
-    row.associations.some((entry) => entry.isIncluded && !entry.amount.equals(amountDueToCourier(entry.order.customerCollectable, entry.order.amountPaid)));
+  const hasDiscrepancy = (row: { associations: Array<{ isIncluded: boolean; amount: Prisma.Decimal; order: { collectable: { amount: Prisma.Decimal } | null; collections: Array<{ amount: Prisma.Decimal }> } }> }) =>
+    row.associations.some((entry) => entry.isIncluded && !entry.amount.equals(dueForOrder(entry.order)));
   const [rows, dbTotal, summaryRows] = await Promise.all([
     prisma.courierPayment.findMany({
       where,
@@ -90,7 +90,19 @@ export async function listCourierPayments(params: PaymentListFilters) {
         _count: { select: { associations: { where: { isActive: true, isIncluded: true } } } },
         associations: {
           where: { isActive: true },
-          select: { isIncluded: true, amount: true, order: { select: { code: true, customerCollectable: true, amountPaid: true, settlementStatus: true, courierStatus: true } } },
+          select: {
+            isIncluded: true,
+            amount: true,
+            order: {
+              select: {
+                code: true,
+                settlementStatus: true,
+                courierStatus: true,
+                collectable: { select: { amount: true } },
+                collections: { select: { amount: true } },
+              },
+            },
+          },
         },
       },
     }).then((rows) => (discrepancyOnly ? rows.filter(hasDiscrepancy) : rows)),
@@ -151,14 +163,14 @@ export function paymentWarnings(payment: {
   status: string;
   verificationError?: string | null;
   unmatchedOrderCount?: number | null;
-  associations?: Array<{ isIncluded?: boolean; amount: Prisma.Decimal | number | string; order: { customerCollectable: Prisma.Decimal | number | string; amountPaid?: Prisma.Decimal | number | string | null; settlementStatus: string } }>;
+  associations?: Array<{ isIncluded?: boolean; amount: Prisma.Decimal | number | string; order: { collectable: { amount: Prisma.Decimal } | null; collections: Array<{ amount: Prisma.Decimal }>; settlementStatus: string } }>;
 }): Array<'Unmatched' | 'Discrepancy' | 'Unverified'> {
   const warnings: Array<'Unmatched' | 'Discrepancy' | 'Unverified'> = [];
   if ((payment.unmatchedOrderCount ?? 0) > 0) warnings.push('Unmatched');
   if (!payment.isVerified || payment.status === 'UNVERIFIED' || payment.verificationError) warnings.push('Unverified');
   // A discrepancy is the courier paying something other than what the order owes.
   const differs = (payment.associations ?? []).some((entry) =>
-    entry.isIncluded !== false && !dec(entry.amount).equals(amountDueToCourier(entry.order.customerCollectable, entry.order.amountPaid)),
+    entry.isIncluded !== false && !dec(entry.amount).equals(dueForOrder(entry.order)),
   );
   if (differs) warnings.push('Discrepancy');
   return warnings;
@@ -177,15 +189,10 @@ export async function getCourierPayment(id: string) {
         select: {
           id: true,
           amount: true,
-          courierCollectedAmount: true,
           isIncluded: true,
           inclusionChangedAt: true,
           inclusionReason: true,
           inclusionActorName: true,
-          allocatedDelivery: true,
-          allocatedCod: true,
-          allocatedOther: true,
-          allocatedReturn: true,
           matchedBy: true,
           courierReference: true,
           actorName: true,
@@ -193,17 +200,12 @@ export async function getCourierPayment(id: string) {
           order: {
             select: {
               ...ORDER_FINANCIAL_SELECT,
-              code: true,
               customerName: true,
               customerPhone: true,
               deliveryDistrict: true,
-              customerCollectable: true,
-              courierDeductionOther: true,
-              courierDeductionReturn: true,
-              status: true,
               courierStatus: true,
               settlementStatus: true,
-              consignment: { select: { consignmentId: true } },
+              consignment: { select: { consignmentId: true, codAmount: true } },
             },
           },
         },
@@ -213,26 +215,26 @@ export async function getCourierPayment(id: string) {
   if (!payment) throw new NotFoundError('Courier payment');
 
   const associations = payment.associations.map((association) => {
-    const financials = computeOrderProfitSnapshot(association.order);
-    const hasCourierReportedComponents = association.courierCollectedAmount !== null
-      && association.allocatedDelivery !== null
-      && association.allocatedCod !== null;
-    const displayCollected = association.courierCollectedAmount ?? financials.courierCollected;
-    const displayDelivery = association.allocatedDelivery ?? financials.courierDeliveryCharge;
-    const displayCod = association.allocatedCod ?? financials.codCharge;
+    const financials = orderFinancialsFromRow(association.order);
+    const hasCourierReportedComponents = association.order.collections.some((collection) => collection.source === 'COURIER');
+    /*
+     * When the courier statement omits its per-order amounts nothing is recorded as
+     * courier money (records must be evidenced). The reconciliation row then shows
+     * what the matched order says the courier should have collected, clearly
+     * labelled as a matched-order projection instead of an API figure.
+     */
+    const courierCollected = hasCourierReportedComponents ? financials.courierCollected : money(association.amount);
     return {
       ...association,
-      receivedFromCourier: hasCourierReportedComponents
-        ? money(association.courierCollectedAmount!.minus(association.allocatedDelivery!).minus(association.allocatedCod!))
-        : null,
+      receivedFromCourier: money(courierCollected.minus(financials.courierDeliveryCharge).minus(financials.courierCodCharge)),
       reconciliationDisplay: {
-        courierCollected: displayCollected,
-        deliveryCharge: displayDelivery,
-        codCharge: displayCod,
-        receivedFromCourier: money(displayCollected.minus(displayDelivery).minus(displayCod)),
-        collectionSource: association.courierCollectedAmount === null ? 'MATCHED_ORDER' as const : 'COURIER_API' as const,
-        deliverySource: association.allocatedDelivery === null ? 'MATCHED_ORDER' as const : 'COURIER_API' as const,
-        codSource: association.allocatedCod === null ? 'MATCHED_ORDER' as const : 'COURIER_API' as const,
+        courierCollected,
+        deliveryCharge: financials.courierDeliveryCharge,
+        codCharge: financials.courierCodCharge,
+        receivedFromCourier: money(courierCollected.minus(financials.courierDeliveryCharge).minus(financials.courierCodCharge)),
+        collectionSource: hasCourierReportedComponents ? 'COURIER_API' as const : 'MATCHED_ORDER' as const,
+        deliverySource: hasCourierReportedComponents ? 'COURIER_API' as const : 'MATCHED_ORDER' as const,
+        codSource: hasCourierReportedComponents ? 'COURIER_API' as const : 'MATCHED_ORDER' as const,
         receivedSource: hasCourierReportedComponents ? 'COURIER_API' as const : 'MATCHED_ORDER' as const,
       },
       financials,
@@ -241,8 +243,9 @@ export async function getCourierPayment(id: string) {
   const includedAssociations = associations.filter((association) => association.isIncluded);
   const ordersCollected = money(sum(includedAssociations.map((association) => association.financials.totalCollected)));
   const ordersReceived = money(sum(includedAssociations.map((association) => association.amount)));
-  const calculatedProfitLoss = money(sum(includedAssociations.map((association) => association.financials.profitLossAmount)));
-  const profitLossAmount = payment.accountingStatus === 'ACCOUNTED' ? payment.profitLossAmount : calculatedProfitLoss;
+  // Courier payments are reconciliation records: the profit/loss is a live view of
+  // the matched orders, never a stored accounting figure.
+  const calculatedProfitLoss = money(sum(includedAssociations.map((association) => association.financials.profitLoss)));
   const replaced = await prisma.orderPaymentAssociation.findMany({
     where: { courierPaymentId: id, isActive: false },
     orderBy: { replacedAt: 'desc' },
@@ -253,16 +256,19 @@ export async function getCourierPayment(id: string) {
     associations,
     matchedOrderCount: includedAssociations.length,
     removedOrderCount: associations.length - includedAssociations.length,
-    profitLossAmount,
-    financialSummary: { ordersCollected, ordersReceived, profitLossAmount },
+    profitLossAmount: calculatedProfitLoss,
+    financialSummary: { ordersCollected, ordersReceived, profitLossAmount: calculatedProfitLoss },
     replaced,
   };
 }
 
-export function amountDueToCourier(
-  collectable: Prisma.Decimal | string | number,
-  amountPaid: Prisma.Decimal | string | number | null | undefined,
-): Prisma.Decimal {
-  const due = money(dec(collectable).minus(dec(amountPaid ?? 0)));
-  return due.lessThan(0) ? money(0) : due;
+/** What the courier should have collected for an order, after money already received. */
+export function dueForOrder(order: {
+  collectable: { amount: Prisma.Decimal } | null;
+  collections: Array<{ amount: Prisma.Decimal }>;
+}): Prisma.Decimal {
+  return outstandingAfterCollections(
+    order.collectable?.amount ?? null,
+    sum(order.collections.map((collection) => collection.amount)),
+  );
 }

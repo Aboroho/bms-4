@@ -22,6 +22,9 @@
 | Orders | `orders.view`, `orders.create`, `orders.edit`, `orders.edit_price`, `orders.confirm`, `orders.hold`, `orders.cancel`, `orders.delete`, `orders.courier`, `orders.mark_dispatched`, `orders.book_courier`, `orders.status.override`, `orders.status_override` (legacy), `orders.edit_after_dispatch` **(A)**, `orders.stock_override` **(A)**, `invoices.print` |
 | Returns & exchanges | `returns.manage`, `returns.inspect`, `returns.process`, `returns.delivery_result`, `returns.outcome`, `exchanges.manage`, `exchanges.goods_receipt_override` **(A)**, `refunds.record`, `refunds.manage`, `refunds.override` **(A)** |
 | Courier payments | `payments.view`, `payments.sync`, `payments.create`, `payments.match` |
+| Payment batches | `payments.batches.view`, `payments.batches.create`, `payments.batches.manage` |
+| Expenses | `expenses.view`, `expenses.create`, `expenses.edit`, `expenses.delete` |
+| Accounting batches | `accounting_batches.view`, `accounting_batches.create`, `accounting_batches.finalize`, `accounting_batches.revert`, `accounting_batches.delete` |
 | Reports & finance | `reports.view`, `reports.export`, `reports.profit`, `audit.accounting` |
 | Administration | `users.manage`, `roles.manage`, `employees.manage`, `settings.manage`, `activity.view`, `pos.settings` |
 | Ecommerce | `ecommerce.view`, `ecommerce.playground` **(A)**, `ecommerce.manage` **(A)**, `ecommerce.keys.manage` **(A)**, `ecommerce.tracking.view`, `ecommerce.tracking.retry` **(A)** |
@@ -45,7 +48,10 @@
 | Start return / outcome | `returns.process` and/or `returns.outcome` as action-specific; physical inspection uses `returns.inspect`; workspace visibility uses `returns.manage`. |
 | Exchange | `orders.create` + `exchanges.manage`; replacement-store access, source-store access, delivered line eligibility, quantity and version checks. |
 | Refund | `refunds.record`; manage/edit/delete uses `refunds.manage`; cumulative refund above collected requires administrator-only `refunds.override` and reason. |
-| Payment settlement corrections | Automatic matches are created during payment sync/import by exact provider plus consignment ID. `payments.match` authorizes removing an association or allocating deductions; recording a payment uses `payments.create`, and provider sync uses `payments.sync`. |
+| Payment settlement corrections | Automatic matches are created during payment sync/import by exact provider plus consignment ID. `payments.match` authorizes including/excluding an association from payout totals; recording a payment uses `payments.create`, and provider sync uses `payments.sync`. Courier money is only ever written from provider-reported values. |
+| Create or re-sync a payment batch | `payments.batches.create` / `payments.batches.manage`; the store must be accessible and every selected order must pass server-side eligibility. A closed parent accounting batch locks the batch. |
+| Record/edit/delete an expense | `expenses.create` / `expenses.edit` / `expenses.delete`; store access required; an accounted expense can no longer be edited or deleted. |
+| Finalize, reopen or delete an accounting batch | `accounting_batches.finalize` / `accounting_batches.revert` / `accounting_batches.delete`; finalize and reopen also require `confirmed: true`, reopen requires a reason, and only an open batch may be deleted. |
 | Report and export | `reports.view`; export needs `reports.export`; profit data additionally needs `reports.profit`; purchase costs additionally need `costs.view`; movement reports may need `inventory.movements.view`. |
 | Courier booking/settings | Booking actions require `orders.courier`; saving provider accounts is restricted to administrator. Provider capability and configuration are also checked. |
 | Internal v1 API | Better Auth user session plus the same feature permission/store checks as the web action. |

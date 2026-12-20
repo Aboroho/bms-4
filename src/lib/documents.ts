@@ -22,7 +22,7 @@ export type DocumentKind =
   | 'CUSTOMER'
   | 'SUPPLIER'
   | 'EXCHANGE_RETURN'
-  | 'IN_STORE_PAYMENT'
+  | 'PAYMENT_BATCH'
   | 'ACCOUNTING_BATCH';
 
 const PREFIX: Record<DocumentKind, string> = {
@@ -36,7 +36,7 @@ const PREFIX: Record<DocumentKind, string> = {
   CUSTOMER: 'CUS',
   SUPPLIER: 'SUP',
   EXCHANGE_RETURN: 'EXR',
-  IN_STORE_PAYMENT: 'ISP',
+  PAYMENT_BATCH: 'PBT',
   ACCOUNTING_BATCH: 'ACB',
 };
 

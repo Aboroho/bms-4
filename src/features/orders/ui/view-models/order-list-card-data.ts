@@ -4,7 +4,7 @@ import { fromPrismaOrderLabelType } from '@/features/orders/application/queries/
 import type { OrderLabelDisplay } from '@/features/orders/ui/components//order-label-badges';
 import { quantityOutcomeSummary, rowWarnings } from '@/features/orders/ui/components//order-list-card';
 import { formatDate, formatDateTime } from '@/lib/dates';
-import { formatMoneyInteger } from '@/lib/money';
+import { dec, formatMoneyInteger, sum } from '@/lib/money';
 import { formatPhone } from '@/lib/validation/phone';
 
 /** Plain, serializable display data shared by the mobile and desktop card UIs. */
@@ -79,9 +79,9 @@ export function buildOrderListCardData(
     customerPhone: row.customerPhone,
     customerPhoneLabel: row.customerPhone ? formatPhone(row.customerPhone) : 'No phone',
     location: [row.deliveryDistrict, row.deliveryUpazila].filter(Boolean).join(', '),
-    collectableLabel: formatMoneyInteger(row.customerCollectable),
-    collectedLabel: formatMoneyInteger(row.collectedAmount),
-    actionTotal: row.customerCollectable.toString(),
+    collectableLabel: formatMoneyInteger(row.collectable?.amount ?? 0),
+    collectedLabel: formatMoneyInteger(sum(row.collections.map((collection) => collection.amount))),
+    actionTotal: (row.collectable?.amount ?? dec(0)).toString(),
     quantityOutcomes: quantityOutcomeSummary(row),
     courierStatus: row.courierStatus,
     courierProvider: formatCourierProviderLabel(row.consignment?.provider),

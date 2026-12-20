@@ -7,6 +7,7 @@ import { dec, money } from '@/lib/money';
 import { applyMovements, validateMovements } from '@/features/inventory/server';
 import type { MovementInput } from '@/features/inventory/shared';
 import { canTransitionLine, deriveOrderStatus, RESERVING_LINE_STATUSES } from '@/features/orders/domain/policies/order-status.policy';
+import { recalculateOrderFinancials } from '@/features/financials/server';
 
 /**
  * Line-item status orchestration (policy §7, §9).
@@ -510,30 +511,8 @@ export async function rederiveOrderStatus(
 }
 
 export async function recalculateOrderProfitLoss(tx: Tx, orderId: string): Promise<void> {
-  const { computeOrderProfitSnapshot } = await import('@/features/orders/domain/profit');
-  const order = await tx.order.findUnique({
-    where: { id: orderId },
-    select: {
-      channel: true,
-      collectedAmount: true,
-      amountPaid: true,
-      deliveryCharge: true,
-      courierDeductionDelivery: true,
-      courierDeductionCod: true,
-      courierDeductionOther: true,
-      courierDeductionReturn: true,
-      refundedAmount: true,
-      lines: { select: { quantity: true, status: true, productCostSnapshot: true } },
-    },
-  });
-  if (!order) return;
-  const snapshot = computeOrderProfitSnapshot(order);
-  await tx.order.update({
-    where: { id: orderId },
-    data: {
-      profitLossResolved: snapshot.resolved,
-      profitLossAmount: snapshot.profitLossAmount,
-      resolvedLineItemCost: snapshot.resolvedLineItemCost,
-    },
-  });
+  // P/L is no longer cached on the order; this refreshes settlement and flags
+  // any payment-batch snapshot as stale. Kept as a named entry point because
+  // line-level outcome commands already call it.
+  await recalculateOrderFinancials(tx, orderId);
 }

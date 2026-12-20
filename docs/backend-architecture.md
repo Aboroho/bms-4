@@ -62,15 +62,18 @@ Twenty-one features live under `src/features/`. Each follows the same layout: `d
 | `catalogue` | Products, variants, categories/brands, images, product forms |
 | `inventory` | Stock movements (single-writer `applyMovements`), racks, transfers, Ready Parcel |
 | `purchases` | Purchase orders, receiving, receipt corrections, cost snapshots |
-| `payments` | Payment sync/matching, reconciliation math, profit projections |
+| `payments` | Courier payment sync/matching, reconciliation display (the order money it reports is written to `OrderCollection`/`OrderCharge` by `financials`) |
 | `courier` | Courier accounts and reconciliation UI (provider HTTP lives in `src/integrations/courier/`) |
 | `returns` | Returns and exchanges workflows |
 | `customers` / `suppliers` | Party records, profiles, search |
 | `notifications` | Notification reads/mark-read, unread counts, application commands/queries |
 | `auth` | Sign-in/out, session, active-store cookie selection (`store.actions.ts` selects only) |
 | `admin` | Users/roles/employees, store records (`listStores`), permission administration |
-| `reports` / `financials` / `accounting-batches` / `expenses` | Reporting surfaces and financial postings |
-| `in-store-payments` / `pos` | Counter-sale payments and POS flow |
+| `financials` | The single money model: collectable/collections/charges/refunds, derived financials, settlement status, courier money sync, snapshot staleness, accounting-batch summaries, row locks |
+| `payment-batches` | Snapshot batches of finished orders, re-sync, membership and accounting blockers |
+| `accounting-batches` / `expenses` | Store-scoped period closing from payment batches and expenses; expense records and their accounting state |
+| `reports` | Reporting surfaces reading the shared financial projections |
+| `pos` | Counter-sale POS flow (in-store orders settle through the same collection records) |
 | `ecommerce` | Public site: catalogue, checkout (idempotent place-order), tracking event delivery, webhooks |
 | `settings` / `search` | Application settings; global search |
 

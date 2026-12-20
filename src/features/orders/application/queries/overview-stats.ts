@@ -20,7 +20,7 @@ export async function getOverviewOrderStats(storeIds: string[] | null) {
         id: true,
         code: true,
         customerName: true,
-        customerCollectable: true,
+        collectable: { select: { amount: true } },
         status: true,
         courierStatus: true,
         settlementStatus: true,

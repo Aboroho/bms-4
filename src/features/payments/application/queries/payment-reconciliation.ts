@@ -20,15 +20,12 @@ export async function getCourierPaymentReconciliationDetails(paymentId: string):
       totalOrderCount: true,
       unmatchedOrderCount: true,
       unmatchedRows: true,
-      accountingStatus: true,
     },
   });
   if (!stored) throw new NotFoundError('Courier payment');
   const unmatchedRows = parsePersistedUnmatchedRows(stored.unmatchedRows);
   let error: string | null = null;
-  if (stored.accountingStatus === 'ACCOUNTED') {
-    error = 'This payment is Accounted; only its saved unmatched details are shown and they cannot be refreshed.';
-  } else if (stored.provider === 'manual') {
+  if (stored.provider === 'manual') {
     error = 'This payment was entered manually and has no courier payment detail snapshot.';
   } else if ((stored.unmatchedOrderCount ?? 0) > 0 && unmatchedRows.length === 0) {
     error = 'Unmatched details were not saved for this older payment. Resync to fetch and save the current courier details.';

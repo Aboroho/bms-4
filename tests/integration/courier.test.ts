@@ -399,7 +399,11 @@ describe('webhooks', () => {
 
   it('collects the payable balance, not the amount the form asked for', async () => {
     const order = await makeOrder();
-    await prisma.order.update({ where: { id: order.id }, data: { status: 'CONFIRMED', amountPaid: '400.00' } });
+    await prisma.order.update({ where: { id: order.id }, data: { status: 'CONFIRMED' } });
+    // Money already received before booking is a collection record; COD is what remains.
+    await prisma.orderCollection.create({
+      data: { orderId: order.id, amount: '400.00', source: 'ONLINE', paymentMethod: 'BKASH', collectedAt: new Date() },
+    });
 
     // A stale form still says the full 1060; the customer has already paid 400.
     await bookConsignment(admin, bookInput(order.id));

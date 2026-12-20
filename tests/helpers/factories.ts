@@ -21,6 +21,9 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
     'EcommerceTrackingLog', 'EcommerceTrackingEvent', 'EcommerceIdempotencyRecord',
     'EcommerceSiteConfig', 'EcommerceTrackingConfig', 'EcommerceApiCredential', 'EcommerceCoupon',
     'EcommerceSiteProduct', 'EcommerceSiteStore', 'EcommerceCustomerAccount', 'EcommerceSite',
+    // PaymentBatchOrder snapshots reference orders and stores; charge/collection
+    // records are append-only financial evidence and must be cleared with them.
+    'PaymentBatchOrder', 'PaymentBatch', 'AccountingBatch', 'Expense', 'OrderCharge', 'OrderCollection', 'OrderCollectable',
     'OrderPaymentAssociation', 'CourierEvent', 'CourierStatusOverride',
     'CourierConsignment', 'Notification', 'OrderStatusHistory', 'OrderDeliveryLog',
     'ExchangeLink', 'Refund', 'ReturnEntry', 'InventoryMovement', 'OrderLine', 'Order', 'OrderCacheOutbox',

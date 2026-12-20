@@ -47,9 +47,9 @@ test('shipping order reserves stock and snapshots the whole document @orders', a
   });
 
   // --- document shape -------------------------------------------------------
-  const order = await one<{ status: string; storeid: string; customerphone: string; deliverycharge: string; amountpaid: string; discval: string; discamt: string }>(
+  const order = await one<{ status: string; storeid: string; customerphone: string; deliverycharge: string; discval: string; discamt: string }>(
     `SELECT status, "storeId" AS storeid, "customerPhone" AS customerphone,
-            "deliveryCharge" AS deliverycharge, "amountPaid" AS amountpaid,
+            "deliveryCharge" AS deliverycharge,
             "orderDiscountValue" AS discval, "orderDiscountAmount" AS discamt
        FROM "Order" WHERE id = $1`,
     [orderId],
@@ -59,7 +59,6 @@ test('shipping order reserves stock and snapshots the whole document @orders', a
   expect(order!.storeid).toBe(main.id);
   expect(order!.customerphone).toBe(customer.phone);
   expect(Number(order!.deliverycharge)).toBe(60);
-  expect(Number(order!.amountpaid)).toBe(500);
   expect(Number(order!.discval)).toBe(50); // user-entered FIXED discount
   expect(Number(order!.discamt)).toBe(50); // computed amount, never allocated to lines
 
@@ -84,12 +83,21 @@ test('shipping order reserves stock and snapshots the whole document @orders', a
   expect(snap!.customerid).toBe(customer.id);
 
   // --- financial totals -----------------------------------------------------
-  // customerCollectable = lineTotals − orderDiscount + delivery = 2900 − 50 + 60 = 2910
+  // collectable = lineTotals − orderDiscount + delivery = 2900 − 50 + 60 = 2910.
+  // The advance is a money record, not a column on the order.
   const totals = await one<{ collectable: string; linediscounttotal: string }>(
-    'SELECT "customerCollectable" AS collectable, "lineDiscountTotal" AS linediscounttotal FROM "Order" WHERE id = $1',
+    `SELECT oc.amount AS collectable, o."lineDiscountTotal" AS linediscounttotal
+       FROM "Order" o JOIN "OrderCollectable" oc ON oc."orderId" = o.id
+      WHERE o.id = $1`,
     [orderId],
   );
   expect(Number(totals!.collectable)).toBe(2910);
+  const advance = await one<{ amount: string; source: string }>(
+    'SELECT amount, source FROM "OrderCollection" WHERE "orderId" = $1',
+    [orderId],
+  );
+  expect(Number(advance!.amount)).toBe(500);
+  expect(advance!.source).toBe('MANUAL');
   expect(Number(totals!.linediscounttotal)).toBe(100); // line discount stays on lines
 
   // --- inventory outcome ----------------------------------------------------

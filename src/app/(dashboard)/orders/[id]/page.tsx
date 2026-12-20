@@ -64,7 +64,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     defaultRecipientAddress,
     orderEditorLines,
     codDue,
-    profitSnapshot,
+    financials,
     canViewFinancialSummary,
     dispatchedCost,
     exchangeRelationshipBlocks,
@@ -187,7 +187,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           <div className="rounded-xl border border-primary/30 bg-primary/5 px-4 py-3">
             <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Total collected</p>
             <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">
-              {formatMoney(order.collectedAmount ?? order.amountPaid ?? order.customerCollectable)}
+              {formatMoney(financials.totalCollected)}
             </p>
             <p className="mt-1 text-xs text-muted-foreground">In-store sale — amount collected at the counter.</p>
           </div>
@@ -200,7 +200,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             </div>
             <div className="rounded-xl border border-success/30 bg-success/5 px-4 py-3">
               <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Collected</p>
-              <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{formatMoney(order.collectedAmount ?? 0)}</p>
+              <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{formatMoney(financials.totalCollected)}</p>
               <p className="mt-1 text-xs text-muted-foreground">Actual amount collected by the courier.</p>
             </div>
           </>
@@ -249,7 +249,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         defaultRecipientAddress={defaultRecipientAddress}
         orderEditorLines={orderEditorLines}
         codDue={codDue}
-        profitSnapshot={profitSnapshot}
+        financials={financials}
         canViewFinancialSummary={canViewFinancialSummary}
         dispatchedCost={dispatchedCost}
         exchangeRelationshipBlocks={exchangeRelationshipBlocks}

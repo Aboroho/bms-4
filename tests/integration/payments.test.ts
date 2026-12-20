@@ -1,10 +1,10 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { PrismaClient } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/server';
 import { createOrder, setCourierStatusFromProvider } from '@/features/orders/server';
-import { computeOrderProfitSnapshot } from '@/features/orders/shared';
+import { ORDER_FINANCIAL_SELECT, orderFinancialsFromRow } from '@/features/financials/server';
 import { getCourierPayment, getCourierPaymentReconciliationDetails, importCourierPayment, listCourierPayments, paymentQuickCounts, paymentWarnings, recordCourierPayment, resyncCourierPayment, syncCourierPayments, setPaymentOrderIncluded, unallocatePayment } from '@/features/payments/server';
 import { demoPaymentSnapshot, demoProvider } from '@/integrations/courier/demo';
 import type { CourierPaymentSnapshot } from '@/integrations/courier/types';
@@ -71,8 +71,36 @@ async function deliveredOrder(quantity = 1, amountPaid: string | null = null): P
     idempotencyKey: unique('pay-order'),
   });
   await withTransaction((tx) => setCourierStatusFromProvider(tx, id, 'DELIVERED', {}));
-  const order = await prisma.order.findUniqueOrThrow({ where: { id } });
-  return { id, collectable: order.customerCollectable.toString() };
+  return { id, collectable: (await collectableOf(id)).toString() };
+}
+
+/** The authoritative collectable amount of an order. */
+async function collectableOf(orderId: string): Promise<Prisma.Decimal> {
+  const row = await prisma.orderCollectable.findUnique({ where: { orderId }, select: { amount: true } });
+  return row?.amount ?? new Prisma.Decimal(0);
+}
+
+/** Money actually received: the sum of the order's collection records. */
+async function collectedOf(orderId: string, source?: 'MANUAL' | 'COURIER' | 'ONLINE'): Promise<Prisma.Decimal> {
+  const rows = await prisma.orderCollection.findMany({
+    where: { orderId, ...(source ? { source } : {}) },
+    select: { amount: true },
+  });
+  return rows.reduce((total, row) => total.plus(row.amount), new Prisma.Decimal(0));
+}
+
+/** Every charge recorded against an order, by charge type. */
+async function chargesOf(orderId: string, chargeType?: 'COURIER_DELIVERY' | 'COURIER_COD' | 'COURIER_OTHER' | 'COURIER_RETURN') {
+  return prisma.orderCharge.findMany({
+    where: { orderId, ...(chargeType ? { chargeType } : {}) },
+    select: { amount: true, chargeType: true },
+  });
+}
+
+/** The derived financials of an order, computed exactly as the UI and reports do. */
+async function financialsOf(orderId: string) {
+  const row = await prisma.order.findUniqueOrThrow({ where: { id: orderId }, select: ORDER_FINANCIAL_SELECT });
+  return orderFinancialsFromRow(row);
 }
 
 const paymentInput = (amount: string) => ({
@@ -275,22 +303,26 @@ describe('payment association inclusion', () => {
     const matchedOrder = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
     expect(matchedOrder.settlementStatus).toBe('SETTLED');
     expect(matchedOrder.deliveryCharge.toFixed(2)).toBe('60.00');
-    expect(matchedOrder.customerCollectable.toFixed(2)).toBe('1060.00');
-    expect(matchedOrder.courierDeductionDelivery?.toFixed(2)).toBe('25.00');
+    expect((await collectableOf(order.id)).toFixed(2)).toBe('1060.00');
+    // The courier delivery charge is a charge record, not an order column.
+    expect((await chargesOf(order.id, 'COURIER_DELIVERY')).map((charge) => charge.amount.toFixed(2))).toEqual(['25.00']);
+    expect((await collectedOf(order.id, 'COURIER')).toFixed(2)).toBe('1060.00');
 
     expect(payment.deliveryCharge?.toFixed(2)).toBe('35.00');
-    expect(payment.associations[0].allocatedDelivery?.toFixed(2)).toBe('25.00');
+    expect(payment.associations[0].reconciliationDisplay.deliveryCharge.toFixed(2)).toBe('25.00');
     const associationId = payment.associations[0].id;
     const input = { paymentId: storedPayment.id, associationId, reason: 'Courier statement correction', confirmed: true as const };
     await unallocatePayment(admin, input);
 
     const excluded = await getCourierPayment(storedPayment.id);
     const current = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    // Exclusion only changes reporting inclusion: the courier money and charge
+    // records stay on the order exactly as the provider reported them.
     expect(current.settlementStatus).toBe('SETTLED');
-    expect(current.collectedAmount?.toFixed(2)).toBe('1060.00');
-    expect(current.courierDeductionDelivery?.toFixed(2)).toBe('25.00');
+    expect((await collectedOf(order.id)).toFixed(2)).toBe('1060.00');
+    expect((await chargesOf(order.id, 'COURIER_DELIVERY')).map((charge) => charge.amount.toFixed(2))).toEqual(['25.00']);
     expect(current.deliveryCharge.toFixed(2)).toBe('60.00');
-    expect(current.customerCollectable.toFixed(2)).toBe('1060.00');
+    expect((await collectableOf(order.id)).toFixed(2)).toBe('1060.00');
     expect(excluded.associations).toHaveLength(1);
     expect(excluded.associations[0]).toMatchObject({ id: associationId, isIncluded: false });
     expect(excluded.matchedOrderCount).toBe(0);
@@ -306,7 +338,11 @@ describe('payment association inclusion', () => {
       associations: [{
         isIncluded: false,
         amount: '900.00',
-        order: { customerCollectable: '1060.00', amountPaid: '0.00', settlementStatus: 'SETTLED' },
+        order: {
+          collectable: { amount: new Prisma.Decimal('1060.00') },
+          collections: [{ amount: new Prisma.Decimal('1060.00') }],
+          settlementStatus: 'SETTLED',
+        },
       }],
     })).not.toContain('Discrepancy');
     const listedExcluded = await listCourierPayments({ page: 1, pageSize: 10 });
@@ -356,61 +392,34 @@ describe('payment association inclusion', () => {
     expect(restoredRow?._count.associations).toBe(1);
     expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).settlementStatus).toBe('SETTLED');
 
-    const accountingBatch = await prisma.accountingBatch.create({
-      data: { reference: unique('BATCH'), accountingPeriod: '2026-12', createdById: admin.id, createdByName: admin.name },
+    /*
+     * Courier payments are provider reconciliation records: they no longer carry an
+     * accounting state. Accounting lives on payment batches, and a courier resync
+     * that changes order money flags the affected batch snapshot as stale instead of
+     * silently rewriting it.
+     */
+    const paymentBatch = await prisma.paymentBatch.create({
+      data: { reference: unique('PB'), storeId, isResolved: true },
+      select: { id: true },
     });
-    await prisma.courierPayment.update({
-      where: { id: storedPayment.id },
-      data: { accountingStatus: 'ACCOUNTED', accountingBatchId: accountingBatch.id },
+    await prisma.paymentBatchOrder.create({
+      data: {
+        paymentBatchId: paymentBatch.id,
+        orderId: order.id,
+        orderCode: (await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { code: true } })).code,
+        totalCollected: '1060.00',
+        totalCharges: '25.00',
+        netReceived: '1035.00',
+        totalRefunds: '0.00',
+        productCost: '600.00',
+        originalExchangedCost: '0.00',
+        profitLoss: '435.00',
+        resolved: true,
+        breakdown: { version: 1 },
+        snapshotAt: new Date(),
+      },
     });
-    await expect(setPaymentOrderIncluded(admin, {
-      ...input,
-      isIncluded: false,
-      reason: 'Attempt to edit an accounted payment',
-    })).rejects.toMatchObject({ code: 'ACCOUNTED_RECORD_LOCKED' });
-    expect((await prisma.orderPaymentAssociation.findUniqueOrThrow({ where: { id: associationId } })).isIncluded).toBe(true);
 
-    const beforePayment = await prisma.courierPayment.findUniqueOrThrow({
-      where: { id: storedPayment.id },
-      select: {
-        amount: true,
-        apiTotalCollected: true,
-        apiTotalReceived: true,
-        deliveryCharge: true,
-        codCharge: true,
-        profitLossAmount: true,
-        accountingStatus: true,
-        accountingBatchId: true,
-      },
-    });
-    const beforeAssociation = await prisma.orderPaymentAssociation.findUniqueOrThrow({
-      where: { id: associationId },
-      select: {
-        id: true,
-        amount: true,
-        courierCollectedAmount: true,
-        allocatedDelivery: true,
-        allocatedCod: true,
-        isActive: true,
-        isIncluded: true,
-        inclusionReason: true,
-        inclusionActorId: true,
-        inclusionActorName: true,
-      },
-    });
-    const beforeOrder = await prisma.order.findUniqueOrThrow({
-      where: { id: order.id },
-      select: {
-        amountPaid: true,
-        collectedAmount: true,
-        courierDeductionDelivery: true,
-        courierDeductionCod: true,
-        profitLossAmount: true,
-        settlementStatus: true,
-      },
-    });
-    const beforeBatch = await prisma.accountingBatch.findUniqueOrThrow({ where: { id: accountingBatch.id }, select: { accountingPeriod: true } });
-    const resyncActivityCount = await prisma.activityLog.count({ where: { action: 'COURIER_PAYMENT_RESYNCED', entityId: storedPayment.id } });
     const changedSnapshot: CourierPaymentSnapshot = {
       ...snapshot,
       amount: '9999.00',
@@ -421,60 +430,18 @@ describe('payment association inclusion', () => {
         : row),
     };
     mockDemoPaymentSnapshots(changedSnapshot);
-    await expect(resyncCourierPayment(admin, storedPayment.id)).rejects.toMatchObject({ code: 'ACCOUNTED_RECORD_LOCKED' });
+    await resyncCourierPayment(admin, storedPayment.id);
 
-    const afterPayment = await prisma.courierPayment.findUniqueOrThrow({
-      where: { id: storedPayment.id },
-      select: {
-        amount: true,
-        apiTotalCollected: true,
-        apiTotalReceived: true,
-        deliveryCharge: true,
-        codCharge: true,
-        profitLossAmount: true,
-        accountingStatus: true,
-        accountingBatchId: true,
-      },
-    });
-    const afterAssociation = await prisma.orderPaymentAssociation.findUniqueOrThrow({
-      where: { id: associationId },
-      select: {
-        id: true,
-        amount: true,
-        courierCollectedAmount: true,
-        allocatedDelivery: true,
-        allocatedCod: true,
-        isActive: true,
-        isIncluded: true,
-        inclusionReason: true,
-        inclusionActorId: true,
-        inclusionActorName: true,
-      },
-    });
-    const afterOrder = await prisma.order.findUniqueOrThrow({
-      where: { id: order.id },
-      select: {
-        amountPaid: true,
-        collectedAmount: true,
-        courierDeductionDelivery: true,
-        courierDeductionCod: true,
-        profitLossAmount: true,
-        settlementStatus: true,
-      },
-    });
-    const afterBatch = await prisma.accountingBatch.findUniqueOrThrow({ where: { id: accountingBatch.id }, select: { accountingPeriod: true } });
-    expect(afterPayment.amount.toFixed(2)).toBe(beforePayment.amount.toFixed(2));
-    expect(afterPayment.apiTotalCollected?.toFixed(2)).toBe(beforePayment.apiTotalCollected?.toFixed(2));
-    expect(afterPayment.apiTotalReceived?.toFixed(2)).toBe(beforePayment.apiTotalReceived?.toFixed(2));
-    expect(afterPayment.deliveryCharge?.toFixed(2)).toBe(beforePayment.deliveryCharge?.toFixed(2));
-    expect(afterPayment.codCharge?.toFixed(2)).toBe(beforePayment.codCharge?.toFixed(2));
-    expect(afterPayment.profitLossAmount.toFixed(2)).toBe(beforePayment.profitLossAmount.toFixed(2));
-    expect(afterPayment.accountingStatus).toBe('ACCOUNTED');
-    expect(afterPayment.accountingBatchId).toBe(accountingBatch.id);
-    expect(afterAssociation).toEqual(beforeAssociation);
-    expect(afterOrder).toEqual(beforeOrder);
-    expect(afterBatch.accountingPeriod).toBe(beforeBatch.accountingPeriod);
-    expect(await prisma.activityLog.count({ where: { action: 'COURIER_PAYMENT_RESYNCED', entityId: storedPayment.id } })).toBe(resyncActivityCount);
+    // The order now carries the provider's latest figures...
+    expect((await collectedOf(order.id, 'COURIER')).toFixed(2)).toBe('1.00');
+    expect((await chargesOf(order.id, 'COURIER_DELIVERY')).map((charge) => charge.amount.toFixed(2))).toEqual(['99.00']);
+    expect((await chargesOf(order.id, 'COURIER_COD')).map((charge) => charge.amount.toFixed(2))).toEqual(['77.00']);
+    // ...the old snapshot is preserved and flagged, never rewritten in place.
+    const staleSnapshot = await prisma.paymentBatchOrder.findUniqueOrThrow({ where: { orderId: order.id } });
+    expect(staleSnapshot.isStale).toBe(true);
+    expect(staleSnapshot.totalCollected.toFixed(2)).toBe('1060.00');
+    expect(staleSnapshot.totalCharges.toFixed(2)).toBe('25.00');
+    expect((await prisma.paymentBatch.findUniqueOrThrow({ where: { id: paymentBatch.id } })).staleOrderCount).toBe(1);
   });
 });
 
@@ -627,12 +594,13 @@ describe('payment sync (spec 12.2)', () => {
     expect(await prisma.order.findUnique({ where: { code: unmatchedInvoice } })).toBeNull();
 
     const association = await prisma.orderPaymentAssociation.findFirstOrThrow({ where: { orderId: order.id, isActive: true } });
-    expect(association.courierCollectedAmount?.toFixed(2)).toBe('700.00');
-    expect(association.allocatedDelivery?.toFixed(2)).toBe('25.00');
-    expect(association.allocatedCod?.toFixed(2)).toBe('8.00');
-    const firstProjection = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
-    expect(firstProjection.amountPaid?.toFixed(2)).toBe('200.00');
-    expect(firstProjection.collectedAmount?.toFixed(2)).toBe('900.00');
+    // Provider figures are stored as collection and charge records keyed by reference.
+    expect((await collectedOf(order.id, 'COURIER')).toFixed(2)).toBe('700.00');
+    expect((await chargesOf(order.id, 'COURIER_DELIVERY')).map((charge) => charge.amount.toFixed(2))).toEqual(['25.00']);
+    expect((await chargesOf(order.id, 'COURIER_COD')).map((charge) => charge.amount.toFixed(2))).toEqual(['8.00']);
+    // The advance stays a separate manual collection.
+    expect((await collectedOf(order.id, 'MANUAL')).toFixed(2)).toBe('200.00');
+    expect((await collectedOf(order.id)).toFixed(2)).toBe('900.00');
 
     const latestUnmatched = {
       ...currentUnmatched,
@@ -671,31 +639,20 @@ describe('payment sync (spec 12.2)', () => {
     expect(await prisma.courierPayment.count({ where: { provider: 'demo', paymentId: current.paymentId } })).toBe(1);
     const refreshedAssociation = await prisma.orderPaymentAssociation.findFirstOrThrow({ where: { orderId: order.id, isActive: true } });
     expect(refreshedAssociation.id).toBe(association.id);
-    expect(refreshedAssociation.courierCollectedAmount?.toFixed(2)).toBe('725.00');
+    expect((await collectedOf(order.id, 'COURIER')).toFixed(2)).toBe('725.00');
     expect((await getCourierPayment(payment.id)).associations[0]?.receivedFromCourier?.toFixed(2)).toBe('685.00');
-    expect(refreshedAssociation.allocatedDelivery?.toFixed(2)).toBe('31.00');
-    expect(refreshedAssociation.allocatedCod?.toFixed(2)).toBe('9.00');
-    const refreshedOrder = await prisma.order.findUniqueOrThrow({
-      where: { id: order.id },
-      select: {
-        channel: true,
-        isExchange: true,
-        originalOrderId: true,
-        collectedAmount: true,
-        amountPaid: true,
-        courierDeductionDelivery: true,
-        courierDeductionCod: true,
-        refundedAmount: true,
-        exchangeItemCost: true,
-        profitLossAmount: true,
-        lines: { select: { quantity: true, status: true, productCostSnapshot: true } },
-      },
-    });
-    expect(refreshedOrder.amountPaid?.toFixed(2)).toBe('200.00');
-    expect(refreshedOrder.collectedAmount?.toFixed(2)).toBe('925.00');
-    expect(refreshedOrder.courierDeductionDelivery?.toFixed(2)).toBe('31.00');
-    expect(refreshedOrder.courierDeductionCod?.toFixed(2)).toBe('9.00');
-    expect(refreshedOrder.profitLossAmount?.toFixed(2)).toBe(computeOrderProfitSnapshot(refreshedOrder).profitLossAmount.toFixed(2));
+    // The resync replaced the same charge records instead of appending new ones.
+    expect((await chargesOf(order.id, 'COURIER_DELIVERY')).map((charge) => charge.amount.toFixed(2))).toEqual(['31.00']);
+    expect((await chargesOf(order.id, 'COURIER_COD')).map((charge) => charge.amount.toFixed(2))).toEqual(['9.00']);
+    expect((await collectedOf(order.id, 'MANUAL')).toFixed(2)).toBe('200.00');
+    expect((await collectedOf(order.id)).toFixed(2)).toBe('925.00');
+    const refreshedFinancials = await financialsOf(order.id);
+    expect(refreshedFinancials.courierDeliveryCharge.toFixed(2)).toBe('31.00');
+    expect(refreshedFinancials.courierCodCharge.toFixed(2)).toBe('9.00');
+    // 925 collected − (31 delivery + 9 COD + 10 other) charges
+    expect(refreshedFinancials.netReceived.toFixed(2)).toBe('875.00');
+    expect(refreshedFinancials.totalCharges.toFixed(2)).toBe('50.00');
+    expect(refreshedFinancials.profitLoss.toFixed(2)).toBe(refreshedFinancials.netReceived.minus(refreshedFinancials.productCost).toFixed(2));
     const refreshedPayment = await prisma.courierPayment.findUniqueOrThrow({ where: { id: payment.id } });
     expect(refreshedPayment).toMatchObject({
       totalOrderCount: 2,
@@ -774,18 +731,29 @@ describe('payment sync (spec 12.2)', () => {
       orderBy: { orderId: 'asc' },
     });
     expect(associations).toHaveLength(2);
-    expect(associations.map((row) => row.courierCollectedAmount?.toFixed(2)).sort()).toEqual(['900.00', '900.00']);
-    expect(associations.map((row) => row.allocatedDelivery?.toFixed(2)).sort()).toEqual(['30.00', '40.00']);
-    expect(associations.map((row) => row.allocatedCod?.toFixed(2))).toEqual(['10.00', '10.00']);
-    expect(associations.map((row) => row.allocatedOther?.toFixed(2)).sort()).toEqual(['5.00', '7.00']);
-    expect(associations.map((row) => row.allocatedReturn?.toFixed(2)).sort()).toEqual(['1.00', '2.00']);
+    // Each matched order carries its own collection and charge records, keyed to
+    // the payment and consignment so a resync replaces rather than duplicates them.
+    const orderIds = [firstOrder.id, secondOrder.id];
+    const courierCollected: string[] = [];
+    const deliveries: string[] = [];
+    const codCharges: string[] = [];
+    const otherCharges: string[] = [];
+    const returnCharges: string[] = [];
+    for (const orderId of orderIds) {
+      courierCollected.push((await collectedOf(orderId, 'COURIER')).toFixed(2));
+      deliveries.push(...(await chargesOf(orderId, 'COURIER_DELIVERY')).map((charge) => charge.amount.toFixed(2)));
+      codCharges.push(...(await chargesOf(orderId, 'COURIER_COD')).map((charge) => charge.amount.toFixed(2)));
+      otherCharges.push(...(await chargesOf(orderId, 'COURIER_OTHER')).map((charge) => charge.amount.toFixed(2)));
+      returnCharges.push(...(await chargesOf(orderId, 'COURIER_RETURN')).map((charge) => charge.amount.toFixed(2)));
+    }
+    expect(courierCollected).toEqual(['900.00', '900.00']);
+    expect(deliveries.sort()).toEqual(['30.00', '40.00']);
+    expect(codCharges).toEqual(['10.00', '10.00']);
+    expect(otherCharges.sort()).toEqual(['5.00', '7.00']);
+    expect(returnCharges.sort()).toEqual(['1.00', '2.00']);
 
-    const orders = await prisma.order.findMany({ where: { id: { in: [firstOrder.id, secondOrder.id] } } });
-    expect(orders.map((row) => row.collectedAmount?.toFixed(2)).sort()).toEqual(['1000.00', '1100.00']);
-    expect(orders.map((row) => row.courierDeductionDelivery?.toFixed(2)).sort()).toEqual(['30.00', '40.00']);
-    expect(orders.map((row) => row.courierDeductionCod?.toFixed(2))).toEqual(['10.00', '10.00']);
-    expect(orders.map((row) => row.courierDeductionOther?.toFixed(2)).sort()).toEqual(['5.00', '7.00']);
-    expect(orders.map((row) => row.courierDeductionReturn?.toFixed(2)).sort()).toEqual(['1.00', '2.00']);
+    // Totals are derived: the advance plus what the courier collected per order.
+    expect([(await collectedOf(firstOrder.id)).toFixed(2), (await collectedOf(secondOrder.id)).toFixed(2)]).toEqual(['1000.00', '1100.00']);
 
     const payment = await prisma.courierPayment.findUniqueOrThrow({
       where: { provider_paymentId: { provider: 'demo', paymentId: snapshot.paymentId } },
@@ -1073,37 +1041,30 @@ describe('payment sync (spec 12.2)', () => {
     expect(result.applied).toBe(true);
     const association = await prisma.orderPaymentAssociation.findFirstOrThrow({ where: { orderId: order.id, isActive: true } });
     expect(association.amount.toFixed(2)).toBe((Number(order.collectable) - 200).toFixed(2));
-    expect(association.courierCollectedAmount?.toFixed(2)).toBe('1.00');
-    expect(association.allocatedDelivery?.toFixed(2)).toBe('12.00');
-    expect(association.allocatedCod?.toFixed(2)).toBe('3.00');
+    expect((await collectedOf(order.id, 'COURIER')).toFixed(2)).toBe('1.00');
+    expect((await chargesOf(order.id, 'COURIER_DELIVERY')).map((charge) => charge.amount.toFixed(2))).toEqual(['12.00']);
+    expect((await chargesOf(order.id, 'COURIER_COD')).map((charge) => charge.amount.toFixed(2))).toEqual(['3.00']);
     const payment = await prisma.courierPayment.findUniqueOrThrow({ where: { provider_paymentId: { provider: 'demo', paymentId: snapshot.paymentId } } });
     expect(payment).toMatchObject({ totalOrderCount: 1, matchedOrderCount: 1, unmatchedOrderCount: 0 });
-    const current = await prisma.order.findUniqueOrThrow({
-      where: { id: order.id },
-      select: {
-        channel: true,
-        isExchange: true,
-        originalOrderId: true,
-        collectedAmount: true,
-        amountPaid: true,
-        courierDeductionDelivery: true,
-        courierDeductionCod: true,
-        refundedAmount: true,
-        exchangeItemCost: true,
-        profitLossAmount: true,
-        settlementStatus: true,
-        lines: { select: { quantity: true, status: true, productCostSnapshot: true } },
-      },
-    });
-    expect(current.amountPaid?.toFixed(2)).toBe('200.00');
-    expect(current.collectedAmount?.toFixed(2)).toBe('201.00');
-    expect(current.courierDeductionDelivery?.toFixed(2)).toBe('12.00');
-    expect(current.courierDeductionCod?.toFixed(2)).toBe('3.00');
+    const current = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect((await collectedOf(order.id, 'MANUAL')).toFixed(2)).toBe('200.00');
+    expect((await collectedOf(order.id)).toFixed(2)).toBe('201.00');
+    expect((await chargesOf(order.id, 'COURIER_DELIVERY')).map((charge) => charge.amount.toFixed(2))).toEqual(['12.00']);
+    expect((await chargesOf(order.id, 'COURIER_COD')).map((charge) => charge.amount.toFixed(2))).toEqual(['3.00']);
     expect(current.settlementStatus).toBe('SETTLED');
-    expect(current.profitLossAmount?.toFixed(2)).toBe(computeOrderProfitSnapshot(current).profitLossAmount.toFixed(2));
+    const financials = await financialsOf(order.id);
+    expect(financials.manualCollected.toFixed(2)).toBe('200.00');
+    expect(financials.courierCollected.toFixed(2)).toBe('1.00');
+    // 201 collected − (12 delivery + 3 COD + 10 other) charges
+    expect(financials.totalCharges.toFixed(2)).toBe('25.00');
+    expect(financials.netReceived.toFixed(2)).toBe('176.00');
+    const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: order.id } });
+    expect(financials.productCost.toFixed(2))
+      .toBe((line.productCostSnapshot?.times(line.quantity) ?? new Prisma.Decimal(0)).toFixed(2));
+    expect(financials.profitLoss.toFixed(2)).toBe(financials.netReceived.minus(financials.productCost).toFixed(2));
     const detail = await getCourierPayment(payment.id);
-    expect(detail.associations[0]?.courierCollectedAmount?.toFixed(2)).toBe('1.00');
-    expect(detail.associations[0]?.financials.paidSoFar.toFixed(2)).toBe('200.00');
+    expect(detail.associations[0]?.reconciliationDisplay.courierCollected.toFixed(2)).toBe('1.00');
+    expect(detail.associations[0]?.financials.manualCollected.toFixed(2)).toBe('200.00');
     expect(detail.associations[0]?.financials.courierCollected.toFixed(2)).toBe('1.00');
     expect(detail.financialSummary.ordersCollected.toFixed(2)).toBe('201.00');
   });
@@ -1127,13 +1088,14 @@ describe('payment sync (spec 12.2)', () => {
     await resyncCourierPayment(admin, payment.id);
 
     const association = await prisma.orderPaymentAssociation.findFirstOrThrow({ where: { orderId: order.id, isActive: true } });
-    expect(association.courierCollectedAmount).toBeNull();
+    // The provider row carried no collected amount, so no courier money is recorded:
+    // records must be evidenced. Only the advance remains.
+    expect(await prisma.orderCollection.count({ where: { orderId: order.id, source: 'COURIER' } })).toBe(0);
     expect(association.amount.toFixed(2)).toBe((Number(order.collectable) - 200).toFixed(2));
-    const current = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
-    expect(current.amountPaid?.toFixed(2)).toBe('200.00');
-    expect(current.collectedAmount?.toFixed(2)).toBe(Number(order.collectable).toFixed(2));
-    expect(current.collectedAmount?.toFixed(2)).not.toBe('9999.00');
-    expect(current.collectedAmount?.toFixed(2)).not.toBe('7777.00');
+    expect((await collectedOf(order.id, 'MANUAL')).toFixed(2)).toBe('200.00');
+    expect((await collectedOf(order.id)).toFixed(2)).toBe('200.00');
+    expect((await collectedOf(order.id)).toFixed(2)).not.toBe('9999.00');
+    expect((await collectedOf(order.id)).toFixed(2)).not.toBe('7777.00');
 
     const detail = await getCourierPayment(payment.id);
     const display = detail.associations[0]!.reconciliationDisplay;
@@ -1273,10 +1235,9 @@ describe('courier settlement eligibility (spec 12.5)', () => {
       amountPaid: '1060.00',
       idempotencyKey: unique('pay-store'),
     });
-    const order = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
     const { payment, snapshot, consignmentId } = await automaticallyMatchDemoPaymentForOrder({
-      id: order.id,
-      collectable: order.customerCollectable.toString(),
+      id: orderId,
+      collectable: (await collectableOf(orderId)).toString(),
     }, { paymentId: 'DEMO-PAY-INSTORE' });
 
     expect(payment).toMatchObject({ matchedOrderCount: 0, unmatchedOrderCount: snapshot.totalOrderCount });

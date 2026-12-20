@@ -30,7 +30,7 @@ The test suite exercises this interaction with a real component, mocked action b
 
 ## Routing and representative screens
 
-The route tree covers overview, catalogue/products, inventory and racks, purchases and receipts, orders, customers, suppliers, returns, payments, transfers, reports/exports, Ecommerce, settings, profile, activity, notifications, and administration. The rack workspace exposes `/inventory/racks/ready-parcel` as a resumable, store-aware batch UI; it replaces the former rack-suggestions page. Print routes generate invoices and courier labels. Most pages include a route-specific `loading.tsx`; order pages also have route error boundaries.
+The route tree covers overview, catalogue/products, inventory and racks, purchases and receipts, orders, customers, suppliers, returns, payments, payment batches (`/payment-batches`, `/payment-batches/[id]`), expenses (`/expenses`), accounting batches (`/accounting-batches`, `/accounting-batches/[id]`), transfers, reports/exports, Ecommerce, settings, profile, activity, notifications, and administration. The rack workspace exposes `/inventory/racks/ready-parcel` as a resumable, store-aware batch UI; it replaces the former rack-suggestions page. Print routes generate invoices and courier labels. Most pages include a route-specific `loading.tsx`; order pages also have route error boundaries.
 
 ## UI quality and known checks
 

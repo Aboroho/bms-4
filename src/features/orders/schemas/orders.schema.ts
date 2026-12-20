@@ -87,7 +87,10 @@ export const createOrderSchema = createOrderAddressSchema.extend({
   deliveryCharge: optionalMoney,
   orderDiscountType: z.enum(['FIXED', 'PERCENT']).nullable().optional(),
   orderDiscountValue: optionalMoney,
+  /// Advance already received with the order. Stored as a manual OrderCollection.
   amountPaid: optionalMoney,
+  /// How the counter sale (or advance) was paid. Cash by default.
+  paymentMethod: z.enum(['CASH', 'BKASH', 'NAGAD', 'BANK_TRANSFER', 'OTHER']).optional(),
   idempotencyKey,
 });
 

@@ -186,15 +186,23 @@ export async function listCustomers(params: {
   // Money and recency are aggregated in the database: a page of 25 customers
   // can easily own thousands of orders, so they must not all be pulled in.
   const ids = rows.map((row) => row.id);
-  const [revenue, recency] = await Promise.all([
-    prisma.order.groupBy({
-      by: ['customerId'],
-      where: { customerId: { in: ids }, status: revenueStatuses },
-      _sum: { customerCollectable: true },
+  /*
+   * Revenue is the authoritative collectable amount, which now lives in
+   * OrderCollectable. One grouped query over that relation keeps the list fast.
+   */
+  const [revenueRows, recency] = await Promise.all([
+    prisma.orderCollectable.findMany({
+      where: { order: { is: { customerId: { in: ids }, status: revenueStatuses } } },
+      select: { amount: true, order: { select: { customerId: true } } },
     }),
     prisma.order.groupBy({ by: ['customerId'], where: { customerId: { in: ids } }, _max: { orderDate: true } }),
   ]);
-  const revenueByCustomer = new Map(revenue.map((entry) => [entry.customerId, Number(entry._sum.customerCollectable ?? 0)]));
+  const revenueByCustomer = new Map<string, number>();
+  for (const row of revenueRows) {
+    const customerId = row.order.customerId;
+    if (!customerId) continue;
+    revenueByCustomer.set(customerId, (revenueByCustomer.get(customerId) ?? 0) + Number(row.amount));
+  }
   const lastOrderByCustomer = new Map(recency.map((entry) => [entry.customerId, entry._max.orderDate ?? null]));
 
   // Phones are deliberately not unique, so surface shared numbers instead of
@@ -319,7 +327,7 @@ export async function pendingOrdersForPhone(rawPhone: string, excludeOrderId?: s
       status: true,
       orderDate: true,
       customerName: true,
-      customerCollectable: true,
+      collectable: { select: { amount: true } },
       store: { select: { name: true } },
     },
   });
@@ -329,7 +337,7 @@ export async function pendingOrdersForPhone(rawPhone: string, excludeOrderId?: s
     status: order.status,
     orderDate: order.orderDate,
     customerName: order.customerName,
-    total: order.customerCollectable.toString(),
+    total: (order.collectable?.amount ?? 0).toString(),
     storeName: order.store.name,
   }));
 }

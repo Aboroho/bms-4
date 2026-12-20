@@ -103,8 +103,8 @@ const ORDER_LIST_SELECT = {
   customerName: true,
   customerPhone: true,
   customerAltPhone: true,
-  customerCollectable: true,
-  collectedAmount: true,
+  collectable: { select: { amount: true } },
+  collections: { select: { amount: true, source: true } },
   createdByName: true,
   orderDate: true,
   holdUntil: true,
@@ -297,6 +297,6 @@ export async function getCustomerOrderSummaries(customerId: string, take = 25) {
     where: { customerId },
     orderBy: { createdAt: 'desc' },
     take,
-    select: { id: true, code: true, status: true, customerCollectable: true, createdAt: true, store: { select: { name: true } } },
+    select: { id: true, code: true, status: true, collectable: { select: { amount: true } }, createdAt: true, store: { select: { name: true } } },
   });
 }

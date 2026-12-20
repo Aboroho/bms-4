@@ -49,7 +49,7 @@ never the easier implementation.
 | **Observation (DB)** | E2E: Pending → Confirmed → On hold → Confirmed leaves `Order.version = 1` throughout while `OrderStatusHistory` records every move. |
 | **Evidence** | `use-order-submission.ts` sends `expectedVersion` only for edits; line-status changes take their own `expectedVersion` guard (`change-order-status.ts:279`); no test asserts a version bump on status moves. |
 | **Severity** | Informational (design decision, previously undocumented — looked like a gap). |
-| **Correct rule** | `Order.version` is the **document-edit revision**. Status moves are protected by in-transaction re-read + matrix re-validation (no stale write is possible), so they deliberately neither consume nor bump the edit version. |
+| **Correct rule** | `Order.version` is the **document-edit revision**. Status moves and money-record changes are protected by in-transaction re-read + re-validation (no stale write is possible), so they deliberately neither consume nor bump the edit version. `recalculateOrderFinancials` updates only the derived settlement status. |
 | **Resolution** | **Classified intentional** and documented: explanatory comment added at the `void version` site. Not changed — bumping would invalidate open edit forms for no integrity gain and would contradict the explicit code decision. |
 | **Regression test** | `tests/e2e/orders/status-invoice.spec.ts`: after the Confirmed transition, `Order.version` must still be `1` (locks the decision in both directions — neither silent bump nor silent drop). |
 

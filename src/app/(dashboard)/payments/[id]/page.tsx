@@ -36,20 +36,19 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
     ?? payment.totalOrderCount
     ?? matchedCount + removedCount + unmatchedCount;
 
-  const canMatch = (user.isAdministrator || user.permissions.has('payments.match'))
-    && payment.accountingStatus !== 'ACCOUNTED';
-  const canVerify = (user.isAdministrator || user.permissions.has('payments.create'))
-    && payment.accountingStatus !== 'ACCOUNTED';
-  const canResync = (user.isAdministrator || user.permissions.has('payments.sync'))
-    && payment.accountingStatus !== 'ACCOUNTED';
+  // Courier payments are provider reconciliation records only: accounting lives in
+  // payment batches, so nothing here is locked by an accounting batch.
+  const canMatch = user.isAdministrator || user.permissions.has('payments.match');
+  const canVerify = user.isAdministrator || user.permissions.has('payments.create');
+  const canResync = user.isAdministrator || user.permissions.has('payments.sync');
 
   const matchedOrderProjection = matchedAssociations.length === 0 ? null : {
     collected: money(sumMoney(matchedAssociations.map((association) => association.reconciliationDisplay.courierCollected))),
     received: money(sumMoney(matchedAssociations.map((association) => association.reconciliationDisplay.receivedFromCourier))),
     deliveryCharge: money(sumMoney(matchedAssociations.map((association) => association.reconciliationDisplay.deliveryCharge))),
     codCharge: money(sumMoney(matchedAssociations.map((association) => association.reconciliationDisplay.codCharge))),
-    otherCharge: money(sumMoney(matchedAssociations.map((association) => association.allocatedOther ?? association.order.courierDeductionOther))),
-    returnCharge: money(sumMoney(matchedAssociations.map((association) => association.allocatedReturn ?? association.order.courierDeductionReturn))),
+    otherCharge: money(sumMoney(matchedAssociations.map((association) => association.financials.courierOtherCharges))),
+    returnCharge: money(sumMoney(matchedAssociations.map((association) => association.financials.courierReturnCharges))),
   };
   const displayedCollected = payment.apiTotalCollected ?? matchedOrderProjection?.collected ?? null;
   const collectedSource = payment.apiTotalCollected !== null
@@ -90,9 +89,6 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
                 status={payment.apiStatus}
                 label={payment.apiStatusLabel ?? payment.apiStatus ?? 'Not reported'}
               />
-              <Badge variant="outline">
-                Accounting: {payment.accountingStatus === 'ACCOUNTED' ? 'Accounted' : 'Not Accounted'}
-              </Badge>
               <Badge variant="outline">{payment.method ?? 'Method not reported'}</Badge>
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
@@ -359,7 +355,7 @@ function PaymentOrdersTable({
         </TableHeader>
         <TableBody>
           {associations.map((association) => {
-            const profit = association.financials.profitLossAmount;
+            const profit = association.financials.profitLoss;
             const reconciliationDisplay = association.reconciliationDisplay;
             return (
               <TableRow key={association.id}>
@@ -392,7 +388,9 @@ function PaymentOrdersTable({
                     Courier: {association.order.courierStatus.toLowerCase().replaceAll('_', ' ')}
                   </p>
                 </TableCell>
-                <TableCell className="text-right tabular-nums">{formatMoney(association.order.amountPaid ?? 0)}</TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {formatMoney(sumMoney(association.order.collections.filter((collection) => collection.source !== 'COURIER').map((collection) => collection.amount)))}
+                </TableCell>
                 <TableCell className="text-right tabular-nums">
                   {formatMoney(reconciliationDisplay.courierCollected)}
                   <p className="text-[10px] text-muted-foreground">

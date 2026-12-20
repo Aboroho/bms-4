@@ -153,11 +153,10 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
     },
     {
       key: 'status',
-      header: 'API / accounting status',
+      header: 'API status',
       cell: (row) => (
         <div className="space-y-1">
           <StatusBadge status={row.apiStatus} label={row.apiStatusLabel ?? row.apiStatus ?? 'Not reported'} />
-          <Badge variant="outline" className="text-[10px]">{row.accountingStatus === 'ACCOUNTED' ? 'Accounted' : 'Not Accounted'}</Badge>
           <p className="text-[10px] text-muted-foreground">Record: {row.status.toLowerCase().replaceAll('_', ' ')}</p>
         </div>
       ),
@@ -361,7 +360,6 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
                   <p className="text-[10px] text-muted-foreground">{collectedSource}</p>
                   <div className="mt-1 space-y-1">
                     <StatusBadge status={row.apiStatus} label={row.apiStatusLabel ?? row.apiStatus ?? 'Not reported'} />
-                    <Badge variant="outline" className="ml-1">{row.accountingStatus === 'ACCOUNTED' ? 'Accounted' : 'Not Accounted'}</Badge>
                     <p className="text-[10px] text-muted-foreground">Record: {row.status.toLowerCase().replaceAll('_', ' ')}</p>
                   </div>
                 </div>

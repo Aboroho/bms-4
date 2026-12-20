@@ -4,7 +4,8 @@ import { prisma } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
 import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
-import { payableAfterAdvance } from '@/features/orders/shared';
+import { outstandingAfterCollections } from '@/features/financials/domain/order-financials';
+import { sum } from '@/lib/money';
 import { assertOrderNotCancelledExchange } from '@/features/orders/shared';
 import { moveLinesToReady, setCourierStatusFromProvider } from '@/features/orders/server';
 import { getProvider, hasCourierCapability, providerCredentials, resolveCourierForOrder, type ResolvedCourier } from '@/integrations/courier';
@@ -162,8 +163,8 @@ export async function recordManualConsignment(
       customerPhone: true,
       deliveryAddress: true,
       deliveryDistrict: true,
-      customerCollectable: true,
-      amountPaid: true,
+      collectable: { select: { amount: true } },
+      collections: { select: { amount: true, source: true } },
       consignment: { select: { id: true, provider: true, trackingCode: true } },
     },
   });
@@ -240,7 +241,7 @@ export async function recordManualConsignment(
         recipientAddress: [order.deliveryAddress, order.deliveryDistrict].filter(Boolean).join(', '),
         // Collect only what is still owed: an advance already paid is not the
         // courier's to collect.
-        codAmount: payableAfterAdvance({ customerCollectable: order.customerCollectable, amountPaid: order.amountPaid }),
+        codAmount: outstandingAfterCollections(order.collectable?.amount ?? null, sum(order.collections.map((collection) => collection.amount))),
         note: input.note,
         submittedById: user.id,
       },
@@ -298,7 +299,7 @@ type PreparedBooking = {
   recipientPhone: string;
   recipientAddress: string;
   note: string | null;
-  codAmount: ReturnType<typeof payableAfterAdvance>;
+  codAmount: ReturnType<typeof outstandingAfterCollections>;
 };
 
 export async function loadBookingOrder(orderId: string) {
@@ -318,8 +319,8 @@ export async function loadBookingOrder(orderId: string) {
       deliveryUpazila: true,
       deliveryNote: true,
       courierNote: true,
-      customerCollectable: true,
-      amountPaid: true,
+      collectable: { select: { amount: true } },
+      collections: { select: { amount: true } },
       isExchange: true,
       lines: {
         where: { status: { not: 'CANCELLED' } },
@@ -400,7 +401,7 @@ async function prepareCourierBooking(
   const recipientPhone = normalizePhone(input.recipientPhone?.trim() || order.customerPhone) ?? (input.recipientPhone?.trim() || order.customerPhone || '');
   const recipientAddress = (input.recipientAddress?.trim() || [order.deliveryAddress, order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ')).trim();
   const note = input.note?.trim() || order.courierNote || order.deliveryNote || null;
-  const codAmount = payableAfterAdvance({ customerCollectable: order.customerCollectable, amountPaid: order.amountPaid });
+  const codAmount = outstandingAfterCollections(order.collectable?.amount ?? null, sum(order.collections.map((collection) => collection.amount)));
   const totalLot = order.lines.reduce((total, line) => total + line.quantity, 0);
   return {
     order,

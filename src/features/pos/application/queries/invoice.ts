@@ -1,8 +1,8 @@
 import 'server-only';
 
 import { prisma } from '@/lib/db';
-import { dec, money } from '@/lib/money';
-import { payableAfterAdvance } from '@/features/orders/shared';
+import { dec, money, sum } from '@/lib/money';
+import { outstandingAfterCollections } from '@/features/financials/domain/order-financials';
 
 export type InvoiceLineItem = {
   id: string;
@@ -73,10 +73,9 @@ export async function buildOrderInvoiceViewModel(orderId: string): Promise<Order
       orderDiscountValue: true,
       orderDiscountAmount: true,
       deliveryCharge: true,
-      customerCollectable: true,
-      amountPaid: true,
-      collectedAmount: true,
-      refundedAmount: true,
+      collectable: { select: { amount: true } },
+      collections: { select: { amount: true, source: true } },
+      refunds: { select: { amount: true } },
       store: { select: { name: true, address: true, phone: true, code: true } },
       lines: {
         orderBy: { position: 'asc' },
@@ -97,17 +96,19 @@ export async function buildOrderInvoiceViewModel(orderId: string): Promise<Order
   });
   if (!order) return null;
 
-  const customerCollectable = dec(order.customerCollectable);
-  const amountPaid = dec(order.amountPaid ?? 0);
-  const collectedAmount = dec(order.collectedAmount ?? 0);
-  const refundedAmount = dec(order.refundedAmount ?? 0);
+  const customerCollectable = dec(order.collectable?.amount ?? 0);
+  // Collections are the authoritative record of money received; refunds are
+  // their own records, so paid and refunded never have to be inferred.
+  const collectedAmount = sum(order.collections.map((collection) => collection.amount));
+  const amountPaid = sum(order.collections.filter((collection) => collection.source !== 'COURIER').map((collection) => collection.amount));
+  const refundedAmount = sum(order.refunds.map((refund) => refund.amount));
   // Outstanding is what is still owed to the business (cannot be negative).
-  const netPaid = collectedAmount.greaterThan(amountPaid) ? collectedAmount : amountPaid;
-  const outstanding = customerCollectable.minus(netPaid).minus(refundedAmount);
-  const change = netPaid.plus(refundedAmount).minus(customerCollectable);
+  const netPaid = collectedAmount;
+  const outstanding = customerCollectable.minus(netPaid);
+  const change = netPaid.minus(customerCollectable);
 
   const isInStore = order.channel === 'IN_STORE';
-  const courierCollectable = payableAfterAdvance({ customerCollectable: order.customerCollectable, amountPaid: order.amountPaid });
+  const courierCollectable = outstandingAfterCollections(customerCollectable, netPaid);
 
   // Payment status is a simple display label derived from saved amounts.
   let paymentStatus = 'Unpaid';
@@ -155,10 +156,10 @@ export async function buildOrderInvoiceViewModel(orderId: string): Promise<Order
     orderDiscountValue: order.orderDiscountValue?.toString() ?? null,
     orderDiscountAmount: moneyStr(order.orderDiscountAmount),
     deliveryCharge: moneyStr(order.deliveryCharge),
-    customerCollectable: moneyStr(order.customerCollectable),
-    amountPaid: moneyStr(order.amountPaid ?? 0),
-    collectedAmount: moneyStr(order.collectedAmount ?? 0),
-    refundedAmount: moneyStr(order.refundedAmount ?? 0),
+    customerCollectable: moneyStr(customerCollectable),
+    amountPaid: moneyStr(amountPaid),
+    collectedAmount: moneyStr(collectedAmount),
+    refundedAmount: moneyStr(refundedAmount),
     outstandingAmount: outstanding.greaterThan(0) ? moneyStr(outstanding) : '0.00',
     changeAmount: change.greaterThan(0) ? moneyStr(change) : '0.00',
     courierCollectableAmount: moneyStr(courierCollectable),

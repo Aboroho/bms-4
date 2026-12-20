@@ -4,8 +4,6 @@ import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/server';
 import { changeOrderStatus, createOrder, recordCollectedAmount, recordLineStatusChanges, markOrderDispatched } from '@/features/orders/server';
-import { recalculateOrderFinancials } from '@/features/financials/server';
-import { withTransaction } from '@/lib/db-utils';
 import { bookConsignment } from '@/features/courier/server';
 import { createReturn, markReturned } from '@/features/returns/server';
 import { applyRackTask, createRack } from '@/features/inventory/server';
@@ -162,29 +160,53 @@ describe('profit and loss rules', () => {
     expect(detail.totals.profit.toFixed(2)).toBe('460.00');
   });
 
-  it('subtracts only courier delivery and COD charges from the shared order P/L', async () => {
+  it('subtracts every charge record from net received and adds no separate deduction column', async () => {
     const order = await makeOrder({ quantity: 1, unitPrice: '1000.00', delivery: '60.00' });
     await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
     await recordCollectedAmount(admin, order.id, '1060.00');
 
-    await withTransaction(async (tx) => {
-      await tx.order.update({
-        where: { id: order.id },
-        data: {
-          courierDeductionDelivery: '10.00',
-          courierDeductionCod: '20.00',
-          courierDeductionOther: '30.00',
-          courierDeductionReturn: '40.00',
-        },
-      });
-      await recalculateOrderFinancials(tx, order.id);
+    // Charges are records, not order columns: net received = Σ collections − Σ charges.
+    await prisma.orderCharge.createMany({
+      data: [
+        { orderId: order.id, amount: '10.00', chargeType: 'COURIER_DELIVERY', source: 'COURIER', chargedAt: new Date() },
+        { orderId: order.id, amount: '20.00', chargeType: 'COURIER_COD', source: 'COURIER', chargedAt: new Date() },
+        { orderId: order.id, amount: '30.00', chargeType: 'COURIER_OTHER', source: 'COURIER', chargedAt: new Date() },
+        { orderId: order.id, amount: '40.00', chargeType: 'COURIER_RETURN', source: 'COURIER', chargedAt: new Date() },
+      ],
     });
 
-    const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { profitLossAmount: true } });
     const detail = await orderProfitDetail(order.id);
-    expect(stored.profitLossAmount?.toFixed(2)).toBe('430.00');
-    expect(detail.totals.courierCharge.toFixed(2)).toBe('30.00');
-    expect(detail.totals.profit.toFixed(2)).toBe('430.00');
+    expect(detail.totals.collected.toFixed(2)).toBe('1060.00');
+    expect(detail.totals.netReceived.toFixed(2)).toBe('960.00');
+    expect(detail.totals.courierDeliveryCharge.toFixed(2)).toBe('10.00');
+    expect(detail.totals.codCharge.toFixed(2)).toBe('20.00');
+    // 1060 − 100 charges − 600 cost = 360
+    expect(detail.totals.profit.toFixed(2)).toBe('360.00');
+    // Nothing is persisted on the order: the P/L is derived from records every time.
+    const orderColumns = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(Object.keys(orderColumns)).not.toContain('profitLossAmount');
+  });
+
+  it('subtracts refund records from net received', async () => {
+    const order = await makeOrder({ quantity: 1, unitPrice: '1000.00', delivery: '0.00' });
+    await advance(order.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
+    await recordCollectedAmount(admin, order.id, '1000.00');
+    await prisma.refund.create({
+      data: {
+        orderId: order.id,
+        code: unique('REF'),
+        amount: '100.00',
+        method: 'CASH',
+        reasonKind: 'OTHER',
+        note: 'Price adjustment after delivery',
+        refundDate: new Date(),
+      },
+    });
+
+    const detail = await orderProfitDetail(order.id);
+    expect(detail.totals.refunds.toFixed(2)).toBe('100.00');
+    // 1000 − 100 refund − 600 cost = 300
+    expect(detail.totals.profit.toFixed(2)).toBe('300.00');
   });
 
   it('in store: collected − cost, with no delivery or courier charge', async () => {

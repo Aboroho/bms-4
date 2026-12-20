@@ -8,8 +8,19 @@ import { hasPermission, type PermissionKey } from '@/lib/permissions';
 export async function listExpenses(user: SessionUser): Promise<ExpenseRecord[]> {
   requireExpensePermission(user, 'expenses.view');
   return prisma.expense.findMany({
+    // Administrators see every store; everyone else only their assigned stores.
+    where: user.isAdministrator ? {} : { storeId: { in: user.storeIds } },
     select: EXPENSE_SELECT,
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+  });
+}
+
+export async function listExpenseStores(user: SessionUser): Promise<Array<{ id: string; name: string; code: string }>> {
+  requireExpensePermission(user, 'expenses.view');
+  return prisma.store.findMany({
+    where: { isActive: true, ...(user.isAdministrator ? {} : { id: { in: user.storeIds } }) },
+    select: { id: true, name: true, code: true },
+    orderBy: { name: 'asc' },
   });
 }
 
@@ -25,6 +36,8 @@ export const EXPENSE_SELECT = {
   id: true,
   type: true,
   amount: true,
+  storeId: true,
+  store: { select: { id: true, name: true } },
   notes: true,
   salaryUserId: true,
   salaryUser: { select: { id: true, name: true } },

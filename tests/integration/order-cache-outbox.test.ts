@@ -235,7 +235,12 @@ describe('transactional order-cache invalidation outbox triggers', () => {
     const nestedExchange = await makeOrder({ originalOrderId: original.id });
     let parentAfterChild = await expectGenerationAdvanced(original.id, parentBeforeChild);
     const replacementGeneration = (await generation(nestedExchange.id)).generation;
-    await prisma.order.update({ where: { id: nestedExchange.id }, data: { customerCollectable: '125.00' } });
+    await prisma.orderCollectable.upsert({
+      where: { orderId: nestedExchange.id },
+      create: { orderId: nestedExchange.id, amount: '125.00', computedAt: new Date() },
+      update: { amount: '125.00', computedAt: new Date() },
+    });
+    await prisma.order.update({ where: { id: nestedExchange.id }, data: { updatedAt: new Date() } });
     await expectGenerationAdvanced(nestedExchange.id, replacementGeneration);
     parentAfterChild = await expectGenerationAdvanced(original.id, parentAfterChild);
     const nestedLine = await prisma.orderLine.create({

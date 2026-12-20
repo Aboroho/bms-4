@@ -2,7 +2,7 @@ import 'server-only';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
-import { dec, money } from '@/lib/money';
+import { money, sum } from '@/lib/money';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import { LINE_STATUS_LABELS } from '@/features/orders/shared';
 import { REFUNDABLE_ORDER_STATUSES, RETURN_HOME_STATUSES } from '../commands/process-return';
@@ -15,10 +15,8 @@ export async function getReturnContext(orderId: string, user: SessionUser) {
       code: true,
       storeId: true,
       status: true,
-      customerCollectable: true,
-      collectedAmount: true,
-      amountPaid: true,
-      refundedAmount: true,
+      collectable: { select: { amount: true } },
+      collections: { select: { amount: true } },
       lines: {
         orderBy: { position: 'asc' },
         select: {
@@ -68,10 +66,10 @@ export async function getReturnContext(orderId: string, user: SessionUser) {
           acceptedByName: true,
           actorName: true,
           originalLine: { select: { productTitle: true, variantLabel: true, sku: true, position: true, status: true } },
-          exchangeOrder: { select: { id: true, code: true, status: true, storeId: true, customerCollectable: true, orderDate: true } },
+          exchangeOrder: { select: { id: true, code: true, status: true, storeId: true, collectable: { select: { amount: true } }, orderDate: true } },
         },
       },
-      exchangeOrders: { select: { id: true, code: true, status: true, customerCollectable: true, orderDate: true } },
+      exchangeOrders: { select: { id: true, code: true, status: true, collectable: { select: { amount: true } }, orderDate: true } },
       originalOrder: { select: { id: true, code: true, status: true } },
       exchangeLinksAsNew: {
         select: {
@@ -90,8 +88,10 @@ export async function getReturnContext(orderId: string, user: SessionUser) {
   if (!order) throw new NotFoundError('Order');
   if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
 
-  const paid = order.collectedAmount ?? order.amountPaid ?? dec(0);
-  const refundable = money(dec(paid).minus(order.refundedAmount));
+  // Money actually received and the refund records themselves are authoritative.
+  const paid = money(sum(order.collections.map((collection) => collection.amount)));
+  const refunded = money(sum(order.refunds.map((refund) => refund.amount)));
+  const refundable = money(paid.minus(refunded));
   const units = order.lines.map((line) => ({
     ...line,
     returnable: Math.max(0, line.quantity - line.returnedQuantity - line.exchangedQuantity),

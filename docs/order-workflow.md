@@ -59,6 +59,15 @@ This rule is backed by service guards and typed restrictive movement-line foreig
 
 ## Customer money and economics
 
-Customer-facing delivery charge is part of collectable. Courier delivery/COD/other/return deductions are separate values filled from payout reconciliation. Amounts are stored as decimals, not floating-point calculations. Refund totals ordinarily cannot exceed collected money; an administrator override requires reason and is independently audited.
+Customer-facing delivery charge is part of collectable. Courier delivery/COD/other/return charges are separate records filled from payout reconciliation. Amounts are stored as decimals, not floating-point calculations; refund totals ordinarily cannot exceed collected money, and an administrator override requires a reason and is independently audited.
 
-Stored profit snapshots are calculated only once all line outcomes are terminal and financially classifiable. This audit found and fixed a mismatch where terminal `LOST` lines were omitted from the snapshot's resolved-cost set; they now resolve with cost carried as a loss, matching the report engine. See [accounting.md](accounting.md) and [bug-fix-report.md](bug-fix-report.md).
+Money is recorded, not cached on the order:
+
+- `OrderCollectable` holds the authoritative collectable amount for the order.
+- `OrderCollection` holds every payment received, split by `source` (`MANUAL` cash/counter, `ONLINE` advance, `COURIER` provider-reported). Online advances and counter payments are recorded as collections; a later `recordCollectedAmount` call is additive and refuses to reduce or rewrite what has already been recorded.
+- `OrderCharge` holds courier deductions and manual/system charges.
+- `Refund` stays a separate record.
+
+Everything else — net received, product cost, profit/loss, outstanding amount and settlement status — is computed by `src/features/financials/domain/order-financials.ts`. Product cost is carried only for `DELIVERED`, `EXCHANGED` and `EXCHANGE_PROCESSING` quantities; returned, damaged, lost and cancelled quantities release it. An order resolves only when every line has a final outcome and every cost-bearing line (and live exchange link) has its cost snapshot; unresolved is never treated as zero.
+
+Orders that are finished feed [payment batches](payment-batches.md) and then [accounting batches](accounting.md); both freeze their figures as snapshots so later record changes cannot rewrite reported money.

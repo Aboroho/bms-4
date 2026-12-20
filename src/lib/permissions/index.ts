@@ -79,9 +79,9 @@ export type PermissionKey =
   | 'payments.sync'
   | 'payments.create'
   | 'payments.match'
-  | 'payments.in_store.view'
-  | 'payments.in_store.create'
-  | 'payments.in_store.manage'
+  | 'payments.batches.view'
+  | 'payments.batches.create'
+  | 'payments.batches.manage'
   | 'expenses.view'
   | 'expenses.create'
   | 'expenses.edit'
@@ -209,9 +209,9 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'payments.sync', label: 'Sync courier payments', group: 'Payments', adminOnly: false },
   { key: 'payments.create', label: 'Enter courier payment references', group: 'Payments', adminOnly: false },
   { key: 'payments.match', label: 'Match courier payments to orders', group: 'Payments', adminOnly: false },
-  { key: 'payments.in_store.view', label: 'View in-store payments', group: 'In-Store Payments', adminOnly: false },
-  { key: 'payments.in_store.create', label: 'Create in-store payments', group: 'In-Store Payments', adminOnly: false },
-  { key: 'payments.in_store.manage', label: 'Manage in-store payment associations', group: 'In-Store Payments', adminOnly: false },
+  { key: 'payments.batches.view', label: 'View payment batches', group: 'Payment Batches', adminOnly: false },
+  { key: 'payments.batches.create', label: 'Create payment batches', group: 'Payment Batches', adminOnly: false },
+  { key: 'payments.batches.manage', label: 'Re-sync, edit or delete open payment batches', group: 'Payment Batches', adminOnly: false },
   { key: 'expenses.view', label: 'View expenses', group: 'Expenses', adminOnly: false },
   { key: 'expenses.create', label: 'Create expenses', group: 'Expenses', adminOnly: false },
   { key: 'expenses.edit', label: 'Edit expenses', group: 'Expenses', adminOnly: false },
