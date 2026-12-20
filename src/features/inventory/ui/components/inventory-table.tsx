@@ -161,7 +161,7 @@ export function InventoryTable({
                       {canAdjust ? (
                         <Button asChild size="sm" variant="warning">
                           <Link
-                            href={`/inventory/adjustments/new?productId=${row.productId}`}
+                            href="/inventory/adjustments#new-adjustment"
                           >
                             Adjust
                           </Link>
@@ -275,7 +275,7 @@ export function InventoryTable({
                             {canAdjust ? (
                               <Button asChild size="sm" variant="warning">
                                 <Link
-                                  href={`/inventory/adjustments/new?variantId=${variant.stockItemId}`}
+                                  href="/inventory/adjustments#new-adjustment"
                                 >
                                   Adjust
                                 </Link>

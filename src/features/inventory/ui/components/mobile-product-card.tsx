@@ -142,7 +142,7 @@ export function MobileProductCard({
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {canAdjust ? (
                       <Button asChild size="sm" variant="warning" className="h-8">
-                        <Link href={`/inventory/adjustments/new?variantId=${variant.stockItemId}`}>Adjust</Link>
+                        <Link href="/inventory/adjustments#new-adjustment">Adjust</Link>
                       </Button>
                     ) : null}
                     {canTransfer ? (
@@ -164,7 +164,7 @@ export function MobileProductCard({
           <div className="flex flex-wrap gap-1.5">
             {canAdjust ? (
               <Button asChild size="sm" variant="warning" className="h-8">
-                <Link href={`/inventory/adjustments/new?productId=${row.productId}`}>Adjust</Link>
+                <Link href="/inventory/adjustments#new-adjustment">Adjust</Link>
               </Button>
             ) : null}
             {canTransfer ? (

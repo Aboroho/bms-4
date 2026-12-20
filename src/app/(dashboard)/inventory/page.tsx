@@ -123,7 +123,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
             </Button>
             {canAdjust ? (
               <Button asChild size="sm" className="hidden md:inline-flex">
-                <Link href="/inventory/adjustments/new">Adjust Inventory</Link>
+                <Link href="/inventory/adjustments#new-adjustment">Adjust Inventory</Link>
               </Button>
             ) : null}
             {canTransfer ? (
@@ -270,7 +270,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
       <MobileCreateFab
         label="Create inventory record"
         items={[
-          ...(canAdjust ? [{ href: '/inventory/adjustments/new', label: 'Adjust inventory' }] : []),
+          ...(canAdjust ? [{ href: '/inventory/adjustments#new-adjustment', label: 'Adjust inventory' }] : []),
           ...(canTransfer ? [{ href: '/transfers/new', label: 'Create transfer' }] : []),
         ]}
       />
