@@ -1,11 +1,11 @@
 import 'server-only';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { dec, money } from '@/lib/money';
-import { businessDateKey } from '@/lib/dates';
+import { businessDateKey, businessDayRange } from '@/lib/dates';
 import { reportBySlug, type ReportFrequency } from '@/features/reports/domain/report-catalogue';
 import type { ReportColumn, ReportFilters, ReportRange, ReportResult } from '../../report-engine';
-import { lineScope, orderScope, realisedValue } from './report-scopes';
+import { lineScope, orderScope } from './report-scopes';
 
 export async function salesLines(filters: ReportFilters, range: ReportRange) {
   return prisma.orderLine.findMany({
@@ -27,36 +27,75 @@ export async function salesLines(filters: ReportFilters, range: ReportRange) {
   });
 }
 
+/**
+ * SQL predicate equivalent to `lineScope(filters, range, { order: non-cancelled })`.
+ *
+ * Sales reports group thousands of order lines. Aggregating them in PostgreSQL
+ * keeps memory flat and returns one row per period/channel/product instead of
+ * every line; the formulas are unchanged (gross = lineTotal + lineDiscount,
+ * discounts = lineDiscount, realised = lineTotal for delivered/exchanged lines
+ * with a positive quantity).
+ */
+function salesLinesSql(filters: ReportFilters, range: ReportRange): Prisma.Sql {
+  const { start, end } = businessDayRange(range.from, range.to);
+  const parts: Prisma.Sql[] = [
+    Prisma.sql`o."orderDate" >= ${start}`,
+    Prisma.sql`o."orderDate" <= ${end}`,
+    Prisma.sql`o."status" <> ${'CANCELLED'}::"OrderStatus"`,
+  ];
+  if (filters.storeIds) parts.push(Prisma.sql`o."storeId" IN (${Prisma.join(filters.storeIds)})`);
+  if (filters.channel) parts.push(Prisma.sql`o."channel" = ${filters.channel}::"OrderChannel"`);
+  if (filters.categoryId) parts.push(Prisma.sql`p."categoryId" = ${filters.categoryId}`);
+  if (filters.brandId) parts.push(Prisma.sql`p."brandId" = ${filters.brandId}`);
+  return Prisma.join(parts, ' AND ');
+}
+
+function salesLineSelects(): Prisma.Sql {
+  return Prisma.sql`
+    COUNT(DISTINCT o."id") AS orders,
+    COALESCE(SUM(l."quantity"), 0) AS units,
+    COALESCE(SUM(l."lineTotal" + l."lineDiscount"), 0) AS gross,
+    COALESCE(SUM(l."lineDiscount"), 0) AS discounts,
+    COALESCE(SUM(CASE WHEN l."status" IN (${'DELIVERED'}::"OrderLineStatus", ${'EXCHANGED'}::"OrderLineStatus") AND l."quantity" > 0 THEN l."lineTotal" ELSE 0 END), 0) AS net
+  `;
+}
+
+type SalesAggregateRow = {
+  orders: bigint | number;
+  units: bigint | number;
+  gross: Prisma.Decimal | string | number;
+  discounts: Prisma.Decimal | string | number;
+  net: Prisma.Decimal | string | number;
+};
+
 export async function salesByDate(filters: ReportFilters, range: ReportRange, groupBy: ReportFrequency): Promise<ReportResult> {
-  const lines = await salesLines(filters, range);
-  const map = new Map<string, { period: string; orders: Set<string>; units: number; gross: Prisma.Decimal; discounts: Prisma.Decimal; net: Prisma.Decimal; delivery: Prisma.Decimal }>();
-  for (const line of lines) {
-    const key = groupKey(line.order.orderDate, groupBy);
-    const bucket =
-      map.get(key) ??
-      { period: key, orders: new Set<string>(), units: 0, gross: dec(0), discounts: dec(0), net: dec(0), delivery: dec(0) };
-    bucket.orders.add(line.order.id);
-    bucket.units += line.quantity;
-    bucket.gross = bucket.gross.plus(dec(line.lineTotal).plus(dec(line.lineDiscount)));
-    bucket.discounts = bucket.discounts.plus(dec(line.lineDiscount));
-    bucket.net = bucket.net.plus(realisedValue(line));
-    map.set(key, bucket);
-  }
-  const rows = [...map.values()]
-    .sort((a, b) => a.period.localeCompare(b.period))
-    .map((bucket) => ({
-      period: bucket.period,
-      orders: bucket.orders.size,
-      units: bucket.units,
-      gross: toStr(bucket.gross),
-      discounts: toStr(bucket.discounts),
-      netSales: toStr(bucket.net),
-      deliveryCharges: null,
-    }));
-  const netTotal = [...map.values()].reduce((sum, bucket) => sum.plus(bucket.net), dec(0));
-  const grossTotal = [...map.values()].reduce((sum, bucket) => sum.plus(bucket.gross), dec(0));
-  const discountTotal = [...map.values()].reduce((sum, bucket) => sum.plus(bucket.discounts), dec(0));
-  const units = [...map.values()].reduce((sum, bucket) => sum + bucket.units, 0);
+  const period = groupBy === 'month'
+    ? Prisma.sql`to_char(o."orderDate" AT TIME ZONE 'Asia/Dhaka', 'YYYY-MM')`
+    : Prisma.sql`to_char(o."orderDate" AT TIME ZONE 'Asia/Dhaka', 'YYYY-MM-DD')`;
+  // One grouped aggregate: no order-line array ever reaches Node.
+  const aggregates = await prisma.$queryRaw<Array<SalesAggregateRow & { period: string }>>(Prisma.sql`
+    SELECT ${period} AS period, ${salesLineSelects()}
+    FROM "OrderLine" l
+    JOIN "Order" o ON o."id" = l."orderId"
+    LEFT JOIN "StockItem" si ON si."id" = l."stockItemId"
+    LEFT JOIN "Product" p ON p."id" = si."productId"
+    WHERE ${salesLinesSql(filters, range)}
+    GROUP BY 1
+    ORDER BY 1 ASC
+  `);
+  const rows = aggregates.map((aggregate) => ({
+    period: aggregate.period,
+    orders: Number(aggregate.orders),
+    units: Number(aggregate.units),
+    gross: toStr(dec(aggregate.gross)),
+    discounts: toStr(dec(aggregate.discounts)),
+    netSales: toStr(dec(aggregate.net)),
+    deliveryCharges: null,
+  }));
+  const netTotal = aggregates.reduce((total, aggregate) => total.plus(dec(aggregate.net)), dec(0));
+  const grossTotal = aggregates.reduce((total, aggregate) => total.plus(dec(aggregate.gross)), dec(0));
+  const discountTotal = aggregates.reduce((total, aggregate) => total.plus(dec(aggregate.discounts)), dec(0));
+  const units = aggregates.reduce((total, aggregate) => total + Number(aggregate.units), 0);
   return {
     definition: reportBySlug('sales-by-date')!,
     table: {
@@ -84,39 +123,39 @@ export async function salesByDate(filters: ReportFilters, range: ReportRange, gr
 }
 
 export async function salesByChannel(filters: ReportFilters, range: ReportRange): Promise<ReportResult> {
-  const lines = await salesLines(filters, range);
-  const orders = await prisma.order.findMany({
-    where: orderScope(filters, range, { status: { not: 'CANCELLED' } }),
-    select: { id: true, channel: true },
-  });
-  const channelOfOrder = new Map(orders.map((order) => [order.id, order.channel]));
-  const orderCount = new Map<string, Set<string>>();
-  const map = new Map<string, { channel: string; units: number; net: Prisma.Decimal; orders: Set<string> }>();
-  for (const order of orders) {
-    const set = orderCount.get(order.channel) ?? new Set<string>();
-    set.add(order.id);
-    orderCount.set(order.channel, set);
-  }
-  for (const line of lines) {
-    const channel = channelOfOrder.get(line.order.id) ?? line.order.channel;
-    const bucket = map.get(channel) ?? { channel, units: 0, net: dec(0), orders: new Set<string>() };
-    bucket.units += line.quantity;
-    bucket.net = bucket.net.plus(realisedValue(line));
-    map.set(channel, bucket);
-  }
-  const rows = [...map.values()]
-    .sort((a, b) => Number(b.net) - Number(a.net))
-    .map((bucket) => {
-      const count = orderCount.get(bucket.channel)?.size ?? 0;
+  const [aggregates, orderCounts] = await Promise.all([
+    prisma.$queryRaw<Array<SalesAggregateRow & { channel: string }>>(Prisma.sql`
+      SELECT o."channel"::text AS channel, ${salesLineSelects()}
+      FROM "OrderLine" l
+      JOIN "Order" o ON o."id" = l."orderId"
+      LEFT JOIN "StockItem" si ON si."id" = l."stockItemId"
+      LEFT JOIN "Product" p ON p."id" = si."productId"
+      WHERE ${salesLinesSql(filters, range)}
+      GROUP BY 1
+    `),
+    // Orders are counted from the order table, exactly as before: an order with
+    // no matching line still belongs to its channel.
+    prisma.order.groupBy({
+      by: ['channel'],
+      where: orderScope(filters, range, { status: { not: 'CANCELLED' } }),
+      _count: { _all: true },
+    }),
+  ]);
+  const orderCountByChannel = new Map(orderCounts.map((entry) => [entry.channel as string, entry._count._all]));
+  const rows = aggregates
+    .map((aggregate) => {
+      const net = dec(aggregate.net);
+      const count = orderCountByChannel.get(aggregate.channel) ?? 0;
       return {
-        channel: bucket.channel.replaceAll('_', ' '),
+        channel: aggregate.channel.replaceAll('_', ' '),
         orders: count,
-        units: bucket.units,
-        netSales: toStr(bucket.net),
-        averageOrderValue: toStr(count === 0 ? dec(0) : bucket.net.div(count)),
+        units: Number(aggregate.units),
+        netSales: toStr(net),
+        averageOrderValue: toStr(count === 0 ? dec(0) : net.div(count)),
       };
-    });
-  const net = [...map.values()].reduce((sum, bucket) => sum.plus(bucket.net), dec(0));
+    })
+    .sort((a, b) => Number(b.netSales) - Number(a.netSales));
+  const net = aggregates.reduce((total, aggregate) => total.plus(dec(aggregate.net)), dec(0));
   return {
     definition: reportBySlug('sales-by-channel')!,
     table: {
@@ -145,39 +184,42 @@ export async function salesByChannel(filters: ReportFilters, range: ReportRange)
 }
 
 export async function salesByProduct(filters: ReportFilters, range: ReportRange, variant: boolean): Promise<ReportResult> {
-  const lines = await salesLines(filters, range);
-  const keyOf = (line: (typeof lines)[number]) => (variant ? `sku:${line.sku}` : `item:${line.stockItemId}`);
-  const map = new Map<string, { label: string; sku: string; variantLabel: string | null; units: number; net: Prisma.Decimal; discounts: Prisma.Decimal; image: string | null }>();
-  for (const line of lines) {
-    const key = keyOf(line);
-    const bucket =
-      map.get(key) ??
-      {
-        label: line.productTitle,
-        sku: line.sku,
-        variantLabel: line.variantLabel,
-        units: 0,
-        net: dec(0),
-        discounts: dec(0),
-        image: line.imageUrl,
-      };
-    bucket.units += line.quantity;
-    bucket.net = bucket.net.plus(realisedValue(line));
-    bucket.discounts = bucket.discounts.plus(dec(line.lineDiscount));
-    map.set(key, bucket);
-  }
-  const rows = [...map.values()]
-    .sort((a, b) => Number(b.net) - Number(a.net))
-    .map((bucket) => ({
-      product: bucket.label,
-      sku: bucket.sku,
-      variant: bucket.variantLabel,
-      units: bucket.units,
-      discounts: toStr(bucket.discounts),
-      netSales: toStr(bucket.net),
-    }));
-  const net = [...map.values()].reduce((sum, bucket) => sum.plus(bucket.net), dec(0));
-  const units = [...map.values()].reduce((sum, bucket) => sum + bucket.units, 0);
+  // Grouping key matches the previous behaviour: one row per variant (sku) or
+  // per stock item, with the label/image of the lines that produced it.
+  const groupColumn = variant ? Prisma.sql`l."sku"` : Prisma.sql`l."stockItemId"`;
+  const rows = await prisma.$queryRaw<Array<{
+    label: string;
+    sku: string;
+    variantLabel: string | null;
+    units: bigint | number;
+    discounts: Prisma.Decimal | string | number;
+    net: Prisma.Decimal | string | number;
+  }>>(Prisma.sql`
+    SELECT MIN(l."productTitle") AS label,
+           MIN(l."sku") AS sku,
+           MIN(l."variantLabel") AS "variantLabel",
+           COALESCE(SUM(l."quantity"), 0) AS units,
+           COALESCE(SUM(l."lineDiscount"), 0) AS discounts,
+           COALESCE(SUM(CASE WHEN l."status" IN (${'DELIVERED'}::"OrderLineStatus", ${'EXCHANGED'}::"OrderLineStatus") AND l."quantity" > 0 THEN l."lineTotal" ELSE 0 END), 0) AS net
+    FROM "OrderLine" l
+    JOIN "Order" o ON o."id" = l."orderId"
+    LEFT JOIN "StockItem" si ON si."id" = l."stockItemId"
+    LEFT JOIN "Product" p ON p."id" = si."productId"
+    WHERE ${salesLinesSql(filters, range)}
+    GROUP BY ${groupColumn}
+    ORDER BY net DESC, label ASC
+  `);
+  const tableRows = rows.map((row) => ({
+    product: row.label,
+    sku: row.sku,
+    variant: row.variantLabel,
+    units: Number(row.units),
+    discounts: toStr(dec(row.discounts)),
+    netSales: toStr(dec(row.net)),
+  }));
+  const net = rows.reduce((total, row) => total.plus(dec(row.net)), dec(0));
+  const units = rows.reduce((total, row) => total + Number(row.units), 0);
+  const discountTotal = rows.reduce((total, row) => total.plus(dec(row.discounts)), dec(0));
   return {
     definition: reportBySlug(variant ? 'sales-by-variant' : 'sales-by-product')!,
     table: {
@@ -189,15 +231,15 @@ export async function salesByProduct(filters: ReportFilters, range: ReportRange,
         { key: 'discounts', label: 'Discounts', numeric: true, money: true },
         { key: 'netSales', label: 'Net sales (realised)', numeric: true, money: true },
       ],
-      rows,
-      totals: { product: 'Total', sku: '', variant: null, units, discounts: toStr([...map.values()].reduce((sum, bucket) => sum.plus(bucket.discounts), dec(0))), netSales: toStr(net) },
+      rows: tableRows,
+      totals: { product: 'Total', sku: '', variant: null, units, discounts: toStr(discountTotal), netSales: toStr(net) },
     },
     headline: [
       { label: 'Net sales (realised)', value: net.toFixed(2) },
       { label: 'Units sold', value: String(units) },
-      { label: 'Best seller', value: rows[0]?.product ?? '—', hint: rows[0] ? `${rows[0].units} units` : undefined },
+      { label: 'Best seller', value: tableRows[0]?.product ?? '—', hint: tableRows[0] ? `${tableRows[0].units} units` : undefined },
     ],
-    chart: { label: 'Net sales', points: rows.slice(0, 10).map((row) => ({ label: row.product, value: Number(row.netSales ?? 0) })) },
+    chart: { label: 'Net sales', points: tableRows.slice(0, 10).map((row) => ({ label: row.product, value: Number(row.netSales ?? 0) })) },
   };
 }
 
@@ -325,10 +367,3 @@ export async function orderTotals(filters: ReportFilters, range: ReportRange): P
 }
 
 export const toStr = (value: Prisma.Decimal | number | null | undefined) => (value === null || value === undefined ? null : dec(value).toFixed(2));
-
-function groupKey(date: Date, groupBy: ReportFrequency | null | undefined): string {
-  const day = businessDateKey(date);
-  if (groupBy === 'month') return day.slice(0, 7);
-  if (groupBy === 'channel') return day;
-  return day;
-}

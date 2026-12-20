@@ -21,6 +21,9 @@
     "test:e2e": "node scripts/e2e.mjs",
     "test:e2e:browser": "node scripts/e2e-browser.mjs",
     "test:ui": "vitest run --config vitest.ui.config.mts",
+    "test:perf": "node scripts/perf/run.mjs",
+    "perf:seed": "node scripts/perf/seed.mjs",
+    "perf:explain": "node scripts/perf/explain.mjs",
     "verify:ecommerce-policy": "node scripts/check-ecommerce-policy-unchanged.mjs"
   },
   "dependencies": {

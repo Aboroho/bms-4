@@ -84,7 +84,8 @@ describe('customer list (spec 6.1)', () => {
     const { rows } = await listCustomers({ page: 1, pageSize: 25 });
     const row = rows.find((candidate) => candidate.id === customer.id)!;
     // The cancelled order does not inflate the money column but does count.
-    expect(row.totalPurchaseValue).toBe(1500);
+    // Revenue is aggregated in SQL and stays a Decimal end to end (no float drift).
+    expect(row.totalPurchaseValue.toFixed(2)).toBe('1500.00');
     expect(row._count.orders).toBe(2);
     expect(row.lastOrderDate?.toISOString().slice(0, 10)).toBe('2026-02-01');
   });

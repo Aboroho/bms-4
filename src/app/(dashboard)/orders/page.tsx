@@ -10,7 +10,7 @@ import { Pagination } from '@/components/shared/pagination';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { hasOrderStatusOverride } from '@/lib/permissions';
 import { cn } from '@/lib/utils';
-import { listOrders, orderStatusCountsFor, type OrderListRow } from '@/features/orders/server';
+import { listOrders, orderStatusCountsFor, prepareOrderListScope, type OrderListRow } from '@/features/orders/server';
 import { INTERNAL_STATUS_LABELS, permissionForTransition } from '@/features/orders/shared';
 import { LINE_STATUS_FILTERS, STATUS_ORDER } from '@/features/orders/shared';
 import { OrderBulkBar } from '@/features/orders/ui/components//order-bulk-bar';
@@ -100,9 +100,12 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   };
 
   const canPrintInvoices = user.isAdministrator || user.permissions.has('invoices.print');
+  // Resolve the shared filters once (pre-order availability is a database query);
+  // the rows and the status chips must not repeat that work.
+  const scope = await prepareOrderListScope(filters);
   const [{ rows, total }, counts, couriers, invoiceSettings] = await Promise.all([
-    listOrders({ ...filters, page, pageSize: PAGE_SIZE }),
-    orderStatusCountsFor(filters),
+    listOrders({ ...filters, page, pageSize: PAGE_SIZE, scope }),
+    orderStatusCountsFor(filters, scope),
     courierConfigurationSummary().catch(() => []),
     canPrintInvoices ? getInvoiceSettings() : Promise.resolve(null),
   ]);

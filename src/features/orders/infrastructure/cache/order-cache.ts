@@ -9,6 +9,7 @@ import {
   withCacheBackend,
 } from '@/lib/cache';
 import { isValidPhone, normalizePhone } from '@/lib/validation/phone';
+import { recordRequestMeasurement, recordRuntimeOperation } from '@/lib/db-query-profiler';
 import {
   createOrderDetailCache,
   mergeOrderCacheIndexRefs,
@@ -295,12 +296,12 @@ const orderDetailCache = createOrderDetailCache<OrderDetailAggregate>({
 export async function getOrderDetailAggregate(orderId: string): Promise<OrderDetailAggregate | null> {
   // This is best-effort. The persistent generation check below still prevents a
   // pending Redis invalidation from making an old aggregate eligible for a hit.
-  await processOrderCacheOutbox(25).catch(() => undefined);
+  await processOrderCacheOutboxThrottled(25).catch(() => undefined);
   return orderDetailCache.getOrLoad(orderId);
 }
 
 export async function getCachedOrderIdById(orderId: string): Promise<string | null> {
-  await processOrderCacheOutbox(25).catch(() => undefined);
+  await processOrderCacheOutboxThrottled(25).catch(() => undefined);
   const indexedId = await orderDetailCache.readCachedOrderIdById(orderId);
   if (!indexedId) return null;
   const order = await prisma.order.findUnique({ where: { id: indexedId }, select: { id: true } });
@@ -308,7 +309,7 @@ export async function getCachedOrderIdById(orderId: string): Promise<string | nu
 }
 
 export async function getCachedOrderIdByCode(code: string): Promise<string | null> {
-  await processOrderCacheOutbox(25).catch(() => undefined);
+  await processOrderCacheOutboxThrottled(25).catch(() => undefined);
   const normalizedCode = code.trim().toUpperCase();
   const indexedId = await orderDetailCache.readCachedOrderIdByCode(normalizedCode);
   if (!indexedId) return null;
@@ -318,7 +319,7 @@ export async function getCachedOrderIdByCode(code: string): Promise<string | nul
 
 /** Candidate IDs only; PostgreSQL rechecks the current normalized phone values. */
 export async function getCachedOrderIdsByPhone(phone: string): Promise<string[] | null> {
-  await processOrderCacheOutbox(25).catch(() => undefined);
+  await processOrderCacheOutboxThrottled(25).catch(() => undefined);
   const normalized = normalizePhone(phone)?.trim();
   if (!normalized) return [];
   const candidates = await orderDetailCache.readCachedOrderIdsByPhone(normalized);
@@ -338,7 +339,7 @@ export async function getCachedOrderIdsByPhone(phone: string): Promise<string[] 
 
 /** Candidate IDs only; PostgreSQL rechecks the active provider/consignment pair. */
 export async function getCachedOrderIdsByConsignment(provider: string, consignmentId: string): Promise<string[] | null> {
-  await processOrderCacheOutbox(25).catch(() => undefined);
+  await processOrderCacheOutboxThrottled(25).catch(() => undefined);
   const normalizedProvider = provider.trim().toLowerCase();
   const normalizedId = consignmentId.trim();
   if (!normalizedProvider || !normalizedId) return [];
@@ -406,7 +407,34 @@ async function releaseOrderCacheOutbox(orderId: string, leaseToken: string, atte
   `).catch(() => undefined);
 }
 
+/**
+ * Opportunistic drain used on read paths.
+ *
+ * Every order read used to claim and process a batch, which made a simple page
+ * view pay for a transaction and up to 25 Redis invalidations. The durable
+ * outbox is still drained after every committed write, and the periodic worker
+ * still runs; this wrapper only prevents *concurrent reads* from stampeding the
+ * same queue. Skipping a drain never makes an obsolete entry valid: the
+ * PostgreSQL generation check and the pending row remain authoritative until a
+ * drain (post-commit, worker, or the next interval) processes it.
+ */
+let lastOpportunisticDrainAt = 0;
+export async function processOrderCacheOutboxThrottled(limit = 25): Promise<number> {
+  const configured = Number(process.env.ORDER_CACHE_OUTBOX_OPPORTUNISTIC_MS ?? 500);
+  const intervalMs = Number.isInteger(configured) && configured >= 0 && configured <= 5_000 ? configured : 500;
+  const now = Date.now();
+  if (now - lastOpportunisticDrainAt < intervalMs) return 0;
+  lastOpportunisticDrainAt = now;
+  return processOrderCacheOutbox(limit);
+}
+
+/** Pending outbox rows; used by health checks and the performance report. */
+export async function orderCacheOutboxBacklog(): Promise<number> {
+  return prisma.orderCacheOutbox.count({ where: { isPending: true } });
+}
+
 export async function processOrderCacheOutbox(limit = 50): Promise<number> {
+  const startedAt = performance.now();
   const secret = cacheKeySecret();
   if (!isCacheEnabled() || !secret) return 0;
   const connected = await withCacheBackend((backend, prefix) => createRedisOrderDetailCacheStore(backend, prefix));
@@ -440,6 +468,8 @@ export async function processOrderCacheOutbox(limit = 50): Promise<number> {
       break;
     }
   }
+  recordRuntimeOperation('order-cache/outbox-drain', performance.now() - startedAt);
+  recordRequestMeasurement('outbox invalidations', processed);
   return processed;
 }
 

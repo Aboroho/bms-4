@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  schedule:
+    # Full scaled performance run every Monday 03:00 UTC.
+    - cron: '0 3 * * 1'
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -60,3 +63,82 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  # Lightweight query-budget suite on pull requests: it seeds a small dataset
+  # (120 orders) and asserts database round-trip budgets, so an N+1 or an
+  # unbounded read fails fast without slowing every commit.
+  perf-budgets:
+    name: Query budgets (PostgreSQL)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: bms
+          POSTGRES_PASSWORD: bmspass
+          POSTGRES_DB: bms_perf_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bms" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PERF_DATABASE_URL: postgresql://bms:bmspass@127.0.0.1:5432/bms_perf_test?schema=public
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Generate Prisma client
+        run: node scripts/prisma-generate.mjs
+      - name: Apply migrations
+        run: npx prisma migrate deploy
+      - name: Performance budgets
+        run: npm run test:perf
+
+  # Full scaled run (scheduled or manual): deterministic seed at 5x, EXPLAIN
+  # plans for the hot query shapes, then the budget suite on a clean database.
+  perf-full:
+    name: Scaled performance run
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: bms
+          POSTGRES_PASSWORD: bmspass
+          POSTGRES_DB: bms_perf_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bms" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PERF_DATABASE_URL: postgresql://bms:bmspass@127.0.0.1:5432/bms_perf_test?schema=public
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Generate Prisma client
+        run: node scripts/prisma-generate.mjs
+      - name: Apply migrations
+        run: npx prisma migrate deploy
+      - name: Performance budgets and plans
+        run: |
+          npm run test:perf
+          npm run perf:seed -- medium
+          npm run perf:explain | tee perf-plans.txt
+      - name: Upload plans and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-plans-${{ github.run_id }}
+          path: perf-plans.txt
+          retention-days: 30

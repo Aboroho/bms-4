@@ -90,9 +90,15 @@ export function useOrderProductPicker({
     return () => clearTimeout(handle);
   }, [query]);
 
-  React.useEffect(() => {
+  // Adjust paging during render when a filter changes (React's documented
+  // pattern). Doing it in an effect queued a second identical search: the old
+  // page request and then the page-1 request for the same filters.
+  const filtersKey = `${debounced}|${categoryId}|${brandId}|${availability}|${storeId}|${isMobile}`;
+  const [lastFiltersKey, setLastFiltersKey] = React.useState(filtersKey);
+  if (filtersKey !== lastFiltersKey) {
+    setLastFiltersKey(filtersKey);
     setPage(1);
-  }, [debounced, categoryId, brandId, availability, storeId, isMobile]);
+  }
 
   React.useEffect(() => {
     if (!open) return;

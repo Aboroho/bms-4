@@ -12,7 +12,8 @@ import { runReport, type ReportFilters } from '@/features/reports/server';
 import { toCsv, toPdf, toXlsx } from '@/features/reports/server';
 import { orderProfitDetail } from '@/features/reports/server';
 import { enqueueExport, processQueue, getExportForDownload } from '@/features/reports/server';
-import { businessDateKey } from '@/lib/dates';
+import { businessDateKey, businessDayRange } from '@/lib/dates';
+import { dec } from '@/lib/money';
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;
@@ -417,6 +418,53 @@ describe('sales reports', () => {
     const totals = await runReport(admin, 'order-totals', filters(), RANGE());
     // Collectable is the whole order book, including the order in transit.
     expect(totals!.table.totals!.collectable).toBe('3120.00');
+  });
+
+  it('derives gross, discounts, units and realised sales from the same line scope in SQL', async () => {
+    const delivered = await makeOrder({ quantity: 2, unitPrice: '1250.00' });
+    await advance(delivered.id, ['CONFIRMED', 'DISPATCHED', 'DELIVERED']);
+    await makeOrder({ quantity: 3, unitPrice: '400.00' });
+
+    // Independent recomputation of the pre-optimisation formulas.
+    const { start, end } = businessDayRange(RANGE().from, RANGE().to);
+    const lines = await prisma.orderLine.findMany({
+      where: { order: { orderDate: { gte: start, lte: end }, storeId, status: { not: 'CANCELLED' } } },
+      select: { quantity: true, lineTotal: true, lineDiscount: true, status: true },
+    });
+    const expectedGross = lines.reduce((sum, line) => sum.plus(dec(line.lineTotal)).plus(dec(line.lineDiscount)), dec(0));
+    const expectedDiscounts = lines.reduce((sum, line) => sum.plus(dec(line.lineDiscount)), dec(0));
+    const expectedUnits = lines.reduce((sum, line) => sum + line.quantity, 0);
+    const expectedNet = lines.reduce(
+      (sum, line) => (['DELIVERED', 'EXCHANGED'].includes(line.status) ? sum.plus(dec(line.lineTotal)) : sum),
+      dec(0),
+    );
+    expect(expectedGross.toFixed(2)).toBe('3700.00');
+    expect(expectedNet.toFixed(2)).toBe('2500.00');
+
+    const byDate = await runReport(admin, 'sales-by-date', filters(), RANGE());
+    expect(byDate!.table.totals!.gross).toBe(expectedGross.toFixed(2));
+    expect(byDate!.table.totals!.discounts).toBe(expectedDiscounts.toFixed(2));
+    expect(byDate!.table.totals!.netSales).toBe(expectedNet.toFixed(2));
+    expect(byDate!.table.totals!.units).toBe(expectedUnits);
+
+    const byChannel = await runReport(admin, 'sales-by-channel', filters(), RANGE());
+    expect(byChannel!.table.rows).toHaveLength(1);
+    expect(byChannel!.table.rows[0]!.orders).toBe(2);
+    expect(byChannel!.table.rows[0]!.units).toBe(expectedUnits);
+    expect(byChannel!.table.rows[0]!.netSales).toBe(expectedNet.toFixed(2));
+    // 2500 realised over 2 orders.
+    expect(byChannel!.table.rows[0]!.averageOrderValue).toBe('1250.00');
+
+    const byProduct = await runReport(admin, 'sales-by-product', filters(), RANGE());
+    expect(byProduct!.table.rows).toHaveLength(1);
+    expect(byProduct!.table.rows[0]!.units).toBe(expectedUnits);
+    expect(byProduct!.table.rows[0]!.netSales).toBe(expectedNet.toFixed(2));
+
+    // The same scope with one store filter swapped must not leak the other store.
+    const otherStore = await createStore(prisma);
+    const isolated = await runReport(admin, 'sales-by-date', { storeIds: [otherStore.id] }, RANGE());
+    expect(isolated!.table.totals!.units).toBe(0);
+    expect(isolated!.table.totals!.netSales).toBe('0.00');
   });
 });
 

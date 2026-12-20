@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { requireStoreAccess, type SessionUser } from '@/lib/auth/session';
 import { LINE_STATUS_FILTERS } from '@/features/orders/shared';
-import { listOrders, orderStatusCountsFor, getOrderDetail } from '@/features/orders/server';
+import { listOrders, orderStatusCountsFor, getOrderDetail, prepareOrderListScope } from '@/features/orders/server';
 import { requireApiPermission } from '@/lib/api/http';
 import { NotFoundError } from '@/lib/errors';
 import { COURIER_STATUSES, ORDER_CHANNELS, ORDER_FLAGS, SETTLEMENT_STATUSES, canViewCosts, dateText, enumText, orderStatuses, pageParams, redactAuditRow, scopedStoreContext, stripFields, text } from './api-query-shared';
@@ -65,9 +65,10 @@ export async function ordersQuery(url: URL, user: SessionUser) {
       activityLogs: order.activityLogs.map((entry) => redactAuditRow(entry)),
     };
   }
+  const scope = await prepareOrderListScope(filters);
   const [{ rows, total }, counts] = await Promise.all([
-    listOrders({ ...filters, page, pageSize }),
-    orderStatusCountsFor(filters),
+    listOrders({ ...filters, page, pageSize, scope }),
+    orderStatusCountsFor(filters, scope),
   ]);
   return { rows, total, page, pageSize, statusCounts: counts };
 }

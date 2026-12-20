@@ -5,7 +5,7 @@ import { prisma } from '@/lib/db';
 import { ValidationError } from '@/lib/errors';
 import { endOfBusinessDay, parseBusinessDate } from '@/lib/dates';
 import { isCalendarDate } from '@/features/orders/domain/hold-until';
-import { getAvailability } from '@/features/inventory/server';
+import { getAvailabilityForStores } from '@/features/inventory/server';
 
 export type OrderListRow = Prisma.OrderGetPayload<{ select: typeof ORDER_LIST_SELECT }> & {
   preOrderAvailability: 'AVAILABLE' | 'UNAVAILABLE' | null;
@@ -38,33 +38,50 @@ export type OrderListFilters = {
   holdEnd?: boolean;
 };
 
-export async function listOrders(params: OrderListFilters & { page: number; pageSize: number }) {
-  const conditions = await orderListConditions(params, true);
+/** Filter conditions shared by the list rows and the status chips. */
+export type OrderListScope = { conditions: Prisma.OrderWhereInput[] };
+
+/**
+ * Resolves the non-status filters once so a page render does not run the
+ * expensive helper queries (pre-order availability, exchange predicates) twice
+ * — once for the rows and once for the status counts.
+ */
+export async function prepareOrderListScope(params: OrderListFilters): Promise<OrderListScope> {
+  return { conditions: await orderListConditions(params, false) };
+}
+
+export async function listOrders(params: OrderListFilters & { page: number; pageSize: number; scope?: OrderListScope }) {
+  const conditions = [...(params.scope?.conditions ?? await orderListConditions(params, false))];
+  if (params.statuses && params.statuses.length > 0) conditions.push({ status: { in: params.statuses } });
+  else if (params.status && params.status !== 'ALL') conditions.push({ status: params.status });
   const where: Prisma.OrderWhereInput = conditions.length > 0 ? { AND: conditions } : {};
   const [rows, total] = await Promise.all([
     prisma.order.findMany({
       where,
       skip: (params.page - 1) * params.pageSize,
       take: params.pageSize,
-      orderBy: { createdAt: 'desc' },
+      // Stable tie-breaker: createdAt alone repeats across pages when orders are
+      // created in the same millisecond.
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       select: ORDER_LIST_SELECT,
     }),
     prisma.order.count({ where }),
   ]);
   const preOrders = rows.filter((row) => row.status === 'PRE_ORDER');
-  const availabilityByStore = new Map<string, Map<string, { available: number }>>();
-  await Promise.all([...new Set(preOrders.map((row) => row.store.id))].map(async (storeId) => {
-    const ids = [...new Set(preOrders.filter((row) => row.store.id === storeId).flatMap((row) => row.lines.map((line) => line.stockItemId)))];
-    availabilityByStore.set(storeId, await getAvailability(storeId, ids));
-  }));
+  // One batched availability read for every store on the page, rather than one
+  // query per store represented by a pre-order row.
+  const preOrderStoreIds = [...new Set(preOrders.map((row) => row.store.id))];
+  const preOrderStockIds = [...new Set(preOrders.flatMap((row) => row.lines.map((line) => line.stockItemId)))];
+  const preOrderAvailability = preOrderStoreIds.length > 0
+    ? await getAvailabilityForStores(preOrderStoreIds, preOrderStockIds)
+    : null;
   const enrichedRows: OrderListRow[] = rows.map((row) => {
     if (row.status !== 'PRE_ORDER') return { ...row, preOrderAvailability: null };
-    const availability = availabilityByStore.get(row.store.id);
     const covered = row.lines
       .filter((line) => line.status !== 'CANCELLED')
       .every((line) => {
         const own = line.status === 'PENDING' || line.status === 'CONFIRMED' ? line.quantity : 0;
-        return (availability?.get(line.stockItemId)?.available ?? 0) + own >= line.quantity;
+        return (preOrderAvailability?.get(row.store.id, line.stockItemId).available ?? 0) + own >= line.quantity;
       });
     return { ...row, preOrderAvailability: covered ? 'AVAILABLE' : 'UNAVAILABLE' };
   });
@@ -76,8 +93,8 @@ export async function listOrders(params: OrderListFilters & { page: number; page
   return { rows: ranked, total };
 }
 
-export async function orderStatusCountsFor(params: OrderListFilters): Promise<Record<string, number>> {
-  const where: Prisma.OrderWhereInput = { AND: await orderListConditions(params, false) };
+export async function orderStatusCountsFor(params: OrderListFilters, scope?: OrderListScope): Promise<Record<string, number>> {
+  const where: Prisma.OrderWhereInput = { AND: scope?.conditions ?? await orderListConditions(params, false) };
   const groups = await prisma.order.groupBy({ by: ['status'], where, _count: { _all: true } });
   return Object.fromEntries(groups.map((group) => [group.status, group._count._all]));
 }
@@ -146,47 +163,49 @@ const ORDER_LIST_SELECT = {
   deliveries: { orderBy: { createdAt: 'desc' }, take: 2, select: { id: true, event: true, detail: true, createdAt: true, actorName: true } },
 } satisfies Prisma.OrderSelect;
 
+/**
+ * Pre-order availability classification, evaluated entirely in PostgreSQL.
+ *
+ * It used to read every PRE_ORDER row with its lines into Node and then fetch
+ * the AVAILABLE balances for all of them. The rules are unchanged: a pre-order
+ * is available when every non-cancelled line fits in the stored AVAILABLE
+ * balance for that order's store, adding back the line's own PENDING/CONFIRMED
+ * booking. Only the resulting order ids cross the wire, and only for orders
+ * that already carry a line in a pre-order/hold state.
+ */
 async function preOrderIdsByAvailability(availability: 'AVAILABLE' | 'UNAVAILABLE'): Promise<string[]> {
-  // A pre-order is available as soon as every active line fits inside the
-  // stored Available bucket, adding back a booking already held by that line.
-  const orders = await prisma.order.findMany({
-    where: { status: 'PRE_ORDER', lines: { some: { status: { in: ['PRE_ORDER', 'PENDING', 'CONFIRMED', 'ON_HOLD'] } } } },
-    select: { id: true, storeId: true, lines: { where: { status: { not: 'CANCELLED' } }, select: { stockItemId: true, quantity: true, status: true } } },
-  });
-  if (orders.length === 0) return [];
-  const storeIds = [...new Set(orders.map((order) => order.storeId))];
-  const stockIds = [...new Set(orders.flatMap((order) => order.lines.map((line) => line.stockItemId)))];
-  const balances = await prisma.inventoryBalance.findMany({
-    where: { stockItemId: { in: stockIds }, storeId: { in: storeIds }, bucket: 'AVAILABLE' },
-    select: { stockItemId: true, storeId: true, quantity: true },
-  });
-  const byKey = new Map(balances.map((balance) => [`${balance.stockItemId}:${balance.storeId}`, balance.quantity]));
   const wanted = availability === 'AVAILABLE';
-  return orders
-    .filter((order) => {
-      const covered = order.lines
-        .filter((line) => line.status !== 'CANCELLED')
-        .every((line) => {
-          const available = byKey.get(`${line.stockItemId}:${order.storeId}`) ?? 0;
-          const ownBooking = line.status === 'PENDING' || line.status === 'CONFIRMED' ? line.quantity : 0;
-          return available + ownBooking >= line.quantity;
-        });
-      return covered === wanted;
-    })
-    .map((order) => order.id);
-}
-
-async function outstandingExchangeOrderIds(): Promise<string[]> {
-  const links = await prisma.exchangeLink.findMany({
-    where: { status: 'PROCESSING', exchangeOrderId: { not: null } },
-    select: { originalOrderId: true, exchangeOrderId: true },
-  });
-  const ids = new Set<string>();
-  for (const link of links) {
-    ids.add(link.originalOrderId);
-    if (link.exchangeOrderId) ids.add(link.exchangeOrderId);
-  }
-  return [...ids];
+  // One pass over the pre-order lines instead of two correlated EXISTS
+  // subqueries per order. `hasLiveLine` keeps the original first condition
+  // (the order carries a live pre-order/hold line); `isShort` is true when any
+  // non-cancelled line does not fit in the store's AVAILABLE balance once the
+  // line's own PENDING/CONFIRMED booking is added back. A pre-order is
+  // available exactly when it has a live line and no short line.
+  const rows = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+    WITH live AS (
+      SELECT l."orderId" AS id,
+             bool_or(l."status" IN (${Prisma.join(['PRE_ORDER', 'PENDING', 'CONFIRMED', 'ON_HOLD'].map((status) => Prisma.sql`${status}::"OrderLineStatus"`))})) AS "hasLiveLine",
+             bool_or(
+               COALESCE((
+                 SELECT b."quantity"
+                 FROM "InventoryBalance" b
+                 WHERE b."stockItemId" = l."stockItemId"
+                   AND b."storeId" = o."storeId"
+                   AND b."bucket" = ${'AVAILABLE'}::"InventoryBucket"
+               ), 0)
+               + CASE WHEN l."status" IN (${Prisma.join(['PENDING', 'CONFIRMED'].map((status) => Prisma.sql`${status}::"OrderLineStatus"`))}) THEN l."quantity" ELSE 0 END
+               < l."quantity"
+             ) AS "isShort"
+      FROM "OrderLine" l
+      JOIN "Order" o ON o."id" = l."orderId" AND o."status" = ${'PRE_ORDER'}::"OrderStatus"
+      WHERE l."status" <> ${'CANCELLED'}::"OrderLineStatus"
+      GROUP BY l."orderId"
+    )
+    SELECT live."id"
+    FROM live
+    WHERE live."hasLiveLine" AND ${wanted ? Prisma.sql`live."isShort" IS NOT TRUE` : Prisma.sql`live."isShort" IS TRUE`}
+  `);
+  return rows.map((row) => row.id);
 }
 
 async function orderListConditions(params: OrderListFilters, includeStatus: boolean): Promise<Prisma.OrderWhereInput[]> {
@@ -257,7 +276,14 @@ async function orderListConditions(params: OrderListFilters, includeStatus: bool
       conditions.push({ courierStatus: 'UNKNOWN' });
       break;
     case 'exchange_not_received':
-      conditions.push({ id: { in: await outstandingExchangeOrderIds() } });
+      // Both sides of a PROCESSING exchange, expressed as relations instead of
+      // materializing every exchange order id in Node.
+      conditions.push({
+        OR: [
+          { exchangeLinks: { some: { status: 'PROCESSING', exchangeOrderId: { not: null } } } },
+          { exchangeLinksAsNew: { some: { status: 'PROCESSING' } } },
+        ],
+      });
       break;
     case 'return_pending':
       conditions.push({ lines: { some: { status: { in: ['RETURN_PROCESSING', 'EXCHANGE_PROCESSING'] } } } });

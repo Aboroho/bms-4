@@ -7,7 +7,8 @@ import { prisma } from '@/lib/db';
 import { canResolveDeliveryAttention } from '@/features/orders/shared';
 import { courierConfigurationSummary } from '@/integrations/courier';
 import { getReturnContext, exchangeCoverage, returnsAndExchanges } from '@/features/returns/server';
-import { getOrderDetail, stockShortagesFor } from '@/features/orders/server';
+import { getOrderDetail, stockShortagesForLines } from '@/features/orders/server';
+import { getAvailabilityForStores } from '@/features/inventory/server';
 import { DomainError } from '@/lib/errors';
 import { dec } from '@/lib/money';
 import { computeOrderFinancials, outstandingAfterCollections } from '@/features/financials/shared';
@@ -95,10 +96,16 @@ export async function loadOrderDetailPage(id: string) {
   // hidden because it cannot preserve a live courier booking.
   const showFullOrderEdit = canEditOrder && !hasDispatchedHistory;
 
-  // Independent reads: run together to cut order-detail latency without changing behavior.
+  // Independent reads: run together to cut order-detail latency without changing
+  // behavior. Pre-order availability reuses the already-loaded order (cached
+  // aggregate) and one batched balance read instead of re-reading the order.
+  const shortageLines = order.lines
+    .filter((line) => ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH'].includes(line.status))
+    .map((line) => ({ id: line.id, stockItemId: line.stockItemId, sku: line.sku, productTitle: line.productTitle, quantity: line.quantity, status: line.status }));
   const [preOrderAvailable, catalogueOptions, returns] = await Promise.all([
     order.status === 'PRE_ORDER'
-      ? stockShortagesFor(order.id, user).then((shortages) => shortages.length === 0)
+      ? getAvailabilityForStores([order.store.id], shortageLines.map((line) => line.stockItemId))
+          .then((availability) => stockShortagesForLines(shortageLines, availability, order.store.id).length === 0)
       : Promise.resolve(false),
     canEditLineItems ? getCatalogueOptions() : Promise.resolve({ categories: [], brands: [] }),
     getReturnContext(order.id, user),
@@ -395,13 +402,16 @@ export async function loadOrderDetailPage(id: string) {
     }
   }
   const createdExchangeOrders = [...createdExchangeOrdersById.values()];
+  // One provider-configuration read feeds both the booking options and the
+  // consignment's provider label.
+  const courierConfiguration = canManageCourier || order.consignment ? await courierConfigurationSummary() : [];
   const courierOptions = canManageCourier
-    ? (await courierConfigurationSummary())
+    ? courierConfiguration
         .filter((entry) => entry.provider.id !== 'manual' && entry.effective)
         .map((entry) => ({ id: entry.provider.id as string, name: entry.provider.name }))
     : [];
   const providerName = order.consignment
-    ? ((await courierConfigurationSummary()).find((entry) => entry.provider.id === order.consignment!.provider)?.provider.name ??
+    ? (courierConfiguration.find((entry) => entry.provider.id === order.consignment!.provider)?.provider.name ??
       order.consignment.provider)
     : '';
   const defaultRecipientAddress = [order.deliveryAddress, order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ');

@@ -16,11 +16,15 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
+import { recordRequestMeasurement } from '@/lib/db-query-profiler';
 import { AlertTriangle, Package, ShoppingBag, Truck, Wallet } from 'lucide-react';
 
 export const metadata: Metadata = { title: 'Overview' };
 
 export default async function OverviewPage() {
+  // Whole-request measurement (dashboard target): auth + context + every panel,
+  // so the overview budget is measured before tuning individual queries.
+  const requestStartedAt = performance.now();
   const user = await requirePermission('orders.view');
   const context = await getStoreContext();
   const storeIds = context.isAllStores ? null : [context.activeStoreId];
@@ -32,6 +36,7 @@ export default async function OverviewPage() {
     getInventoryWarnings(storeIds),
     needsCourierSetup(),
   ]);
+  recordRequestMeasurement('overview request', performance.now() - requestStartedAt);
 
   return (
     <div className="space-y-6">

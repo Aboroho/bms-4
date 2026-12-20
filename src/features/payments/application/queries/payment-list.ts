@@ -1,5 +1,5 @@
 import 'server-only';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { NotFoundError } from '@/lib/errors';
 import { dec, money, sum } from '@/lib/money';
@@ -28,8 +28,96 @@ export type PaymentListFilters = {
 };
 
 /**
- * Spec 12.1 list. The search covers what staff actually have in hand: the
- * payment id, an order number, or a consignment id from the courier's statement.
+ * SQL mirror of the courier-payment list filters.
+ *
+ * The list used to load every matching payment and all of its associations in
+ * order to total them in Node, and it evaluated discrepancies against the
+ * fetched page only. Both are now expressed in PostgreSQL so the totals, the
+ * discrepancy filter and the count always describe the complete result set.
+ * The Prisma `where` below stays the single source of business filtering; this
+ * predicate is verified against it by the integration tests.
+ */
+function likePattern(value: string): string {
+  return `%${value.replace(/([\\%_])/g, '\\$1')}%`;
+}
+
+function courierPaymentSqlPredicate(params: PaymentListFilters): Prisma.Sql {
+  const fragments: Prisma.Sql[] = [Prisma.sql`TRUE`];
+  if (params.provider) fragments.push(Prisma.sql`cp."provider" = ${params.provider}`);
+  if (params.status) fragments.push(Prisma.sql`cp."status" = ${params.status}::"PaymentStatus"`);
+  if (params.method) fragments.push(Prisma.sql`cp."method" = ${params.method}`);
+  if (params.quick === 'UNVERIFIED') {
+    fragments.push(Prisma.sql`(cp."status" = ${'UNVERIFIED'}::"PaymentStatus" OR cp."isVerified" = false)`);
+  }
+  if (params.quick === 'UNPAID') fragments.push(Prisma.sql`cp."status" = ${'UNPAID'}::"PaymentStatus"`);
+  if (params.quick === 'PAID') fragments.push(Prisma.sql`cp."status" = ${'PAID'}::"PaymentStatus"`);
+  if (params.quick === 'WARNINGS') {
+    fragments.push(Prisma.sql`(
+      cp."unmatchedOrderCount" > 0
+      OR cp."isVerified" = false
+      OR cp."verificationError" IS NOT NULL
+      OR EXISTS (
+        SELECT 1 FROM "OrderPaymentAssociation" a
+        JOIN "Order" o ON o."id" = a."orderId"
+        WHERE a."courierPaymentId" = cp."id" AND a."isActive" = true
+          AND o."settlementStatus" = ${'UNSETTLED'}::"SettlementStatus"
+      )
+    )`);
+  }
+  if (params.createdFrom) fragments.push(Prisma.sql`cp."createdAt" >= ${parseBusinessDate(params.createdFrom)}`);
+  if (params.createdTo) fragments.push(Prisma.sql`cp."createdAt" <= ${parseBusinessDate(params.createdTo)}`);
+  if (params.paidFrom) fragments.push(Prisma.sql`cp."paidAt" >= ${parseBusinessDate(params.paidFrom)}`);
+  if (params.paidTo) fragments.push(Prisma.sql`cp."paidAt" <= ${parseBusinessDate(params.paidTo)}`);
+  const matching = params.matching?.toLowerCase();
+  if (matching === 'unmatched') {
+    fragments.push(Prisma.sql`(COALESCE(cp."unmatchedOrderCount", 0) > 0 OR cp."unallocatedAmount" > 0)`);
+  } else if (matching === 'matched') {
+    fragments.push(Prisma.sql`(
+      EXISTS (SELECT 1 FROM "OrderPaymentAssociation" a WHERE a."courierPaymentId" = cp."id" AND a."isActive" = true)
+      AND (cp."unmatchedOrderCount" = 0 OR cp."unmatchedOrderCount" IS NULL)
+    )`);
+  }
+  if (params.q) {
+    const pattern = likePattern(params.q);
+    fragments.push(Prisma.sql`(
+      cp."paymentId" ILIKE ${pattern} ESCAPE '\'
+      OR cp."provider" ILIKE ${pattern} ESCAPE '\'
+      OR EXISTS (
+        SELECT 1 FROM "OrderPaymentAssociation" a
+        JOIN "Order" o ON o."id" = a."orderId"
+        WHERE a."courierPaymentId" = cp."id" AND o."code" ILIKE ${pattern} ESCAPE '\'
+      )
+      OR EXISTS (
+        SELECT 1 FROM "OrderPaymentAssociation" a
+        JOIN "Order" o ON o."id" = a."orderId"
+        JOIN "CourierConsignment" c ON c."orderId" = o."id"
+        WHERE a."courierPaymentId" = cp."id" AND c."consignmentId" ILIKE ${pattern} ESCAPE '\'
+      )
+    )`);
+  }
+  if (params.discrepancy?.toLowerCase() === 'any') {
+    fragments.push(Prisma.sql`EXISTS (
+      SELECT 1 FROM "OrderPaymentAssociation" a
+      JOIN "Order" o ON o."id" = a."orderId"
+      LEFT JOIN "OrderCollectable" oc ON oc."orderId" = o."id"
+      WHERE a."courierPaymentId" = cp."id" AND a."isActive" = true AND a."isIncluded" = true
+        AND a."amount" <> GREATEST(
+          COALESCE(oc."amount", 0) - COALESCE((SELECT SUM(col."amount") FROM "OrderCollection" col WHERE col."orderId" = o."id"), 0),
+          0
+        )
+    )`);
+  }
+  return Prisma.join(fragments, ' AND ');
+}
+
+/**
+ * Spec 12.1 list.
+ *
+ * Row totals, unallocated amounts and return charges are aggregated by
+ * PostgreSQL over the filtered set; the page itself stays paginated. Unallocated
+ * money keeps the contract "received minus included matches, never negative"
+ * per payment before summing, which is why it uses a per-payment CTE rather than
+ * a single flat aggregate.
  */
 export async function listCourierPayments(params: PaymentListFilters) {
   const conditions: Prisma.CourierPaymentWhereInput[] = [];
@@ -53,8 +141,6 @@ export async function listCourierPayments(params: PaymentListFilters) {
   if (params.createdTo) conditions.push({ createdAt: { lte: parseBusinessDate(params.createdTo) } });
   if (params.paidFrom) conditions.push({ paidAt: { gte: parseBusinessDate(params.paidFrom) } });
   if (params.paidTo) conditions.push({ paidAt: { lte: parseBusinessDate(params.paidTo) } });
-  // Matching is about references the courier named but we could not place; money
-  // still sitting unmatched in the batch is reported separately by the filters.
   const matching = params.matching?.toLowerCase();
   if (matching === 'unmatched') {
     conditions.push({ OR: [{ unmatchedOrderCount: { gt: 0 } }, { unallocatedAmount: { gt: 0 } }] });
@@ -64,9 +150,6 @@ export async function listCourierPayments(params: PaymentListFilters) {
       OR: [{ unmatchedOrderCount: 0 }, { unmatchedOrderCount: null }],
     });
   }
-  // A discrepancy is a money fact, so it is checked in memory rather than in SQL:
-  // the courier collected one figure per order and paid another in the batch.
-  const discrepancyOnly = params.discrepancy?.toLowerCase() === 'any';
   if (params.q) {
     conditions.push({
       OR: [
@@ -78,80 +161,132 @@ export async function listCourierPayments(params: PaymentListFilters) {
     });
   }
   const where: Prisma.CourierPaymentWhereInput = conditions.length > 0 ? { AND: conditions } : {};
-  const hasDiscrepancy = (row: { associations: Array<{ isIncluded: boolean; amount: Prisma.Decimal; order: { collectable: { amount: Prisma.Decimal } | null; collections: Array<{ amount: Prisma.Decimal }> } }> }) =>
-    row.associations.some((entry) => entry.isIncluded && !entry.amount.equals(dueForOrder(entry.order)));
-  const [rows, dbTotal, summaryRows] = await Promise.all([
-    prisma.courierPayment.findMany({
-      where,
-      skip: (params.page - 1) * params.pageSize,
-      take: params.pageSize,
-      orderBy: [{ paidAt: 'desc' }, { createdAt: 'desc' }],
-      select: {
-        ...PAYMENT_SELECT,
-        _count: { select: { associations: { where: { isActive: true, isIncluded: true } } } },
-        associations: {
-          where: { isActive: true },
-          select: {
-            isIncluded: true,
-            amount: true,
-            order: {
-              select: {
-                code: true,
-                settlementStatus: true,
-                courierStatus: true,
-                collectable: { select: { amount: true } },
-                collections: { select: { amount: true } },
+  const discrepancyOnly = params.discrepancy?.toLowerCase() === 'any';
+  const predicate = courierPaymentSqlPredicate(params);
+  const [totalResult, summaryResult] = await Promise.all([
+    discrepancyOnly
+      ? prisma.$queryRaw<Array<{ total: bigint | number }>>(Prisma.sql`
+          SELECT COUNT(*)::bigint AS total FROM "CourierPayment" cp WHERE ${predicate}
+        `)
+      : prisma.courierPayment.count({ where }),
+    prisma.$queryRaw<Array<{ amount: Prisma.Decimal | string | null; unallocated: Prisma.Decimal | string | null; returnCharge: Prisma.Decimal | string | null }>>(Prisma.sql`
+      -- A lateral aggregate per payment keeps the matched total on the
+      -- (courierPaymentId) index. The previous CTE join had no usable
+      -- distribution and degraded to a quadratic nested loop
+      -- (2.4M join-filter comparisons, 0.5 s at 2.2k payments).
+      WITH filtered AS MATERIALIZED (
+        SELECT cp."id",
+               COALESCE(cp."apiTotalReceived", cp."amount") AS received,
+               cp."returnCharge" AS "returnCharge"
+        FROM "CourierPayment" cp
+        WHERE ${predicate}
+      )
+      SELECT COALESCE(SUM(f.received), 0) AS amount,
+             COALESCE(SUM(GREATEST(f.received - COALESCE(m.total, 0), 0)), 0) AS unallocated,
+             COALESCE(SUM(COALESCE(f."returnCharge", 0)), 0) AS "returnCharge"
+      FROM filtered f
+      LEFT JOIN LATERAL (
+        SELECT SUM(a."amount") AS total
+        FROM "OrderPaymentAssociation" a
+        WHERE a."courierPaymentId" = f."id" AND a."isActive" = true AND a."isIncluded" = true
+      ) m ON TRUE
+    `),
+  ]);
+  const total = discrepancyOnly
+    ? Number((totalResult as Array<{ total: bigint | number }>)[0]?.total ?? 0)
+    : (totalResult as number);
+  const aggregate = summaryResult[0] ?? { amount: 0, unallocated: 0, returnCharge: 0 };
+  const totals = {
+    _sum: {
+      amount: money(dec(aggregate.amount ?? 0)),
+      unallocatedAmount: money(dec(aggregate.unallocated ?? 0)),
+      returnCharge: money(dec(aggregate.returnCharge ?? 0)),
+    },
+  };
+
+  let pageIds: string[] | null = null;
+  if (discrepancyOnly) {
+    // Only the visible page of ids is materialized; the Prisma read below then
+    // fetches those rows with their nested display fields.
+    const idRows = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      SELECT cp."id" FROM "CourierPayment" cp
+      WHERE ${predicate}
+      ORDER BY cp."paidAt" DESC, cp."createdAt" DESC, cp."id" DESC
+      LIMIT ${params.pageSize} OFFSET ${(params.page - 1) * params.pageSize}
+    `);
+    pageIds = idRows.map((row) => row.id);
+  }
+  const rows = pageIds && pageIds.length === 0
+    ? []
+    : await prisma.courierPayment.findMany({
+        where: pageIds ? { id: { in: pageIds } } : where,
+        skip: pageIds ? 0 : (params.page - 1) * params.pageSize,
+        take: params.pageSize,
+        orderBy: [{ paidAt: 'desc' }, { createdAt: 'desc' }],
+        select: {
+          ...PAYMENT_SELECT,
+          _count: { select: { associations: { where: { isActive: true, isIncluded: true } } } },
+          associations: {
+            where: { isActive: true },
+            select: {
+              isIncluded: true,
+              amount: true,
+              order: {
+                select: {
+                  code: true,
+                  settlementStatus: true,
+                  courierStatus: true,
+                  collectable: { select: { amount: true } },
+                  collections: { select: { amount: true } },
+                },
               },
             },
           },
         },
-      },
-    }).then((rows) => (discrepancyOnly ? rows.filter(hasDiscrepancy) : rows)),
-    prisma.courierPayment.count({ where }),
-    prisma.courierPayment.findMany({
-      where,
-      select: {
-        amount: true,
-        apiTotalReceived: true,
-        returnCharge: true,
-        associations: { where: { isActive: true, isIncluded: true }, select: { amount: true } },
-      },
-    }),
-  ]);
-  const totals = {
-    _sum: {
-      amount: money(summaryRows.reduce((total, payment) => total.plus(payment.apiTotalReceived ?? payment.amount), dec(0))),
-      unallocatedAmount: money(summaryRows.reduce((total, payment) => {
-        const received = dec(payment.apiTotalReceived ?? payment.amount);
-        const matched = sum(payment.associations.map((association) => association.amount));
-        const remaining = received.minus(matched);
-        return total.plus(remaining.lessThan(0) ? dec(0) : remaining);
-      }, dec(0))),
-      returnCharge: money(summaryRows.reduce((total, payment) => total.plus(payment.returnCharge ?? 0), dec(0))),
-    },
-  };
-  return { rows, total: discrepancyOnly ? rows.length : dbTotal, totals };
+      });
+  const orderedRows = pageIds
+    ? pageIds.map((id) => rows.find((row) => row.id === id)).filter((row): row is (typeof rows)[number] => Boolean(row))
+    : rows;
+  return { rows: orderedRows, total, totals };
 }
 
-/** Counts for the quick filters, so each chip can show how much work it holds. */
+/**
+ * Counts for the quick filters, so each chip can show how much work it holds.
+ * One aggregate pass instead of five sequential counts.
+ */
 export async function paymentQuickCounts(): Promise<Record<string, number>> {
-  const [all, unverified, unpaid, paid, warnings] = await Promise.all([
-    prisma.courierPayment.count(),
-    prisma.courierPayment.count({ where: { OR: [{ status: 'UNVERIFIED' }, { isVerified: false }] } }),
-    prisma.courierPayment.count({ where: { status: 'UNPAID' } }),
-    prisma.courierPayment.count({ where: { status: 'PAID' } }),
-    prisma.courierPayment.count({
-      where: {
-        OR: [
-          { unmatchedOrderCount: { gt: 0 } },
-          { isVerified: false },
-          { verificationError: { not: null } },
-          { associations: { some: { isActive: true, order: { settlementStatus: 'UNSETTLED' } } } },
-        ],
-      },
-    }),
-  ]);
-  return { ALL: all, UNVERIFIED: unverified, UNPAID: unpaid, PAID: paid, WARNINGS: warnings };
+  const [row] = await prisma.$queryRaw<Array<{
+    all: bigint | number;
+    unverified: bigint | number;
+    unpaid: bigint | number;
+    paid: bigint | number;
+    warnings: bigint | number;
+  }>>(Prisma.sql`
+    SELECT
+      COUNT(*) AS all,
+      COUNT(*) FILTER (WHERE cp."status" = ${'UNVERIFIED'}::"PaymentStatus" OR cp."isVerified" = false) AS unverified,
+      COUNT(*) FILTER (WHERE cp."status" = ${'UNPAID'}::"PaymentStatus") AS unpaid,
+      COUNT(*) FILTER (WHERE cp."status" = ${'PAID'}::"PaymentStatus") AS paid,
+      COUNT(*) FILTER (WHERE
+        cp."unmatchedOrderCount" > 0
+        OR cp."isVerified" = false
+        OR cp."verificationError" IS NOT NULL
+        OR EXISTS (
+          SELECT 1 FROM "OrderPaymentAssociation" a
+          JOIN "Order" o ON o."id" = a."orderId"
+          WHERE a."courierPaymentId" = cp."id" AND a."isActive" = true
+            AND o."settlementStatus" = ${'UNSETTLED'}::"SettlementStatus"
+        )
+      ) AS warnings
+    FROM "CourierPayment" cp
+  `);
+  return {
+    ALL: Number(row?.all ?? 0),
+    UNVERIFIED: Number(row?.unverified ?? 0),
+    UNPAID: Number(row?.unpaid ?? 0),
+    PAID: Number(row?.paid ?? 0),
+    WARNINGS: Number(row?.warnings ?? 0),
+  };
 }
 
 /**

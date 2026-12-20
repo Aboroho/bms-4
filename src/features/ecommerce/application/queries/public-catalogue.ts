@@ -46,68 +46,98 @@ export async function listPublicEcommerceProducts(context: EcommerceApiContext, 
   if (params.productSlug) where.slug = params.productSlug;
   if (params.excludeProductId) where.id = { not: params.excludeProductId };
   if (params.inStockOnly) {
-    const stockedIds = storeIds.length ? await prisma.inventoryBalance.findMany({
-      where: { bucket: 'AVAILABLE', storeId: { in: storeIds }, quantity: { gt: 0 } },
-      select: { stockItemId: true }, distinct: ['stockItemId'], take: 10_000,
-    }) : [];
-    where.AND = [...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []), { stockItems: { some: { isActive: true, id: { in: stockedIds.map((entry) => entry.stockItemId) } } } }];
+    // Availability is a relational EXISTS over the site's associated active
+    // stores: no "up to 10,000 stock item ids" round trip and no giant IN list.
+    const inStock: Prisma.ProductWhereInput = storeIds.length === 0
+      ? { id: { in: [] } }
+      : {
+          stockItems: {
+            some: {
+              isActive: true,
+              balances: { some: { storeId: { in: storeIds }, bucket: 'AVAILABLE', quantity: { gt: 0 } } },
+            },
+          },
+        };
+    where.AND = [...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []), inStock];
   }
   const priceSort = params.sort === 'price_asc' || params.sort === 'price_desc';
 
+  const productSelect = {
+    id: true,
+    title: true,
+    slug: true,
+    description: true,
+    primaryImage: true,
+    category: { select: { name: true } },
+    brand: { select: { name: true } },
+    stockItems: {
+      where: { isActive: true },
+      orderBy: { title: 'asc' as const },
+      select: {
+        id: true,
+        sku: true,
+        title: true,
+        variantLabel: true,
+        listPrice: true,
+        sellingPrice: true,
+        discountPrice: true,
+        imageUrl: true,
+      },
+    },
+  } satisfies Prisma.ProductSelect;
+
+  /**
+   * Price-sorted pages are ordered in PostgreSQL.
+   *
+   * The effective per-product price is the minimum COALESCE(discount, selling)
+   * across the product's active variants — the exact figure the catalogue has
+   * always displayed. Ties keep the previous stable title order (then id as a
+   * final deterministic tie-breaker), and pagination happens in SQL instead of
+   * loading 2,000 rows to sort them in Node.
+   */
+  const toCatalogueItem = (product: Prisma.ProductGetPayload<{ select: typeof productSelect }>) => ({
+    id: product.id,
+    title: product.title,
+    slug: product.slug,
+    description: product.description,
+    imageUrl: product.primaryImage,
+    category: product.category.name,
+    brand: product.brand?.name ?? null,
+    variants: product.stockItems.map((item) => ({
+      id: item.id,
+      sku: item.sku,
+      title: item.title,
+      variant: item.variantLabel,
+      price: String(item.discountPrice ?? item.sellingPrice),
+      listPrice: String(item.listPrice),
+      imageUrl: item.imageUrl ?? product.primaryImage,
+    })),
+  });
+
+  const loadPriceSortedPage = async () => {
+    const { ids, total } = await fetchPriceSortedPageIds(context, where, params, page, pageSize);
+    if (ids.length === 0) return { items: [], total };
+    const products = await prisma.product.findMany({ where: { id: { in: ids } }, select: productSelect });
+    const byId = new Map(products.map((product) => [product.id, product]));
+    return {
+      items: ids.map((id) => byId.get(id)).filter((product): product is NonNullable<typeof product> => Boolean(product)).map(toCatalogueItem),
+      total,
+    };
+  };
+
   const loadStaticProducts = async () => {
+    if (priceSort) return loadPriceSortedPage();
     const [products, total] = await Promise.all([
       prisma.product.findMany({
         where,
         orderBy: params.sort === 'newest' ? { createdAt: 'desc' } : { title: 'asc' },
-        skip: priceSort ? 0 : (page - 1) * pageSize,
-        take: priceSort ? 2000 : pageSize,
-        select: {
-          id: true,
-          title: true,
-          slug: true,
-          description: true,
-          primaryImage: true,
-          category: { select: { name: true } },
-          brand: { select: { name: true } },
-          stockItems: {
-            where: { isActive: true },
-            orderBy: { title: 'asc' },
-            select: {
-              id: true,
-              sku: true,
-              title: true,
-              variantLabel: true,
-              listPrice: true,
-              sellingPrice: true,
-              discountPrice: true,
-              imageUrl: true,
-            },
-          },
-        },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        select: productSelect,
       }),
       prisma.product.count({ where }),
     ]);
-    return {
-      items: products.map((product) => ({
-        id: product.id,
-        title: product.title,
-        slug: product.slug,
-        description: product.description,
-        imageUrl: product.primaryImage,
-        category: product.category.name,
-        brand: product.brand?.name ?? null,
-        variants: product.stockItems.map((item) => ({
-          id: item.id,
-          sku: item.sku,
-          title: item.title,
-          variant: item.variantLabel,
-          price: String(item.discountPrice ?? item.sellingPrice),
-          listPrice: String(item.listPrice),
-          imageUrl: item.imageUrl ?? product.primaryImage,
-        })),
-      })),
-      total,
-    };
+    return { items: products.map(toCatalogueItem), total };
   };
 
   const cacheParams = {
@@ -147,13 +177,7 @@ export async function listPublicEcommerceProducts(context: EcommerceApiContext, 
       return { ...item, available, inStock: available > 0 };
     }),
   }));
-  const sorted = priceSort ? [...data].sort((left, right) => {
-    const leftPrice = Math.min(...left.variants.map((item) => Number(item.price)), Number.POSITIVE_INFINITY);
-    const rightPrice = Math.min(...right.variants.map((item) => Number(item.price)), Number.POSITIVE_INFINITY);
-    return params.sort === 'price_asc' ? leftPrice - rightPrice : rightPrice - leftPrice;
-  }) : data;
-  const pageItems = priceSort ? sorted.slice((page - 1) * pageSize, page * pageSize) : sorted;
-  return { items: pageItems, page, pageSize, total: staticResult.total, pageCount: Math.ceil(staticResult.total / pageSize) };
+  return { items: data, page, pageSize, total: staticResult.total, pageCount: Math.ceil(staticResult.total / pageSize) };
 }
 
 export async function getPublicEcommerceProduct(context: EcommerceApiContext, identifier: string) {
@@ -411,3 +435,126 @@ const publicBrandListSchema = z.array(z.object({
 }).strict());
 
 const PUBLIC_CATALOGUE_TTL_SECONDS = 300;
+
+type PriceSortedParams = {
+  q?: string;
+  productId?: string;
+  productSlug?: string;
+  excludeProductId?: string;
+  category?: string;
+  brand?: string;
+  featured?: boolean;
+  minPrice?: string;
+  maxPrice?: string;
+  sort?: 'title' | 'newest' | 'price_asc' | 'price_desc';
+  inStockOnly?: boolean;
+};
+
+function catalogueLikePattern(value: string): string {
+  return `%${value.replace(/([\\%_])/g, '\\$1')}%`;
+}
+
+/**
+ * SQL mirror of `productWhereWithSearch` for the public catalogue.
+ *
+ * Site isolation (publish overrides and catalog mode) is part of the predicate,
+ * exactly as in the Prisma filter used for the total count and the unsorted
+ * list. `public-catalogue-price-sort.test.ts` compares both paths over the same
+ * fixtures, including site overrides, search, stock and price ranges.
+ */
+function publicCatalogueSqlPredicate(context: EcommerceApiContext, params: PriceSortedParams): Prisma.Sql {
+  const config = requireSiteConfig(context);
+  const stores = associatedStoreIds(context);
+  const fragments: Prisma.Sql[] = [Prisma.sql`p."status" = ${'ACTIVE'}::"RecordStatus"`];
+
+  if (config.catalogMode === 'SELECTED') {
+    fragments.push(Prisma.sql`EXISTS (
+      SELECT 1 FROM "EcommerceSiteProduct" ov
+      WHERE ov."productId" = p."id" AND ov."siteId" = ${context.siteId} AND ov."isPublished" = true
+    )`);
+  } else {
+    fragments.push(Prisma.sql`NOT EXISTS (
+      SELECT 1 FROM "EcommerceSiteProduct" ov
+      WHERE ov."productId" = p."id" AND ov."siteId" = ${context.siteId} AND ov."isPublished" = false
+    )`);
+  }
+
+  fragments.push(Prisma.sql`EXISTS (
+    SELECT 1 FROM "StockItem" si WHERE si."productId" = p."id" AND si."isActive" = true
+  )`);
+
+  if (params.productId) fragments.push(Prisma.sql`p."id" = ${params.productId}`);
+  if (params.productSlug) fragments.push(Prisma.sql`p."slug" = ${params.productSlug}`);
+  if (params.excludeProductId) fragments.push(Prisma.sql`p."id" <> ${params.excludeProductId}`);
+  if (params.category) {
+    fragments.push(Prisma.sql`p."categoryId" IN (SELECT c."id" FROM "Category" c WHERE c."slug" = ${params.category})`);
+  }
+  if (params.brand) {
+    fragments.push(Prisma.sql`p."brandId" IN (SELECT b."id" FROM "Brand" b WHERE b."slug" = ${params.brand})`);
+  }
+  if (params.featured !== undefined) fragments.push(Prisma.sql`p."isFeatured" = ${params.featured}`);
+  if (params.minPrice !== undefined || params.maxPrice !== undefined) {
+    const min = params.minPrice === undefined ? Prisma.sql`NULL::numeric` : Prisma.sql`${params.minPrice}::numeric`;
+    const max = params.maxPrice === undefined ? Prisma.sql`NULL::numeric` : Prisma.sql`${params.maxPrice}::numeric`;
+    fragments.push(Prisma.sql`EXISTS (
+      SELECT 1 FROM "StockItem" si
+      WHERE si."productId" = p."id" AND si."isActive" = true
+        AND (${min} IS NULL OR COALESCE(si."discountPrice", si."sellingPrice") >= ${min})
+        AND (${max} IS NULL OR COALESCE(si."discountPrice", si."sellingPrice") <= ${max})
+    )`);
+  }
+  if (params.q) {
+    const pattern = catalogueLikePattern(params.q);
+    fragments.push(Prisma.sql`(
+      p."title" ILIKE ${pattern} ESCAPE '\'
+      OR p."slug" ILIKE ${pattern} ESCAPE '\'
+      OR p."baseSku" ILIKE ${pattern} ESCAPE '\'
+      OR EXISTS (
+        SELECT 1 FROM "StockItem" si
+        WHERE si."productId" = p."id" AND si."isActive" = true AND si."sku" ILIKE ${pattern} ESCAPE '\'
+      )
+    )`);
+  }
+  if (params.inStockOnly) {
+    fragments.push(stores.length === 0
+      ? Prisma.sql`FALSE`
+      : Prisma.sql`EXISTS (
+          SELECT 1 FROM "StockItem" si
+          JOIN "InventoryBalance" b ON b."stockItemId" = si."id"
+          WHERE si."productId" = p."id" AND si."isActive" = true
+            AND b."storeId" IN (${Prisma.join(stores)})
+            AND b."bucket" = ${'AVAILABLE'}::"InventoryBucket"
+            AND b."quantity" > 0
+        )`);
+  }
+  return Prisma.join(fragments, ' AND ');
+}
+
+/**
+ * Page of product ids ordered by their minimum active-variant price.
+ * The aggregate (`MIN(COALESCE(discount, selling))`), ordering and pagination
+ * all happen in PostgreSQL; Node never materialises the unsorted catalogue.
+ */
+async function fetchPriceSortedPageIds(
+  context: EcommerceApiContext,
+  where: Prisma.ProductWhereInput,
+  params: PriceSortedParams,
+  page: number,
+  pageSize: number,
+): Promise<{ ids: string[]; total: number }> {
+  const direction = params.sort === 'price_desc' ? Prisma.sql`DESC` : Prisma.sql`ASC`;
+  const predicate = publicCatalogueSqlPredicate(context, params);
+  const [rows, total] = await Promise.all([
+    prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      SELECT p."id"
+      FROM "Product" p
+      JOIN "StockItem" si ON si."productId" = p."id" AND si."isActive" = true
+      WHERE ${predicate}
+      GROUP BY p."id", p."title"
+      ORDER BY MIN(COALESCE(si."discountPrice", si."sellingPrice")) ${direction}, p."title" ASC, p."id" ASC
+      LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}
+    `),
+    prisma.product.count({ where }),
+  ]);
+  return { ids: rows.map((row) => row.id), total };
+}

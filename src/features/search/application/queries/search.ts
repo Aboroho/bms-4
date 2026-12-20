@@ -3,7 +3,7 @@ import 'server-only';
 import { prisma } from '@/lib/db';
 import { normalizePhone, isValidPhone } from '@/lib/validation/phone';
 import { ORDER_LIST_SELECT, type OrderListRow } from '@/features/orders/server';
-import { getAvailability } from '@/features/inventory/server';
+import { getAvailabilityForStores } from '@/features/inventory/server';
 import { getInventoryOverview, type ProductStockRow } from '@/features/inventory/server';
 
 export type SearchKind = 'phone' | 'order_code' | 'sku';
@@ -34,14 +34,13 @@ function normalizeOrderCode(raw: string): string {
 
 async function enrichPreOrders(rows: Omit<OrderListRow, 'preOrderAvailability'>[]): Promise<OrderListRow[]> {
   const preOrders = rows.filter((row) => row.status === 'PRE_ORDER');
-  const availabilityByStore = new Map<string, Map<string, { onHand: number; booked: number; available: number; damaged: number; incomingTransit: number; outgoingTransit: number; complete: number; lost: number }>>();
-  await Promise.all([...new Set(preOrders.map((row) => row.store.id))].map(async (storeId) => {
-    const ids = [...new Set(preOrders.filter((row) => row.store.id === storeId).flatMap((row) => row.lines.map((line) => line.stockItemId)))];
-    availabilityByStore.set(storeId, await getAvailability(storeId, ids));
-  }));
+  const storeIds = [...new Set(preOrders.map((row) => row.store.id))];
+  const stockIds = [...new Set(preOrders.flatMap((row) => row.lines.map((line) => line.stockItemId)))];
+  const availabilityByStore = storeIds.length > 0
+    ? await getAvailabilityForStores(storeIds, stockIds)
+    : null;
   return rows.map((row) => {
     if (row.status !== 'PRE_ORDER') return { ...row, preOrderAvailability: null };
-    const availability = availabilityByStore.get(row.store.id);
     /*
      * Pre-orders (and On-hold lines) hold no reservation (policy §8.1), so the
      * units they need are only covered when the store's Available quantity is
@@ -49,7 +48,7 @@ async function enrichPreOrders(rows: Omit<OrderListRow, 'preOrderAvailability'>[
      */
     const covered = row.lines
       .filter((line) => line.status !== 'CANCELLED')
-      .every((line) => (availability?.get(line.stockItemId)?.available ?? 0) >= line.quantity);
+      .every((line) => (availabilityByStore?.get(row.store.id, line.stockItemId)?.available ?? 0) >= line.quantity);
     return { ...row, preOrderAvailability: covered ? 'AVAILABLE' : 'UNAVAILABLE' };
   });
 }

@@ -14,6 +14,46 @@ export type StockShortage = {
   shortBy: number;
 };
 
+type ShortageLine = {
+  id: string;
+  stockItemId: string;
+  sku: string;
+  productTitle: string;
+  quantity: number;
+  status: string;
+};
+
+/**
+ * Pure shortage calculation shared by the standalone query and the order-detail
+ * page (which already holds the order and one batched availability read).
+ */
+export function stockShortagesForLines(
+  lines: ShortageLine[],
+  availability: Map<string, { available: number }> | { get(storeId: string, stockItemId: string): { available: number } },
+  storeId: string,
+): StockShortage[] {
+  const read = (stockItemId: string) => availability instanceof Map
+    ? availability.get(stockItemId)?.available ?? 0
+    : availability.get(storeId, stockItemId).available;
+  const shortages: StockShortage[] = [];
+  for (const line of lines) {
+    // The order's own booking is not "available"; it is already promised to it.
+    const available = read(line.stockItemId)
+      + (line.status === 'PENDING' || line.status === 'CONFIRMED' || line.status === 'READY_TO_DISPATCH' ? line.quantity : 0);
+    if (available < line.quantity) {
+      shortages.push({
+        lineId: line.id,
+        sku: line.sku,
+        productTitle: line.productTitle,
+        required: line.quantity,
+        available: Math.max(0, available),
+        shortBy: line.quantity - Math.max(0, available),
+      });
+    }
+  }
+  return shortages;
+}
+
 /** What an order's pre-dispatch quantities still need from this store. */
 export async function stockShortagesFor(orderId: string, user?: SessionUser): Promise<StockShortage[]> {
   const order = await prisma.order.findUnique({
@@ -29,23 +69,7 @@ export async function stockShortagesFor(orderId: string, user?: SessionUser): Pr
   if (!order) throw new NotFoundError('Order');
   if (user && !canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
   const availability = await getAvailability(order.storeId, order.lines.map((line) => line.stockItemId));
-  const shortages: StockShortage[] = [];
-  for (const line of order.lines) {
-    const balance = availability.get(line.stockItemId);
-    // The order's own booking is not "available"; it is already promised to it.
-    const available = (balance?.available ?? 0) + (line.status === 'PENDING' || line.status === 'CONFIRMED' || line.status === 'READY_TO_DISPATCH' ? line.quantity : 0);
-    if (available < line.quantity) {
-      shortages.push({
-        lineId: line.id,
-        sku: line.sku,
-        productTitle: line.productTitle,
-        required: line.quantity,
-        available: Math.max(0, available),
-        shortBy: line.quantity - Math.max(0, available),
-      });
-    }
-  }
-  return shortages;
+  return stockShortagesForLines(order.lines, availability, order.storeId);
 }
 
 export async function getOrderDetail(id: string) {

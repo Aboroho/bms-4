@@ -37,13 +37,16 @@ export async function withTransaction<T>(fn: (tx: Tx) => Promise<T>, attempts = 
         isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
       });
       // PostgreSQL triggers enqueue every order-detail invalidation in the
-      // committed transaction. Draining here makes the usual service paths
-      // promptly consistent; failures never turn a committed business write
-      // into an apparent failure, and the durable outbox is retried on reads.
+      // committed transaction. Draining a bounded batch here keeps the usual
+      // service paths promptly consistent; failures never turn a committed
+      // business write into an apparent failure, and the durable outbox is
+      // retried by the worker, reads and the next write.
       if (process.env.CACHE_ENABLED?.trim().toLowerCase() === 'true') {
         try {
           const { processOrderCacheOutbox } = await import('@/features/orders/server');
-          await processOrderCacheOutbox(100);
+          const configured = Number(process.env.CACHE_POST_COMMIT_DRAIN ?? 25);
+          const limit = Number.isInteger(configured) && configured >= 0 && configured <= 250 ? configured : 25;
+          if (limit > 0) await processOrderCacheOutbox(limit);
         } catch {
           // The outbox remains pending for the worker/request retry path.
         }

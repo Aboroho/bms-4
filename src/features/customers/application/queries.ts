@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { NotFoundError } from '@/lib/errors';
 import { normalizePhone } from '@/lib/validation/phone';
+import { dec, money } from '@/lib/money';
 
 /**
  * Customers are matched by phone, but phones are deliberately NOT unique and
@@ -187,21 +188,27 @@ export async function listCustomers(params: {
   // can easily own thousands of orders, so they must not all be pulled in.
   const ids = rows.map((row) => row.id);
   /*
-   * Revenue is the authoritative collectable amount, which now lives in
-   * OrderCollectable. One grouped query over that relation keeps the list fast.
+   * Revenue is the authoritative collectable amount, which lives in
+   * OrderCollectable. PostgreSQL groups and sums it for the page's customers;
+   * the numeric total is returned as a Decimal (never a binary float), so the
+   * displayed value is exact and the same as a row-by-row sum.
    */
   const [revenueRows, recency] = await Promise.all([
-    prisma.orderCollectable.findMany({
-      where: { order: { is: { customerId: { in: ids }, status: revenueStatuses } } },
-      select: { amount: true, order: { select: { customerId: true } } },
-    }),
+    ids.length === 0
+      ? Promise.resolve([] as Array<{ customerId: string; total: Prisma.Decimal | string }>)
+      : prisma.$queryRaw<Array<{ customerId: string; total: Prisma.Decimal | string }>>(Prisma.sql`
+          SELECT o."customerId" AS "customerId", SUM(oc."amount") AS total
+          FROM "OrderCollectable" oc
+          JOIN "Order" o ON o."id" = oc."orderId"
+          WHERE o."customerId" IN (${Prisma.join(ids)})
+            AND o."status" NOT IN (${Prisma.join(revenueStatuses.notIn.map((status) => Prisma.sql`${status}::"OrderStatus"`))})
+          GROUP BY o."customerId"
+        `),
     prisma.order.groupBy({ by: ['customerId'], where: { customerId: { in: ids } }, _max: { orderDate: true } }),
   ]);
-  const revenueByCustomer = new Map<string, number>();
+  const revenueByCustomer = new Map<string, Prisma.Decimal>();
   for (const row of revenueRows) {
-    const customerId = row.order.customerId;
-    if (!customerId) continue;
-    revenueByCustomer.set(customerId, (revenueByCustomer.get(customerId) ?? 0) + Number(row.amount));
+    revenueByCustomer.set(row.customerId, money(dec(row.total)));
   }
   const lastOrderByCustomer = new Map(recency.map((entry) => [entry.customerId, entry._max.orderDate ?? null]));
 
@@ -224,7 +231,7 @@ export async function listCustomers(params: {
     rows: rows.map((row) => {
       return {
         ...row,
-        totalPurchaseValue: revenueByCustomer.get(row.id) ?? 0,
+        totalPurchaseValue: revenueByCustomer.get(row.id) ?? money(dec(0)),
         // "Last order date" is any order, cancelled included — it still
         // happened, and hiding it makes an active customer look dormant.
         lastOrderDate: lastOrderByCustomer.get(row.id) ?? null,

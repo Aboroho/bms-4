@@ -315,7 +315,8 @@ export function useOrderSubmission({
       if (intent === 'save-print') {
         // Order is saved first; the print view loads the saved record and triggers printing.
         toast.success(`Order ${created.code} created.`);
-        router.refresh();
+        // No refresh of the create page here: the replace below leaves it
+        // immediately, so refreshing it was a wasted RSC request.
         router.replace(`/print/orders/${created.id}/invoice?format=thermal&autoprint=1&returnTo=${encodeURIComponent(`/orders/${created.id}`)}`);
         return;
       }

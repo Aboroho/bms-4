@@ -15,12 +15,18 @@ const protectedFiles = new Map([
   // Ready Parcel changes rack stock without posting a ledger movement. Dispatch
   // posts the movement once and suppresses only the duplicate pending rack-out.
   // 2026-12 restructure: moved from src/features/orders/line-service.ts; import-specifier-only change (verified), baseline refreshed.
-  ['src/features/orders/application/commands/order-lines.ts', 'b0cdc3bc989c2ec456aa18dc56fc1fcfca432043fa61c08b001a9487b7053b85'],
+  // 2026-12 money model: order P/L is no longer snapshotted on the row; the hook
+  // delegates to recalculateOrderFinancials (settlement + stale batch flags).
+  // Line transition matrix, splitting, movement posting and history are unchanged.
+  ['src/features/orders/application/commands/order-lines.ts', 'ba2cab1aa0f4a276407f3763267287c1aefb1c68ba6be83cdc37a9d9122100dc'],
   ['src/features/orders/domain/pricing.ts', '36ec9f1de18080052169f518a47053f9da09aae3d99150929dce38691602cf14'],
   // Pinned inventory policy includes the reviewed PostgreSQL implementation
   // and Ready Parcel's no-duplicate-pending-rack-out dispatch exception.
   // 2026-12 restructure: moved from src/features/inventory/service.ts; import-specifier-only change (verified), baseline refreshed.
-  ['src/features/inventory/application/movement.service.ts', 'e7f6d347de4f5e506e68f7ac3b2b2f4f27047ccd06d8420e5880fe88f1ea6214'],
+  // 2026-12 performance: getAvailabilityForStores adds a batched multi-store read;
+  // getAvailability now delegates to it. Same buckets, same on-hand derivation,
+  // and writes still revalidate inside their own transaction.
+  ['src/features/inventory/application/movement.service.ts', '3447fc5ad0f163f7901b71ed6871859925501db44a46b894803425eacc6ae61e'],
   ['src/features/inventory/domain/availability.ts', 'cb9e314317af54ea8a45a6748039afad2465e579a92615ebe68e68e341f13e4a'],
 ]);
 

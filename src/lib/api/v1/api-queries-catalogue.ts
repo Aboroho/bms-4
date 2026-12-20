@@ -3,7 +3,7 @@ import 'server-only';
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { type SessionUser } from '@/lib/auth/session';
-import { getAvailability } from '@/features/inventory/server';
+import { getAvailabilityForStores } from '@/features/inventory/server';
 import { listProducts } from '@/features/catalogue/server';
 import { getProductDetail } from '@/features/catalogue/server';
 import { requireApiPermission } from '@/lib/api/http';
@@ -19,12 +19,10 @@ export async function productsQuery(url: URL, user: SessionUser) {
     const scopedStoreIds = scopedStores.map((store) => store.id);
     // Nine-bucket ledger read per store through the inventory service (policy §9).
     const stockItemIds = product.stockItems.map((item) => item.id);
-    const availabilityByStore = await Promise.all(
-      scopedStores.map(async (store) => ({ store, availability: await getAvailability(store.id, stockItemIds) })),
-    );
+    const availability = await getAvailabilityForStores(scopedStoreIds, stockItemIds);
     const balances = product.stockItems.flatMap((item) => {
-      const storeRows = availabilityByStore.map(({ store, availability }) => {
-        const balance = availability.get(item.id);
+      const storeRows = scopedStores.map((store) => {
+        const balance = availability.get(store.id, item.id);
         return {
           stockItemId: item.id,
           storeId: store.id,

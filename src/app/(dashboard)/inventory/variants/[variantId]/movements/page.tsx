@@ -12,7 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { BUCKET_LABELS } from '@/features/inventory/shared';
 import { MOVEMENT_LABELS, getMovementContext, listMovements, movementActors, movementLineLink, type Movement } from '@/features/inventory/server';
-import { getAvailability, getInAirTotals } from '@/features/inventory/server';
+import { getAvailabilityForStores, getInAirTotals } from '@/features/inventory/server';
 import { formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 import { cn } from '@/lib/utils';
@@ -92,8 +92,9 @@ export default async function VariantMovementsPage({
       ? getInAirTotals([variantId], storeId || null, allStoreScope)
       : Promise.resolve(new Map<string, { inAir: number; lostInAir: number }>()),
   ]);
+  const perStoreLookup = canViewBalances ? await getAvailabilityForStores(scopedStores.map((store) => store.id), [variantId]) : null;
   const perStore = canViewBalances
-    ? await Promise.all(scopedStores.map(async (store) => ({ store, availability: (await getAvailability(store.id, [variantId])).get(variantId)! })))
+    ? scopedStores.map((store) => ({ store, availability: perStoreLookup!.get(store.id, variantId) }))
     : [];
   const balances = inAirTotals.get(variantId) ?? { inAir: 0, lostInAir: 0 };
   const visiblePerStore = perStore;

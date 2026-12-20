@@ -518,30 +518,75 @@ export type StockSnapshot = {
 
 export type { Availability };
 
+const AVAILABILITY_BUCKETS = ['AVAILABLE', 'BOOKED', 'DAMAGED', 'INCOMING_TRANSIT', 'OUTGOING_TRANSIT', 'COMPLETE', 'LOST'] as const;
+
+/** Lookup returned by the batched read; missing entries are all-zero balances. */
+export type AvailabilityLookup = {
+  get(storeId: string, stockItemId: string): Availability;
+};
+
+function availabilityKey(storeId: string, stockItemId: string): string {
+  return `${storeId}:${stockItemId}`;
+}
+
+/**
+ * Reads the store buckets for a set of variants across several stores in ONE
+ * query.
+ *
+ * Product detail, order lists and pickers used to call `getAvailability` once
+ * per store, which multiplied the round trips by the number of visible stores.
+ * The values are identical: stored AVAILABLE/BOOKED/... quantities per
+ * (stockItem, store) with on-hand derived as available + booked. Stock-changing
+ * operations still revalidate inside their own transaction; this read is never
+ * an authorization to reserve.
+ */
+export async function getAvailabilityForStores(
+  storeIds: readonly string[],
+  stockItemIds: readonly string[],
+): Promise<AvailabilityLookup> {
+  const uniqueStores = [...new Set(storeIds)];
+  const uniqueItems = [...new Set(stockItemIds)];
+  const balances = new Map<string, Availability>();
+  if (uniqueStores.length > 0 && uniqueItems.length > 0) {
+    const rows = await prisma.inventoryBalance.findMany({
+      where: {
+        stockItemId: { in: uniqueItems },
+        storeId: { in: uniqueStores },
+        bucket: { in: [...AVAILABILITY_BUCKETS] },
+      },
+      select: { stockItemId: true, storeId: true, bucket: true, quantity: true },
+    });
+    for (const row of rows) {
+      if (!row.storeId) continue;
+      const key = availabilityKey(row.storeId, row.stockItemId);
+      let entry = balances.get(key);
+      if (!entry) {
+        entry = { ...EMPTY_AVAILABILITY };
+        balances.set(key, entry);
+      }
+      if (row.bucket === 'AVAILABLE') entry.available = row.quantity;
+      if (row.bucket === 'BOOKED') entry.booked = row.quantity;
+      if (row.bucket === 'DAMAGED') entry.damaged = row.quantity;
+      if (row.bucket === 'INCOMING_TRANSIT') entry.incomingTransit = row.quantity;
+      if (row.bucket === 'OUTGOING_TRANSIT') entry.outgoingTransit = row.quantity;
+      if (row.bucket === 'COMPLETE') entry.complete = row.quantity;
+      if (row.bucket === 'LOST') entry.lost = row.quantity;
+    }
+    for (const entry of balances.values()) entry.onHand = entry.available + entry.booked;
+  }
+  return {
+    get(storeId, stockItemId) {
+      return balances.get(availabilityKey(storeId, stockItemId)) ?? { ...EMPTY_AVAILABILITY };
+    },
+  };
+}
+
 /** Reads the store buckets for a set of variants in one store, in one query. */
 export async function getAvailability(storeId: string, stockItemIds: string[]): Promise<Map<string, Availability>> {
   const result = new Map<string, Availability>();
   if (stockItemIds.length === 0) return result;
-  const rows = await prisma.inventoryBalance.findMany({
-    where: {
-      stockItemId: { in: stockItemIds },
-      storeId,
-      bucket: { in: ['AVAILABLE', 'BOOKED', 'DAMAGED', 'INCOMING_TRANSIT', 'OUTGOING_TRANSIT', 'COMPLETE', 'LOST'] },
-    },
-    select: { stockItemId: true, bucket: true, quantity: true },
-  });
-  for (const id of stockItemIds) result.set(id, { ...EMPTY_AVAILABILITY });
-  for (const row of rows) {
-    const entry = result.get(row.stockItemId)!;
-    if (row.bucket === 'AVAILABLE') entry.available = row.quantity;
-    if (row.bucket === 'BOOKED') entry.booked = row.quantity;
-    if (row.bucket === 'DAMAGED') entry.damaged = row.quantity;
-    if (row.bucket === 'INCOMING_TRANSIT') entry.incomingTransit = row.quantity;
-    if (row.bucket === 'OUTGOING_TRANSIT') entry.outgoingTransit = row.quantity;
-    if (row.bucket === 'COMPLETE') entry.complete = row.quantity;
-    if (row.bucket === 'LOST') entry.lost = row.quantity;
-  }
-  for (const entry of result.values()) entry.onHand = entry.available + entry.booked;
+  const lookup = await getAvailabilityForStores([storeId], stockItemIds);
+  for (const id of new Set(stockItemIds)) result.set(id, lookup.get(storeId, id));
   return result;
 }
 

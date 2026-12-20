@@ -4,7 +4,7 @@ import { Prisma } from '@prisma/client';
 import { requirePermission, getStoreContext, type SessionUser, type StoreContext } from '@/lib/auth/session';
 import { getProductDetail, type ProductDetail, type Actor } from './product-detail';
 import { costVisible } from '../../domain/policies/cost-visibility.policy';
-import { getAvailability } from '@/features/inventory/server';
+import { getAvailabilityForStores } from '@/features/inventory/server';
 import { getProductLedgerMovements } from '@/features/inventory/server';
 import { DomainError } from '@/lib/errors';
 import { notFound } from 'next/navigation';
@@ -76,13 +76,12 @@ export async function loadProductDetailPage(id: string): Promise<ProductDetailPa
   const storeId = context.isAllStores ? null : context.activeStoreId;
   const stockItemIds = product.stockItems.map((item) => item.id);
 
-  const availabilityByStore = await Promise.all(
-    context.stores.map(async (store) => ({ store, availability: await getAvailability(store.id, stockItemIds) })),
-  );
+  // One batched read for every visible store instead of one query per store.
+  const availability = await getAvailabilityForStores(context.stores.map((store) => store.id), stockItemIds);
 
   const balances: StockBalanceRow[] = product.stockItems.flatMap((item) => {
-    const storeRows: StockBalanceRow[] = availabilityByStore.map(({ store, availability }) => {
-      const balance = availability.get(item.id);
+    const storeRows: StockBalanceRow[] = context.stores.map((store) => {
+      const balance = availability.get(store.id, item.id);
       return {
         stockItemId: item.id,
         storeId: store.id,
