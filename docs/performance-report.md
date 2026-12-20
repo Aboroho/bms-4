@@ -1,8 +1,9 @@
 # BMS-4 performance audit and optimisation
 
 Branch `arena/fd86352e-bms-4`. Baseline commit for every before/after number in
-this report: `9ce8a79` ("Baseline: feature-module refactor, money model, payment
-batches and courier payment reconciliation").
+this report: `f7ed0ed` (the baseline tree used for all measurements; it includes
+the feature-module refactor, money model, payment batches and courier payment
+reconciliation).
 
 Environment used for all measurements: PostgreSQL 16.2 running in the sandbox,
 same host as the Node process (unix socket), Prisma 6.19.3 with the `pg` driver
