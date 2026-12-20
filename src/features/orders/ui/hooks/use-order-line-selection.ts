@@ -1,0 +1,234 @@
+'use client';
+
+import * as React from 'react';
+import type { OrderDraftLine } from '@/features/orders/ui/components//order-line-table';
+import type { PickedOrderLine } from '@/features/orders/ui/components//order-product-picker';
+import type { ScannedVariantResult } from '@/features/pos/server';
+import { orderPickerAvailabilityAction } from '@/features/orders/server/picker.actions';
+
+type LineHookDeps = {
+  initialLines: OrderDraftLine[];
+  inStore: boolean;
+  storeId: string;
+  setErrors: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+};
+
+/**
+ * Line selection and stock availability for the order form: the draft basket,
+ * the picker's selected items, the live per-store availability both views read
+ * from, and the sync that keeps them honest with each other and with the server.
+ */
+export function useOrderLineSelection({ initialLines, inStore, storeId, setErrors }: LineHookDeps) {
+  const [lines, setLines] = React.useState<OrderDraftLine[]>(initialLines);
+  // The picker owns variant identity; the table owns the money. Keeping both in
+  // sync means reopening the picker always shows the real quantities.
+  const [picked, setPicked] = React.useState<PickedOrderLine[]>(
+    initialLines.map((line) => ({
+      variantId: line.key,
+      stockItemId: line.stockItemId,
+      sku: line.sku,
+      productTitle: line.title,
+      variantLabel: line.variantLabel,
+      imageUrl: line.imageUrl,
+      chips: line.chips,
+      unitPrice: line.unitPrice,
+      listPrice: line.listPrice,
+      quantity: Number(line.quantity) || 1,
+    })),
+  );
+  /*
+   * Real per-store availability, reported by the picker as it fetches. It used to
+   * be a state variable that was never written to, so `available[x] ?? 0` said
+   * every line had no stock: every line rendered "Pre-order, short by N" and the
+   * order looked like a pre-order no matter what was on the shelf.
+   */
+  const [available, setAvailable] = React.useState<Record<string, number>>({});
+  const applyAvailability = React.useCallback((reported: Record<string, number>) => {
+    setAvailable((current) => ({ ...current, ...reported }));
+  }, []);
+  /*
+   * Lines carry the availability they were added with, which is a snapshot. Once
+   * the picker reports the real figure, or the chosen store changes, every line
+   * tracking that stock item is brought up to date — otherwise a line added
+   * before the number loaded would keep claiming to be short.
+   */
+  React.useEffect(() => {
+    setLines((current) => {
+      let changed = false;
+      const next = current.map((line) => {
+        const figure = available[line.stockItemId];
+        if (figure === undefined || figure === line.available) return line;
+        changed = true;
+        return { ...line, available: figure };
+      });
+      return changed ? next : current;
+    });
+  }, [available]);
+
+  // Picker -> table. Quantities typed in the table are preserved by key so the
+  // two views never fight over the same line.
+  const applyPicked = (next: PickedOrderLine[]) => {
+    setPicked(next);
+    setLines((current) =>
+      next.map((pick) => {
+        const existing = current.find((line) => line.key === pick.variantId);
+        return {
+          key: pick.variantId,
+          stockItemId: pick.stockItemId,
+          sku: pick.sku,
+          title: pick.productTitle,
+          variantLabel: pick.variantLabel,
+          imageUrl: pick.imageUrl,
+          chips: pick.chips,
+          available: existing?.available ?? available[pick.stockItemId] ?? 0,
+          listPrice: pick.listPrice,
+          quantity: String(pick.quantity),
+          unitPrice: existing?.unitPrice ?? pick.unitPrice,
+          discountType: existing?.discountType ?? 'FIXED',
+          discountValue: existing?.discountValue ?? '',
+        };
+      }),
+    );
+    setErrors((previous) => ({ ...previous, lines: '' }));
+  };
+
+  // Table -> picker. Removing or re-quantifying a row must be reflected in the
+  // selected-items panel when the picker is reopened.
+  const applyLines = (next: OrderDraftLine[]) => {
+    setLines(next);
+    setErrors((previous) => ({ ...previous, lines: '' }));
+    setPicked((current) =>
+      next.map((line) => {
+        const existing = current.find((pick) => pick.variantId === line.key);
+        return {
+          variantId: line.key,
+          stockItemId: line.stockItemId,
+          sku: line.sku,
+          productTitle: line.title,
+          variantLabel: line.variantLabel,
+          imageUrl: line.imageUrl,
+          chips: line.chips,
+          unitPrice: existing?.unitPrice ?? line.unitPrice,
+          listPrice: line.listPrice,
+          quantity: Number(line.quantity) || 1,
+        };
+      }),
+    );
+  };
+
+  const handleScanAdd = (item: ScannedVariantResult) => {
+    // Always record the live availability from the scan lookup.
+    setAvailable((current) => ({ ...current, [item.stockItemId]: item.available }));
+    const availableUnits = item.available;
+    const existingLine = lines.find((line) => line.key === item.variantId);
+
+    if (inStore && availableUnits <= 0) {
+      return { ok: false as const, message: `${item.sku} is out of stock at this store and cannot be sold in-store.` };
+    }
+    const nextQty = (existingLine ? Number(existingLine.quantity) || 0 : 0) + 1;
+    if (inStore && nextQty > availableUnits) {
+      return { ok: false as const, message: `Only ${availableUnits} available for ${item.sku} at this store. Quantity not increased.` };
+    }
+
+    if (existingLine) {
+      const nextLines = lines.map((line) => line.key === item.variantId ? { ...line, quantity: String(nextQty), available: availableUnits } : line);
+      setLines(nextLines);
+      setPicked((current) => {
+        const exists = current.find((p) => p.variantId === item.variantId);
+        if (exists) return current.map((p) => p.variantId === item.variantId ? { ...p, quantity: nextQty } : p);
+        // Line existed (e.g. from manual add) but picked wasn't in sync - keep in sync.
+        return [...current, {
+          variantId: item.variantId,
+          stockItemId: item.stockItemId,
+          sku: item.sku,
+          productTitle: item.productTitle,
+          variantLabel: item.variantLabel,
+          imageUrl: item.imageUrl,
+          chips: [],
+          unitPrice: existingLine.unitPrice,
+          listPrice: existingLine.listPrice,
+          quantity: nextQty,
+        }];
+      });
+      setErrors((previous) => ({ ...previous, lines: '' }));
+      if (!inStore && nextQty > availableUnits) {
+        const shortBy = nextQty - Math.max(availableUnits, 0);
+        return { ok: true as const, tone: 'warning' as const, message: `${item.sku} quantity increased to ${nextQty}. Short by ${shortBy} at this store — order will require pre-order handling.` };
+      }
+      return { ok: true as const, tone: 'success' as const, message: `${item.sku} quantity increased to ${nextQty}.` };
+    }
+
+    const newLine: OrderDraftLine = {
+      key: item.variantId,
+      stockItemId: item.stockItemId,
+      sku: item.sku,
+      title: item.productTitle,
+      variantLabel: item.variantLabel,
+      imageUrl: item.imageUrl,
+      chips: [],
+      available: availableUnits,
+      listPrice: item.listPrice,
+      quantity: '1',
+      unitPrice: item.unitPrice,
+      discountType: 'FIXED',
+      discountValue: '',
+    };
+    setLines((current) => [...current, newLine]);
+    setPicked((current) => [...current, {
+      variantId: item.variantId,
+      stockItemId: item.stockItemId,
+      sku: item.sku,
+      productTitle: item.productTitle,
+      variantLabel: item.variantLabel,
+      imageUrl: item.imageUrl,
+      chips: [],
+      unitPrice: item.unitPrice,
+      listPrice: item.listPrice,
+      quantity: 1,
+    }]);
+    setErrors((previous) => ({ ...previous, lines: '' }));
+
+    if (!inStore && availableUnits <= 0) {
+      return { ok: true as const, tone: 'warning' as const, message: `${item.sku} added. No stock available at this store — this line will be short.` };
+    }
+    return { ok: true as const, tone: 'success' as const, message: `${item.sku} added to order.` };
+  };
+
+  // Spec 7.4 F: online orders may exceed stock, but the consequence must be on
+  // screen before saving, not discovered afterwards.
+  const shortLines = inStore ? [] : lines.filter((line) => Number(line.quantity) > line.available);
+  // Recheck against the server whenever the basket, a quantity, or the store
+  // changes. Picker availability is only a snapshot; another order may reserve
+  // stock while this form is open.
+  const stockCheckKey = lines.map((line) => `${line.stockItemId}:${line.quantity}`).sort().join('|');
+  React.useEffect(() => {
+    if (!storeId || !stockCheckKey) return;
+    let current = true;
+    const stockItemIds = [...new Set(stockCheckKey.split('|').map((entry) => entry.split(':')[0]!).filter(Boolean))];
+    void orderPickerAvailabilityAction({ stockItemIds, storeId }).then((result) => {
+      if (current && result.ok) applyAvailability(result.data);
+    });
+    return () => {
+      current = false;
+    };
+  }, [storeId, stockCheckKey, applyAvailability]);
+
+  /** Empties the basket after a completed sale. */
+  const resetLines = () => setLines([]);
+
+  return {
+    lines,
+    setLines,
+    picked,
+    setPicked,
+    available,
+    setAvailable,
+    applyAvailability,
+    applyPicked,
+    applyLines,
+    handleScanAdd,
+    shortLines,
+    stockCheckKey,
+    resetLines,
+  };
+}
