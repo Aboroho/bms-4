@@ -25,7 +25,12 @@ const read = (path: string) => readFileSync(path, 'utf8');
 const readOrderDetailPage = () =>
   read('src/app/(dashboard)/orders/[id]/page.tsx') +
   read('src/features/orders/application/queries/order-detail-page.ts') +
-  read('src/features/orders/ui/components/order-detail-tabs.tsx');
+  read('src/features/orders/ui/components/order-detail-tabs.tsx') +
+  // The tab panels were split into focused components; assertions span them all.
+  read('src/features/orders/ui/components/order-detail-line-items-tab.tsx') +
+  read('src/features/orders/ui/components/order-detail-customer-courier-tab.tsx') +
+  read('src/features/orders/ui/components/order-detail-financial-tab.tsx') +
+  read('src/features/orders/ui/components/order-detail-activity-tab.tsx');
 
 /** The width available inside a 320px phone once the page's own padding is taken. */
 const PHONE_CONTENT = 288;

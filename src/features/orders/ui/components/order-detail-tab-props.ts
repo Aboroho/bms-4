@@ -1,0 +1,6 @@
+import type { loadOrderDetailPage } from '@/features/orders/server';
+
+type Loader = Awaited<ReturnType<typeof loadOrderDetailPage>>;
+
+/** The full read-model slice the order detail tab panels are rendered from. */
+export type OrderDetailTabProps = Pick<Loader, 'user' | 'order' | 'isCancelledExchange' | 'showCosts' | 'canManageCourier' | 'can' | 'requiresEditReason' | 'canEditOrder' | 'canEditLineItems' | 'canRecordDelivery' | 'catalogueOptions' | 'returns' | 'returnStores' | 'pendingExchangeReceipts' | 'defaultReturnStoreId' | 'refundPanelEntries' | 'exchangeEligibleLines' | 'lineOutcomeAllocations' | 'previousExchangeOrder' | 'createdExchangeOrders' | 'courierOptions' | 'providerName' | 'defaultRecipientAddress' | 'orderEditorLines' | 'codDue' | 'profitSnapshot' | 'canViewFinancialSummary' | 'dispatchedCost' | 'exchangeRelationshipBlocks' | 'relatedActivity'>;
