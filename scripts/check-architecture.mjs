@@ -18,18 +18,28 @@
  *  6. `shared.ts` never exposes server-only modules (value imports).
  *  7. No circular dependencies between modules under `src/`.
  *  8. Naming: kebab-case file names; hook files start with `use-`.
+ *  9. App Router files (`src/app/**`) never import the database client
+ *     (`@/lib/db`) or `@prisma/client` as runtime values.
+ *
+ * Import specifiers are NORMALIZED to their `@/…` alias form before any rule
+ * runs, so relative imports (`../../application/queries`) cannot bypass the
+ * cross-feature, UI-purity or app-boundary rules.
  *
  * Tests (`tests/**`) and one-off tooling (`scripts/**`) are excluded from the
  * boundary rules: they may import any module deliberately.
  *
- * Usage: node scripts/check-architecture.mjs [--json]
+ * Usage: node scripts/check-architecture.mjs [--json] [--root <dir>]
  * Exit code 0 when clean, 1 when violations are found.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const defaultRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const rootFlag = process.argv.indexOf('--root');
+const ROOT = rootFlag >= 0 && process.argv[rootFlag + 1]
+  ? path.resolve(process.argv[rootFlag + 1])
+  : defaultRoot;
 const SRC = path.join(ROOT, 'src');
 const asJson = process.argv.includes('--json');
 
@@ -127,6 +137,27 @@ function featureOf(file) {
   return m ? m[1] : null;
 }
 
+/**
+ * Normalize an import specifier to its `@/…` alias form so rules see relative
+ * imports the same way as aliased ones. Packages and unresolvable specs are
+ * returned unchanged.
+ */
+function toPseudoSpec(file, spec) {
+  if (spec.startsWith('@/')) return spec;
+  if (!spec.startsWith('.')) return spec;
+  const abs = path.resolve(path.dirname(file), spec);
+  const candidates = [abs, `${abs}.ts`, `${abs}.tsx`, path.join(abs, 'index.ts'), path.join(abs, 'index.tsx')];
+  for (const cand of candidates) {
+    if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+      const rel = path.relative(SRC, cand).replaceAll(path.sep, '/');
+      if (rel.startsWith('..')) return spec; // outside src/: leave untouched
+      const alias = '@/' + rel.replace(/\.(ts|tsx)$/, '').replace(/\/index$/, '');
+      return alias;
+    }
+  }
+  return spec;
+}
+
 // ---------------------------------------------------------------------------
 // Rule helpers
 // ---------------------------------------------------------------------------
@@ -193,7 +224,8 @@ for (const file of srcFiles) {
   const imports = extractImports(code);
   const neighbors = new Set();
 
-  for (const { spec, kind } of imports) {
+  for (const { spec: rawSpec, kind } of imports) {
+    const spec = toPseudoSpec(file, rawSpec);
     // Type-only edges are erased at runtime; R7 tracks runtime cycles only.
     // (they are still validated for boundaries by the other rules)
     // -- resolve alias imports to graph nodes (src only) -------------------
@@ -230,6 +262,16 @@ for (const file of srcFiles) {
         report(file, 'R3-feature-imports-app', `imports '${spec}'`);
       }
       void appRel;
+    }
+
+    // -- R9: App Router must not touch the database directly ---------------
+    if (rel.startsWith('app/') && kind === 'value') {
+      if (spec === '@/lib/db' || spec.startsWith('@/lib/db/')) {
+        report(file, 'R9-app-db', `App Router file imports database module '${spec}' (move the read into a feature query)`);
+      }
+      if (rawSpec === '@prisma/client' || rawSpec.startsWith('@prisma/client/')) {
+        report(file, 'R9-app-db', `App Router file imports '${rawSpec}' as a runtime value (use 'import type' or a feature query)`);
+      }
     }
 
     // -- R1: cross-feature boundaries --------------------------------------

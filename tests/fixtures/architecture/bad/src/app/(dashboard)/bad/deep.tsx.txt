@@ -1,0 +1,6 @@
+import { loadDemo } from '@/features/demo/application/queries';
+
+export default async function DeepBadPage() {
+  const rows = await loadDemo();
+  return <div>{rows.length}</div>;
+}

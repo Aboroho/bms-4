@@ -1,0 +1,5 @@
+import { loadDemo } from './server';
+
+export async function badShared() {
+  return loadDemo();
+}

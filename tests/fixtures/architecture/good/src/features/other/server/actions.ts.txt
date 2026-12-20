@@ -1,0 +1,5 @@
+'use server';
+
+export async function markDemoAction(): Promise<{ ok: true }> {
+  return { ok: true };
+}

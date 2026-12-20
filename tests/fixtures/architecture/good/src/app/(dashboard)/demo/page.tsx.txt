@@ -1,0 +1,8 @@
+import { loadDemo } from '@/features/demo/server';
+import { demoLabel } from '@/features/demo/shared';
+import { DemoWidget } from '@/features/demo/ui/widget';
+
+export default async function DemoPage() {
+  const data = await loadDemo();
+  return <DemoWidget label={demoLabel(data)} />;
+}

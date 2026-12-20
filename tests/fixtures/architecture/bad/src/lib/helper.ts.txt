@@ -1,0 +1,5 @@
+import { loadDemo } from '@/features/demo/application/queries';
+
+export async function badLib() {
+  return loadDemo();
+}

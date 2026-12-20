@@ -1,0 +1,6 @@
+import { prisma } from '../../../lib/db';
+
+export default async function RelativeBadPage() {
+  const rows = await prisma.demo.findMany();
+  return <div>{rows.length}</div>;
+}

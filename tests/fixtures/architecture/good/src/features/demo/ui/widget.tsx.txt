@@ -1,0 +1,9 @@
+'use client';
+
+import { demoLabel } from '@/features/demo/shared';
+import { markDemoAction } from '@/features/other/server/actions';
+
+export function DemoWidget({ label }: { label: string }) {
+  void markDemoAction;
+  return <span>{demoLabel(label)}</span>;
+}

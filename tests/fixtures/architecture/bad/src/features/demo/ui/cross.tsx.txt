@@ -1,0 +1,7 @@
+'use client';
+
+import { OTHER_STAMP } from '../../other/server';
+
+export function BadCross() {
+  return <span>{OTHER_STAMP}</span>;
+}

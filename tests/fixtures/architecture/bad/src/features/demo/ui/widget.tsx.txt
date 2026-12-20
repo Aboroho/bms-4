@@ -1,0 +1,8 @@
+'use client';
+
+import { loadDemo } from '../application/queries';
+
+export async function BadWidget() {
+  const rows = await loadDemo();
+  return <span>{rows.length}</span>;
+}
