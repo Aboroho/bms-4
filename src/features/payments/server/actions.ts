@@ -3,7 +3,9 @@
 import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
 import {
+  addDeliveryChargeSchema,
   importPaymentSchema,
+  removePaymentOrderSchema,
   recordCourierPaymentSchema,
   resyncPaymentSchema,
   setPaymentOrderIncludedSchema,
@@ -13,12 +15,13 @@ import {
 } from '@/features/payments/schemas/payments.schema';
 import { importCourierPayment, resyncCourierPayment, syncCourierPayments, verifyCourierPayment } from '@/features/payments/application/commands/payment-sync';
 import { recordCourierPayment, setPaymentOrderIncluded, unallocatePayment } from '@/features/payments/application/commands/payment-allocation';
+import { addCourierDeliveryCharge, removePaymentOrderMatch } from '@/features/payments/application/commands/payment-charges';
 
 const refresh = (paymentId?: string) => {
-  revalidatePath('/payments');
+  revalidatePath('/courier-payment');
   revalidatePath('/orders');
   if (paymentId) {
-    revalidatePath(`/payments/${paymentId}`);
+    revalidatePath(`/courier-payment/${paymentId}`);
   }
 };
 
@@ -45,6 +48,26 @@ export const setPaymentOrderIncludedAction = guardedAction(
   { permissions: ['payments.match'], schema: setPaymentOrderIncludedSchema, module: 'payments', action: 'SET_ORDER_INCLUSION', entityType: 'OrderPaymentAssociation' },
   async ({ input, user }) => {
     const result = await setPaymentOrderIncluded(user, input);
+    refresh(result.paymentId);
+    revalidatePath(`/orders/${result.orderId}`);
+    return result;
+  },
+);
+
+export const addDeliveryChargeAction = guardedAction(
+  { permissions: ['payments.match'], schema: addDeliveryChargeSchema, module: 'payments', action: 'ADD_DELIVERY_CHARGE', entityType: 'OrderCharge' },
+  async ({ input, user }) => {
+    const result = await addCourierDeliveryCharge(user, input);
+    refresh(result.paymentId);
+    revalidatePath(`/orders/${result.orderId}`);
+    return result;
+  },
+);
+
+export const removePaymentOrderAction = guardedAction(
+  { permissions: ['payments.match'], schema: removePaymentOrderSchema, module: 'payments', action: 'REMOVE_ORDER', entityType: 'OrderPaymentAssociation' },
+  async ({ input, user }) => {
+    const result = await removePaymentOrderMatch(user, input);
     refresh(result.paymentId);
     revalidatePath(`/orders/${result.orderId}`);
     return result;

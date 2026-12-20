@@ -3,6 +3,7 @@
 import 'server-only';
 
 export * from './application/commands/payment-allocation';
+export * from './application/commands/payment-charges';
 export * from './application/commands/payment-sync';
 export * from './application/commands/payment-sync-normalize';
 export * from './application/commands/payment-sync-settlement';

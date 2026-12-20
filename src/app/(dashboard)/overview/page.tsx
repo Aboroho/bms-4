@@ -141,7 +141,7 @@ export default async function OverviewPage() {
             { href: '/products/new', label: 'Add product', permission: 'products.create' },
             { href: '/purchases/new', label: 'Record purchase', permission: 'purchases.create' },
             { href: '/inventory', label: 'Stock levels', permission: 'inventory.view' },
-            { href: '/payments', label: 'Reconcile payments', permission: 'payments.view' },
+            { href: '/courier-payment', label: 'Reconcile payments', permission: 'payments.view' },
             { href: '/reports', label: 'Reports', permission: 'reports.view' },
           ]
             .filter((link) => user.isAdministrator || user.permissions.has(link.permission as never))

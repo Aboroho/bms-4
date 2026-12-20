@@ -50,3 +50,26 @@ export const importPaymentSchema = z.object({
 export const verifyPaymentSchema = z.object({
   paymentId: z.string().min(1),
 });
+
+/**
+ * A delivery charge the courier did not report. It is provisional until an
+ * authoritative courier value replaces it.
+ */
+export const addDeliveryChargeSchema = z.object({
+  paymentId: z.string().min(1),
+  associationId: z.string().min(1),
+  amount: requiredMoney.refine((value) => Number(value) > 0, { message: 'Enter a delivery charge greater than zero' }),
+  note: optionalText(500),
+  idempotencyKey,
+  confirmed: z.literal(true),
+});
+
+export type AddDeliveryChargeInput = z.infer<typeof addDeliveryChargeSchema>;
+
+/** Removal keeps the association for history and suppresses automatic rematching. */
+export const removePaymentOrderSchema = z.object({
+  paymentId: z.string().min(1),
+  associationId: z.string().min(1),
+  reason: reasonField,
+  confirmed: z.literal(true),
+});

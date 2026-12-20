@@ -5,29 +5,34 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
-import { setPaymentOrderIncludedAction } from '@/features/payments/server/actions';
+import { removePaymentOrderAction } from '@/features/payments/server/actions';
 
-type InclusionButtonProps = {
+/**
+ * Removes a matched order from a courier payment.
+ *
+ * The association is deactivated, never deleted, so the match history stays
+ * visible. Only this provider payment's courier money is withdrawn; the order,
+ * its other collections, other providers' records and its payment-batch
+ * membership are untouched.
+ */
+export function RemovePaymentOrderButton({
+  paymentId,
+  associationId,
+  orderCode,
+}: {
   paymentId: string;
   associationId: string;
   orderCode: string;
-  isIncluded: boolean;
-};
-
-/** Changes only whether an existing exact match contributes to payment totals. */
-function PaymentOrderInclusionButton({ paymentId, associationId, orderCode, isIncluded }: InclusionButtonProps) {
+}) {
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
   const [pending, setPending] = React.useState(false);
-  const nextIncluded = !isIncluded;
-  const verb = nextIncluded ? 'include' : 'remove';
 
-  const updateInclusion = async (reason: string) => {
+  const remove = async (reason: string) => {
     setPending(true);
-    const response = await setPaymentOrderIncludedAction({
+    const response = await removePaymentOrderAction({
       paymentId,
       associationId,
-      isIncluded: nextIncluded,
       reason,
       confirmed: true,
     });
@@ -36,54 +41,37 @@ function PaymentOrderInclusionButton({ paymentId, associationId, orderCode, isIn
       toast.error(response.error);
       return;
     }
-    toast.success(nextIncluded
-      ? `${orderCode} added back to this payment's financial totals.`
-      : `${orderCode} excluded from this payment's financial totals; its match was kept.`);
+    toast.success(`${orderCode} removed from this courier payment. The order and its payment batch are unchanged.`);
     setOpen(false);
     router.refresh();
   };
 
   return (
     <>
-      <Button
-        size="sm"
-        variant={nextIncluded ? 'outline' : 'ghost'}
-        className={!nextIncluded ? 'text-destructive hover:text-destructive' : undefined}
-        onClick={() => setOpen(true)}
-      >
-        {nextIncluded ? 'Re-add' : 'Remove'}
+      <Button size="sm" variant="ghost" className="text-destructive hover:text-destructive" onClick={() => setOpen(true)}>
+        Remove
       </Button>
       <ConfirmDialog
         open={open}
         onOpenChange={setOpen}
-        title={`${nextIncluded ? 'Re-add' : 'Remove'} ${orderCode} ${nextIncluded ? 'to' : 'from'} payment totals?`}
-        description={nextIncluded
-          ? 'This restores the order to Orders Collected, Orders Received, and payment P/L. The original exact consignment match remains unchanged.'
-          : 'This excludes the order from Orders Collected, Orders Received, and payment P/L. Its association, consignment ID, matching information, and settled status remain unchanged, including after resync.'}
+        title={`Remove ${orderCode} from this courier payment?`}
+        description="The order stops counting toward this payment's collected, charges and net received."
         effects={
           <ul className="list-disc space-y-1 pl-4 text-xs">
-            <li>The order and payment association are never deleted or marked unmatched.</li>
-            <li>Accounted payments are locked; reverse the Accounting Batch first if a correction is required.</li>
-            <li>The reason and actor are recorded in the payment audit history.</li>
+            <li>The match is kept as history with its actor, time and reason; it stops counting as an active match.</li>
+            <li>Only this courier payment&apos;s records are withdrawn: the order, its manual/online collections, other providers&apos; records and its payment-batch membership stay untouched.</li>
+            <li>A later courier resync will not automatically re-add the removed match.</li>
           </ul>
         }
-        confirmLabel={nextIncluded ? 'Re-add to payment totals' : 'Remove from payment totals'}
+        confirmLabel="Remove from this payment"
         cancelLabel="Cancel"
-        tone={nextIncluded ? 'default' : 'destructive'}
+        tone="destructive"
         requireReason
-        reasonLabel={`Reason to ${verb}`}
+        reasonLabel="Reason to remove"
         reasonPlaceholder="Describe the reconciliation decision (5+ characters)"
         loading={pending}
-        onConfirm={(reason) => void updateInclusion(reason)}
+        onConfirm={(reason) => void remove(reason)}
       />
     </>
   );
-}
-
-export function RemovePaymentOrderButton(props: Omit<InclusionButtonProps, 'isIncluded'>) {
-  return <PaymentOrderInclusionButton {...props} isIncluded />;
-}
-
-export function ReAddPaymentOrderButton(props: Omit<InclusionButtonProps, 'isIncluded'>) {
-  return <PaymentOrderInclusionButton {...props} isIncluded={false} />;
 }

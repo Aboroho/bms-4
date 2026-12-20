@@ -31,7 +31,7 @@ export const listPaymentBatchCandidatesAction = guardedAction(
 function refresh(paymentBatchId?: string) {
   revalidatePath('/payment-batches');
   revalidatePath('/accounting-batches');
-  revalidatePath('/payments');
+  revalidatePath('/courier-payment');
   revalidatePath('/orders');
   revalidatePath('/reports');
   if (paymentBatchId) revalidatePath(`/payment-batches/${paymentBatchId}`);

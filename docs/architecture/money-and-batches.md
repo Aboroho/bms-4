@@ -43,14 +43,24 @@ sequenceDiagram
     participant P as Courier provider
     participant S as syncCourierConsignmentFinancials
     participant DB as OrderCollection / OrderCharge
-    P->>S: payment + consignment amounts
-    S->>DB: upsert COURIER collection<br/>key = courierCollectionKey(provider, payment, consignment)
-    S->>DB: upsert one charge per reported type<br/>COURIER_DELIVERY / COD / OTHER / RETURN
-    alt amount reported as zero or omitted
-        S->>DB: delete that record (never store a zero)
+    participant B as PaymentBatchOrder
+    P->>S: payment + consignment row (cod_amount, delivery fee, status, raw payload)
+    alt status is cancelled
+        S->>DB: upsert COURIER collection amount 0<br/>key = courierCollectionKey(provider, payment, consignment)
+    else cod_amount reported
+        S->>DB: upsert COURIER collection = cod_amount (never booking COD / collectable / advance)
+    else cod_amount missing
+        S->>DB: delete only that collection (no money is invented)
     end
-    S->>DB: mark PaymentBatchOrder stale if the order is in a batch
-    Note over S,DB: deterministic keys make repeats and concurrent syncs converge
+    alt provider reports a positive delivery fee
+        S->>DB: upsert COURIER_DELIVERY (source COURIER)<br/>overrides a provisional MANUAL row on the same key
+    else provider omits the delivery fee
+        S->>DB: keep an existing provisional MANUAL row untouched
+    end
+    S->>DB: upsert COURIER_OTHER / COURIER_RETURN when reported
+    S->>DB: recompute and upsert COURIER_COD (source SYSTEM)<br/>ROUND_HALF_UP((collected − delivery) × 1%)<br/>deleted when either input is unknown
+    S->>B: markOrderSnapshotStale if the order is in a batch
+    Note over S,DB: deterministic keys make repeats and concurrent syncs converge<br/>manual delivery charge has no duplicate row when the courier overrides it
 ```
 
 ## 3. Payment batch snapshot lifecycle

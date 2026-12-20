@@ -64,7 +64,7 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Finance',
     items: [
-      { label: 'Courier Payments', href: '/payments', icon: 'Wallet', permission: 'payments.view' },
+      { label: 'Courier Payments', href: '/courier-payment', icon: 'Wallet', permission: 'payments.view' },
       { label: 'Payment Batches', href: '/payment-batches', icon: 'CreditCard', permission: 'payments.batches.view' },
       { label: 'Expenses', href: '/expenses', icon: 'Receipt', permission: 'expenses.view' },
       { label: 'Accounting Batches', href: '/accounting-batches', icon: 'Layers', permission: 'accounting_batches.view' },

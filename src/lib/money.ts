@@ -18,6 +18,8 @@ export type Decimal = Prisma.Decimal;
 export type DecimalValue = string | number | Prisma.Decimal;
 
 export const ZERO: Decimal = new D(0);
+/** Decimal.js rounding mode for half-up rounding (the PostgreSQL NUMERIC rule). */
+export const ROUND_HALF_UP = D.ROUND_HALF_UP;
 export const CURRENCY_SYMBOL = '৳';
 
 export function dec(value: DecimalValue | null | undefined): Decimal {

@@ -82,15 +82,15 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
   };
 
   const activeFilterCount = [quick, status, method, provider, matching, discrepancy, createdFrom, createdTo, paidFrom, paidTo].filter(Boolean).length;
-  const clearHref = quick ? `/payments?quick=${encodeURIComponent(quick)}` : '/payments';
+  const clearHref = quick ? `/courier-payment?quick=${encodeURIComponent(quick)}` : '/courier-payment';
   const quickHref = (key: string) => {
     const search = query({ quick: key || undefined, page: undefined });
-    return search.toString() ? `/payments?${search.toString()}` : '/payments';
+    return search.toString() ? `/courier-payment?${search.toString()}` : '/courier-payment';
   };
   const makeHref = (nextPage: number) => {
     const search = query({});
     search.set('page', String(nextPage));
-    return `/payments?${search.toString()}`;
+    return `/courier-payment?${search.toString()}`;
   };
 
   const columns: Column<PaymentRow>[] = [
@@ -99,7 +99,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
       header: 'Payment ID',
       cell: (row) => (
         <div className="min-w-0">
-          <Link href={`/payments/${row.id}`} className="font-mono text-sm font-medium hover:underline">
+          <Link href={`/courier-payment/${row.id}`} className="font-mono text-sm font-medium hover:underline">
             {row.paymentId}
           </Link>
           <p className="text-xs text-muted-foreground">{row.provider}</p>
@@ -184,11 +184,11 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
       cell: (row) => (
         <div className="flex flex-wrap items-center gap-1">
           <Button asChild size="sm" variant="outline">
-            <Link href={`/payments/${row.id}`}>View</Link>
+            <Link href={`/courier-payment/${row.id}`}>View</Link>
           </Button>
           {!row.isVerified || row.status === 'UNVERIFIED' ? (
             <Button asChild size="sm" variant="secondary">
-              <Link href={`/payments/${row.id}`}>Verify</Link>
+              <Link href={`/courier-payment/${row.id}`}>Verify</Link>
             </Button>
           ) : null}
         </div>
@@ -200,7 +200,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
     <div className="space-y-4">
       <PageHeader
         title="Courier Payment"
-        description="Courier payments are batches. Consignments link to existing orders only by exact consignment ID, and order-level financials come from the system order."
+        description="Reconcile each provider payment consignment by consignment. Matches use the exact consignment ID; the detail page shows the courier’s own collected COD amount, delivery and COD charges and net received. Order-level P/L belongs to Payment Batches."
         breadcrumbs={[{ label: 'Courier Payment' }]}
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -232,13 +232,13 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
       </div>
 
       <ResponsiveFilters defaultHeight={0.68}
-        action="/payments"
+        action="/courier-payment"
         activeCount={activeFilterCount}
         clearHref={clearHref}
         title="Filter payments"
-        description="Narrow courier payment batches by status, method, matching, and dates."
+        description="Narrow courier payments by status, method, matching, and dates."
         search={
-          <form method="get" action="/payments" className="flex w-full items-center gap-2">
+          <form method="get" action="/courier-payment" className="flex w-full items-center gap-2">
             {quick ? <input type="hidden" name="quick" value={quick} /> : null}
             {status ? <input type="hidden" name="status" value={status} /> : null}
             {method ? <input type="hidden" name="method" value={method} /> : null}
@@ -348,7 +348,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
             <div className="space-y-2">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <Link href={`/payments/${row.id}`} className="font-mono text-sm font-semibold underline-offset-4 hover:underline">
+                  <Link href={`/courier-payment/${row.id}`} className="font-mono text-sm font-semibold underline-offset-4 hover:underline">
                     {row.paymentId}
                   </Link>
                   <p className="mt-0.5 text-xs text-muted-foreground">{row.provider}</p>
@@ -377,9 +377,9 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
               </div>
               {warnings.length > 0 ? <PaymentWarningChips warnings={warnings} /> : null}
               <div className="flex flex-wrap gap-1.5 pt-0.5">
-                <Button asChild size="sm" variant="outline"><Link href={`/payments/${row.id}`}>View</Link></Button>
+                <Button asChild size="sm" variant="outline"><Link href={`/courier-payment/${row.id}`}>View</Link></Button>
                 {!row.isVerified || row.status === 'UNVERIFIED' ? (
-                  <Button asChild size="sm" variant="secondary"><Link href={`/payments/${row.id}`}>Verify</Link></Button>
+                  <Button asChild size="sm" variant="secondary"><Link href={`/courier-payment/${row.id}`}>Verify</Link></Button>
                 ) : null}
               </div>
             </div>
@@ -387,12 +387,12 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
         }}
         emptyTitle={Boolean(q || status) ? 'No payments match this view' : 'No courier payments yet'}
         emptyDescription={Boolean(q || status) ? 'Nothing matches that search and status. Clear the filters to see every payment.' : 'Courier remittances are automatically matched to orders using exact consignment IDs.'}
-        emptyClearHref={Boolean(q || provider || status || quick) ? '/payments' : null}
+        emptyClearHref={Boolean(q || provider || status || quick) ? '/courier-payment' : null}
         emptyIcon={Wallet}
         emptyAction={
           canCreate ? (
             <Button asChild size="sm">
-              <Link href="/payments?quick=UNVERIFIED">Show unverified</Link>
+              <Link href="/courier-payment?quick=UNVERIFIED">Show unverified</Link>
             </Button>
           ) : undefined
         }

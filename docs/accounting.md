@@ -72,7 +72,7 @@ A **payment batch** (`PaymentBatch`) is a store-scoped, deliberately selected gr
 - A later money change to any member order calls `markOrderSnapshotStale`, which sets `isStale`/`staleReason` and the batch's `staleOrderCount`. The snapshot is never silently rewritten; someone must re-sync the batch, which replaces every snapshot atomically and clears the flags.
 - Eligibility, snapshot construction, courier metrics and blocker messages live in the pure module `src/features/payment-batches/domain/payment-batch.ts`.
 
-Courier payments and the old in-store payment records are **not** accounting sources. They remain reconciliation instruments; the order collection records are what the accounting numbers are built from.
+Courier payments and the old in-store payment records are **not** accounting sources. They remain reconciliation instruments; the order collection records are what the accounting numbers are built from. A courier payment shows the provider's own view per consignment (collected COD amount, delivery charge, derived COD charge and net received). That net received is **not** order profit/loss and never enters a payment batch or accounting batch directly; the order-level collections and charges do.
 
 ## Expenses
 

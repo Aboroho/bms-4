@@ -4,8 +4,9 @@ import { prisma } from '@/lib/db';
 import { NotFoundError } from '@/lib/errors';
 import { dec, money, sum } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
-import { ORDER_FINANCIAL_SELECT, orderFinancialsFromRow } from '@/features/financials/server';
+import { ORDER_FINANCIAL_SELECT, courierCollectionKey, orderFinancialsFromRow } from '@/features/financials/server';
 import { outstandingAfterCollections } from '@/features/financials/domain/order-financials';
+import { courierCodCharge, courierNetReceived } from '@/features/financials/domain/courier-money';
 import { PAYMENT_SELECT } from '../commands/payment-allocation';
 
 export type PaymentListFilters = {
@@ -184,11 +185,11 @@ export async function getCourierPayment(id: string) {
     select: {
       ...PAYMENT_SELECT,
       associations: {
-        where: { isActive: true },
         orderBy: { createdAt: 'asc' },
         select: {
           id: true,
           amount: true,
+          isActive: true,
           isIncluded: true,
           inclusionChangedAt: true,
           inclusionReason: true,
@@ -197,6 +198,8 @@ export async function getCourierPayment(id: string) {
           courierReference: true,
           actorName: true,
           createdAt: true,
+          replacedAt: true,
+          replacedReason: true,
           order: {
             select: {
               ...ORDER_FINANCIAL_SELECT,
@@ -214,38 +217,57 @@ export async function getCourierPayment(id: string) {
   });
   if (!payment) throw new NotFoundError('Courier payment');
 
+  /*
+   * Every displayed figure is read from this payment's own consignment records:
+   * the `COURIER` collection keyed by provider + payment + consignment, and the
+   * `COURIER`/`MANUAL`/`SYSTEM` charges with the same key prefix. The order's
+   * collectable amount, its pre-collected/online money and the payment batch are
+   * never used, and a missing courier value stays missing (never zero).
+   */
   const associations = payment.associations.map((association) => {
     const financials = orderFinancialsFromRow(association.order);
-    const hasCourierReportedComponents = association.order.collections.some((collection) => collection.source === 'COURIER');
-    /*
-     * When the courier statement omits its per-order amounts nothing is recorded as
-     * courier money (records must be evidenced). The reconciliation row then shows
-     * what the matched order says the courier should have collected, clearly
-     * labelled as a matched-order projection instead of an API figure.
-     */
-    const courierCollected = hasCourierReportedComponents ? financials.courierCollected : money(association.amount);
+    const consignmentId = association.order.consignment?.consignmentId ?? null;
+    const key = consignmentId ? courierCollectionKey(payment.provider, payment.paymentId, consignmentId) : null;
+    const collection = key ? association.order.collections.find((entry) => entry.source === 'COURIER' && entry.sourceKey === key) : undefined;
+    const charges = key
+      ? association.order.charges.filter((entry) => entry.sourceKey === key || entry.sourceKey?.startsWith(`${key}:`))
+      : [];
+    const delivery = charges.find((entry) => entry.chargeType === 'COURIER_DELIVERY') ?? null;
+    const collected = collection ? money(dec(collection.amount)) : null;
+    const deliveryCharge = delivery ? money(dec(delivery.amount)) : null;
+    const deliveryMetadata = delivery?.metadata && typeof delivery.metadata === 'object'
+      ? (delivery.metadata as Prisma.JsonObject)
+      : null;
+    const deliveryProvisional = deliveryMetadata?.provisional === true;
+    const collectionMetadata = collection?.metadata && typeof collection.metadata === 'object'
+      ? (collection.metadata as Prisma.JsonObject)
+      : null;
+    const cancelled = collectionMetadata?.cancelled === true;
+    const codCharge = courierCodCharge(collected, deliveryCharge);
+    const netReceived = courierNetReceived(collected, deliveryCharge, codCharge);
     return {
       ...association,
-      receivedFromCourier: money(courierCollected.minus(financials.courierDeliveryCharge).minus(financials.courierCodCharge)),
+      receivedFromCourier: netReceived,
       reconciliationDisplay: {
-        courierCollected,
-        deliveryCharge: financials.courierDeliveryCharge,
-        codCharge: financials.courierCodCharge,
-        receivedFromCourier: money(courierCollected.minus(financials.courierDeliveryCharge).minus(financials.courierCodCharge)),
-        collectionSource: hasCourierReportedComponents ? 'COURIER_API' as const : 'MATCHED_ORDER' as const,
-        deliverySource: hasCourierReportedComponents ? 'COURIER_API' as const : 'MATCHED_ORDER' as const,
-        codSource: hasCourierReportedComponents ? 'COURIER_API' as const : 'MATCHED_ORDER' as const,
-        receivedSource: hasCourierReportedComponents ? 'COURIER_API' as const : 'MATCHED_ORDER' as const,
+        collected,
+        deliveryCharge,
+        codCharge,
+        netReceived,
+        deliveryProvisional,
+        cancelled,
+        providerStatus: typeof collectionMetadata?.providerStatus === 'string' ? collectionMetadata.providerStatus : null,
+        collectionSource: collected === null ? 'NOT_REPORTED' as const : 'COURIER_API' as const,
+        deliverySource: deliveryCharge === null ? 'NOT_REPORTED' as const : delivery?.source === 'MANUAL' ? 'MANUAL' as const : 'COURIER_API' as const,
+        codSource: codCharge === null ? 'NOT_REPORTED' as const : 'DERIVED' as const,
       },
       financials,
     };
   });
-  const includedAssociations = associations.filter((association) => association.isIncluded);
+  const activeAssociations = associations.filter((association) => association.isActive);
+  const includedAssociations = activeAssociations.filter((association) => association.isIncluded);
+  const removedAssociations = associations.filter((association) => !association.isActive);
   const ordersCollected = money(sum(includedAssociations.map((association) => association.financials.totalCollected)));
   const ordersReceived = money(sum(includedAssociations.map((association) => association.amount)));
-  // Courier payments are reconciliation records: the profit/loss is a live view of
-  // the matched orders, never a stored accounting figure.
-  const calculatedProfitLoss = money(sum(includedAssociations.map((association) => association.financials.profitLoss)));
   const replaced = await prisma.orderPaymentAssociation.findMany({
     where: { courierPaymentId: id, isActive: false },
     orderBy: { replacedAt: 'desc' },
@@ -255,9 +277,9 @@ export async function getCourierPayment(id: string) {
     ...payment,
     associations,
     matchedOrderCount: includedAssociations.length,
-    removedOrderCount: associations.length - includedAssociations.length,
-    profitLossAmount: calculatedProfitLoss,
-    financialSummary: { ordersCollected, ordersReceived, profitLossAmount: calculatedProfitLoss },
+    removedOrderCount: Math.max(payment.removedOrderCount ?? 0, removedAssociations.length),
+    inactiveAssociations: removedAssociations,
+    financialSummary: { ordersCollected, ordersReceived },
     replaced,
   };
 }

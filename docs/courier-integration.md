@@ -37,9 +37,32 @@ A booking retry must not create a second provider parcel. For Steadfast the inte
 
 ## Payment reconciliation and ancillary capabilities
 
-Courier payment APIs return batch-level payment snapshots plus consignment rows and courier-specific deductions. The Payments service validates and normalizes those values, saves the latest unmatched consignment details with the payment, and creates order associations only for an exact provider-plus-consignment-ID match. Unmatched rows are review-only: they do not create local orders or enter order financial totals. Resync replaces the saved unmatched snapshot.
+Courier payment APIs return batch-level payment snapshots plus consignment rows and courier-specific deductions. The Payments service validates and normalizes those values, saves the latest unmatched consignment details with the payment, and creates order associations only for an exact provider-plus-consignment-ID match. Unmatched rows are review-only: they do not create local orders or enter order financial totals. Resync replaces the saved unmatched snapshot. The feature lives at **`/courier-payment`** (the internal module and its permission keys keep the `payments` name; old `/payments` links are permanently redirected).
 
-For a matched consignment the reported money becomes order records through `syncCourierConsignmentFinancials`: one `COURIER` collection keyed by provider/payment/consignment, plus one `COURIER_DELIVERY`, `COURIER_COD`, `COURIER_OTHER` or `COURIER_RETURN` charge per reported amount. A zero or omitted amount deletes that record rather than storing zero, and deterministic keys make repeated syncs idempotent. The association stores the remaining balance as `outstandingAfterCollections(collectable, Σ collections where source ≠ COURIER)`, so the payment page shows what the courier still owes or has over-collected. There is no manual order-add or order-match flow and no manual deduction allocation; excluding an order from a payout only flips `isIncluded` and leaves the recorded money untouched.
+### What one consignment's money means
+
+The courier payment is a **provider reconciliation view**. Every figure belongs to one consignment of one provider payment, keyed by `courier:{provider}:{payment}:{consignment}`:
+
+| Figure | Source |
+|---|---|
+| Courier collected | the consignment's `cod_amount`; a `cancelled` consignment stores **0** |
+| Courier delivery charge | the provider's per-consignment delivery fee, or a provisional manual value when the provider omits it |
+| Courier COD charge | derived: `ROUND_HALF_UP((collected − delivery) × 1%)`, Decimal only; empty unless both inputs exist |
+| Net received | `collected − delivery − COD charge`; empty unless delivery and COD exist |
+
+Collected is never the booking COD amount, the order's collectable amount, a pre-collected/advance payment, an online/in-store collection, or a payment-batch aggregate. No other provider's or payment's values are read or written. `status` is normalized only for interpretation (`cancelled`, `canceled` and `cancel` all mean cancelled); the raw provider row and status are kept in the collection metadata.
+
+### Missing delivery charge
+
+When the provider reports no delivery charge for a consignment (an omitted field or a zero fee), the value is stored as **null**, not zero, and the detail page offers **Add delivery charge** (amount, optional note, validated, permission `payments.match`). The command records a `COURIER_DELIVERY` charge with `source = MANUAL` and `metadata.provisional = true`, then recomputes the COD charge, net received, payment totals and any payment-batch staleness.
+
+A later authoritative courier response **overrides** that value on the same charge row — no duplicate row, `source` becomes `COURIER`, `metadata.overriddenProvisional` keeps the previous value, and a `COURIER_DELIVERY_CHARGE_OVERRIDDEN` activity entry records the change. If the provider keeps omitting the charge, the provisional value survives every resync.
+
+### Removing a matched order
+
+Removing a match deactivates the `OrderPaymentAssociation` (never deletes it) and records the actor, time and reason, so the match stays in history and a later resync does not silently re-add it. That provider payment's courier collection, provider charges, the derived COD charge and any provisional manual delivery charge for the consignment are withdrawn, so nothing keeps counting toward an inactive association; the order, its manual/online collections, other providers' records and its payment-batch membership are untouched. Matched/unmatched summaries and payment totals are recomputed in the same transaction, and every removal is permission-checked (`payments.match`) and transactional.
+
+There is no manual order-add flow and no manual deduction allocation. Order-level profit/loss, the full money snapshot and accounting belong to **payment batches** (`/payment-batches`), which read the order records, not this reconciliation page.
 
 Some adapters may additionally expose fraud-check data, balance, parcel states, statistics, pickup requests, returns, and police-station lists. Capability support varies; the app does not infer a merchant-specific fraud score from the provider's raw response.
 

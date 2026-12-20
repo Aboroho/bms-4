@@ -11,6 +11,7 @@ import {
   syncCourierConsignmentFinancials,
 } from '@/features/financials/server';
 import { outstandingAfterCollections } from '@/features/financials/domain/order-financials';
+import { courierCollectedAmount, isCancelledProviderStatus } from '@/features/financials/domain/courier-money';
 import { isValidCourierConsignmentId } from '../queries/payment-summary';
 import { paymentIdIdentityKey, preferredPaymentId, normalizedIdentifier, normalizedOptionalDate, normalizedMoney, normalizedOptionalMoney, type UnmatchedConsignment, type MatchOutcome } from './payment-sync-normalize';
 export function validatePaymentSnapshot(
@@ -296,17 +297,33 @@ export async function matchConsignments(
         data: { ...associationData, orderId: order.id, courierPaymentId: payment.id },
       });
     }
+    /*
+     * The courier's own money for this consignment:
+     *  - collected comes from the consignment's `cod_amount` (the amount the
+     *    courier says it collected), never from the booking COD, the order's
+     *    collectable amount, pre-collected money or the payment-batch aggregate.
+     *  - a cancelled consignment collected nothing and is stored as zero.
+     *  - the COD charge is derived from the collected amount and the delivery
+     *    charge; it is never read from the provider's own COD field.
+     */
     await syncCourierConsignmentFinancials(tx, order.id, {
       providerId: payment.provider,
       paymentId: payment.paymentId,
       consignmentId,
-      collectedAmount: consignment.collectedAmount,
+      collectedAmount: courierCollectedAmount({
+        providerStatus: consignment.status,
+        codAmount: consignment.codAmount,
+      }),
       deliveryCharge: consignment.deliveryCharge,
-      codCharge: consignment.codCharge,
       otherCharge: consignment.otherCharge,
       returnCharge: consignment.returnCharge,
+      providerStatus: consignment.status,
+      cancelled: isCancelledProviderStatus(consignment.status),
+      raw: consignment.responsePayload === null || consignment.responsePayload === undefined
+        ? undefined
+        : (consignment.responsePayload as Prisma.InputJsonValue),
       paidAt: payment.paidAt ?? payment.createdAt,
-      actor: { id: user.id, name: user.name },
+      actor: user,
     });
     await syncOrderSettlement(tx, order.id);
     expectedOrderIds.add(order.id);

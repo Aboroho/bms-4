@@ -306,12 +306,16 @@ export function demoPaymentSnapshot(paymentId: string): CourierPaymentSnapshot {
   const hasStray = hashOf(paymentId) % 2 === 1;
   const consignments = Array.from({ length: bills }, (_, index) => {
     const invoice = `ORD-${String(900000 + ((hashOf(paymentId) + index * 7) % 9000)).slice(0, 6)}`;
+    // The courier statement reports one COD amount per consignment; that is the
+    // figure courier payments treat as collected money.
+    const codAmount = (900 + (hashOf(`${paymentId}:c:${index}`) % 600)).toFixed(2);
     return {
       consignmentId: null,
       reference: index === bills - 1 && hasStray ? `DEMO-UNMATCHED-${index + 1}` : invoice,
       invoice: index === bills - 1 && hasStray ? null : invoice,
       trackingCode: `DEMO-${String(hashOf(`${paymentId}:${index}`)).padStart(8, '0').slice(0, 8)}`,
-      collectedAmount: (900 + (hashOf(`${paymentId}:c:${index}`) % 600)).toFixed(2),
+      codAmount,
+      collectedAmount: codAmount,
       deliveryCharge: '60.00',
       codCharge: '15.00',
       otherCharge: index === 0 ? '10.00' : null,

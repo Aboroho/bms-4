@@ -1,10 +1,12 @@
 import 'server-only';
 import type { Prisma } from '@prisma/client';
 import type { Tx } from '@/lib/db';
+import type { SessionUser } from '@/lib/auth/session';
 import { ValidationError } from '@/lib/errors';
 import { dec, money, sum } from '@/lib/money';
 import { recordActivity } from '@/lib/activity';
 import { computeCollectableAmount, inStoreDeliveryChargeViolation } from '@/features/financials/domain/order-financials';
+import { COURIER_COD_RATE, courierCodCharge, courierNetReceived, isCancelledProviderStatus, normalizeProviderStatus } from '@/features/financials/domain/courier-money';
 import { recalculateOrderFinancials } from '@/features/financials/application/workflows/recalculation';
 
 /**
@@ -186,40 +188,165 @@ export type CourierConsignmentFinancials = {
   providerId: string;
   paymentId: string;
   consignmentId: string;
+  /** The amount the courier reported collecting for this consignment (0 when cancelled). */
   collectedAmount: Prisma.Decimal | string | null;
+  /** Authoritative provider delivery charge; null means the provider did not report one. */
   deliveryCharge: Prisma.Decimal | string | null;
-  codCharge: Prisma.Decimal | string | null;
   otherCharge: Prisma.Decimal | string | null;
   returnCharge: Prisma.Decimal | string | null;
+  /** Raw provider status, preserved for interpretation and audit. */
+  providerStatus?: string | null;
+  /** True when the provider reported the consignment as cancelled. */
+  cancelled?: boolean;
+  /** Raw provider response for this consignment, kept as evidence. */
+  raw?: Prisma.InputJsonValue;
   paidAt?: Date | null;
-  actor?: { id: string; name: string } | null;
+  actor?: SessionUser | null;
 };
 
-const COURIER_CHARGE_TYPES: Array<{ type: ChargeTypeValue; pick: (input: CourierConsignmentFinancials) => Prisma.Decimal | string | null }> = [
-  { type: 'COURIER_DELIVERY', pick: (input) => input.deliveryCharge },
-  { type: 'COURIER_COD', pick: (input) => input.codCharge },
+/** The provider's own charges that are not derived. */
+const COURIER_PROVIDER_CHARGES: Array<{ type: ChargeTypeValue; pick: (input: CourierConsignmentFinancials) => Prisma.Decimal | string | null }> = [
   { type: 'COURIER_OTHER', pick: (input) => input.otherCharge },
   { type: 'COURIER_RETURN', pick: (input) => input.returnCharge },
 ];
 
+function jsonObject(value: unknown): Prisma.JsonObject | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) return null;
+  return value as Prisma.JsonObject;
+}
+
+export type CourierConsignmentRecords = {
+  collected: Prisma.Decimal | null;
+  deliveryCharge: Prisma.Decimal | null;
+  deliveryProvisional: boolean;
+  codCharge: Prisma.Decimal | null;
+  netReceived: Prisma.Decimal | null;
+  cancelled: boolean;
+  providerStatus: string | null;
+};
+
+/** Reads exactly one consignment's courier money for one provider payment. */
+export async function readCourierConsignmentRecords(
+  tx: Tx,
+  orderId: string,
+  providerId: string,
+  paymentId: string,
+  consignmentId: string,
+): Promise<CourierConsignmentRecords> {
+  const collectionKey = courierCollectionKey(providerId, paymentId, consignmentId);
+  const collection = await tx.orderCollection.findFirst({
+    where: { orderId, source: 'COURIER', sourceKey: collectionKey },
+    select: { amount: true, metadata: true },
+  });
+  const charges = await tx.orderCharge.findMany({
+    where: { orderId, sourceKey: { startsWith: `courier:${providerId}:${paymentId}:${consignmentId}` } },
+    select: { amount: true, chargeType: true, source: true, metadata: true },
+  });
+  const delivery = charges.find((charge) => charge.chargeType === 'COURIER_DELIVERY');
+  const deliveryProvisional = jsonObject(delivery?.metadata)?.provisional === true;
+  const metadata = jsonObject(collection?.metadata);
+  const providerStatus = typeof metadata?.providerStatus === 'string' ? metadata.providerStatus : null;
+  const cancelled = metadata?.cancelled === true;
+  const collected = collection ? money(dec(collection.amount)) : null;
+  const deliveryCharge = delivery ? money(dec(delivery.amount)) : null;
+  const codCharge = courierCodCharge(collected, deliveryCharge);
+  return {
+    collected,
+    deliveryCharge,
+    deliveryProvisional,
+    codCharge,
+    netReceived: courierNetReceived(collected, deliveryCharge, codCharge),
+    cancelled,
+    providerStatus,
+  };
+}
+
 /**
- * Upserts the courier's own reported collection and charges for one consignment.
+ * Upserts the derived COD charge for one consignment.
  *
- * Only consignment-level values are used: a payment-batch total is never
- * distributed across orders. Values the provider no longer reports are removed,
- * so a resync replaces the courier's facts instead of accumulating them.
+ * The COD charge is computed from the collected amount and the delivery charge
+ * actually in force (provider-reported or a provisional manual value). It is
+ * deleted when either input is unknown: a missing delivery charge must never
+ * read as a zero COD fee. The record is keyed by the consignment, so a repeated
+ * synchronization updates it instead of adding a second charge.
  */
-export async function syncCourierConsignmentFinancials(tx: Tx, orderId: string, input: CourierConsignmentFinancials): Promise<void> {
-  const collectedAt = input.paidAt ?? new Date();
+async function syncDerivedCodCharge(
+  tx: Tx,
+  input: { orderId: string; providerId: string; paymentId: string; consignmentId: string; collected: Prisma.Decimal | null; delivery: Prisma.Decimal | null; chargedAt: Date; actor?: SessionUser | null; providerStatus?: string | null },
+): Promise<void> {
+  const key = courierChargeKey(input.providerId, input.paymentId, input.consignmentId, 'COURIER_COD');
+  const amount = courierCodCharge(input.collected, input.delivery);
+  if (amount === null) {
+    await tx.orderCharge.deleteMany({ where: { orderId: input.orderId, sourceKey: key } });
+    return;
+  }
   const metadata = {
     providerId: input.providerId,
     paymentId: input.paymentId,
     consignmentId: input.consignmentId,
+    providerStatus: input.providerStatus ?? null,
+    derived: 'COD_1_PERCENT',
+    rate: COURIER_COD_RATE.toFixed(2),
+    collected: input.collected === null ? null : input.collected.toFixed(2),
+    deliveryCharge: input.delivery === null ? null : input.delivery.toFixed(2),
+  } satisfies Prisma.InputJsonObject;
+  const data = {
+    amount,
+    chargeType: 'COURIER_COD' as const,
+    source: 'SYSTEM' as const,
+    sourceKey: key,
+    externalRef: input.consignmentId,
+    chargedAt: input.chargedAt,
+    metadata,
+    recordedById: input.actor?.id ?? null,
+    recordedByName: input.actor?.name ?? null,
+  };
+  const existing = await tx.orderCharge.findFirst({
+    where: { orderId: input.orderId, chargeType: 'COURIER_COD', sourceKey: key },
+    select: { id: true },
+  });
+  if (existing) await tx.orderCharge.update({ where: { id: existing.id }, data });
+  else await tx.orderCharge.create({ data: { ...data, orderId: input.orderId } });
+}
+
+/**
+ * Upserts the courier's own reported money for one consignment and derives the
+ * COD charge from it.
+ *
+ * Only consignment-level values are used: a payment-batch total is never
+ * distributed across orders, and the order's collectable/pre-collected money is
+ * never consulted. A cancelled consignment stores zero rather than its stale
+ * COD amount. A delivery charge reported by the courier overrides a provisional
+ * value entered by staff, and the override is recorded in the charge metadata
+ * and the activity log; when the provider stops reporting a charge, a
+ * provisional manual value is kept exactly as the staff entered it.
+ */
+export async function syncCourierConsignmentFinancials(tx: Tx, orderId: string, input: CourierConsignmentFinancials): Promise<void> {
+  const collectedAt = input.paidAt ?? new Date();
+  const cancelled = input.cancelled === true || isCancelledProviderStatus(input.providerStatus);
+  const providerStatus = normalizeProviderStatus(input.providerStatus);
+  const baseMetadata = {
+    providerId: input.providerId,
+    paymentId: input.paymentId,
+    consignmentId: input.consignmentId,
+    providerStatus,
+    cancelled,
   } satisfies Prisma.InputJsonObject;
 
-  const collected = input.collectedAmount === null ? null : money(dec(input.collectedAmount));
+  const collected = cancelled
+    ? money(dec(0))
+    : input.collectedAmount === null || input.collectedAmount === undefined
+      ? null
+      : money(dec(input.collectedAmount));
   const collectionKey = courierCollectionKey(input.providerId, input.paymentId, input.consignmentId);
-  if (collected !== null && collected.greaterThan(0)) {
+  if (collected !== null) {
+    const raw = jsonObject(input.raw);
+    const metadata: Prisma.InputJsonObject = {
+      ...baseMetadata,
+      ...(cancelled ? { cancelledAtSync: collectedAt.toISOString() } : {}),
+      ...(raw ? { raw } : {}),
+    };
     const data = {
       amount: collected,
       source: 'COURIER' as const,
@@ -241,7 +368,69 @@ export async function syncCourierConsignmentFinancials(tx: Tx, orderId: string, 
     await tx.orderCollection.deleteMany({ where: { orderId, source: 'COURIER', sourceKey: collectionKey } });
   }
 
-  for (const { type, pick } of COURIER_CHARGE_TYPES) {
+  // Delivery charge: authoritative provider value wins; a provisional manual
+  // value survives a provider response that does not report one.
+  const deliveryKey = courierChargeKey(input.providerId, input.paymentId, input.consignmentId, 'COURIER_DELIVERY');
+  const deliveryAmount = input.deliveryCharge === null || input.deliveryCharge === undefined
+    ? null
+    : money(dec(input.deliveryCharge));
+  const existingDelivery = await tx.orderCharge.findFirst({
+    where: { orderId, sourceKey: deliveryKey },
+    select: { id: true, amount: true, source: true, metadata: true },
+  });
+  const existingProvisional = jsonObject(existingDelivery?.metadata)?.provisional === true;
+  // A provider-reported zero is a real value (free delivery); only a missing
+  // charge leaves the stored value untouched.
+  if (deliveryAmount !== null) {
+    const overriding = existingProvisional && existingDelivery
+      ? {
+          previously: existingDelivery.amount.toFixed(2),
+          overriddenAt: collectedAt.toISOString(),
+          overriddenBy: 'COURIER',
+        }
+      : undefined;
+    const metadata: Prisma.InputJsonObject = {
+      ...baseMetadata,
+      authoritative: true,
+      ...(overriding ? { overriddenProvisional: overriding } : {}),
+    };
+    const data = {
+      amount: deliveryAmount,
+      chargeType: 'COURIER_DELIVERY' as const,
+      source: 'COURIER' as const,
+      sourceKey: deliveryKey,
+      externalRef: input.consignmentId,
+      chargedAt: collectedAt,
+      metadata,
+      recordedById: input.actor?.id ?? null,
+      recordedByName: input.actor?.name ?? null,
+    };
+    if (existingDelivery) await tx.orderCharge.update({ where: { id: existingDelivery.id }, data });
+    else await tx.orderCharge.create({ data: { ...data, orderId } });
+    if (overriding && input.actor) {
+      await recordActivity(tx, input.actor, {
+        module: 'payments',
+        action: 'COURIER_DELIVERY_CHARGE_OVERRIDDEN',
+        entityType: 'OrderCharge',
+        entityId: existingDelivery!.id,
+        entityRef: input.consignmentId,
+        afterData: {
+          providerId: input.providerId,
+          paymentId: input.paymentId,
+          consignmentId: input.consignmentId,
+          previousAmount: overriding.previously,
+          amount: deliveryAmount.toFixed(2),
+          source: 'COURIER',
+        },
+      });
+    }
+  } else if (existingDelivery && !existingProvisional) {
+    // The provider used to report a charge and no longer does. A manual value is
+    // preserved above; an authoritative one is removed with its evidence.
+    await tx.orderCharge.delete({ where: { id: existingDelivery.id } });
+  }
+
+  for (const { type, pick } of COURIER_PROVIDER_CHARGES) {
     const raw = pick(input);
     const amount = raw === null || raw === undefined ? null : money(dec(raw));
     const key = courierChargeKey(input.providerId, input.paymentId, input.consignmentId, type);
@@ -253,7 +442,7 @@ export async function syncCourierConsignmentFinancials(tx: Tx, orderId: string, 
         sourceKey: key,
         externalRef: input.consignmentId,
         chargedAt: collectedAt,
-        metadata,
+        metadata: baseMetadata,
         recordedById: input.actor?.id ?? null,
         recordedByName: input.actor?.name ?? null,
       };
@@ -267,17 +456,60 @@ export async function syncCourierConsignmentFinancials(tx: Tx, orderId: string, 
       await tx.orderCharge.deleteMany({ where: { orderId, chargeType: type, sourceKey: key } });
     }
   }
+
+  const deliveryInForce = deliveryAmount !== null
+    ? deliveryAmount
+    : existingProvisional && existingDelivery
+      ? money(dec(existingDelivery.amount))
+      : null;
+  await syncDerivedCodCharge(tx, {
+    orderId,
+    providerId: input.providerId,
+    paymentId: input.paymentId,
+    consignmentId: input.consignmentId,
+    collected,
+    delivery: deliveryInForce,
+    chargedAt: collectedAt,
+    actor: input.actor,
+    providerStatus,
+  });
+}
+
+/**
+ * Recomputes the derived COD charge after a delivery charge is entered or
+ * corrected outside a provider sync.
+ */
+export async function refreshDerivedCourierCodCharge(
+  tx: Tx,
+  input: { orderId: string; providerId: string; paymentId: string; consignmentId: string; actor?: SessionUser | null },
+): Promise<CourierConsignmentRecords> {
+  const records = await readCourierConsignmentRecords(tx, input.orderId, input.providerId, input.paymentId, input.consignmentId);
+  await syncDerivedCodCharge(tx, {
+    orderId: input.orderId,
+    providerId: input.providerId,
+    paymentId: input.paymentId,
+    consignmentId: input.consignmentId,
+    collected: records.collected,
+    delivery: records.deliveryCharge,
+    chargedAt: new Date(),
+    actor: input.actor,
+    providerStatus: records.providerStatus,
+  });
+  return readCourierConsignmentRecords(tx, input.orderId, input.providerId, input.paymentId, input.consignmentId);
 }
 
 /**
  * Removes every courier-reported financial fact recorded for one payment, used
- * when a consignment leaves that payment or when the association is undone.
- * Other payments' records for the same order are untouched.
+ * when a consignment leaves that payment or when the match is removed. Other
+ * payments' and providers' records for the same order are untouched.
  */
 export async function clearCourierPaymentFinancials(tx: Tx, orderId: string, providerId: string, paymentId: string): Promise<void> {
   const prefix = `courier:${providerId}:${paymentId}:`;
   await tx.orderCollection.deleteMany({ where: { orderId, source: 'COURIER', sourceKey: { startsWith: prefix } } });
-  await tx.orderCharge.deleteMany({ where: { orderId, source: 'COURIER', sourceKey: { startsWith: prefix } } });
+  // `MANUAL` here is only the provisional delivery charge staff entered for this
+  // consignment; withdrawing the match withdraws it too so nothing keeps
+  // counting against an association that is no longer active.
+  await tx.orderCharge.deleteMany({ where: { orderId, source: { in: ['COURIER', 'SYSTEM', 'MANUAL'] }, sourceKey: { startsWith: prefix } } });
 }
 
 /** Total money recorded against an order, optionally restricted to one source. */

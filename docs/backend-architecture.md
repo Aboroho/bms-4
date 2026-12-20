@@ -62,7 +62,7 @@ Twenty-one features live under `src/features/`. Each follows the same layout: `d
 | `catalogue` | Products, variants, categories/brands, images, product forms |
 | `inventory` | Stock movements (single-writer `applyMovements`), racks, transfers, Ready Parcel |
 | `purchases` | Purchase orders, receiving, receipt corrections, cost snapshots |
-| `payments` | Courier payment sync/matching, reconciliation display (the order money it reports is written to `OrderCollection`/`OrderCharge` by `financials`) |
+| `payments` | Courier payment sync/matching at `/courier-payment` (the consignment money it reports is written to `OrderCollection`/`OrderCharge` by `financials`; COD charge and net received are derived per consignment, and a missing delivery charge can be entered provisionally) |
 | `courier` | Courier accounts and reconciliation UI (provider HTTP lives in `src/integrations/courier/`) |
 | `returns` | Returns and exchanges workflows |
 | `customers` / `suppliers` | Party records, profiles, search |

@@ -197,11 +197,13 @@ export async function refreshCourierPaymentMatchCounts(
   unmatchedOrderCount?: number,
 ): Promise<{ matchedOrderCount: number; removedOrderCount: number }> {
   const associations = await tx.orderPaymentAssociation.findMany({
-    where: { courierPaymentId: paymentId, isActive: true },
-    select: { isIncluded: true },
+    where: { courierPaymentId: paymentId },
+    select: { isActive: true, isIncluded: true },
   });
-  const matchedOrderCount = associations.filter((association) => association.isIncluded).length;
-  const removedOrderCount = associations.length - matchedOrderCount;
+  // A removed match is an inactive association; an association can also be
+  // deactivated by a provider resync. Both stop counting toward the payment.
+  const matchedOrderCount = associations.filter((association) => association.isActive && association.isIncluded).length;
+  const removedOrderCount = associations.filter((association) => !association.isActive || !association.isIncluded).length;
   await tx.courierPayment.update({
     where: { id: paymentId },
     data: {

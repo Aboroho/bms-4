@@ -2,6 +2,20 @@
 
 A payment batch is the bridge between order money and accounting. It groups a deliberate selection of orders from **one store**, freezes their financial evidence as an immutable snapshot, and hands a stable profit/loss figure to an accounting batch.
 
+## Courier payment vs payment batch
+
+Two different instruments, deliberately kept apart:
+
+| | Courier payment (`/courier-payment`) | Payment batch (`/payment-batches`) |
+|---|---|---|
+| Question answered | What did the courier report and pay for these consignments? | What is each order's full money story at a point in time? |
+| Scope | one provider payment, one consignment per row | explicitly selected orders of one store |
+| Money | `cod_amount`, provider charges, derived COD charge and net received | every collection, charge, refund, product cost and P/L |
+| Mutability | resync/upsert per consignment; manual delivery charge is provisional | immutable snapshot; evidence changes make it stale |
+| Accounting | never a source | the source accounting batches close |
+
+The courier payment route is `/courier-payment`; it lists and reconciles provider payments, and its detail page shows only: order, customer, payment status, order status, courier collected, courier delivery charge, courier COD charge, net received and Remove. It shows no order P/L and no pre-collected money. A payment batch is the place to see the order-level snapshot and profit/loss.
+
 ## Why the batch exists
 
 Order money changes after delivery: a courier reports a slightly different collected amount, a refund is recorded, a missing cost snapshot is filled in. If accounting simply read live order figures, a figure could change after someone had reported it. A payment batch therefore stores what was true when it was closed, and requires an explicit re-sync to adopt a change.

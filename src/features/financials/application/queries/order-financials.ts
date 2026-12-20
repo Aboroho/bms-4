@@ -38,6 +38,7 @@ export const ORDER_FINANCIAL_SELECT = {
       sourceKey: true,
       externalRef: true,
       collectedAt: true,
+      metadata: true,
     },
   },
   charges: {
@@ -50,6 +51,7 @@ export const ORDER_FINANCIAL_SELECT = {
       sourceKey: true,
       externalRef: true,
       chargedAt: true,
+      metadata: true,
     },
   },
   refunds: {

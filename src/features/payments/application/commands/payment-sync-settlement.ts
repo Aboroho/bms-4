@@ -7,27 +7,30 @@ import { dec, money } from '@/lib/money';
 import type { SessionUser } from '@/lib/auth/session';
 import type { CourierPaymentConsignment, CourierPaymentSnapshot } from '@/integrations/courier/types';
 import { lockCourierPaymentRow, lockOrderRow } from '@/features/financials/server';
+import { courierCodCharge, courierNetReceived } from '@/features/financials/domain/courier-money';
 import { isValidCourierConsignmentId } from '../queries/payment-summary';
 import { findPaymentBySnapshotId, recomputePaymentTotals, refreshCourierPaymentMatchCounts } from './payment-allocation';
 import type { UnmatchedPaymentReference } from '../queries/payment-reconciliation';
 import { preferredPaymentId, toPaymentStatus } from './payment-sync-normalize';
 import { matchConsignments, apiPaymentLevelCollectedTotal, apiPaymentLevelChargeTotal, validatePaymentSnapshot } from './payment-sync-snapshot';
 function toUnmatchedPaymentReference(consignment: CourierPaymentConsignment, reason: string): UnmatchedPaymentReference {
-  const totalReceived = consignment.collectedAmount === null
-    || consignment.deliveryCharge === null
-    || consignment.codCharge === null
-    ? null
-    : money(dec(consignment.collectedAmount).minus(consignment.deliveryCharge).minus(consignment.codCharge)).toFixed(2);
+  // Unmatched consignments have no local order, so their COD charge is derived
+  // from the courier's own collected amount and delivery charge — never read from
+  // the provider's COD field, which the courier computes differently.
+  const collectedAmount = consignment.collectedAmount === null ? null : money(dec(consignment.collectedAmount));
+  const deliveryCharge = consignment.deliveryCharge === null ? null : money(dec(consignment.deliveryCharge));
+  const codCharge = courierCodCharge(collectedAmount, deliveryCharge);
+  const totalReceived = courierNetReceived(collectedAmount, deliveryCharge, codCharge);
   return {
     invoice: consignment.invoice,
     consignmentId: consignment.consignmentId,
     customerName: consignment.recipientName ?? null,
     customerPhone: consignment.recipientPhone ?? null,
     codAmount: consignment.codAmount ?? null,
-    collectedAmount: consignment.collectedAmount,
-    deliveryCharge: consignment.deliveryCharge,
-    codCharge: consignment.codCharge,
-    totalReceived,
+    collectedAmount: collectedAmount === null ? null : collectedAmount.toFixed(2),
+    deliveryCharge: deliveryCharge === null ? null : deliveryCharge.toFixed(2),
+    codCharge: codCharge === null ? null : codCharge.toFixed(2),
+    totalReceived: totalReceived === null ? null : totalReceived.toFixed(2),
     reason,
   };
 }

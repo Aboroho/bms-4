@@ -299,13 +299,24 @@ async function main() {
    * are scheduler noise, not product defects. A deterministic suite is worth the
    * extra wall-clock time.
    */
-  console.log('• running Playwright — production phase (desktop + mobile, @courier skipped)');
-  const phase1 = spawnSync('npx', ['playwright', 'test', '--grep-invert', '@courier', '--workers=1'], {
+  // `E2E_GREP` narrows the production phase to matching titles for a fast
+  // targeted rerun; the courier phase is skipped because a filter usually
+  // names one production spec.
+  const grep = process.env.E2E_GREP;
+  const projectFilter = process.env.E2E_PROJECT ? ['--project', process.env.E2E_PROJECT] : [];
+  console.log(`• running Playwright — production phase (desktop + mobile, @courier skipped)${grep ? ` [grep: ${grep}]` : ''}`);
+  const phase1Args = ['playwright', 'test', '--grep-invert', '@courier', '--workers=1', ...projectFilter];
+  if (grep) phase1Args.push('--grep', grep);
+  const phase1 = spawnSync('npx', phase1Args, {
     cwd: ROOT,
     stdio: 'inherit',
     env: testEnv,
   });
   const phase1Status = phase1.status ?? 1;
+  if (grep) {
+    process.exitCode = phase1Status;
+    return;
+  }
 
   /*
    * Phase 2 — demo courier: `isCourierDemoAllowed()` is gated on

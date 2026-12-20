@@ -9,8 +9,9 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EmptyState } from '@/components/ui/empty-state';
-import { ReAddPaymentOrderButton, RemovePaymentOrderButton } from '@/features/payments/ui/components//allocate-dialog';
-import { PaymentWarningChips, ResyncCourierPaymentButton, VerifyPaymentButton } from '@/features/payments/ui/components//payment-sync-dialogs';
+import { RemovePaymentOrderButton } from '@/features/payments/ui/components/allocate-dialog';
+import { AddDeliveryChargeButton } from '@/features/payments/ui/components/delivery-charge-dialog';
+import { PaymentWarningChips, ResyncCourierPaymentButton, VerifyPaymentButton } from '@/features/payments/ui/components/payment-sync-dialogs';
 import { getCourierPayment, getCourierPaymentReconciliationDetails, paymentWarnings } from '@/features/payments/server';
 import { dec, formatMoney, money, type Decimal } from '@/lib/money';
 import { formatDateTime } from '@/lib/dates';
@@ -22,13 +23,21 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
   return { title: payment ? `Courier Payment ${payment.paymentId}` : 'Courier Payment' };
 }
 
+/**
+ * Courier payment reconciliation.
+ *
+ * This page compares what each consignment reported to the courier (its COD
+ * amount) with what the payment statement says, using only values recorded
+ * against this provider and this payment. Order profit/loss and the full
+ * order-level money snapshot belong to the payment batch page.
+ */
 export default async function CourierPaymentDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('payments.view');
   const { id } = await params;
   const payment = await loadOr404(() => getCourierPayment(id));
   const reconciliation = await getCourierPaymentReconciliationDetails(payment.id);
-  const matchedAssociations = payment.associations.filter((association) => association.isIncluded);
-  const removedAssociations = payment.associations.filter((association) => !association.isIncluded);
+  const matchedAssociations = payment.associations.filter((association) => association.isActive && association.isIncluded);
+  const removedAssociations = payment.associations.filter((association) => !association.isActive);
   const matchedCount = matchedAssociations.length;
   const removedCount = removedAssociations.length;
   const unmatchedCount = Math.max(reconciliation.unmatchedRows.length, payment.unmatchedOrderCount ?? 0);
@@ -42,39 +51,20 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
   const canVerify = user.isAdministrator || user.permissions.has('payments.create');
   const canResync = user.isAdministrator || user.permissions.has('payments.sync');
 
-  const matchedOrderProjection = matchedAssociations.length === 0 ? null : {
-    collected: money(sumMoney(matchedAssociations.map((association) => association.reconciliationDisplay.courierCollected))),
-    received: money(sumMoney(matchedAssociations.map((association) => association.reconciliationDisplay.receivedFromCourier))),
-    deliveryCharge: money(sumMoney(matchedAssociations.map((association) => association.reconciliationDisplay.deliveryCharge))),
-    codCharge: money(sumMoney(matchedAssociations.map((association) => association.reconciliationDisplay.codCharge))),
-    otherCharge: money(sumMoney(matchedAssociations.map((association) => association.financials.courierOtherCharges))),
-    returnCharge: money(sumMoney(matchedAssociations.map((association) => association.financials.courierReturnCharges))),
+  const sumReported = (values: Array<Decimal | null>): { total: Decimal | null; complete: boolean } => {
+    const reported = values.filter((value): value is Decimal => value !== null);
+    if (reported.length === 0) return { total: null, complete: true };
+    return { total: money(sumMoney(reported)), complete: reported.length === values.length };
   };
-  const displayedCollected = payment.apiTotalCollected ?? matchedOrderProjection?.collected ?? null;
-  const collectedSource = payment.apiTotalCollected !== null
-    ? 'Courier API · read-only'
-    : matchedOrderProjection
-      ? 'Matched order projection · read-only'
-      : 'Not reported by API';
-  const recordedReceived = !payment.isVerified && dec(payment.amount).greaterThan(0) ? payment.amount : null;
-  const apiReceived = payment.apiTotalReceived ?? recordedReceived ?? matchedOrderProjection?.received ?? null;
-  const apiReceivedSource = payment.apiTotalReceived !== null
-    ? 'Courier API'
-    : recordedReceived !== null
-      ? 'Recorded amount'
-      : matchedOrderProjection
-        ? 'Matched order projection'
-        : 'Not reported';
-  const displayedCharges = {
-    deliveryCharge: payment.deliveryCharge ?? matchedOrderProjection?.deliveryCharge ?? null,
-    codCharge: payment.codCharge ?? matchedOrderProjection?.codCharge ?? null,
-    otherCharge: payment.otherCharge ?? matchedOrderProjection?.otherCharge ?? null,
-    returnCharge: payment.returnCharge ?? matchedOrderProjection?.returnCharge ?? null,
-  };
-  const deductions = money(sumMoney(Object.values(displayedCharges)));
-  const chargeSource = (reported: Decimal | null, projected: Decimal | null) =>
-    reported !== null ? 'Courier API' : projected !== null ? 'Matched order' : 'Not reported';
+  const collected = sumReported(matchedAssociations.map((association) => association.reconciliationDisplay.collected));
+  const netReceived = sumReported(matchedAssociations.map((association) => association.reconciliationDisplay.netReceived));
+  const deliveryCharge = sumReported(matchedAssociations.map((association) => association.reconciliationDisplay.deliveryCharge));
+  const codCharge = sumReported(matchedAssociations.map((association) => association.reconciliationDisplay.codCharge));
+  const otherCharge = sumReported(matchedAssociations.map((association) => money(association.financials.courierOtherCharges)));
+  const returnCharge = sumReported(matchedAssociations.map((association) => money(association.financials.courierReturnCharges)));
+  const chargeTotal = money(sumMoney([deliveryCharge.total, codCharge.total, otherCharge.total, returnCharge.total]));
   const warnings = paymentWarnings({ ...payment, unmatchedOrderCount: unmatchedCount });
+  const provisionalCount = matchedAssociations.filter((association) => association.reconciliationDisplay.deliveryProvisional).length;
 
   return (
     <div className="space-y-5">
@@ -103,7 +93,7 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
             </div>
           </div>
         }
-        breadcrumbs={[{ label: 'Courier Payment', href: '/payments' }, { label: payment.paymentId }]}
+        breadcrumbs={[{ label: 'Courier Payment', href: '/courier-payment' }, { label: payment.paymentId }]}
         actions={
           <div className="flex flex-wrap gap-2">
             {canVerify && (!payment.isVerified || payment.status === 'UNVERIFIED') ? <VerifyPaymentButton paymentId={payment.id} /> : null}
@@ -123,45 +113,47 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
         </div>
       ) : null}
 
-      <h2 className="text-sm font-semibold">Payment Summary</h2>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+      <h2 className="text-sm font-semibold">Courier reconciliation</h2>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <ReconciliationCard
           title="Collected reconciliation"
-          courierLabel="Courier Collected"
-          ordersLabel="Orders Collected"
-          courierValue={displayedCollected}
+          courierLabel="Courier collected"
+          ordersLabel="Orders collected"
+          courierValue={collected.total}
           ordersValue={payment.financialSummary.ordersCollected}
-          courierSource={collectedSource}
+          courierSource={collected.complete ? 'Courier API · per-consignment COD amount' : 'Courier API · some consignments not reported'}
         />
         <ReconciliationCard
-          title="Received reconciliation"
-          courierLabel="Courier Received"
-          ordersLabel="Orders Received"
-          courierValue={apiReceived}
+          title="Net received reconciliation"
+          courierLabel="Courier net received"
+          ordersLabel="Orders received"
+          courierValue={netReceived.total}
           ordersValue={payment.financialSummary.ordersReceived}
-          courierSource={apiReceivedSource}
+          courierSource={netReceived.complete ? 'Collected − delivery charge − COD charge' : 'Needs every consignment’s delivery and COD charge'}
         />
         <Card>
           <CardHeader className="pb-1"><CardTitle className="text-xs font-medium uppercase text-muted-foreground">Courier charges</CardTitle></CardHeader>
           <CardContent className="space-y-1 text-xs">
             {([
-              ['Delivery charge', displayedCharges.deliveryCharge, payment.deliveryCharge, matchedOrderProjection?.deliveryCharge ?? null],
-              ['COD charge', displayedCharges.codCharge, payment.codCharge, matchedOrderProjection?.codCharge ?? null],
-              ['Other charge', displayedCharges.otherCharge, payment.otherCharge, matchedOrderProjection?.otherCharge ?? null],
-              ['Return charge', displayedCharges.returnCharge, payment.returnCharge, matchedOrderProjection?.returnCharge ?? null],
-            ] as Array<[string, Decimal | null, Decimal | null, Decimal | null]>).map(([label, value, reported, projected]) => (
+              ['Delivery charge', deliveryCharge, provisionalCount > 0 ? `${provisionalCount} provisional` : 'Courier API'],
+              ['COD charge', codCharge, '1% of (collected − delivery), rounded half-up'],
+              ['Other charge', otherCharge, 'Courier API'],
+              ['Return charge', returnCharge, 'Courier API'],
+            ] as Array<[string, { total: Decimal | null; complete: boolean }, string]>).map(([label, value, note]) => (
               <p key={label} className="flex justify-between gap-2">
                 <span className="text-muted-foreground">
                   {label}
-                  <span className="block text-[10px]">{chargeSource(reported, projected)}</span>
+                  <span className="block text-[10px]">{note}</span>
                 </span>
-                <span className="tabular-nums">{value === null ? 'Not reported' : formatMoney(value)}</span>
+                <span className="tabular-nums">
+                  {value.total === null ? 'Not reported' : `${value.complete ? '' : '≥ '}${formatMoney(value.total)}`}
+                </span>
               </p>
             ))}
             <p className="flex justify-between border-t pt-1 font-medium">
-              <span>Total</span><span className="tabular-nums">{formatMoney(deductions)}</span>
+              <span>Total</span><span className="tabular-nums">{formatMoney(chargeTotal)}</span>
             </p>
-            <p className="text-[10px] text-muted-foreground">Missing API totals use the included matched-order projection; unmatched rows remain excluded.</p>
+            <p className="text-[10px] text-muted-foreground">Only this payment&apos;s consignment charges are shown; a missing value is never treated as zero.</p>
           </CardContent>
         </Card>
         <Card>
@@ -169,17 +161,11 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
           <CardContent className="space-y-1 text-sm">
             <CountRow label="Total reported" value={totalOrderCount} />
             <CountRow label="Matched and included" value={matchedCount} />
-            <CountRow label="Removed from totals" value={removedCount} />
+            <CountRow label="Removed" value={removedCount} />
             <CountRow label="Unmatched" value={unmatchedCount} />
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-1"><CardTitle className="text-xs font-medium uppercase text-muted-foreground">Payment P/L</CardTitle></CardHeader>
-          <CardContent>
-            <p className={`text-xl font-semibold tabular-nums ${payment.financialSummary.profitLossAmount.lessThan(0) ? 'text-destructive' : 'text-success'}`}>
-              {formatMoney(payment.financialSummary.profitLossAmount)}
+            <p className="pt-1 text-[10px] text-muted-foreground">
+              Only exact consignment matches count. The courier payment reconciles the courier statement; the payment batch owns the order-level snapshot and P/L.
             </p>
-            <p className="mt-1 text-[11px] text-muted-foreground">Sum of included matched orders’ individual shared P/L only.</p>
           </CardContent>
         </Card>
       </div>
@@ -208,7 +194,6 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
                   paymentId={payment.id}
                   associations={matchedAssociations}
                   canMatch={canMatch}
-                  included
                 />
               )}
             </CardContent>
@@ -225,21 +210,16 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
                 <EmptyState
                   icon={Wallet}
                   title="No removed matches"
-                  description="Removing an order changes only its inclusion state. Its exact match, consignment ID, and order remain attached to this payment."
+                  description="Removing an order keeps the match as history. The order stays in its payment batch; only this courier payment stops counting it."
                 />
               ) : (
-                <PaymentOrdersTable
-                  paymentId={payment.id}
-                  associations={removedAssociations}
-                  canMatch={canMatch}
-                  included={false}
-                />
+                <RemovedOrdersTable associations={removedAssociations} />
               )}
             </CardContent>
           </Card>
         </TabsContent>
 
-        <TabsContent value="unmatched">
+<TabsContent value="unmatched">
           <Card>
             <CardHeader><CardTitle className="text-base">Unmatched courier consignments</CardTitle></CardHeader>
             <CardContent className="space-y-2">
@@ -296,28 +276,13 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
               )}
             </CardContent>
           </Card>
+        
         </TabsContent>
       </Tabs>
 
-      {payment.replaced.length > 0 ? (
-        <Card>
-          <CardHeader><CardTitle className="text-base">Association history</CardTitle></CardHeader>
-          <CardContent className="space-y-1.5">
-            {payment.replaced.map((entry) => (
-              <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs text-muted-foreground">
-                <span>
-                  <Link href={`/orders/${entry.order.id}`} className="font-mono underline-offset-2 hover:underline">{entry.order.code}</Link>{' '}
-                  no longer matched to this payment
-                </span>
-                <span>
-                  {entry.actorName ?? 'System'} · {entry.replacedAt ? formatDateTime(entry.replacedAt) : '—'}
-                  {entry.replacedReason ? ` · ${entry.replacedReason}` : ''}
-                </span>
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-      ) : null}
+      <p className="text-[11px] text-muted-foreground">
+        Courier payment figures come from this provider&apos;s own consignment records. Order collections, pre-collected money, other providers&apos; payments and payment-batch totals are never mixed into this page.
+      </p>
     </div>
   );
 }
@@ -328,35 +293,30 @@ function PaymentOrdersTable({
   paymentId,
   associations,
   canMatch,
-  included,
 }: {
   paymentId: string;
   associations: PaymentAssociationDetail[];
   canMatch: boolean;
-  included: boolean;
 }) {
   return (
     <div className="overflow-x-auto">
       <Table>
         <TableHeader>
           <TableRow className="bg-muted/40 hover:bg-muted/40">
-            <TableHead className="pl-6">Order ID / code</TableHead>
+            <TableHead className="pl-6">Order ID</TableHead>
             <TableHead>Customer</TableHead>
             <TableHead>Payment status</TableHead>
             <TableHead>Order status</TableHead>
-            <TableHead className="text-right">Pre-collected</TableHead>
             <TableHead className="text-right">Courier collected</TableHead>
-            <TableHead className="text-right">Courier delivery</TableHead>
-            <TableHead className="text-right">Courier COD</TableHead>
-            <TableHead className="text-right">Received from courier</TableHead>
-            <TableHead className="pr-6 text-right">Individual P/L</TableHead>
-            {canMatch ? <TableHead className="pr-6 text-right">Inclusion</TableHead> : null}
+            <TableHead className="text-right">Courier delivery charge</TableHead>
+            <TableHead className="text-right">Courier COD charge</TableHead>
+            <TableHead className="text-right">Net received</TableHead>
+            {canMatch ? <TableHead className="pr-6 text-right">Action</TableHead> : null}
           </TableRow>
         </TableHeader>
         <TableBody>
           {associations.map((association) => {
-            const profit = association.financials.profitLoss;
-            const reconciliationDisplay = association.reconciliationDisplay;
+            const display = association.reconciliationDisplay;
             return (
               <TableRow key={association.id}>
                 <TableCell className="pl-6">
@@ -366,13 +326,6 @@ function PaymentOrdersTable({
                   <p className="break-all text-[11px] text-muted-foreground">
                     Consignment {association.order.consignment?.consignmentId ?? 'ID unavailable'}
                   </p>
-                  {!included && association.inclusionReason ? (
-                    <p className="mt-1 max-w-sm text-[11px] text-muted-foreground">
-                      Removed by {association.inclusionActorName ?? 'staff'}
-                      {association.inclusionChangedAt ? ` · ${formatDateTime(association.inclusionChangedAt)}` : ''}
-                      {` · ${association.inclusionReason}`}
-                    </p>
-                  ) : null}
                 </TableCell>
                 <TableCell className="text-sm">
                   <p>{association.order.customerName}</p>
@@ -381,7 +334,9 @@ function PaymentOrdersTable({
                     {association.order.deliveryDistrict ? `District: ${association.order.deliveryDistrict}` : 'District not recorded'}
                   </p>
                 </TableCell>
-                <TableCell><StatusBadge status={association.order.settlementStatus} /></TableCell>
+                <TableCell>
+                  <StatusBadge status={association.order.settlementStatus} />
+                </TableCell>
                 <TableCell>
                   <StatusBadge status={association.order.status} />
                   <p className="mt-1 text-[11px] text-muted-foreground">
@@ -389,45 +344,52 @@ function PaymentOrdersTable({
                   </p>
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
-                  {formatMoney(sumMoney(association.order.collections.filter((collection) => collection.source !== 'COURIER').map((collection) => collection.amount)))}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {formatMoney(reconciliationDisplay.courierCollected)}
+                  {display.collected === null ? (
+                    <span className="text-muted-foreground">Not reported</span>
+                  ) : (
+                    formatMoney(display.collected)
+                  )}
                   <p className="text-[10px] text-muted-foreground">
-                    {reconciliationDisplay.collectionSource === 'COURIER_API' ? 'Courier API' : 'Matched order'}
+                    {display.cancelled ? 'Cancelled · 0' : display.collected === null ? 'COD amount not reported' : 'API COD amount'}
                   </p>
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
-                  {formatMoney(reconciliationDisplay.deliveryCharge)}
-                  <p className="text-[10px] text-muted-foreground">
-                    {reconciliationDisplay.deliverySource === 'COURIER_API' ? 'Courier API' : 'Matched order'}
-                  </p>
+                  {display.deliveryCharge === null ? (
+                    <span className="text-muted-foreground">Not reported</span>
+                  ) : (
+                    formatMoney(display.deliveryCharge)
+                  )}
+                  {canMatch && display.deliveryCharge === null ? (
+                    <div className="mt-1 flex justify-end">
+                      <AddDeliveryChargeButton paymentId={paymentId} associationId={association.id} orderCode={association.order.code} />
+                    </div>
+                  ) : (
+                    <p className="text-[10px] text-muted-foreground">
+                      {display.deliverySource === 'MANUAL' ? 'Manual · provisional' : display.deliverySource === 'COURIER_API' ? 'Courier API' : 'Provider omitted'}
+                    </p>
+                  )}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
-                  {formatMoney(reconciliationDisplay.codCharge)}
+                  {display.codCharge === null ? (
+                    <span className="text-muted-foreground">Not calculated</span>
+                  ) : (
+                    formatMoney(display.codCharge)
+                  )}
                   <p className="text-[10px] text-muted-foreground">
-                    {reconciliationDisplay.codSource === 'COURIER_API' ? 'Courier API' : 'Matched order'}
+                    {display.codCharge === null ? 'Needs collected and delivery' : 'ROUND_HALF_UP 1%'}
                   </p>
                 </TableCell>
                 <TableCell className="text-right font-medium tabular-nums">
-                  {formatMoney(reconciliationDisplay.receivedFromCourier)}
-                  <p className="text-[10px] font-normal text-muted-foreground">
-                    {reconciliationDisplay.receivedSource === 'COURIER_API' ? 'Courier API' : 'Matched order'}
-                  </p>
-                </TableCell>
-                <TableCell className={`pr-6 text-right font-medium tabular-nums ${profit.lessThan(0) ? 'text-destructive' : ''}`}>
-                  {formatMoney(profit)}
-                  <p className="text-[10px] font-normal text-muted-foreground">
-                    {association.matchedBy === 'AUTOMATIC' ? 'Exact consignment match' : 'Manual match'}
-                  </p>
+                  {display.netReceived === null ? (
+                    <span className="font-normal text-muted-foreground">Empty</span>
+                  ) : (
+                    formatMoney(display.netReceived)
+                  )}
+                  <p className="text-[10px] font-normal text-muted-foreground">Collected − delivery − COD</p>
                 </TableCell>
                 {canMatch ? (
                   <TableCell className="pr-6 text-right">
-                    {included ? (
-                      <RemovePaymentOrderButton paymentId={paymentId} associationId={association.id} orderCode={association.order.code} />
-                    ) : (
-                      <ReAddPaymentOrderButton paymentId={paymentId} associationId={association.id} orderCode={association.order.code} />
-                    )}
+                    <RemovePaymentOrderButton paymentId={paymentId} associationId={association.id} orderCode={association.order.code} />
                   </TableCell>
                 ) : null}
               </TableRow>
@@ -436,8 +398,55 @@ function PaymentOrdersTable({
         </TableBody>
       </Table>
       <p className="px-6 py-2 text-[11px] text-muted-foreground">
-        Missing courier-row values use the matched order projection and are labelled “Matched order”. Received from courier = collected − delivery charge − COD charge.
+        Collected is the courier&apos;s own COD amount for the consignment; a cancelled consignment stores zero. Delivery and COD are blank when the courier has not reported them, and a manual delivery charge is replaced by the courier&apos;s own value on the next sync.
       </p>
+    </div>
+  );
+}
+
+/** Removed associations stay visible with their actor, time and reason. */
+function RemovedOrdersTable({ associations }: { associations: PaymentAssociationDetail[] }) {
+  return (
+    <div className="overflow-x-auto">
+      <Table>
+        <TableHeader>
+          <TableRow className="bg-muted/40 hover:bg-muted/40">
+            <TableHead className="pl-6">Order ID</TableHead>
+            <TableHead>Customer</TableHead>
+            <TableHead>Removed</TableHead>
+            <TableHead>Reason</TableHead>
+            <TableHead className="pr-6 text-right">Still active elsewhere</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {associations.map((association) => (
+            <TableRow key={association.id}>
+              <TableCell className="pl-6">
+                <Link href={`/orders/${association.order.id}`} className="font-mono text-sm underline-offset-2 hover:underline">
+                  {association.order.code}
+                </Link>
+                <p className="break-all text-[11px] text-muted-foreground">
+                  Consignment {association.order.consignment?.consignmentId ?? 'ID unavailable'}
+                </p>
+              </TableCell>
+              <TableCell className="text-sm">
+                <p>{association.order.customerName}</p>
+                <p className="text-[11px] text-muted-foreground">{association.order.customerPhone ?? 'Phone not recorded'}</p>
+              </TableCell>
+              <TableCell className="text-xs text-muted-foreground">
+                {association.actorName ?? 'System'}
+                {association.replacedAt ? (
+                  <span className="block">{formatDateTime(association.replacedAt)}</span>
+                ) : null}
+              </TableCell>
+              <TableCell className="max-w-sm text-xs text-muted-foreground">{association.replacedReason ?? association.inclusionReason ?? '—'}</TableCell>
+              <TableCell className="pr-6 text-right text-xs text-muted-foreground">
+                Order and payment-batch membership kept
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
     </div>
   );
 }

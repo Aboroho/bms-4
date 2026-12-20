@@ -205,7 +205,7 @@ const BOTTOM_NAV_PRIORITY = [
   { href: '/products', label: 'Products' },
   { href: '/purchases', label: 'Buying' },
   { href: '/customers', label: 'People' },
-  { href: '/payments', label: 'Payments' },
+  { href: '/courier-payment', label: 'Payments' },
   { href: '/reports', label: 'Reports' },
 ] as const;
 

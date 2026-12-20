@@ -13,7 +13,7 @@ const PAGES: Array<[path: string, marker: RegExp]> = [
   ['/products', /products/i],
   ['/inventory', /inventory/i],
   ['/purchases', /purchases/i],
-  ['/payments', /courier payment/i],
+  ['/courier-payment', /courier payment/i],
   ['/returns', /returns/i],
   ['/inventory/racks/ready-parcel', /ready parcel/i],
   ['/customers', /customers/i],

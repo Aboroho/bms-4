@@ -64,7 +64,7 @@ export function RecordPaymentDialog({ providers }: { providers: string[] }) {
         toast.success('Courier payment recorded.');
         setOpen(false);
         reset();
-        router.push(`/payments/${result.data.id}`);
+        router.push(`/courier-payment/${result.data.id}`);
       } else {
         toast.error(result.fieldErrors ? Object.values(result.fieldErrors).flat()[0] ?? result.error : result.error);
       }

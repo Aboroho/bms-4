@@ -170,6 +170,8 @@ export const API_ACTIONS: Record<string, ApiActionHandler> = {
   'payments/import-provider-payment': Payments.importCourierPaymentAction,
   'payments/verify-provider-payment': Payments.verifyCourierPaymentAction,
   'payments/resync-provider-payment': Payments.resyncCourierPaymentAction,
+  'payments/add-delivery-charge': Payments.addDeliveryChargeAction,
+  'payments/remove-order': Payments.removePaymentOrderAction,
 
   'reports/queue-export': (input, user) => scopedExportInput(input, user),
   'reports/process-export-queue': Reports.processExportQueueAction,

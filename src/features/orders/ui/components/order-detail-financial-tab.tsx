@@ -115,7 +115,7 @@ export function OrderDetailFinancialTab({
                   <p key={association.id} className="flex items-center justify-between gap-2 text-[11px]">
                     <span>
                       {association.courierPayment ? (
-                        <Link href={`/payments/${association.courierPayment.id}`} className="font-mono underline-offset-2 hover:underline">
+                        <Link href={`/courier-payment/${association.courierPayment.id}`} className="font-mono underline-offset-2 hover:underline">
                           Courier · {association.courierPayment.paymentId}
                         </Link>
                       ) : 'Payment record'}
