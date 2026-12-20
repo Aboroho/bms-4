@@ -2,7 +2,6 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Package, PackageCheck, Pencil, Truck } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
-import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -14,8 +13,8 @@ import { PurchaseActions } from '@/features/purchases/ui/components//purchase-ac
 import { ExtraReceivedForm } from '@/features/purchases/ui/components//extra-received-form';
 import { ReceiptCorrectionForm } from '@/features/purchases/ui/components//receipt-correction-form';
 import { DeleteReceiptButton, ReceiptItemEditor } from '@/features/purchases/ui/components//receipt-management';
-import { getPurchaseDetail } from '@/features/purchases/server';
-import { pendingOf, receivedValueOf } from '@/features/purchases/shared';
+import { getPurchaseDetail, loadPurchaseDetailPage } from '@/features/purchases/server';
+import { pendingOf } from '@/features/purchases/shared';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
 import { formatMoney } from '@/lib/money';
 import { formatDate, formatDateTime } from '@/lib/dates';
@@ -35,59 +34,25 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 export default async function PurchaseDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('purchases.view');
   const { id } = await params;
-  const purchase = await loadOr404(() => getPurchaseDetail(id, user));
-  const showCosts = user.isAdministrator || user.permissions.has('costs.view');
-  const isClosed = purchase.status === 'COMPLETE' || purchase.status === 'CANCELLED';
-  const canReceive = (user.isAdministrator || user.permissions.has('purchases.receive')) && !isClosed;
-  const canEdit = (user.isAdministrator || user.permissions.has('purchases.edit')) && !isClosed;
-  const canComplete = (user.isAdministrator || user.permissions.has('purchases.complete')) && !isClosed;
-  const canCancel = (user.isAdministrator || user.permissions.has('purchases.cancel')) && !isClosed;
-  /*
-   * Extra received is the one correction that survives Complete (policy §3.6),
-   * and only opens once every ordered unit has arrived (§3.3.2).
-   */
-  const canAdjustExtra =
-    (user.isAdministrator || user.permissions.has('purchases.extra_received')) &&
-    purchase.status !== 'CANCELLED' &&
-    purchase.lines.every((line) => pendingOf(line) === 0 && line.lostQuantity === 0);
-  const extraUnits = purchase.lines.reduce((total, line) => total + line.extraReceivedQuantity, 0);
-  const hasExtra = extraUnits !== 0;
-  const canCorrectReceipt = (user.isAdministrator || user.permissions.has('purchases.receive')) && !isClosed;
-  // Available stock at the purchase's store is the only quantity a receipt
-  // correction may take back from the saleable bucket.
-  const availableRows = canCorrectReceipt
-    ? await prisma.inventoryBalance.findMany({
-        where: { storeId: purchase.storeId, bucket: 'AVAILABLE', stockItemId: { in: purchase.lines.map((line) => line.stockItemId) } },
-        select: { stockItemId: true, quantity: true },
-      })
-    : [];
-  const availableByItem = new Map(availableRows.map((row) => [row.stockItemId, row.quantity]));
-  const correctionLines = purchase.receipts
-    .filter((receipt) => !receipt.deletedAt)
-    .flatMap((receipt) => receipt.lines
-      .filter((line) => !line.deletedAt && !line.isExtraReceived)
-      .map((line) => ({
-        id: line.id,
-        receiptCode: receipt.code,
-        sku: line.snapshotSku,
-        title: line.snapshotTitle,
-        remainingQuantity: line.quantity,
-        available: availableByItem.get(line.stockItemId) ?? 0,
-      })));
-  const receivedValue = receivedValueOf(purchase.receipts);
-  const orderedUnits = purchase.lines.reduce((total, line) => total + line.orderedQuantity, 0);
-  const receivedUnits = purchase.lines.reduce((total, line) => total + line.receivedQuantity, 0);
-  const lostUnits = purchase.lines.reduce((total, line) => total + line.lostQuantity, 0);
-  const pendingUnits = purchase.lines.reduce((total, line) => total + pendingOf(line), 0);
-  const receiptPurchaseLines = purchase.lines.map((line) => ({
-    id: line.id,
-    sku: line.snapshotSku,
-    title: line.snapshotTitle,
-    orderedQuantity: line.orderedQuantity,
-    receivedQuantity: line.receivedQuantity,
-    lostQuantity: line.lostQuantity,
-    unitCost: showCosts ? (line.unitCost?.toString() ?? null) : null,
-  }));
+  const {
+    purchase,
+    showCosts,
+    canReceive,
+    canEdit,
+    canComplete,
+    canCancel,
+    canAdjustExtra,
+    canCorrectReceipt,
+    extraUnits,
+    hasExtra,
+    correctionLines,
+    receivedValue,
+    orderedUnits,
+    receivedUnits,
+    lostUnits,
+    pendingUnits,
+    receiptPurchaseLines,
+  } = await loadOr404(() => loadPurchaseDetailPage(id, user));
 
   return (
     <div className="space-y-5">
