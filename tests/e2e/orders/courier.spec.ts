@@ -13,7 +13,7 @@ import { createShippingOrder, changeOrderStatusViaUi } from '../helpers/ui';
 test.describe('Courier booking (demo provider)', () => {
   test.setTimeout(150_000);
 
-  test('courier booking records a consignment without touching order status', async ({ page }) => {
+  test('courier booking records a consignment without touching order status @courier', async ({ page }) => {
     await ensureDemoCourierAccount();
     const stores = await seedStoresDb();
     const main = stores.find((s) => s.code === 'MAIN')!;

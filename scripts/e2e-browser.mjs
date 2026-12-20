@@ -11,13 +11,19 @@
  *    disposable database only.
  * 4. Builds the production bundle against the same database and serves it
  *    on 127.0.0.1:3100.
- * 5. Runs `playwright test` (desktop + mobile projects), then tears
- *    everything down.
+ * 5. Production phase: runs every Playwright spec except @courier (desktop +
+ *    mobile projects).
+ * 6. Courier phase: the demo courier provider is gated to NODE_ENV=
+ *    development at build time (never offered in production, by design), so
+ *    the server is restarted under `next dev` and only the @courier specs
+ *    run there. A marker file forces a production rebuild on the next run
+ *    because `next dev` rewrites `.next`.
+ * 7. Tears everything down (server group, embedded PostgreSQL).
  *
  *   node scripts/e2e-browser.mjs [--skip-build] [--skip-setup]
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { brotliDecompressSync } from 'node:zlib';
 import { createServer } from 'node:net';
 import { randomUUID as _randomUUID } from 'node:crypto';
@@ -192,21 +198,28 @@ async function resetAuthState(databaseUrl) {
 let pg = null;
 let next = null;
 
-async function shutdown() {
-  if (next) {
-    try {
-      process.kill(-next.pid, 'SIGTERM');
-    } catch {
-      next.kill('SIGTERM');
-    }
-    await new Promise((r) => setTimeout(r, 2_000));
-    try {
-      process.kill(-next.pid, 'SIGKILL');
-    } catch {
-      // already gone
-    }
-    next = null;
+/** `.next` built by `next dev` cannot serve `next start` — track contamination. */
+const DEV_MARKER = join(ROOT, '.next', '.e2e-dev-phase');
+
+/** Stops the running web server process group (SIGTERM, then SIGKILL). */
+async function stopServer() {
+  if (!next) return;
+  try {
+    process.kill(-next.pid, 'SIGTERM');
+  } catch {
+    next.kill('SIGTERM');
   }
+  await new Promise((r) => setTimeout(r, 2_000));
+  try {
+    process.kill(-next.pid, 'SIGKILL');
+  } catch {
+    // already gone
+  }
+  next = null;
+}
+
+async function shutdown() {
+  await stopServer();
   if (pg) {
     try {
       await pg.stop();
@@ -253,9 +266,10 @@ async function main() {
     NODE_ENV: 'production',
   };
 
-  if (!skipBuild) {
+  if (!skipBuild || existsSync(DEV_MARKER)) {
     console.log('• building production bundle');
     run('npm', ['run', 'build'], serverEnv);
+    rmSync(DEV_MARKER, { force: true });
   }
 
   if (!(await portFree(WEB_PORT))) throw new Error(`port ${WEB_PORT} is in use`);
@@ -269,20 +283,52 @@ async function main() {
   });
   await waitForHttp(`http://127.0.0.1:${WEB_PORT}/login`);
 
-  console.log('• running Playwright (desktop + mobile)');
-  const playwright = spawnSync('npx', ['playwright', 'test'], {
+  const testEnv = {
+    ...process.env,
+    ...serverEnv,
+    E2E_BASE: `http://127.0.0.1:${WEB_PORT}`,
+    E2E_DATABASE_URL: DATABASE_URL,
+    E2E_CHROMIUM: CHROMIUM_PATH,
+    E2E_AL_LIBS: AL_LIBS,
+  };
+
+  console.log('• running Playwright — production phase (desktop + mobile, @courier skipped)');
+  const phase1 = spawnSync('npx', ['playwright', 'test', '--grep-invert', '@courier'], {
     cwd: ROOT,
     stdio: 'inherit',
-    env: {
-      ...process.env,
-      ...serverEnv,
-      E2E_BASE: `http://127.0.0.1:${WEB_PORT}`,
-      E2E_DATABASE_URL: DATABASE_URL,
-      E2E_CHROMIUM: CHROMIUM_PATH,
-      E2E_AL_LIBS: AL_LIBS,
-    },
+    env: testEnv,
   });
-  process.exitCode = playwright.status ?? 1;
+  const phase1Status = phase1.status ?? 1;
+
+  /*
+   * Phase 2 — demo courier: `isCourierDemoAllowed()` is gated on
+   * NODE_ENV === 'development' *at build time*, so a production bundle can
+   * never offer the demo provider (by design). The courier specs therefore
+   * run against `next dev` in a second phase. `next dev` rewrites `.next`,
+   * so the marker above forces a rebuild on the next production run.
+   */
+  console.log('• switching to development server for @courier specs');
+  await stopServer();
+  mkdirSync(ROOT, { recursive: true });
+  const devEnv = { ...serverEnv };
+  delete devEnv.NODE_ENV; // next dev sets development itself
+  devEnv.NODE_OPTIONS = '--max-old-space-size=1536';
+  next = spawn('npx', ['next', 'dev', '-p', String(WEB_PORT), '-H', '127.0.0.1'], {
+    cwd: ROOT,
+    env: { ...process.env, ...devEnv },
+    stdio: ['ignore', 'inherit', 'inherit'],
+    detached: true,
+  });
+  await waitForHttp(`http://127.0.0.1:${WEB_PORT}/login`, 180_000);
+  console.log('• running Playwright — courier phase (@courier on dev server)');
+  const { NODE_ENV: _phase1NodeEnv, ...phase2Env } = testEnv;
+  const phase2 = spawnSync('npx', ['playwright', 'test', '--grep', '@courier'], {
+    cwd: ROOT,
+    stdio: 'inherit',
+    env: phase2Env,
+  });
+  writeFileSync(DEV_MARKER, String(Date.now()));
+  process.exitCode = phase1Status | (phase2.status ?? 1);
 }
 
 try {
