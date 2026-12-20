@@ -1,16 +1,15 @@
 import { requireUser, getStoreContext } from '@/lib/auth/session';
 import { getSettings } from '@/lib/settings';
-import { prisma } from '@/lib/db';
 import { AppShell } from '@/components/layout/app-shell';
 import { visibleGroups } from '@/features/auth/ui/navigation';
-import { notificationVisibilityWhere } from '@/lib/notifications';
+import { unresolvedNotificationCount } from '@/features/notifications/server';
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   const user = await requireUser();
   const [context, settings, unread] = await Promise.all([
     getStoreContext(),
     getSettings(),
-    prisma.notification.count({ where: { isResolved: false, ...notificationVisibilityWhere(user) } }),
+    unresolvedNotificationCount(user),
   ]);
 
   const groups = visibleGroups(user.permissions, user.isAdministrator);

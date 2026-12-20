@@ -1,7 +1,5 @@
 import 'server-only';
 
-import type { Prisma } from '@prisma/client';
-import type { SessionUser } from '@/lib/auth/session';
 import type { Tx } from '@/lib/db';
 import { prisma } from '@/lib/db';
 
@@ -103,29 +101,5 @@ export async function resolveNotificationTx(tx: Tx, code: string, entityId: stri
   await tx.notification.updateMany({
     where: { code, entityId: entityId ?? null, isResolved: false },
     data: { isResolved: true, resolvedAt: new Date() },
-  });
-}
-
-export function notificationVisibilityWhere(user: Pick<SessionUser, 'isAdministrator' | 'storeIds' | 'permissions'>): Prisma.NotificationWhereInput {
-  if (user.isAdministrator) return {};
-  return {
-    AND: [
-      { OR: [{ storeId: null }, { storeId: { in: user.storeIds } }] },
-      { OR: [{ requiredPermission: null }, { requiredPermission: { in: [...user.permissions] } }] },
-    ],
-  };
-}
-
-export async function listNotifications(user: SessionUser, limit = 20) {
-  return prisma.notification.findMany({
-    where: { isResolved: false, ...notificationVisibilityWhere(user) },
-    orderBy: [{ severity: 'desc' }, { createdAt: 'desc' }],
-    take: limit,
-  });
-}
-
-export async function unreadNotificationCount(user: SessionUser): Promise<number> {
-  return prisma.notification.count({
-    where: { isRead: false, isResolved: false, ...notificationVisibilityWhere(user) },
   });
 }

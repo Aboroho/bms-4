@@ -29,7 +29,7 @@ import { listUsers, listRoles, listStores, listEmployees } from '@/features/admi
 import { listCatalogueSettings } from '@/features/settings/server';
 import { getCourierSettings, recentCourierEvents, demoParcelsAwaitingEvent } from '@/features/courier/server';
 import { getSettings } from '@/lib/settings';
-import { listNotifications } from '@/lib/notifications';
+import { listNotifications } from '@/features/notifications/server';
 import { getOrderWarnings, getInventoryWarnings } from '@/lib/warnings';
 import { needsCourierSetup } from '@/integrations/courier';
 import { INTERNAL_STATUS_LABELS } from '@/features/orders/shared';

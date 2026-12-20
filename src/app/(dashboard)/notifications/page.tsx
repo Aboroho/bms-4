@@ -1,7 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { requireUser } from '@/lib/auth/session';
-import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Badge } from '@/components/ui/badge';
@@ -9,18 +8,13 @@ import { Card, CardContent } from '@/components/ui/card';
 import { formatRelative } from '@/lib/dates';
 import { BellRing, CheckCircle2 } from 'lucide-react';
 import { NotificationActions } from '@/features/notifications/ui/components//notification-actions';
-import { notificationVisibilityWhere } from '@/lib/notifications';
+import { listNotificationsPage } from '@/features/notifications/server';
 
 export const metadata: Metadata = { title: 'Notifications' };
 
 export default async function NotificationsPage() {
   const user = await requireUser();
-  const notifications = await prisma.notification.findMany({
-    where: { isResolved: false, ...notificationVisibilityWhere(user) },
-    orderBy: [{ severity: 'desc' }, { createdAt: 'desc' }],
-    take: 100,
-    select: { id: true, title: true, body: true, severity: true, link: true, code: true, createdAt: true, isRead: true },
-  });
+  const notifications = await listNotificationsPage(user);
 
   return (
     <div className="space-y-5">
