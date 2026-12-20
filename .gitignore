@@ -37,3 +37,6 @@ npm-debug.log*
 /.cache
 # Legacy local embedded-database data; keep out of source control if present.
 /.wasm-mysql
+
+# performance run artifacts (generated, not source)
+/perf-artifacts
