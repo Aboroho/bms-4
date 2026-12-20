@@ -74,8 +74,23 @@ export function toActionResult(error: unknown): { ok: false; error: string; code
   if (isDomainError(error)) {
     return { ok: false, error: error.message, code: error.code, fieldErrors: error.fieldErrors, details: error.details };
   }
+  /*
+   * requireUser()/requirePermission() redirect a missing or expired session to
+   * /login by throwing Next's redirect error (digest "NEXT_REDIRECT;…").
+   * Swallowing it here turned every unauthenticated call into a generic
+   * INTERNAL failure and left the client on a dead page — re-throw so the
+   * action performs the redirect, exactly like a page load would.
+   */
+  if (isNextRedirectError(error)) throw error;
   console.error('[unhandled action error]', error);
   return { ok: false, error: 'Something went wrong. Please try again.', code: 'INTERNAL' };
+}
+
+/** Next marks redirect() failures with a `NEXT_REDIRECT;…` digest on the Error. */
+function isNextRedirectError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const digest = (error as { digest?: unknown }).digest;
+  return typeof digest === 'string' && digest.startsWith('NEXT_REDIRECT');
 }
 
 export const ok = <T>(data: T): ActionResult<T> => ({ ok: true, data });

@@ -78,7 +78,7 @@ async function advance(orderId: string, statuses: Array<'CONFIRMED' | 'DISPATCHE
         note: null,
         consignmentId: unique('DEMO-C'),
       });
-      await markOrderDispatched(admin, { orderId, note: `Test ${status}` });
+      await markOrderDispatched(admin, { orderId, note: `Test ${status}`, confirmRackOutWarning: true });
     } else {
       const order = await prisma.order.findUniqueOrThrow({
         where: { id: orderId },
@@ -227,15 +227,19 @@ describe('profit and loss rules', () => {
 
     const rack = await createRack(admin, { storeId, number: 1, idempotencyKey: unique('report-ready-rack') });
     const pending = await prisma.rackPending.findUniqueOrThrow({ where: { storeId_stockItemId: { storeId, stockItemId } } });
+    // A pending rack task blocks the Ready Parcel pick, so the whole seeded
+    // quantity is racked in: 50 in, nothing left pending.
     await applyRackTask(admin, {
       rackId: rack.id,
       stockItemId,
       task: 'IN',
-      quantity: 10,
+      quantity: 50,
       expectedStockVersion: 0,
       expectedPendingVersion: pending.version,
       idempotencyKey: unique('report-ready-rack-in'),
     });
+    expect(await prisma.rackPending.findUniqueOrThrow({ where: { storeId_stockItemId: { storeId, stockItemId } } }))
+      .toMatchObject({ pendingIn: 0, pendingOut: 0 });
 
     const started = await startReadyParcelBatch(admin, { storeId, idempotencyKey: unique('report-ready-start') });
     const batch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: started.batchId } });

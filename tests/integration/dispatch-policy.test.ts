@@ -146,7 +146,9 @@ async function dispatchedOrder(overrides: { quantity?: number; items?: Array<{ i
     : baseOrder({ quantity: overrides.quantity });
   const created = await createOrder(clerk, input);
   await confirmAndBook(created.id);
-  await markOrderDispatched(admin, { orderId: created.id });
+  // Dispatching a Ready-to-dispatch order creates pending rack-out work, so the
+  // UI asks for confirmation; the test confirms it exactly as an operator would.
+  await markOrderDispatched(admin, { orderId: created.id, confirmRackOutWarning: true });
   const lines = await prisma.orderLine.findMany({ where: { orderId: created.id }, orderBy: { position: 'asc' }, select: { id: true } });
   return { id: created.id, lineIds: lines.map((line) => line.id) };
 }
@@ -208,7 +210,7 @@ describe('the dispatch action the courier card calls', () => {
     await expect(markOrderDispatched(withoutPermission, { orderId: created.id })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(await orderStatus(created.id)).toBe('READY_TO_DISPATCH');
 
-    const result = await markOrderDispatched(clerk, { orderId: created.id, note: 'Handed to the courier' });
+    const result = await markOrderDispatched(clerk, { orderId: created.id, note: 'Handed to the courier', confirmRackOutWarning: true });
     expect(result.moved).toBe(1);
     expect(await orderStatus(created.id)).toBe('DISPATCHED');
     expect((await lineStatuses(created.id)).map((line) => line.status)).toEqual(['DISPATCHED']);
@@ -399,7 +401,7 @@ describe('returns, exchanges and money on a dispatched order', () => {
     expect(before.canStartReturn).toBe(false);
 
     await confirmAndBook(created.id);
-    await markOrderDispatched(admin, { orderId: created.id });
+    await markOrderDispatched(admin, { orderId: created.id, confirmRackOutWarning: true });
     expect((await getReturnContext(created.id, admin)).canStartReturn).toBe(true);
 
     // Record what the courier says actually arrived, then take one unit back.
@@ -424,12 +426,13 @@ describe('returns, exchanges and money on a dispatched order', () => {
     const { id } = await dispatchedOrder({ quantity: 1 });
     await recordCollectedAmount(admin, id, '1060.00', 'Courier collected the COD');
 
-    // An online order's money only counts once something was delivered, so a
-    // parcel in flight is neither revenue nor a cost: it nets to zero.
+    // Total Collected is the recorded collection (see computeOrderProfitSnapshot):
+    // money already handed to the courier counts now, while the product cost of a
+    // parcel that is still in flight is not realised, so P/L is the collected money.
     const inFlight = await orderProfitDetail(id);
-    expect(inFlight.totals.collected.toFixed(2)).toBe('0.00');
+    expect(inFlight.totals.collected.toFixed(2)).toBe('1060.00');
     expect(inFlight.totals.productCost.toFixed(2)).toBe('0.00');
-    expect(inFlight.totals.profit.toFixed(2)).toBe('0.00');
+    expect(inFlight.totals.profit.toFixed(2)).toBe('1060.00');
 
     const line = await prisma.orderLine.findFirstOrThrow({ where: { orderId: id } });
     await recordLineStatusChanges(clerk, {
@@ -440,7 +443,9 @@ describe('returns, exchanges and money on a dispatched order', () => {
 
     const delivered = await orderProfitDetail(id);
     expect(delivered.totals.productCost.toFixed(2)).toBe('600.00');
-    expect(delivered.totals.profit.toFixed(2)).toBe('400.00');
+    // 1060 collected − 600 realised cost. The customer-billed delivery charge is
+    // context only and never deducted from shared P/L.
+    expect(delivered.totals.profit.toFixed(2)).toBe('460.00');
   });
 });
 

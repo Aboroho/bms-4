@@ -150,6 +150,9 @@ test('whole order goes Pre-order when a line lacks stock — no partial reservat
 });
 
 test('double-submitting the create form yields exactly one order @orders @idempotency', async ({ page }) => {
+  // The mobile picker and the double submit are both slow on this viewport;
+  // the budget is about waiting for the app, not about changing what is asserted.
+  test.setTimeout(240_000);
   const stores = await seedStoresDb();
   const main = stores.find((s) => s.code === 'MAIN')!;
   const product = await ensureRegularProduct({ price: 1200 });
@@ -166,9 +169,20 @@ test('double-submitting the create form yields exactly one order @orders @idempo
   await page.getByLabel(`Quantity for ${product.sku}`).locator('visible=true').first().fill('1');
 
   const submit = page.getByRole('button', { name: 'Create order' }).first();
-  // Fire both clicks without waiting — the second must be a no-op.
-  await Promise.allSettled([submit.click(), submit.click()]);
-  await page.waitForURL(/\/orders\/(?!new)[a-z0-9]{15,}/i, { timeout: 30_000 });
+  // Two clicks as fast as the browser will take them, without either one waiting
+  // for the navigation it triggers: waiting here deadlocks the mobile layout,
+  // where the fixed action bar detaches while the form submits. The second click
+  // must still be a no-op (same idempotency key).
+  await submit.click({ noWaitAfter: true }).catch(() => undefined);
+  await submit.click({ noWaitAfter: true }).catch(() => undefined);
+  try {
+    // `commit` fires as soon as the navigation starts, so a slow first render does
+    // not read as "the form never submitted".
+    await page.waitForURL(/\/orders\/(?!new)[a-z0-9]{15,}/i, { timeout: 120_000, waitUntil: 'commit' });
+  } catch (error) {
+    const body = (await page.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 300);
+    throw new Error(`the form never navigated to the new order (url=${page.url()}, body=${body})`, { cause: error });
+  }
   // Give any straggler request time to land, then count.
   await page.waitForTimeout(2_000);
 

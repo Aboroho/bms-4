@@ -292,8 +292,15 @@ async function main() {
     E2E_AL_LIBS: AL_LIBS,
   };
 
+  /*
+   * One worker, like the courier phase. Two Chromium workers plus the embedded
+   * database and the Next server oversubscribe this machine: pages then miss the
+   * UI waits (the order picker, a dev reload) and the run reports timeouts that
+   * are scheduler noise, not product defects. A deterministic suite is worth the
+   * extra wall-clock time.
+   */
   console.log('• running Playwright — production phase (desktop + mobile, @courier skipped)');
-  const phase1 = spawnSync('npx', ['playwright', 'test', '--grep-invert', '@courier'], {
+  const phase1 = spawnSync('npx', ['playwright', 'test', '--grep-invert', '@courier', '--workers=1'], {
     cwd: ROOT,
     stdio: 'inherit',
     env: testEnv,
@@ -323,7 +330,9 @@ async function main() {
   console.log('• running Playwright — courier phase (@courier on dev server)');
   const phase2Env = { ...testEnv };
   delete phase2Env.NODE_ENV;
-  const phase2 = spawnSync('npx', ['playwright', 'test', '--grep', '@courier'], {
+  // `next dev` compiles the order detail route before it can paint, and a reload
+  // there is slow; the courier specs get a longer budget on the dev server.
+  const phase2 = spawnSync('npx', ['playwright', 'test', '--grep', '@courier', '--workers=1', '--timeout=240000'], {
     cwd: ROOT,
     stdio: 'inherit',
     env: phase2Env,

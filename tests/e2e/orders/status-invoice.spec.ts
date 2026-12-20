@@ -43,9 +43,12 @@ test.describe('Order status and invoice document', () => {
     await page.keyboard.press('Escape');
 
     await changeOrderStatusViaUi(page, 'Confirmed');
-    let order = await one<{ status: string }>(
+    let order: { status: string; version?: number } | null = await one<{ status: string; version: number }>(
       'SELECT status, version FROM "Order" WHERE id = $1', [orderId]);
     expect(order?.status).toBe('CONFIRMED');
+    // Status moves stay outside the edit-version protocol (intentional:
+    // document-edit revision only — see docs/e2e/policy-mismatch-report.md).
+    expect(order?.version, 'status change must not bump the edit version').toBe(1);
     // Pending → Confirmed posts no movement: units were booked at creation.
     const afterConfirm = await one<{ n: string }>(
       `SELECT COUNT(*) AS n FROM "InventoryMovement" WHERE "referenceType" = 'ORDER' AND "referenceId" = $1`, [orderId]);
@@ -58,8 +61,14 @@ test.describe('Order status and invoice document', () => {
       { orderId, status: 'READY_TO_DISPATCH', override: true, reason: 'E2E forced attempt' },
     ]);
     expect(forceRtd.ok, `READY_TO_DISPATCH must be refused as a direct target: ${JSON.stringify(forceRtd)}`).toBe(false);
-    // The detail menu still lists it under "Administrator override" — a known
-    // UI-vs-backend gap recorded in the coverage report (always fails).
+    // The menu mirrors the backend: from Confirmed there are no override
+    // items at all (RTD comes only from booking; derived targets such as
+    // Delivered/Lost/PD/PX have dedicated workflows). Regression for the
+    // "always-failing Force menu items" fix.
+    await page.getByRole('button', { name: /change status/i }).first().click();
+    await expect(page.getByRole('menuitem', { name: /^force/i })).toHaveCount(0);
+    await expect(page.getByRole('menuitem', { name: 'Ready to dispatch' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
 
     // On hold releases the reservation: Booked → Available posts a movement.
     await changeOrderStatusViaUi(page, 'On hold');

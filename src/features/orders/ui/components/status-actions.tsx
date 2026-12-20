@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { changeOrderStatusAction, overridePreviewAction, stockShortagesAction } from '@/features/orders/server/actions';
-import { allowedOrderTransitions, ORDER_STATUS_LABELS } from '@/features/orders/domain/policies/order-status.policy';
+import { allowedOrderTransitions, isManualOrderStatus, ORDER_STATUS_LABELS } from '@/features/orders/domain/policies/order-status.policy';
 import type { OrderStatus } from '@prisma/client';
 
 /**
@@ -91,12 +91,14 @@ export function OrderStatusActions({
   const unavailable = allStatuses.filter(
     (status) =>
       status !== currentStatus &&
-      // Dispatch and Ready to dispatch are workflow actions; an override cannot
-      // create a courier booking or a physical handover, so they are never forced.
-      status !== 'DISPATCHED' &&
-      (status !== 'READY_TO_DISPATCH' || (canOverride && currentStatus === 'CONFIRMED')) &&
+      // An override can only force what changeOrderStatus accepts: the manual
+      // workflow targets (policy §8.3). Dispatch is the courier handover and
+      // Ready-to-dispatch is reached only through booking; derived statuses
+      // (delivered, lost, partial states, …) have dedicated workflows.
+      // Offering any of them here produced menu items the server always
+      // refused — the menu must mirror the backend, not contradict it.
+      isManualOrderStatus(status) &&
       !allowed.includes(status) &&
-      !derivedOnly.has(status) &&
       !(isExchange && status === 'CANCELLED'),
   );
   const reasonRequired = Boolean(target) && (target === 'CANCELLED' || overrideMode);
@@ -138,6 +140,14 @@ export function OrderStatusActions({
         toast.error(result.error);
       }
     });
+    /*
+     * Order.version is the *document-edit* revision: updateOrder, line and
+     * payment writes bump it and take expectedVersion as a stale-write guard.
+     * Status moves deliberately stay outside that protocol — the service
+     * re-reads the order inside the transaction and re-validates the
+     * transition matrix against live state, so there is no stale write to
+     * detect. (Classified intentional — see docs/e2e/policy-mismatch-report.md.)
+     */
     void version;
   };
 

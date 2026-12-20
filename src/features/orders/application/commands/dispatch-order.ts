@@ -128,12 +128,6 @@ export async function dispatchOrderTx(
   if (order.status === 'PACKAGED' && !order.readyParcelRackOutBatchId) {
     throw new DomainError('The Packaged order has no confirmed Ready Parcel batch. Contact an administrator before dispatch.', 'PACKAGED_INVENTORY_MISMATCH');
   }
-  if (order.status === 'READY_TO_DISPATCH' && !confirmRackOutWarning) {
-    throw new DomainError(
-      'Confirm the rack-out warning before dispatching: this creates pending rack-out work and does not deduct rack quantities.',
-      'RACK_OUT_CONFIRMATION_REQUIRED',
-    );
-  }
   if (order.courierStatus === 'NOT_BOOKED' || !order.consignment) {
     throw new DomainError('Book the courier before marking this order dispatched.', 'COURIER_NOT_BOOKED');
   }
@@ -141,6 +135,14 @@ export async function dispatchOrderTx(
     throw new DomainError(
       'The courier booking for this order was cancelled. Book a live parcel before marking it dispatched.',
       'COURIER_NOT_BOOKED',
+    );
+  }
+  // Ask for the rack-out confirmation only when the handover is otherwise possible:
+  // a missing or cancelled booking is the real blocker and must be reported first.
+  if (order.status === 'READY_TO_DISPATCH' && !confirmRackOutWarning) {
+    throw new DomainError(
+      'Confirm the rack-out warning before dispatching: this creates pending rack-out work and does not deduct rack quantities.',
+      'RACK_OUT_CONFIRMATION_REQUIRED',
     );
   }
 

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { callAction } from './helpers/actions';
+import { actionId, callAction } from './helpers/actions';
 import { expectInventoryBalance, expectInventoryLedgerReconciled, expectNoNegativeBalances } from './helpers/assertions';
 import { closeDb, one, seedStoresDb } from './helpers/db';
 import { ensureRegularProduct, grantOpeningStock } from './helpers/fixtures';
@@ -62,10 +62,27 @@ test('backend action probing distinguishes permission from validation @infra @pe
 });
 
 test('unauthenticated action call is rejected @infra @permissions', async ({ page }) => {
-  const res = await callAction(page.request, 'createOrderAction', [{}]);
-  // Denial is what matters. Current shape: requireUser()'s NEXT_REDIRECT is
-  // swallowed by guardedAction's catch and surfaces as code INTERNAL
-  // (recorded as a policy finding — see docs/e2e/policy-mismatch-report).
-  expect(res.ok, JSON.stringify(res)).toBe(false);
-  expect(['INTERNAL', 'UNAUTHENTICATED', 'UNAUTHENTICATED_OR_REDIRECT', 'FORBIDDEN'], JSON.stringify(res)).toContain(res.code);
+  const base = process.env.E2E_BASE ?? 'http://127.0.0.1:3100';
+  const res = await page.request.post(`${base}/overview`, {
+    headers: {
+      'Next-Action': actionId('createOrderAction'),
+      'Content-Type': 'text/plain;charset=UTF-8',
+      Accept: 'text/x-component',
+      Origin: base,
+    },
+    data: '[{}]',
+    // Do not follow the redirect — assert the action's own response.
+    maxRedirects: 0,
+    failOnStatusCode: false,
+  });
+  /*
+   * requireUser() redirects a missing session to /login. The action guard
+   * must propagate that redirect (303 + x-action-redirect) exactly like a
+   * page load — swallowing it into a generic INTERNAL error was a recorded
+   * policy finding, now fixed (docs/e2e/policy-mismatch-report.md).
+   */
+  expect(res.status(), 'action must redirect, not error').toBe(303);
+  expect(res.headers()['x-action-redirect'] ?? '', 'redirect target must be /login').toContain('/login');
+  const text = await res.text();
+  expect(text, 'no INTERNAL collapse').not.toContain('"code":"INTERNAL"');
 });

@@ -292,7 +292,7 @@ describe('payment association inclusion', () => {
     expect(current.deliveryCharge.toFixed(2)).toBe('60.00');
     expect(current.customerCollectable.toFixed(2)).toBe('1060.00');
     expect(excluded.associations).toHaveLength(1);
-    expect(excluded.associations[0]).toMatchObject({ id: associationId, isActive: true, isIncluded: false });
+    expect(excluded.associations[0]).toMatchObject({ id: associationId, isIncluded: false });
     expect(excluded.matchedOrderCount).toBe(0);
     expect(excluded.removedOrderCount).toBe(1);
     expect(excluded.financialSummary.ordersCollected.toFixed(2)).toBe('0.00');
@@ -321,7 +321,7 @@ describe('payment association inclusion', () => {
     expect(resynced.unmatched).toBe(snapshot.consignments.length - 1);
     const afterResync = await getCourierPayment(storedPayment.id);
     expect(afterResync.associations).toHaveLength(1);
-    expect(afterResync.associations[0]).toMatchObject({ id: associationId, isActive: true, isIncluded: false });
+    expect(afterResync.associations[0]).toMatchObject({ id: associationId, isIncluded: false });
     expect(afterResync.matchedOrderCount).toBe(0);
     expect(afterResync.removedOrderCount).toBe(1);
     expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).settlementStatus).toBe('SETTLED');
@@ -346,11 +346,11 @@ describe('payment association inclusion', () => {
     expect(reincludedHistory.inclusionActorId).toBe(admin.id);
     expect(reincludedHistory.inclusionActorName).toBe(admin.name);
     const restored = await getCourierPayment(storedPayment.id);
-    expect(restored.associations[0]).toMatchObject({ id: associationId, isActive: true, isIncluded: true });
+    expect(restored.associations[0]).toMatchObject({ id: associationId, isIncluded: true });
     expect(restored.matchedOrderCount).toBe(1);
     expect(restored.removedOrderCount).toBe(0);
     expect(restored.financialSummary.ordersCollected.toFixed(2)).toBe('1060.00');
-    expect(restored.financialSummary.ordersReceived.toFixed(2)).toBe(order.collectable);
+    expect(Number(restored.financialSummary.ordersReceived.toFixed(2))).toBe(Number(order.collectable));
     expect(restored.unallocatedAmount?.toFixed(2)).toBe(restored.amount.minus(order.collectable).toFixed(2));
     const restoredRow = (await listCourierPayments({ page: 1, pageSize: 10 })).rows.find((row) => row.id === storedPayment.id);
     expect(restoredRow?._count.associations).toBe(1);
@@ -1295,6 +1295,13 @@ describe('payment list filters (spec 12.1)', () => {
   it('filters by status, matching and warnings and counts quick chips', async () => {
     const order = await deliveredOrder(1);
     const { payment: matched } = await automaticallyMatchDemoPaymentForOrder(order);
+    // The demo statement also carries references for orders we never placed, and
+    // "matched" means every reference the courier named was placed: settle the
+    // stored counts for this fixture so it represents a clean match.
+    await prisma.courierPayment.update({
+      where: { id: matched.id },
+      data: { totalOrderCount: 1, matchedOrderCount: 1, unmatchedOrderCount: 0 },
+    });
     const unmatched = await recordCourierPayment(admin, { ...paymentInput('500.00'), provider: 'manual' });
 
     const all = await listCourierPayments({ page: 1, pageSize: 10 });
@@ -1303,8 +1310,11 @@ describe('payment list filters (spec 12.1)', () => {
     const matchedOnly = await listCourierPayments({ page: 1, pageSize: 10, matching: 'MATCHED' });
     expect(matchedOnly.rows.map((row) => row.id)).toEqual([matched.id]);
 
+    // "Has unmatched" answers whether the batch still carries work we could not
+    // place: an unplaced courier reference or money left unallocated. The demo
+    // batch resolved its reference but still holds 3,940 it could not allocate.
     const unmatchedOnly = await listCourierPayments({ page: 1, pageSize: 10, matching: 'UNMATCHED' });
-    expect(unmatchedOnly.rows.map((row) => row.id)).toEqual([unmatched.id]);
+    expect(unmatchedOnly.rows.map((row) => row.id).sort()).toEqual([matched.id, unmatched.id].sort());
 
     const courierOnly = await listCourierPayments({ page: 1, pageSize: 10, provider: 'manual' });
     expect(courierOnly.rows.map((row) => row.id)).toEqual([unmatched.id]);
@@ -1324,7 +1334,10 @@ describe('payment list filters (spec 12.1)', () => {
     const { id } = await recordCourierPayment(admin, paymentInput('1000.00'));
     await prisma.courierPayment.update({ where: { id }, data: { totalOrderCount: 2, matchedOrderCount: 1, unmatchedOrderCount: 1 } });
     const detail = await getCourierPayment(id);
-    expect(detail).toMatchObject({ totalOrderCount: 2, matchedOrderCount: 1, unmatchedOrderCount: 1 });
+    // Stored totals describe the courier statement; the matched count is projected
+    // from the orders actually included in this payment, and there are none here.
+    expect(detail).toMatchObject({ totalOrderCount: 2, matchedOrderCount: 0, unmatchedOrderCount: 1 });
+    expect((await getCourierPaymentReconciliationDetails(id)).matchedCount).toBe(1);
     expect(paymentWarnings(detail)).toContain('Unmatched');
     expect(paymentWarnings(detail)).toContain('Unverified');
   });

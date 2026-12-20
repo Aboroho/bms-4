@@ -44,7 +44,9 @@ async function bookOrder(orderId: string, codAmount = '2060.00') {
 async function dispatchOrder(orderId: string, codAmount = '2060.00') {
   await changeOrderStatus(admin, { orderId, status: 'CONFIRMED' });
   await bookOrder(orderId, codAmount);
-  await markOrderDispatched(admin, { orderId });
+  // Ready-to-dispatch orders create pending rack-out work, so dispatch needs the
+  // same explicit confirmation the dispatch dialog asks the operator for.
+  await markOrderDispatched(admin, { orderId, confirmRackOutWarning: true });
 }
 
 async function makeProduct(title: string, price = '1000.00', cost: string | null = '600.00'): Promise<string> {
@@ -332,7 +334,7 @@ describe('changeOrderStatus', () => {
     expect(booked.lines[0]!.status).toBe('READY_TO_DISPATCH');
     expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 2 });
 
-    await markOrderDispatched(clerk, { orderId: id });
+    await markOrderDispatched(clerk, { orderId: id, confirmRackOutWarning: true });
     const dispatched = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
     // §3.3.5: the order and every line are Dispatched — the same value,
     // because the handover applies to the whole parcel.
@@ -421,7 +423,7 @@ describe('changeOrderStatus', () => {
     await expect(changeOrderStatus(admin, { orderId: id, status: 'DISPATCHED', override: true, reason: 'Force it out' })).rejects.toMatchObject({ code: 'VALIDATION' });
     expect((await prisma.order.findUniqueOrThrow({ where: { id } })).status).toBe('READY_TO_DISPATCH');
 
-    const result = await changeOrderStatus(clerk, { orderId: id, status: 'DISPATCHED', reason: 'Handed to the courier' });
+    const result = await changeOrderStatus(clerk, { orderId: id, status: 'DISPATCHED', reason: 'Handed to the courier', confirmRackOutWarning: true });
     expect(result).toEqual({ from: 'READY_TO_DISPATCH', to: 'DISPATCHED', affectedLines: 1 });
     const dispatched = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
     expect(dispatched.status).toBe('DISPATCHED');
@@ -591,9 +593,12 @@ describe('Ready Parcel dispatch handoff', () => {
 
     await expect(cancelConsignment(clerk, { orderId, reason: 'Carrier changed pickup' }))
       .rejects.toMatchObject({ code: 'PACKAGED_ORDER_LOCKED' });
+    // The courier status syncs above legitimately bump the order version, so the
+    // stale-edit guard is fed the current one; the assertion is about the rule.
+    const beforeHandoff = await prisma.order.findUniqueOrThrow({ where: { id: orderId }, select: { version: true } });
     await expect(recordLineStatusChanges(admin, {
       orderId,
-      expectedVersion: packaged.version,
+      expectedVersion: beforeHandoff.version,
       reason: 'Delivery before courier handoff',
       changes: [{ lineId: line.id, quantity: line.quantity, targetStatus: 'DELIVERED' }],
     })).rejects.toMatchObject({ code: 'ORDER_NOT_DISPATCHED' });
@@ -1200,7 +1205,7 @@ describe('bulk order actions (spec 7.2)', () => {
     expect(overridePreviewResult.eligible).toHaveLength(0);
     expect(overridePreviewResult.blocked[0]?.reason).toContain('stock-aware standard workflow');
 
-    const result = await bulkChangeStatus(clerk, { orderIds: [ready.id, notBooked.id, cancelledBooking.id], target: 'DISPATCHED', reason: 'Loaded on the pickup van' });
+    const result = await bulkChangeStatus(clerk, { orderIds: [ready.id, notBooked.id, cancelledBooking.id], target: 'DISPATCHED', reason: 'Loaded on the pickup van', confirmRackOutWarning: true });
     expect(result.updated.map((entry) => entry.orderId)).toEqual([ready.id]);
     expect(result.failed).toHaveLength(2);
     const dispatched = await prisma.order.findUniqueOrThrow({ where: { id: ready.id }, include: { lines: true } });

@@ -43,7 +43,7 @@ async function dispatchOrder(orderId: string): Promise<void> {
   }
   const current = await prisma.order.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } });
   if (current.status === 'READY_TO_DISPATCH') {
-    await markOrderDispatched(admin, { orderId });
+    await markOrderDispatched(admin, { orderId, confirmRackOutWarning: true });
   }
 }
 
@@ -636,9 +636,21 @@ describe('recordRefund', () => {
     const order = await makeOrder(1);
     await deliver(order.id);
     await recordCollectedAmount(admin, order.id, '1060.00', 'COD received');
+    // Accounted courier money always belongs to an Accounting Batch: that batch is
+    // the accounting period, and the database refuses an orphan Accounted payment.
+    const batch = await prisma.accountingBatch.create({
+      data: { reference: unique('ACCT'), accountingPeriod: '2026-12', accountingStatus: 'NOT_ACCOUNTED' },
+      select: { id: true },
+    });
     const payment = source === 'courier'
       ? await prisma.courierPayment.create({
-          data: { provider: 'manual', paymentId: unique('ACCOUNTED'), amount: '1060.00', accountingStatus: 'ACCOUNTED' },
+          data: {
+            provider: 'manual',
+            paymentId: unique('ACCOUNTED'),
+            amount: '1060.00',
+            accountingStatus: 'ACCOUNTED',
+            accountingBatchId: batch.id,
+          },
           select: { id: true },
         })
       : await prisma.inStorePayment.create({

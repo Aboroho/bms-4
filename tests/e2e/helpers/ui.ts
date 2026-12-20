@@ -58,7 +58,17 @@ export async function selectStore(page: Page, storeName: string): Promise<void> 
   await expect(trigger).toHaveAttribute('aria-expanded', 'false', { timeout: 5_000 });
 }
 
-/** Opens the shared product picker, searches by SKU, adds one unit. */
+/**
+ * Opens the shared product picker, searches by SKU, adds one unit.
+ *
+ * The picker renders two layouts: desktop cards are buttons that expand to the
+ * variant row and end in one shared Add, while the mobile body renders a grid of
+ * `<li>` cards that each carry their own Add. Both read their rows from an async
+ * search, so an Add that is already on screen may still belong to the previous,
+ * unfiltered list — clicking that adds the wrong product. The flow below always
+ * binds the click to the card holding the requested SKU and then proves the line
+ * it asked for exists, so a mis-add fails here with the SKU named.
+ */
 export async function addProductViaPicker(page: Page, search: string): Promise<void> {
   const trigger = page.getByRole('button', { name: /add products/i }).first();
   // A plain (stability-checked) click: a forced click during a customer-lookup
@@ -68,20 +78,34 @@ export async function addProductViaPicker(page: Page, search: string): Promise<v
   await expect(dialog).toBeVisible();
   const searchBox = dialog.getByLabel(/search products/i).or(dialog.getByPlaceholder(/search/i)).first();
   await searchBox.fill(search);
-  // Desktop: the product card is a button that expands to the variant row.
-  // Mobile: the card is a plain <li> with its Add button already rendered.
-  const card = dialog.getByRole('button', { name: new RegExp(escapeRegExp(search), 'i') }).first();
-  const addButton = dialog.getByRole('button', { name: /^add$/i }).first();
-  // Wait for results (either shape) before deciding which flow we are in.
-  await expect(card.or(addButton).first(), `picker result for "${search}"`).toBeVisible({ timeout: 25_000 });
-  if (await card.isVisible().catch(() => false)) {
-    await card.click();
-  }
-  // The search leaves a single matching product, so its Add is the only one.
+  /*
+   * Both layouts render one `<li>` card per product and put that card's Add
+   * inside it (desktop reveals the Add when the card is expanded; the mobile
+   * body shows it already). Scoping to the card that carries the searched SKU
+   * is what keeps this honest: a page-level "first Add" belongs to the previous,
+   * unfiltered result list until the async search lands, and clicking it adds
+   * whatever product happened to be first.
+   */
+  const skuPattern = new RegExp(escapeRegExp(search), 'i');
+  const card = dialog.locator('li', { hasText: skuPattern }).first();
+  await expect(card, `picker card for "${search}"`).toBeVisible({ timeout: 25_000 });
+  // Desktop: the card header is a toggle that expands the variant row.
+  const toggle = card.getByRole('button', { name: skuPattern }).first();
+  if (await toggle.isVisible().catch(() => false)) await toggle.click();
+  const addButton = card.getByRole('button', { name: /^add$/i }).first();
   await expect(addButton, `picker Add button for "${search}"`).toBeVisible({ timeout: 25_000 });
   await addButton.click();
+
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
+  // Fail here, with the SKU named, if the wrong product was added: every caller
+  // goes on to edit the line it asked for.
+  // The form renders its desktop table and its mobile cards in the same tree, so
+  // the label exists twice; only the one in the active layout is visible.
+  await expect(
+    page.getByLabel(new RegExp(`^Quantity for ${escapeRegExp(search)}`, 'i')).locator('visible=true').first(),
+    `order line for "${search}"`,
+  ).toBeVisible({ timeout: 25_000 });
 }
 
 function escapeRegExp(value: string): string {
