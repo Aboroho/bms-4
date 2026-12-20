@@ -135,7 +135,7 @@ export async function listMovements(filters: MovementFilters & { actorId?: strin
       where,
       skip: (filters.page - 1) * filters.pageSize,
       take: filters.pageSize,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       select: {
         id: true,
         quantity: true,
@@ -232,7 +232,7 @@ export async function recentMovements(stockItemId: string, take = 15, storeId?: 
       stockItemId,
       ...(storeId ? { OR: [{ sourceStoreId: storeId }, { destinationStoreId: storeId }] } : {}),
     },
-    orderBy: { createdAt: 'desc' },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take,
     select: {
       id: true,
@@ -366,7 +366,7 @@ export async function getProductLedgerMovements(options: { stockItemIds: string[
       stockItemId: { in: options.stockItemIds },
       OR: [{ sourceStoreId: { in: options.storeIds } }, { destinationStoreId: { in: options.storeIds } }],
     },
-    orderBy: { createdAt: 'desc' },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: options.take ?? 30,
     select: {
       id: true,

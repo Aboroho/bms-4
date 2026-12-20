@@ -96,7 +96,7 @@ export async function listActivityLogPage(filters: ActivityLogFilters) {
       where,
       skip: (filters.page - 1) * filters.pageSize,
       take: filters.pageSize,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       select: {
         id: true,
         actorName: true,

@@ -19,7 +19,7 @@ export async function overviewQuery(url: URL, user: SessionUser) {
     prisma.product.count({ where: { archivedAt: null } }),
     prisma.order.findMany({
       where: scope,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 8,
       select: {
         id: true,
@@ -65,7 +65,7 @@ export async function activityQuery(url: URL, user: SessionUser) {
       where,
       skip: (paging.page - 1) * paging.pageSize,
       take: paging.pageSize,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       select: {
         id: true,
         actorName: true,
