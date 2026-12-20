@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizedMoney } from '@/features/payments/application/commands/payment-sync-normalize';
+import { normalizedMoney, paymentIdIdentityKey, preferredPaymentId, normalizedIdentifier } from '@/features/payments/application/commands/payment-sync-normalize';
 import {
   consignmentMoneyTotal,
   apiPaymentLevelCollectedTotal,
@@ -105,5 +105,32 @@ describe('consignment money totals', () => {
       consignments: [consignment('0', { deliveryCharge: '10' }), consignment('0', { deliveryCharge: '15' })],
     };
     expect(apiPaymentLevelChargeTotal(snapshot as never, 'deliveryCharge')!.toFixed(2)).toBe('25.00');
+  });
+});
+
+describe('payment matching keys', () => {
+  it('treats prefixed and bare numeric Steadfast IDs as the same payment', () => {
+    expect(paymentIdIdentityKey('steadfast', 'SFC12345')).toBe(paymentIdIdentityKey('steadfast', '12345'));
+    expect(paymentIdIdentityKey('steadfast', 'SFC-12345')).toBe('steadfast:numeric:12345');
+    expect(paymentIdIdentityKey('steadfast', 'SFC_12345')).toBe(paymentIdIdentityKey('steadfast', '12345'));
+  });
+
+  it('keeps non-numeric provider IDs opaque instead of truncating them', () => {
+    const key = paymentIdIdentityKey('steadfast', 'SFC-ABC-9.1');
+    expect(key).toContain('SFC-ABC-9.1');
+    expect(paymentIdIdentityKey('demo', 'AbC')).toBe('demo:AbC');
+  });
+
+  it('prefers the documented SFC display form when choosing a stored ID', () => {
+    expect(preferredPaymentId('steadfast', '12345', 'SFC12345')).toMatch(/^SFC/);
+    expect(preferredPaymentId('steadfast', 'SFC12345', '12345')).toMatch(/^SFC/);
+  });
+
+  it('normalizes identifiers without inventing empty values', () => {
+    expect(normalizedIdentifier('  abc  ')).toBe('abc');
+    expect(normalizedIdentifier(123)).toBe('123');
+    expect(normalizedIdentifier('')).toBeNull();
+    expect(normalizedIdentifier(null)).toBeNull();
+    expect(normalizedIdentifier(Number.NaN)).toBeNull();
   });
 });
