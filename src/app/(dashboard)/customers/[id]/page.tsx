@@ -3,14 +3,14 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Pencil, Phone, MapPin, ShoppingBag } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
-import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
-import { getCustomer } from '@/features/customers/server';
+import { getCustomer, getCustomerTitle } from '@/features/customers/server';
+import { getCustomerOrderSummaries } from '@/features/orders/server';
 import { CustomerStatusActions } from '@/features/customers/ui/components//customer-status-actions';
 import { DomainError } from '@/lib/errors';
 import { formatPhone } from '@/lib/validation/phone';
@@ -19,8 +19,8 @@ import { formatMoney } from '@/lib/money';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
-  const customer = await prisma.customer.findUnique({ where: { id }, select: { name: true } });
-  return { title: customer?.name ?? 'Customer' };
+  const title = await getCustomerTitle(id);
+  return { title: title ?? 'Customer' };
 }
 
 export default async function CustomerDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -33,12 +33,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
     if (error instanceof DomainError && error.code === 'NOT_FOUND') notFound();
     throw error;
   }
-  const orders = await prisma.order.findMany({
-    where: { customerId: id },
-    orderBy: { createdAt: 'desc' },
-    take: 25,
-    select: { id: true, code: true, status: true, customerCollectable: true, createdAt: true, store: { select: { name: true } } },
-  });
+  const orders = await getCustomerOrderSummaries(id);
   const canEdit = user.isAdministrator || user.permissions.has('customers.edit');
   const canArchive = user.isAdministrator || user.permissions.has('customers.archive');
   const canRestore = user.isAdministrator || user.permissions.has('customers.restore');

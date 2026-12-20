@@ -17,6 +17,7 @@ export * from './application/queries/order-detail';
 export * from './application/queries/order-detail-page';
 export * from './application/queries/order-labels';
 export * from './application/queries/order-list';
+export * from './application/queries/overview-stats';
 export * from './application/queries/picker';
 export * from './infrastructure/cache/order-cache';
 export * from './infrastructure/cache/order-cache-core';

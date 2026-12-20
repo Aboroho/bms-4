@@ -2,10 +2,9 @@ import type { Metadata } from 'next';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { ProductForm } from '@/features/catalogue/ui/components//product-form';
-import { getCatalogueOptions } from '@/features/catalogue/server';
+import { getCatalogueOptions, getProductAttributeAssignments } from '@/features/catalogue/server';
 import { getProductDetail } from '@/features/catalogue/server';
 import { costVisible } from '@/features/catalogue/shared';
-import { prisma } from '@/lib/db';
 import { loadOr404 } from '@/lib/not-found';
 
 export const metadata: Metadata = { title: 'Edit product' };
@@ -17,16 +16,7 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
     getCatalogueOptions(),
     loadOr404(() => getProductDetail(id, user)),
   ]);
-  const productAttributes = await prisma.productAttribute.findMany({
-    where: { productId: id },
-    orderBy: { attribute: { position: 'asc' } },
-    select: {
-      attributeId: true,
-      // The per-value photo is part of what the edit form restores.
-      values: { select: { attributeValueId: true, imageUrl: true } },
-      attribute: { select: { id: true, name: true, values: { where: { isActive: true }, select: { id: true, value: true } } } },
-    },
-  });
+  const productAttributes = await getProductAttributeAssignments(id);
 
   return (
     <div className="space-y-5">

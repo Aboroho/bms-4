@@ -1,8 +1,9 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
-import { prisma } from '@/lib/db';
 import { getOrderWarnings, getInventoryWarnings } from '@/lib/warnings';
+import { getOverviewOrderStats } from '@/features/orders/server';
+import { countActiveProducts } from '@/features/catalogue/server';
 import { needsCourierSetup, isCourierDemoAllowed } from '@/integrations/courier';
 import { Info } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
@@ -24,28 +25,9 @@ export default async function OverviewPage() {
   const context = await getStoreContext();
   const storeIds = context.isAllStores ? null : [context.activeStoreId];
 
-  const scope = storeIds ? { storeId: { in: storeIds } } : {};
-  const [newOrders, toDispatch, awaitingSettlement, products, recentOrders, warnings, inventoryWarnings, courierUnconfigured] = await Promise.all([
-    prisma.order.count({ where: { ...scope, status: { in: ['PENDING', 'ON_HOLD', 'PRE_ORDER', 'CONFIRMED', 'READY_TO_DISPATCH', 'PACKAGED'] } } }),
-    prisma.order.count({ where: { ...scope, status: { in: ['CONFIRMED', 'READY_TO_DISPATCH', 'PACKAGED'] } } }),
-    prisma.order.count({ where: { ...scope, courierStatus: { in: ['BOOKED', 'IN_TRANSIT', 'DELIVERED'] }, settlementStatus: { notIn: ['SETTLED', 'NOT_APPLICABLE'] } } }),
-    prisma.product.count({ where: { archivedAt: null } }),
-    prisma.order.findMany({
-      where: scope,
-      orderBy: { createdAt: 'desc' },
-      take: 8,
-      select: {
-        id: true,
-        code: true,
-        customerName: true,
-        customerCollectable: true,
-        status: true,
-        courierStatus: true,
-        settlementStatus: true,
-        createdAt: true,
-        store: { select: { name: true } },
-      },
-    }),
+  const [{ newOrders, toDispatch, awaitingSettlement, recentOrders }, products, warnings, inventoryWarnings, courierUnconfigured] = await Promise.all([
+    getOverviewOrderStats(storeIds),
+    countActiveProducts(),
     getOrderWarnings(storeIds),
     getInventoryWarnings(storeIds),
     needsCourierSetup(),

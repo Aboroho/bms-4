@@ -221,3 +221,20 @@ export async function searchStockItems(query: string, storeId: string | null, li
     };
   });
 }
+
+/** Active product count for the overview dashboard. */
+export async function countActiveProducts(): Promise<number> {
+  return prisma.product.count({ where: { archivedAt: null } });
+}
+
+/**
+ * Category/brand options for the inventory screens: active categories, and
+ * every brand (stock may still reference a brand that was since deactivated).
+ */
+export async function getInventoryFilterOptions() {
+  const [categories, brands] = await Promise.all([
+    prisma.category.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true } }),
+    prisma.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true } }),
+  ]);
+  return { categories, brands };
+}

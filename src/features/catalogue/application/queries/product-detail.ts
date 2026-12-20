@@ -86,3 +86,17 @@ const productSelect = {
 } satisfies Prisma.ProductSelect;
 
 export type Actor = Pick<SessionUser, 'id' | 'name' | 'isAdministrator'> & { permissions?: PermissionSet };
+
+/** Attribute assignments restored by the product edit form (per-value photos included). */
+export async function getProductAttributeAssignments(productId: string) {
+  return prisma.productAttribute.findMany({
+    where: { productId },
+    orderBy: { attribute: { position: 'asc' } },
+    select: {
+      attributeId: true,
+      // The per-value photo is part of what the edit form restores.
+      values: { select: { attributeValueId: true, imageUrl: true } },
+      attribute: { select: { id: true, name: true, values: { where: { isActive: true }, select: { id: true, value: true } } } },
+    },
+  });
+}

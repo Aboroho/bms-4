@@ -333,3 +333,9 @@ export async function pendingOrdersForPhone(rawPhone: string, excludeOrderId?: s
     storeName: order.store.name,
   }));
 }
+
+/** Lightweight name lookup for route metadata. */
+export async function getCustomerTitle(id: string): Promise<string | null> {
+  const customer = await prisma.customer.findUnique({ where: { id }, select: { name: true } });
+  return customer?.name ?? null;
+}

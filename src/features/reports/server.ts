@@ -4,6 +4,7 @@ import 'server-only';
 
 export * from './application/export-jobs';
 export * from './application/queries/order-profit';
+export * from './application/queries/report-page';
 export * from './application/queries/reports/courier';
 export * from './application/queries/reports/dispatch';
 export * from './application/queries/reports/financials';

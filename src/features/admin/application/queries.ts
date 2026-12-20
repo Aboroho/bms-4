@@ -1,4 +1,5 @@
 import 'server-only';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 
 export async function listUsers() {
@@ -64,4 +65,54 @@ export async function listEmployees() {
       user: { select: { id: true, email: true, username: true } },
     },
   });
+}
+
+export type ActivityLogFilters = {
+  module?: string;
+  overridesOnly?: boolean;
+  q?: string;
+  page: number;
+  pageSize: number;
+};
+
+/** Paginated administration activity log with optional module/search scoping. */
+export async function listActivityLogPage(filters: ActivityLogFilters) {
+  const conditions: Prisma.ActivityLogWhereInput[] = [];
+  if (filters.module) conditions.push({ module: filters.module });
+  if (filters.overridesOnly) conditions.push({ OR: [{ action: { contains: 'OVERRIDE', mode: 'insensitive' } }, { reason: { not: null } }] });
+  if (filters.q) {
+    conditions.push({
+      OR: [
+        { actorName: { contains: filters.q, mode: 'insensitive' } },
+        { entityRef: { contains: filters.q, mode: 'insensitive' } },
+        { action: { contains: filters.q, mode: 'insensitive' } },
+        { entityId: { contains: filters.q, mode: 'insensitive' } },
+      ],
+    });
+  }
+  const where: Prisma.ActivityLogWhereInput = conditions.length > 0 ? { AND: conditions } : {};
+  const [rows, total] = await Promise.all([
+    prisma.activityLog.findMany({
+      where,
+      skip: (filters.page - 1) * filters.pageSize,
+      take: filters.pageSize,
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        actorName: true,
+        isSystem: true,
+        module: true,
+        action: true,
+        entityType: true,
+        entityId: true,
+        entityRef: true,
+        reason: true,
+        beforeData: true,
+        afterData: true,
+        createdAt: true,
+      },
+    }),
+    prisma.activityLog.count({ where }),
+  ]);
+  return { rows, total };
 }

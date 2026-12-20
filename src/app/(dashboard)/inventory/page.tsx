@@ -2,7 +2,6 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Boxes, Package } from 'lucide-react';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
-import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
 import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
@@ -11,6 +10,7 @@ import { Pagination } from '@/components/shared/pagination';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { InventoryTable } from '@/features/inventory/ui/components//inventory-table';
+import { getInventoryFilterOptions } from '@/features/catalogue/server';
 import { getInventoryOverview } from '@/features/inventory/server';
 import { formatMoney } from '@/lib/money';
 import { cn } from '@/lib/utils';
@@ -63,9 +63,8 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   const stockStatus = tab === 'ALL' ? filterStatus || 'ALL' : tab;
 
   // Independent reads: filter options and inventory overview do not depend on each other.
-  const [categories, brands, { rows, total, summary }] = await Promise.all([
-    prisma.category.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true } }),
-    prisma.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true } }),
+  const [{ categories, brands }, { rows, total, summary }] = await Promise.all([
+    getInventoryFilterOptions(),
     getInventoryOverview({
       storeId: scopedStoreId,
       stores: inventoryStores.map(({ id, name }) => ({ id, name })),

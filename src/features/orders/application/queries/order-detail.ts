@@ -77,3 +77,9 @@ export async function getOrderDetailByCode(code: string) {
   if (!match) throw new NotFoundError('Order');
   return getOrderDetail(match.id);
 }
+
+/** Lightweight code lookup for route metadata. */
+export async function getOrderTitle(id: string): Promise<string | null> {
+  const order = await prisma.order.findUnique({ where: { id }, select: { code: true } });
+  return order?.code ?? null;
+}

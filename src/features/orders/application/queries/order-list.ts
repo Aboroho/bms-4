@@ -290,3 +290,13 @@ function exactMatchRank(row: OrderListRow, rawQuery: string): number {
 function rowTotalUnits(row: OrderListRow): number {
   return row.lines.reduce((total, line) => total + line.quantity, 0);
 }
+
+/** Recent order summaries for the customer detail page. */
+export async function getCustomerOrderSummaries(customerId: string, take = 25) {
+  return prisma.order.findMany({
+    where: { customerId },
+    orderBy: { createdAt: 'desc' },
+    take,
+    select: { id: true, code: true, status: true, customerCollectable: true, createdAt: true, store: { select: { name: true } } },
+  });
+}

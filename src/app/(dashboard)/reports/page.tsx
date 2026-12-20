@@ -7,17 +7,15 @@ import { StatCard } from '@/components/shared/stat-card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { prisma } from '@/lib/db';
-import { businessDayRange, parseBusinessDate, startOfBusinessDay } from '@/lib/dates';
+import { parseBusinessDate, startOfBusinessDay } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
-import { REPORT_STOCK_STATUS_OPTIONS, reportBySlug, type ReportRangePreset } from '@/features/reports/shared';
-import { runReport, type ReportFilters } from '@/features/reports/server';
+import { reportBySlug, type ReportRangePreset } from '@/features/reports/shared';
+import { runReport, filterOptions, listRecentExports, type ReportFilters } from '@/features/reports/server';
 import { reportExportQuery } from '@/features/reports/shared';
 import { ReportNav } from '@/features/reports/ui/components//report-nav';
-import { ReportFilters as ReportFilterBar, type ActiveFilters, type FilterOptions } from '@/features/reports/ui/components//report-filters';
+import { ReportFilters as ReportFilterBar, type ActiveFilters } from '@/features/reports/ui/components//report-filters';
 import { ReportChart, ReportTable } from '@/features/reports/ui/components//report-table';
 import { ExportMenu } from '@/features/reports/ui/components//export-menu';
-import { INTERNAL_STATUS_LABELS } from '@/features/orders/shared';
 
 export const metadata: Metadata = { title: 'Reports' };
 
@@ -115,7 +113,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
     groupBy: filters.groupBy ?? '',
   };
 
-  const [options, recent] = await Promise.all([filterOptions(storeIds), recentExports(user.id)]);
+  const [options, recent] = await Promise.all([filterOptions(storeIds), listRecentExports(user.id)]);
 
   const canExport =
     result !== null && (user.isAdministrator || user.permissions.has('reports.export'));
@@ -226,72 +224,6 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
 function formatMoneyIfNumeric(label: string, value: string): string {
   // Headline values are already formatted by the engine except for plain counts.
   return /^\d+(\.\d+)?$/.test(value) && !/units|variants|orders|references|stores/i.test(label) ? formatMoney(value) : value;
-}
-
-async function recentExports(userId: string) {
-  return prisma.reportExport.findMany({
-    where: { userId },
-    orderBy: { createdAt: 'desc' },
-    take: 3,
-    select: { token: true, title: true, format: true, status: true },
-  });
-}
-
-/**
- * Filter values for the bar. Loaded once per request and scoped: only stores the
- * user can see, and only the dimensions this report actually offers.
- */
-async function filterOptions(storeIds: string[] | null): Promise<FilterOptions> {
-  const productScope = storeIds ? { stockItems: { some: { stockBalances: { some: { storeId: { in: storeIds } } } } } } : {};
-  const [channels, categories, brands, suppliers, stores, couriers] = await Promise.all([
-    Promise.resolve([
-      { value: 'FACEBOOK', label: 'Facebook' },
-      { value: 'IN_STORE', label: 'In store' },
-      { value: 'OTHER', label: 'Other' },
-    ]),
-    prisma.category.findMany({ where: { isActive: true, ...(storeIds ? {} : {}) }, select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 200 }),
-    prisma.brand.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 200 }),
-    prisma.supplier.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 200 }),
-    prisma.store.findMany({ where: { isActive: true, ...(storeIds ? { id: { in: storeIds } } : {}) }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
-    prisma.courierAccount.findMany({ select: { provider: true }, orderBy: { provider: 'asc' } }),
-  ]);
-  void productScope;
-  void businessDayRange;
-  return {
-    channels,
-    categories: categories.map((category) => ({ value: category.id, label: category.name })),
-    brands: brands.map((brand) => ({ value: brand.id, label: brand.name })),
-    statuses: Object.entries(INTERNAL_STATUS_LABELS).map(([value, label]) => ({ value, label: String(label) })),
-    stockStatuses: REPORT_STOCK_STATUS_OPTIONS.map((option) => ({ ...option })),
-    movementTypes: [
-      'PURCHASE_ORDER',
-      'PURCHASE_RECEIPT',
-      'PURCHASE_COMPLETION',
-      'INVENTORY_TRANSFER',
-      'INVENTORY_ADJUSTMENT',
-      'ORDER_STATUS',
-      'EXCHANGE',
-      'REVERSAL',
-      'REFERENCE_STOCK',
-    ].map((value) => ({ value, label: value.replaceAll('_', ' ').toLowerCase() })),
-    suppliers: suppliers.map((supplier) => ({ value: supplier.id, label: supplier.name })),
-    couriers: couriers.map((courier) => ({ value: courier.provider, label: courier.provider })),
-    paymentStatuses: [
-      { value: 'SETTLED', label: 'Settled' },
-      { value: 'IN_PAYMENT', label: 'In payment' },
-      { value: 'UNSETTLED', label: 'Unsettled' },
-      { value: 'DIFFERENT', label: 'Has a difference' },
-    ],
-    reasons: [
-      'CUSTOMER_REJECTED',
-      'WRONG_SIZE',
-      'DEFECTIVE',
-      'WRONG_ITEM',
-      'COURIER_RETURN',
-      'OTHER',
-    ].map((value) => ({ value, label: value.replaceAll('_', ' ').toLowerCase() })),
-    stores: stores.map((store) => ({ value: store.id, label: store.name })),
-  };
 }
 
 function NoReportAccess() {

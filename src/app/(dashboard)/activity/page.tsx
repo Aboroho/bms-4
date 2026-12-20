@@ -1,8 +1,7 @@
 import type { Metadata } from 'next';
 import { ChevronDown, History } from 'lucide-react';
-import type { Prisma } from '@prisma/client';
 import { getPermittedUser } from '@/lib/auth/session';
-import { prisma } from '@/lib/db';
+import { listActivityLogPage } from '@/features/admin/server';
 import { PageHeader } from '@/components/shared/page-header';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
 import { filterInputClass } from '@/components/shared/filters-bar';
@@ -35,39 +34,13 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   const overridesOnly = first('overrides') === '1';
   const page = Math.max(1, Number(first('page') || 1));
 
-  const conditions: Prisma.ActivityLogWhereInput[] = [];
-  if (activeModule) conditions.push({ module: activeModule });
-  if (overridesOnly) conditions.push({ OR: [{ action: { contains: 'OVERRIDE', mode: 'insensitive' } }, { reason: { not: null } }] });
-  if (q) {
-    conditions.push({
-      OR: [{ actorName: { contains: q, mode: 'insensitive' } }, { entityRef: { contains: q, mode: 'insensitive' } }, { action: { contains: q, mode: 'insensitive' } }, { entityId: { contains: q, mode: 'insensitive' } }],
-    });
-  }
-  const where: Prisma.ActivityLogWhereInput = conditions.length > 0 ? { AND: conditions } : {};
-
-  const [rows, total] = await Promise.all([
-    prisma.activityLog.findMany({
-      where,
-      skip: (page - 1) * PAGE_SIZE,
-      take: PAGE_SIZE,
-      orderBy: { createdAt: 'desc' },
-      select: {
-        id: true,
-        actorName: true,
-        isSystem: true,
-        module: true,
-        action: true,
-        entityType: true,
-        entityId: true,
-        entityRef: true,
-        reason: true,
-        beforeData: true,
-        afterData: true,
-        createdAt: true,
-      },
-    }),
-    prisma.activityLog.count({ where }),
-  ]);
+  const { rows, total } = await listActivityLogPage({
+    module: activeModule || undefined,
+    overridesOnly,
+    q: q || undefined,
+    page,
+    pageSize: PAGE_SIZE,
+  });
 
   const makeHref = (nextPage: number) => {
     const search = new URLSearchParams();

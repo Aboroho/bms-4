@@ -12,5 +12,6 @@ export * from './application/commands/courier-status-sync';
 export * from './application/queries/courier-provider-queries';
 export * from './application/queries/courier-settings';
 export * from './application/queries/courier-webhook-events';
+export * from './application/queries/public-tracking';
 export * from './application/workflows/courier-webhooks';
 export * from './server/actions';

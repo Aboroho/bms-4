@@ -1,7 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { AlertTriangle, CalendarDays, Clock, Pencil, Truck } from 'lucide-react';
-import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
@@ -16,13 +15,13 @@ import { formatDate, formatDateTime } from '@/lib/dates';
 import { CopyButton } from '@/components/shared/copy-button';
 import { InvoicePrintButton } from '@/features/pos/ui/components//invoice-print-button';
 import { PRE_DISPATCH_STATUSES } from '@/features/orders/shared';
-import { loadOrderDetailPage } from '@/features/orders/server';
+import { getOrderTitle, loadOrderDetailPage } from '@/features/orders/server';
 import { OrderDetailTabs } from '@/features/orders/ui/components/order-detail-tabs';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
-  const order = await prisma.order.findUnique({ where: { id }, select: { code: true } });
-  return { title: order?.code ?? 'Order' };
+  const title = await getOrderTitle(id);
+  return { title: title ?? 'Order' };
 }
 
 
