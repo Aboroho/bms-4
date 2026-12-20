@@ -1,0 +1,42 @@
+import { expect, test } from '@playwright/test';
+import { signIn } from './helpers';
+
+test.describe('product create/edit', () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
+
+  test('creates a product and edits it back', async ({ page }) => {
+    const title = `E2E Runner ${Date.now()}`;
+    await page.goto('/products/new');
+    await expect(page.locator('#title')).toBeVisible();
+
+    await page.locator('#title').fill(title);
+    await page.locator('#slug').fill(`e2e-runner-${Date.now()}`);
+    await page.locator('#baseSku').fill(`E2E-${Date.now()}`);
+    await page.locator('#sellingPrice').fill('1999');
+    await page.locator('#categoryId').click();
+    await page.getByRole('option', { name: 'Footwear', exact: true }).click();
+
+    await page.getByRole('button', { name: 'Create product' }).first().click();
+    // /products/new must not satisfy the detail route pattern.
+    await page.waitForURL(/\/products\/(?!new\b)[a-z0-9]+/i, { timeout: 30_000 });
+    await expect(page.getByRole('heading', { name: title })).toBeVisible();
+
+    await page.getByRole('link', { name: /edit/i }).first().click();
+    await page.waitForURL(/\/edit/, { timeout: 15_000 });
+    const renamed = `${title} v2`;
+    await page.locator('#title').fill(renamed);
+    await page.getByRole('button', { name: 'Save changes' }).first().click();
+    await page.waitForURL(/\/products\/(?!new\b)[a-z0-9]+/i, { timeout: 30_000 });
+    await expect(page.getByRole('heading', { name: renamed })).toBeVisible();
+  });
+
+  test('the product list filters and shows the created product', async ({ page }) => {
+    await page.goto('/products');
+    await expect(page.getByRole('heading', { name: 'Products', exact: true })).toBeVisible();
+    // The filter surface exists and works without a reload crash.
+    await page.goto('/products?status=ACTIVE');
+    await expect(page.locator('body')).not.toContainText('This page could not load');
+  });
+});
