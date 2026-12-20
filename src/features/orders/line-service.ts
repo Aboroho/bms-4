@@ -523,6 +523,12 @@ export async function recalculateOrderProfitLoss(tx: Tx, orderId: string): Promi
       courierDeductionOther: true,
       courierDeductionReturn: true,
       refundedAmount: true,
+      isExchange: true,
+      originalOrderId: true,
+      exchangeLinksAsNew: {
+        where: { status: { not: 'CANCELLED' } },
+        select: { quantity: true, status: true, originalLine: { select: { productCostSnapshot: true } } },
+      },
       lines: { select: { quantity: true, status: true, productCostSnapshot: true } },
     },
   });

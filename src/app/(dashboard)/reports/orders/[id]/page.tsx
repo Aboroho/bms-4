@@ -16,7 +16,7 @@ import { StatusBadge } from '@/components/shared/status-badge';
 export const metadata: Metadata = { title: 'Order profit' };
 
 /**
- * Order P/L detail presents the shared calculation: total collected, captured linked exchange item cost, COD and courier delivery charges, and qualifying historical item cost. Refunds remain separately visible. Needs reports.profit.
+ * Order P/L detail presents total collected, linked original exchange-item cost, courier delivery charge, and qualifying historical item cost; COD and refunds remain separately visible. Needs reports.profit.
  */
 export default async function OrderProfitPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('reports.profit');
@@ -66,7 +66,7 @@ export default async function OrderProfitPage({ params }: { params: Promise<{ id
         <StatCard
           label="Courier charges"
           value={formatMoney(totals.courierCharge)}
-          hint="Courier delivery + COD charges only; customer-billed delivery is excluded from shared P/L"
+          hint="Courier delivery charge only; COD charges and customer-billed delivery are excluded from shared P/L"
         />
       </div>
 
@@ -80,7 +80,7 @@ export default async function OrderProfitPage({ params }: { params: Promise<{ id
           {order.mode === 'Online' ? (
             <>
               <Line label="− Courier delivery charge" value={formatMoney(totals.courierDeliveryCharge)} />
-              <Line label="− COD charge" value={formatMoney(totals.codCharge)} />
+              <Line label="COD charge (excluded from P/L)" value={formatMoney(totals.codCharge)} />
             </>
           ) : null}
           <Line label="− Qualifying historical item cost" value={formatMoney(totals.productCost)} />

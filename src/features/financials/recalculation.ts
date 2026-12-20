@@ -3,6 +3,7 @@ import 'server-only';
 import type { Prisma } from '@prisma/client';
 import type { Tx } from '@/lib/db';
 import { computeOrderProfitSnapshot } from '@/features/orders/profit';
+import { computeCourierPaymentProfitLoss } from '@/features/payments/profit';
 import { dec, money } from '@/lib/money';
 
 export const ORDER_FINANCIAL_SELECT = {
@@ -12,11 +13,16 @@ export const ORDER_FINANCIAL_SELECT = {
   originalOrderId: true,
   collectedAmount: true,
   amountPaid: true,
+  courierCollectedAmount: true,
   courierDeductionDelivery: true,
   courierDeductionCod: true,
   refundedAmount: true,
   exchangeItemCost: true,
   lines: { select: { quantity: true, status: true, productCostSnapshot: true } },
+  exchangeLinksAsNew: {
+    where: { status: { not: 'CANCELLED' } },
+    select: { quantity: true, status: true, originalLine: { select: { productCostSnapshot: true } } },
+  },
 } satisfies Prisma.OrderSelect;
 
 type OrderFinancialRow = Prisma.OrderGetPayload<{ select: typeof ORDER_FINANCIAL_SELECT }>;
@@ -141,6 +147,11 @@ export async function refreshCourierPaymentSummary(tx: Tx, paymentId: string, op
       id: true,
       accountingStatus: true,
       accountingBatchId: true,
+      apiCharges: true,
+      deliveryCharge: true,
+      codCharge: true,
+      otherCharge: true,
+      returnCharge: true,
       associations: {
         where: { isActive: true, isIncluded: true },
         select: { order: { select: ORDER_FINANCIAL_SELECT } },
@@ -149,12 +160,10 @@ export async function refreshCourierPaymentSummary(tx: Tx, paymentId: string, op
   });
   if (!payment || payment.accountingStatus === 'ACCOUNTED') return;
 
-  let profitLossAmount = dec(0);
-  for (const association of payment.associations) {
-    const snapshot = orderSnapshot(association.order);
-    profitLossAmount = profitLossAmount.plus(snapshot.profitLossAmount);
-  }
-  profitLossAmount = money(profitLossAmount);
+  const profitLossAmount = computeCourierPaymentProfitLoss(
+    payment.associations.map((association) => orderSnapshot(association.order).profitLossAmount),
+    payment,
+  );
 
   await tx.courierPayment.update({ where: { id: payment.id }, data: { profitLossAmount } });
   if (payment.accountingBatchId && options.refreshBatch !== false) await refreshAccountingBatchSummary(tx, payment.accountingBatchId);

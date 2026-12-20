@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
@@ -16,7 +16,7 @@ import {
   simulateDemoCourierTick,
   syncCourierStatus,
 } from '@/features/courier/service';
-import { demoWebhookPayload, demoWebhookSignature, demoTrackingAt } from '@/integrations/courier/demo';
+import { demoProvider, demoWebhookPayload, demoWebhookSignature, demoTrackingAt } from '@/integrations/courier/demo';
 import { toCourierStatus } from '@/integrations/courier/status-map';
 import { decryptCourierSecret, isEncryptedCourierSecret } from '@/lib/courier-credentials';
 
@@ -25,13 +25,14 @@ let admin: Awaited<ReturnType<typeof createUserContext>>;
 let storeId: string;
 let stockItemId: string;
 const originalEnv = process.env.NODE_ENV;
+const originalDemoTrack = demoProvider.track;
 // Next.js types mark NODE_ENV read-only; tests still need to simulate a build here.
 const env = process.env as Record<string, string | undefined>;
 function setNodeEnv(value: string | undefined) {
   env.NODE_ENV = value;
 }
 
-async function makeOrder(): Promise<{ id: string; code: string }> {
+async function makeOrder(amountPaid: string | null = null): Promise<{ id: string; code: string }> {
   return createOrder(admin, {
       storeId,
       channel: 'FACEBOOK',
@@ -50,7 +51,7 @@ async function makeOrder(): Promise<{ id: string; code: string }> {
       deliveryCharge: '60.00',
       orderDiscountType: null,
       orderDiscountValue: null,
-      amountPaid: null,
+      amountPaid,
       idempotencyKey: unique('courier-order'),
   });
 }
@@ -68,6 +69,31 @@ const bookInput = (orderId: string) => ({
 function signedDemoRequest(body: unknown) {
   const rawBody = JSON.stringify(body);
   return { rawBody, headers: new Headers({ 'x-demo-signature': demoWebhookSignature(rawBody) }), payload: body };
+}
+
+const steadfastWebhookSecret = 'steadfast-webhook-test-secret';
+
+function signedSteadfastRequest(body: unknown) {
+  const rawBody = JSON.stringify(body);
+  const signature = createHmac('sha256', steadfastWebhookSecret).update(rawBody, 'utf8').digest('hex');
+  return {
+    rawBody,
+    headers: new Headers({ authorization: `Bearer ${steadfastWebhookSecret}`, 'x-signature': signature }),
+    payload: body,
+  };
+}
+
+async function configureSteadfastWebhook() {
+  await saveCourierAccount(admin, {
+    provider: 'steadfast',
+    isActive: true,
+    isDefault: false,
+    apiKey: 'steadfast-api-test-key',
+    secretKey: 'steadfast-secret-test-key',
+    baseUrl: null,
+    webhookUrl: null,
+    webhookSecret: steadfastWebhookSecret,
+  });
 }
 
 beforeAll(() => {
@@ -109,6 +135,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   setNodeEnv(originalEnv);
+  demoProvider.track = originalDemoTrack;
 });
 
 describe('courier credentials', () => {
@@ -453,6 +480,228 @@ describe('webhooks', () => {
     await expect(retryCourierWebhookEvent(admin, event.id)).rejects.toMatchObject({ code: 'WEBHOOK_ALREADY_PROCESSED' });
   });
 
+  it('applies status-bearing Steadfast tracking_update notifications and keeps same-status messages in history', async () => {
+    await configureSteadfastWebhook();
+    const order = await makeOrder('200.00');
+    await prisma.order.update({ where: { id: order.id }, data: { status: 'READY_TO_DISPATCH', courierStatus: 'BOOKED' } });
+    const consignmentId = unique('SF-CID');
+    const trackingCode = unique('SF-TRACK');
+    await prisma.courierConsignment.create({
+      data: {
+        orderId: order.id,
+        provider: 'steadfast',
+        consignmentId,
+        trackingCode,
+        recipientName: 'Test Receiver',
+        recipientPhone: '01712345678',
+        recipientAddress: '14 Courier Lane, Bogura',
+        codAmount: '1060.00',
+        status: 'in_review',
+      },
+    });
+
+    const firstAt = '2026-12-13T10:00:00.000Z';
+    const firstPayload = {
+      event_id: unique('SF-EVENT'),
+      notification_type: 'tracking_update',
+      consignment_id: consignmentId,
+      tracking_code: trackingCode,
+      invoice: order.code,
+      delivery_status: 'delivery_processing',
+      tracking_message: 'Parcel departed the sorting center',
+      cod_amount: '860.00',
+      delivery_charge: '70.00',
+      updated_at: firstAt,
+    };
+    const first = await processCourierWebhook({ provider: 'steadfast', ...signedSteadfastRequest(firstPayload) });
+    expect(first).toMatchObject({ accepted: true, duplicate: false, orderId: order.id });
+    const firstOrder = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(firstOrder).toMatchObject({ courierStatus: 'IN_TRANSIT' });
+    expect(firstOrder.amountPaid?.toFixed(2)).toBe('200.00');
+    expect(firstOrder.courierCollectedAmount?.toFixed(2)).toBe('860.00');
+    expect(firstOrder.collectedAmount?.toFixed(2)).toBe('200.00');
+    expect(firstOrder.courierDeductionDelivery?.toFixed(2)).toBe('70.00');
+    const afterFirst = await prisma.courierConsignment.findUniqueOrThrow({ where: { orderId: order.id } });
+    expect(afterFirst).toMatchObject({ status: 'delivery_processing', trackingMessage: 'Parcel departed the sorting center' });
+    expect(afterFirst.webhookUpdatedAt?.toISOString()).toBe(firstAt);
+    expect(await prisma.orderDeliveryLog.findFirst({ where: { orderId: order.id, event: 'COURIER_IN_TRANSIT' } }))
+      .toMatchObject({ detail: 'Parcel departed the sorting center' });
+
+    const secondAt = '2026-12-13T10:10:00.000Z';
+    const secondPayload = {
+      ...firstPayload,
+      event_id: unique('SF-EVENT'),
+      tracking_message: 'Parcel arrived at the local hub',
+      updated_at: secondAt,
+    };
+    const second = await processCourierWebhook({ provider: 'steadfast', ...signedSteadfastRequest(secondPayload) });
+    expect(second).toMatchObject({ accepted: true, duplicate: false, orderId: order.id });
+    const afterSecond = await prisma.courierConsignment.findUniqueOrThrow({ where: { orderId: order.id } });
+    expect(afterSecond.trackingMessage).toBe('Parcel arrived at the local hub');
+    expect(afterSecond.webhookUpdatedAt?.toISOString()).toBe(secondAt);
+    const secondOrder = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(secondOrder.courierCollectedAmount?.toFixed(2)).toBe('860.00');
+    expect(secondOrder.collectedAmount?.toFixed(2)).toBe('200.00');
+    expect(await prisma.orderDeliveryLog.findMany({ where: { orderId: order.id, event: 'COURIER_TRACKING_UPDATE' } }))
+      .toMatchObject([{ detail: 'Parcel arrived at the local hub' }]);
+  });
+
+  it('zeros only courierCollectedAmount for a normalized cancellation webhook', async () => {
+    await configureSteadfastWebhook();
+    const order = await makeOrder('200.00');
+    await prisma.order.update({
+      where: { id: order.id },
+      data: {
+        status: 'READY_TO_DISPATCH',
+        courierStatus: 'BOOKED',
+        collectedAmount: '777.00',
+        courierCollectedAmount: '800.00',
+      },
+    });
+    const consignmentId = unique('SF-CID');
+    await prisma.courierConsignment.create({
+      data: {
+        orderId: order.id,
+        provider: 'steadfast',
+        consignmentId,
+        trackingCode: unique('SF-TRACK'),
+        recipientName: 'Test Receiver',
+        recipientPhone: '01712345678',
+        recipientAddress: '14 Courier Lane, Bogura',
+        codAmount: '1060.00',
+        status: 'in_review',
+      },
+    });
+
+    const result = await processCourierWebhook({
+      provider: 'steadfast',
+      ...signedSteadfastRequest({
+        event_id: unique('SF-EVENT'),
+        notification_type: 'delivery_status',
+        consignment_id: consignmentId,
+        delivery_status: 'canceled',
+        cod_amount: '900.00',
+        delivery_charge: '17.00',
+        updated_at: '2026-12-13T10:20:00.000Z',
+      }),
+    });
+    expect(result).toMatchObject({ accepted: true, duplicate: false, orderId: order.id });
+    const savedOrder = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(savedOrder.courierStatus).toBe('CANCELLED');
+    expect(savedOrder.courierCollectedAmount?.toFixed(2)).toBe('0.00');
+    expect(savedOrder.collectedAmount?.toFixed(2)).toBe('777.00');
+    expect(savedOrder.courierDeductionDelivery?.toFixed(2)).toBe('17.00');
+    expect(savedOrder.deliveryCharge.toFixed(2)).toBe('60.00');
+
+    await processCourierWebhook({
+      provider: 'steadfast',
+      ...signedSteadfastRequest({
+        event_id: unique('SF-EVENT'),
+        notification_type: 'delivery_status',
+        consignment_id: consignmentId,
+        delivery_status: 'delivery_processing',
+        cod_amount: '999.00',
+        updated_at: '2026-12-13T10:25:00.000Z',
+      }),
+    });
+    const afterFollowup = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(afterFollowup.courierStatus).toBe('CANCELLED');
+    expect(afterFollowup.courierCollectedAmount?.toFixed(2)).toBe('0.00');
+    expect(afterFollowup.collectedAmount?.toFixed(2)).toBe('777.00');
+  });
+
+  it('stores a statusless tracking_update message on the consignment and order timeline', async () => {
+    await configureSteadfastWebhook();
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { status: 'READY_TO_DISPATCH', courierStatus: 'BOOKED' } });
+    const consignmentId = unique('SF-CID');
+    const trackingCode = unique('SF-TRACK');
+    await prisma.courierConsignment.create({
+      data: {
+        orderId: order.id,
+        provider: 'steadfast',
+        consignmentId,
+        trackingCode,
+        recipientName: 'Test Receiver',
+        recipientPhone: '01712345678',
+        recipientAddress: '14 Courier Lane, Bogura',
+        codAmount: '1060.00',
+        status: 'booked',
+      },
+    });
+
+    const updatedAt = '2026-12-13T10:05:00.000Z';
+    const result = await processCourierWebhook({
+      provider: 'steadfast',
+      ...signedSteadfastRequest({
+        event_id: unique('SF-EVENT'),
+        notification_type: 'tracking_update',
+        consignment_id: consignmentId,
+        tracking_code: trackingCode,
+        tracking_message: 'Shipment is queued for pickup',
+        updated_at: updatedAt,
+      }),
+    });
+    expect(result).toMatchObject({ accepted: true, duplicate: false, orderId: order.id });
+    const savedOrder = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(savedOrder.courierStatus).toBe('BOOKED');
+    expect(savedOrder.courierCollectedAmount).toBeNull();
+    expect(savedOrder.courierDeductionDelivery).toBeNull();
+    const consignment = await prisma.courierConsignment.findUniqueOrThrow({ where: { orderId: order.id } });
+    expect(consignment.trackingMessage).toBe('Shipment is queued for pickup');
+    expect(consignment.webhookUpdatedAt?.toISOString()).toBe(updatedAt);
+    expect(await prisma.orderDeliveryLog.findFirst({
+      where: { orderId: order.id, event: 'COURIER_TRACKING_UPDATE' },
+    })).toMatchObject({ detail: 'Shipment is queued for pickup' });
+  });
+
+  it('uses the saved tracking-update timestamp when rejecting an older status-bearing update', async () => {
+    await configureSteadfastWebhook();
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { status: 'READY_TO_DISPATCH', courierStatus: 'IN_TRANSIT' } });
+    const consignmentId = unique('SF-CID');
+    const newerTrackingAt = '2026-12-13T11:00:00.000Z';
+    await prisma.courierConsignment.create({
+      data: {
+        orderId: order.id,
+        provider: 'steadfast',
+        consignmentId,
+        trackingCode: unique('SF-TRACK'),
+        recipientName: 'Test Receiver',
+        recipientPhone: '01712345678',
+        recipientAddress: '14 Courier Lane, Bogura',
+        codAmount: '1060.00',
+        status: 'delivery_processing',
+        metadata: { rawStatus: 'delivery_processing', latestTrackingAt: newerTrackingAt },
+      },
+    });
+
+    const olderPayload = {
+      event_id: unique('SF-EVENT'),
+      notification_type: 'tracking_update',
+      consignment_id: consignmentId,
+      delivery_status: 'delivery_processing',
+      tracking_message: 'Older hub update',
+      cod_amount: '999.00',
+      delivery_charge: '1.00',
+      updated_at: '2026-12-13T10:00:00.000Z',
+    };
+    const result = await processCourierWebhook({ provider: 'steadfast', ...signedSteadfastRequest(olderPayload) });
+    expect(result).toMatchObject({ accepted: true, duplicate: false, orderId: order.id });
+    expect(result.reason).toContain('Out-of-order courier event stored but not applied');
+    const savedOrder = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(savedOrder.courierStatus).toBe('IN_TRANSIT');
+    expect(savedOrder.courierSyncStatus).toBe('REQUIRED');
+    expect(savedOrder.courierCollectedAmount).toBeNull();
+    expect(savedOrder.courierDeductionDelivery).toBeNull();
+    expect(savedOrder.collectedAmount?.toFixed(2)).toBe('0.00');
+    const consignment = await prisma.courierConsignment.findUniqueOrThrow({ where: { orderId: order.id } });
+    expect(consignment.webhookUpdatedAt).toBeNull();
+    expect(consignment.trackingMessage).toBeNull();
+    expect(consignment.metadata).toMatchObject({ latestTrackingAt: newerTrackingAt });
+    expect(await prisma.activityLog.count({ where: { entityId: order.id, action: 'COURIER_WEBHOOK_OUT_OF_ORDER' } })).toBe(1);
+  });
+
   it('preserves and audits stale courier events after a newer status has been applied', async () => {
     const order = await makeOrder();
     await prisma.order.update({ where: { id: order.id }, data: { status: 'CONFIRMED' } });
@@ -588,14 +837,47 @@ describe('demo simulator and tracking', () => {
     }
   });
 
-  it('cancels a booked demo parcel and blocks a manual parcel from being polled', async () => {
-    const order = await makeOrder();
+  it('zeros courierCollectedAmount when a status poll normalizes to CANCELLED', async () => {
+    const order = await makeOrder('200.00');
     await prisma.order.update({ where: { id: order.id }, data: { status: 'CONFIRMED' } });
     await bookConsignment(admin, bookInput(order.id));
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { collectedAmount: '777.00', courierCollectedAmount: '800.00' },
+    });
+    demoProvider.track = async (_credentials, consignment) => ({
+      trackingCode: consignment.trackingCode,
+      status: 'cancelled',
+      rawStatus: 'canceled',
+      returnStatus: null,
+      note: 'Cancelled by courier',
+      events: [],
+      responsePayload: { status: 'canceled' },
+    });
+
+    const synced = await syncCourierStatus(admin, order.id);
+    expect(synced).toMatchObject({ status: 'CANCELLED', rawStatus: 'canceled', changed: true });
+    const saved = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(saved.courierStatus).toBe('CANCELLED');
+    expect(saved.courierCollectedAmount?.toFixed(2)).toBe('0.00');
+    expect(saved.collectedAmount?.toFixed(2)).toBe('777.00');
+  });
+
+  it('cancels a booked demo parcel and blocks a manual parcel from being polled', async () => {
+    const order = await makeOrder('200.00');
+    await prisma.order.update({ where: { id: order.id }, data: { status: 'CONFIRMED' } });
+    await bookConsignment(admin, bookInput(order.id));
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { collectedAmount: '1000.00', courierCollectedAmount: '800.00' },
+    });
 
     await cancelConsignment(admin, { orderId: order.id, reason: 'Customer changed their mind' });
     const saved = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
     expect(saved.courierStatus).toBe('CANCELLED');
+    expect(saved.amountPaid?.toFixed(2)).toBe('200.00');
+    expect(saved.courierCollectedAmount?.toFixed(2)).toBe('0.00');
+    expect(saved.collectedAmount?.toFixed(2)).toBe('1000.00');
     // Cancelling the parcel is about the courier, not the sale: the order stays
     // where booking put it and can be re-booked with someone else.
     expect(saved.status).toBe('READY_TO_DISPATCH');

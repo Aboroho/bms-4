@@ -3,18 +3,19 @@ import 'server-only';
 import type { Prisma } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
 import { isUniqueConstraintError, withTransaction } from '@/lib/db-utils';
-import { ConflictError, DomainError, NotFoundError, ValidationError } from '@/lib/errors';
+import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { dec, money, sum } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
-import type { SessionUser } from '@/lib/auth/session';
+import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import type { CourierPaymentInput } from '@/features/payments/schemas';
 import { getProvider, providerCredentials, providerSupportsPayments } from '@/integrations/courier';
 import { fetchCourierPayment as fetchPaymentFromAdapter, listCourierPaymentSummaries, normalizeCourierPaymentId } from '@/integrations/courier/service';
 import type { CourierCredentials, CourierPaymentConsignment, CourierPaymentSnapshot, CourierPaymentSummary, CourierPaymentUnmatchedRow, CourierProvider } from '@/integrations/courier/types';
-import { ORDER_FINANCIAL_SELECT, lockCourierPaymentRow, lockOrderRow, recalculateOrderFinancials, refreshCourierPaymentSummary } from '@/features/financials/recalculation';
+import { ORDER_FINANCIAL_SELECT, lockCourierPaymentRow, lockInStorePaymentRow, lockOrderRow, recalculateOrderFinancials, refreshCourierPaymentSummary } from '@/features/financials/recalculation';
 import { computeOrderProfitSnapshot } from '@/features/orders/profit';
+import { computeCourierPaymentProfitLoss, courierPaymentChargeTotal } from '@/features/payments/profit';
 
 /**
  * Courier settlement.
@@ -44,6 +45,7 @@ const PAYMENT_SELECT = {
   amount: true,
   apiTotalCollected: true,
   apiTotalReceived: true,
+  apiCharges: true,
   totalOrderCount: true,
   matchedOrderCount: true,
   removedOrderCount: true,
@@ -104,6 +106,75 @@ export async function recordCourierPayment(user: SessionUser, input: CourierPaym
       afterData: { amount: amount.toString(), deductions: deductions.toString() },
     });
     return payment;
+  });
+}
+
+/** Updates the order-owned courier delivery charge without changing payment matches or collection fields. */
+export async function updateOrderCourierDeliveryCharge(
+  user: SessionUser,
+  input: { orderId: string; deliveryCharge: string; reason?: string | null },
+): Promise<{ orderId: string; paymentId: string | null; changed: boolean }> {
+  const nextCharge = money(dec(input.deliveryCharge));
+  return withTransaction(async (tx) => {
+    if (!(await lockOrderRow(tx, input.orderId))) throw new NotFoundError('Order');
+    const order = await tx.order.findUnique({
+      where: { id: input.orderId },
+      select: { id: true, code: true, storeId: true, channel: true, courierDeductionDelivery: true },
+    });
+    if (!order) throw new NotFoundError('Order');
+    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    if (order.channel === 'IN_STORE') throw new ValidationError('A courier delivery charge cannot be recorded for an in-store order.');
+
+    const association = await tx.orderPaymentAssociation.findFirst({
+      where: { orderId: order.id, isActive: true },
+      select: { courierPaymentId: true, inStorePaymentId: true },
+    });
+    const paymentId: string | null = association?.courierPaymentId ?? null;
+    if (association?.courierPaymentId) {
+      const accountingStatus = await lockCourierPaymentRow(tx, association.courierPaymentId);
+      if (!accountingStatus) throw new NotFoundError('Courier payment');
+      if (accountingStatus === 'ACCOUNTED') {
+        throw new DomainError('The linked courier payment is Accounted; reverse its accounting batch before editing the order charge.', 'ACCOUNTED_RECORD_LOCKED');
+      }
+    }
+    if (association?.inStorePaymentId) {
+      const accountingStatus = await lockInStorePaymentRow(tx, association.inStorePaymentId);
+      if (!accountingStatus) throw new NotFoundError('In-store payment');
+      if (accountingStatus === 'ACCOUNTED') {
+        throw new DomainError('The linked in-store payment is Accounted; reverse its accounting batch before editing the order charge.', 'ACCOUNTED_RECORD_LOCKED');
+      }
+    }
+
+    if (order.courierDeductionDelivery?.equals(nextCharge)) {
+      return { orderId: order.id, paymentId, changed: false };
+    }
+    await tx.order.update({
+      where: { id: order.id },
+      data: { courierDeductionDelivery: nextCharge, version: { increment: 1 } },
+    });
+    await recalculateOrderFinancials(tx, order.id);
+    await tx.orderDeliveryLog.create({
+      data: {
+        orderId: order.id,
+        event: 'COURIER_DELIVERY_CHARGE_MANUALLY_UPDATED',
+        detail: `${order.courierDeductionDelivery?.toFixed(2) ?? 'missing'} → ${nextCharge.toFixed(2)}${input.reason ? ` · ${input.reason}` : ''}`.slice(0, 1000),
+        actorId: user.id,
+        actorName: user.name,
+        isSystem: false,
+      },
+    });
+    await recordActivity(tx, user, {
+      module: 'payments',
+      action: 'ORDER_COURIER_DELIVERY_CHARGE_UPDATED',
+      entityType: 'Order',
+      entityId: order.id,
+      entityRef: order.code,
+      storeId: order.storeId,
+      reason: input.reason ?? null,
+      beforeData: { courierDeductionDelivery: order.courierDeductionDelivery?.toString() ?? null },
+      afterData: { courierDeductionDelivery: nextCharge.toFixed(2), source: 'manual' },
+    });
+    return { orderId: order.id, paymentId, changed: true };
   });
 }
 
@@ -461,31 +532,23 @@ export async function getCourierPayment(id: string) {
     const hasCourierReportedComponents = association.courierCollectedAmount !== null
       && association.allocatedDelivery !== null
       && association.allocatedCod !== null;
-    const displayCollected = association.courierCollectedAmount ?? financials.courierCollected;
-    const displayDelivery = association.allocatedDelivery ?? financials.courierDeliveryCharge;
-    const displayCod = association.allocatedCod ?? financials.codCharge;
     return {
       ...association,
       receivedFromCourier: hasCourierReportedComponents
         ? money(association.courierCollectedAmount!.minus(association.allocatedDelivery!).minus(association.allocatedCod!))
         : null,
-      reconciliationDisplay: {
-        courierCollected: displayCollected,
-        deliveryCharge: displayDelivery,
-        codCharge: displayCod,
-        receivedFromCourier: money(displayCollected.minus(displayDelivery).minus(displayCod)),
-        collectionSource: association.courierCollectedAmount === null ? 'MATCHED_ORDER' as const : 'COURIER_API' as const,
-        deliverySource: association.allocatedDelivery === null ? 'MATCHED_ORDER' as const : 'COURIER_API' as const,
-        codSource: association.allocatedCod === null ? 'MATCHED_ORDER' as const : 'COURIER_API' as const,
-        receivedSource: hasCourierReportedComponents ? 'COURIER_API' as const : 'MATCHED_ORDER' as const,
-      },
       financials,
     };
   });
   const includedAssociations = associations.filter((association) => association.isIncluded);
   const ordersCollected = money(sum(includedAssociations.map((association) => association.financials.totalCollected)));
   const ordersReceived = money(sum(includedAssociations.map((association) => association.amount)));
-  const calculatedProfitLoss = money(sum(includedAssociations.map((association) => association.financials.profitLossAmount)));
+  const ordersProfitLoss = money(sum(includedAssociations.map((association) => association.financials.profitLossAmount)));
+  const paymentCharges = courierPaymentChargeTotal(payment);
+  const calculatedProfitLoss = computeCourierPaymentProfitLoss(
+    includedAssociations.map((association) => association.financials.profitLossAmount),
+    payment,
+  );
   const profitLossAmount = payment.accountingStatus === 'ACCOUNTED' ? payment.profitLossAmount : calculatedProfitLoss;
   const replaced = await prisma.orderPaymentAssociation.findMany({
     where: { courierPaymentId: id, isActive: false },
@@ -498,7 +561,7 @@ export async function getCourierPayment(id: string) {
     matchedOrderCount: includedAssociations.length,
     removedOrderCount: associations.length - includedAssociations.length,
     profitLossAmount,
-    financialSummary: { ordersCollected, ordersReceived, profitLossAmount },
+    financialSummary: { ordersCollected, ordersReceived, ordersProfitLoss, paymentCharges, profitLossAmount },
     replaced,
   };
 }
@@ -736,6 +799,7 @@ function validatePaymentSnapshot(
   }
   const amount = normalizedMoney(snapshot.totalReceived ?? snapshot.amount, 'total received', false)!;
   const totalCollected = normalizedMoney(snapshot.totalCollected, 'total collected');
+  const charges = normalizedMoney(snapshot.charges, 'payment-level charges');
   const total = normalizedMoney(snapshot.total, 'total');
   const paidAt = normalizedIdentifier(snapshot.paidAt);
   if (paidAt && !Number.isFinite(new Date(paidAt).getTime())) {
@@ -766,6 +830,7 @@ function validatePaymentSnapshot(
     amount,
     totalReceived: amount,
     totalCollected,
+    charges,
     total,
     totalOrderCount,
     dueBills,
@@ -779,28 +844,22 @@ function validatePaymentSnapshot(
   };
 }
 
-type ConsignmentMoneyField = 'collectedAmount' | 'deliveryCharge' | 'codCharge' | 'otherCharge' | 'returnCharge';
-
-function consignmentMoneyTotal(
-  consignments: CourierPaymentConsignment[],
-  field: ConsignmentMoneyField,
-): Prisma.Decimal | null {
-  if (consignments.length === 0 || consignments.some((row) => row[field] === null)) return null;
-  return money(sum(consignments.map((row) => dec(row[field]))));
-}
-
 function apiPaymentLevelCollectedTotal(snapshot: CourierPaymentSnapshot): Prisma.Decimal | null {
+  // Payment-level totals are owned by the Payment ID API. Never synthesize one
+  // from consignment values when the batch total is absent.
   return snapshot.totalCollected === null || snapshot.totalCollected === undefined
-    ? consignmentMoneyTotal(snapshot.consignments, 'collectedAmount')
+    ? null
     : money(dec(snapshot.totalCollected));
 }
 
 function apiPaymentLevelChargeTotal(
   snapshot: CourierPaymentSnapshot,
-  field: Exclude<ConsignmentMoneyField, 'collectedAmount'>,
+  field: 'deliveryCharge' | 'codCharge' | 'otherCharge' | 'returnCharge',
 ): Prisma.Decimal | null {
+  // These are batch-level fields only; per-consignment charges are projected
+  // to the matched order independently and never backfill a missing batch total.
   return snapshot[field] === null || snapshot[field] === undefined
-    ? consignmentMoneyTotal(snapshot.consignments, field)
+    ? null
     : money(dec(snapshot[field]));
 }
 
@@ -831,6 +890,7 @@ async function matchConsignments(
       amountPaid: true,
       channel: true,
       settlementStatus: true,
+      courierStatus: true,
       consignment: { select: { consignmentId: true } },
     },
   });
@@ -929,7 +989,17 @@ async function matchConsignments(
         data: { ...associationData, orderId: order.id, courierPaymentId: payment.id },
       });
     }
-    await syncOrderSettlement(tx, order.id);
+
+    const orderProjection: Pick<Prisma.OrderUpdateInput, 'courierCollectedAmount' | 'courierDeductionDelivery'> = {};
+    if (order.courierStatus === 'CANCELLED') {
+      orderProjection.courierCollectedAmount = dec(0);
+    } else if (consignment.collectedAmount !== null) {
+      orderProjection.courierCollectedAmount = dec(consignment.collectedAmount);
+    }
+    if (consignment.deliveryCharge !== null) {
+      orderProjection.courierDeductionDelivery = dec(consignment.deliveryCharge);
+    }
+    await syncOrderSettlement(tx, order.id, orderProjection);
     expectedOrderIds.add(order.id);
     matched.push(order.code);
   }
@@ -1000,11 +1070,16 @@ export async function getCourierPaymentReconciliationDetails(paymentId: string):
 }
 
 /**
- * Derives settlement and courier-derived order fields from its exact active
- * payment association. Payment inclusion changes never detach this relationship
- * or alter the order's settlement and collected amounts.
+ * Projects only explicit per-consignment collection and delivery values, then
+ * derives settlement from the exact active association. Batch totals and other
+ * API fields stay on the payment/association; courier collection never populates
+ * the order's separate collectedAmount field.
  */
-async function syncOrderSettlement(tx: Tx, orderId: string): Promise<void> {
+async function syncOrderSettlement(
+  tx: Tx,
+  orderId: string,
+  orderProjection: Pick<Prisma.OrderUpdateInput, 'courierCollectedAmount' | 'courierDeductionDelivery'> = {},
+): Promise<void> {
   const order = await tx.order.findUniqueOrThrow({
     where: { id: orderId },
     select: { customerCollectable: true, amountPaid: true, channel: true, settlementStatus: true, collectedAmount: true },
@@ -1038,15 +1113,11 @@ async function syncOrderSettlement(tx: Tx, orderId: string): Promise<void> {
     return;
   }
 
-  const advance = money(dec(order.amountPaid ?? 0));
-  // Prefer the latest normalized per-consignment collection for the order
-  // projection. If no collection value is available, retain the order-balance
-  // fallback without presenting that estimate as courier-collected.
-  const courierCollected = money(dec(association?.courierCollectedAmount ?? association?.amount ?? 0));
-  const totalCollected = money(advance.plus(courierCollected));
+  const totalCollected = money(dec(order.collectedAmount ?? order.amountPaid ?? 0));
   const collectable = money(dec(order.customerCollectable));
-  // Exact consignment matching is the system's settlement event; do not infer
-  // order settlement from the courier's API payment status or payment Accounting Status.
+  // Exact consignment matching is the system's settlement event. Only the
+  // explicitly reported per-consignment collection and delivery fields supplied
+  // above are projected; API batch totals are never distributed to this order.
   const settlement = association?.courierPaymentId
     ? 'SETTLED'
     : totalCollected.greaterThanOrEqualTo(collectable)
@@ -1054,19 +1125,12 @@ async function syncOrderSettlement(tx: Tx, orderId: string): Promise<void> {
       : totalCollected.greaterThan(0)
         ? 'IN_PAYMENT'
         : 'UNSETTLED';
-  const courierDeductionOther = association?.allocatedOther ?? null;
 
-  // Courier-reported fees are written only to courier deduction fields. The
-  // customer-facing Order.deliveryCharge and customerCollectable stay unchanged.
   await tx.order.update({
     where: { id: orderId },
     data: {
+      ...orderProjection,
       settlementStatus: settlement,
-      collectedAmount: totalCollected,
-      courierDeductionDelivery: association?.allocatedDelivery ?? null,
-      courierDeductionCod: association?.allocatedCod ?? null,
-      courierDeductionOther,
-      courierDeductionReturn: association?.allocatedReturn ?? null,
       version: { increment: 1 },
     },
   });
@@ -1214,6 +1278,7 @@ async function applyProviderSnapshot(
     amount: effectiveTotalReceived,
     apiTotalCollected,
     apiTotalReceived,
+    apiCharges: snapshot.charges === null || snapshot.charges === undefined ? null : dec(snapshot.charges),
     totalOrderCount: snapshot.totalOrderCount ?? snapshot.consignments.length,
     deliveryCharge: apiPaymentLevelChargeTotal(snapshot, 'deliveryCharge'),
     codCharge: apiPaymentLevelChargeTotal(snapshot, 'codCharge'),

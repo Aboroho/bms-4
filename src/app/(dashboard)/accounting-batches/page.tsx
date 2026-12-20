@@ -13,7 +13,7 @@ export default async function AccountingBatchesPage() {
   const canCreate = user.isAdministrator || user.permissions.has('accounting_batches.create');
   const [records, candidates] = await Promise.all([
     listAccountingBatches(user),
-    canCreate ? listAccountingBatchCandidates(user) : Promise.resolve({ courierPayments: [], inStorePayments: [], expenses: [] }),
+    canCreate ? listAccountingBatchCandidates(user) : Promise.resolve({ courierPayments: [], blockedCourierPayments: [], inStorePayments: [], expenses: [] }),
   ]);
   const batches = records.map((batch) => ({
     id: batch.id,

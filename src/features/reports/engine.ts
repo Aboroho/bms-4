@@ -1481,6 +1481,10 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
       courierDeductionCod: true,
       refundedAmount: true,
       exchangeItemCost: true,
+      exchangeLinksAsNew: {
+        where: { status: { not: 'CANCELLED' } },
+        select: { quantity: true, status: true, originalLine: { select: { productCostSnapshot: true } } },
+      },
       lines: { select: { quantity: true, status: true, productCostSnapshot: true } },
     },
   });
@@ -1564,7 +1568,7 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
         { key: 'exchangeItemCost', label: 'Exchange item cost', numeric: true, money: true },
         { key: 'productCost', label: 'Qualifying historical item cost', numeric: true, money: true },
         { key: 'courierDeliveryCharge', label: 'Courier delivery charge', numeric: true, money: true },
-        { key: 'codCharge', label: 'COD charge', numeric: true, money: true },
+        { key: 'codCharge', label: 'COD charge (excluded from P/L)', numeric: true, money: true },
         { key: 'refunds', label: 'Refunds', numeric: true, money: true },
         { key: 'profit', label: 'Profit / loss', numeric: true, money: true },
       ],
@@ -1582,7 +1586,7 @@ async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: S
         refunds: toStr(totals.refunds),
         profit: toStr(totals.profit),
       },
-      note: 'Shared order P/L: total collected (pre-collected funds counted once) + captured exchange item cost − COD charge − courier delivery charge − recorded refunds − historical cost of Delivered, Exchanged, and Exchange Processing quantities. Partial quantities use their recorded line quantities; Cancelled, Returned, Damaged, and Lost quantities are excluded.',
+      note: 'Shared order P/L: total collected (pre-collected funds counted once) + linked original exchange-item cost − courier delivery charge − historical cost of Delivered, Exchanged, and Exchange Processing quantities. COD charges and recorded refunds are excluded; Partial quantities use their recorded line quantities, and Cancelled, Returned, Damaged, and Lost quantities are not costed.',
     },
     headline: [
       { label: totals.profit.greaterThanOrEqualTo(0) ? 'Profit' : 'Loss', value: money(totals.profit.abs()).toFixed(2), tone: totals.profit.greaterThanOrEqualTo(0) ? 'success' : 'destructive' },

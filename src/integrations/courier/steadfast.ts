@@ -492,6 +492,15 @@ function safeWebhookKey(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
+function optionalWebhookMoney(body: SteadfastBody, key: string): { valid: boolean; value: string | null } {
+  if (!Object.prototype.hasOwnProperty.call(body, key) || body[key] === null || body[key] === undefined || body[key] === '') {
+    return { valid: true, value: null };
+  }
+  const value = moneyString(body[key]);
+  if (value === null || Number(value) < 0) return { valid: false, value: null };
+  return { valid: true, value };
+}
+
 function compareText(provided: string, expected: string): boolean {
   const left = Buffer.from(provided);
   const right = Buffer.from(expected);
@@ -652,11 +661,11 @@ export const steadfastProvider: SteadfastProvider = {
   },
 
   webhookConfigured(credentials) {
-    return Boolean(credentials.webhookSecret?.trim() || process.env.STEADFAST_WEBHOOK_TOKEN?.trim());
+    return Boolean(credentials.webhookSecret?.trim());
   },
 
   verifyWebhook({ headers, rawBody, credentials }) {
-    const token = credentials.webhookSecret?.trim() || process.env.STEADFAST_WEBHOOK_TOKEN?.trim();
+    const token = credentials.webhookSecret?.trim();
     if (!token) return false;
     const authorization = headers.get('authorization')?.trim() ?? '';
     const match = /^Bearer\s+(.+)$/i.exec(authorization);
@@ -670,12 +679,24 @@ export const steadfastProvider: SteadfastProvider = {
   parseWebhook(payload): CourierWebhookEvent | null {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
     const body = payload as SteadfastBody;
-    const eventType = asString(body.notification_type) ?? 'unknown';
-    const trackingCode = asString(body.tracking_code);
-    const consignmentId = asString(body.consignment_id);
+    const trackingCode = asString(body.tracking_code) ?? asString(body.trackingCode);
+    const consignmentId = asString(body.consignment_id) ?? asString(body.consignmentId);
     const invoice = asString(body.invoice);
-    const status = asString(body.status) ?? asString(body.delivery_status);
-    const eventId = asString(body.event_id);
+    if (!trackingCode && !consignmentId && !invoice) return null;
+
+    const status = asString(body.status) ?? asString(body.delivery_status) ?? asString(body.deliveryStatus);
+    const note = asString(body.tracking_message) ?? asString(body.trackingMessage) ?? asString(body.message) ?? asString(body.note);
+    const eventType = asString(body.notification_type) ?? asString(body.event_type) ?? (status ? 'delivery_status' : note ? 'tracking_update' : 'unknown');
+    const occurredAt = asString(body.updated_at) ?? asString(body.updatedAt) ?? asString(body.created_at) ?? asString(body.createdAt);
+    if (occurredAt && !Number.isFinite(Date.parse(occurredAt.replace(' ', 'T')))) return null;
+
+    const codAmount = optionalWebhookMoney(body, 'cod_amount');
+    const camelCodAmount = codAmount.value === null ? optionalWebhookMoney(body, 'codAmount') : codAmount;
+    const deliveryCharge = optionalWebhookMoney(body, 'delivery_charge');
+    const camelDeliveryCharge = deliveryCharge.value === null ? optionalWebhookMoney(body, 'deliveryCharge') : deliveryCharge;
+    if (!codAmount.valid || !camelCodAmount.valid || !deliveryCharge.valid || !camelDeliveryCharge.valid) return null;
+
+    const eventId = asString(body.event_id) ?? asString(body.eventId);
     return {
       providerEventId: eventId ?? safeWebhookKey(JSON.stringify(payload)),
       eventType,
@@ -684,8 +705,10 @@ export const steadfastProvider: SteadfastProvider = {
       trackingCode,
       status,
       normalizedStatus: normalizeSteadfastStatus(status),
-      note: asString(body.tracking_message) ?? asString(body.message) ?? asString(body.note),
-      occurredAt: asString(body.updated_at) ?? asString(body.created_at),
+      note,
+      occurredAt,
+      codAmount: camelCodAmount.value,
+      deliveryCharge: camelDeliveryCharge.value,
       payload,
     };
   },
@@ -712,6 +735,8 @@ export const steadfastProvider: SteadfastProvider = {
       normalizedStatus: safeNormalizedStatus,
       note: clean(event.note),
       occurredAt: clean(event.occurredAt),
+      codAmount: event.codAmount === undefined ? undefined : clean(event.codAmount),
+      deliveryCharge: event.deliveryCharge === undefined ? undefined : clean(event.deliveryCharge),
       payload: sanitizeSteadfastPayload(event.payload, credentials),
     };
   },
@@ -805,6 +830,8 @@ export const steadfastProvider: SteadfastProvider = {
           'total_collection', 'totalCollection', 'collection_amount', 'collectionAmount',
           'amount_collected', 'amountCollected', 'received_amount', 'receivedAmount',
         ]),
+        // Only an explicit row-level fee maps to this consignment; the batch
+        // delivery charge is parsed separately and is never divided among rows.
         deliveryCharge: paymentMoney(row, ['delivery_charge', 'deliveryCharge', 'delivery_fee', 'deliveryFee']),
         codCharge: paymentMoney(row, ['cod_charge', 'codCharge', 'cod_fee', 'codFee']),
         otherCharge: paymentMoney(row, ['other_charge', 'otherCharge', 'additional_charge', 'additionalCharge']),
@@ -837,10 +864,11 @@ export const steadfastProvider: SteadfastProvider = {
         'amount_collected', 'amountCollected', 'amount',
       ]),
       totalReceived,
+      charges: paymentMoney(body, ['charges']),
       totalOrderCount: asFiniteNumber(body.total_order_count ?? body.totalOrderCount ?? body.total_orders ?? body.totalOrders ?? body.consignment_count ?? body.consignmentCount) ?? parcelRows.length,
       dueBills: asFiniteNumber(body.due_bill_count ?? body.dueBillCount ?? body.due_bills_count ?? body.dueBillsCount),
       paidBills: asFiniteNumber(body.paid_bill_count ?? body.paidBillCount ?? body.paid_bills_count ?? body.paidBillsCount),
-      // Generic `due_bills` and `charges` are not mapped to specific fee buckets.
+      // Payment-level fee breakdowns are distinct from the aggregate `charges` value.
       deliveryCharge: paymentMoney(body, ['delivery_charge', 'deliveryCharge', 'delivery_fee', 'deliveryFee']),
       codCharge: paymentMoney(body, ['cod_charge', 'codCharge', 'cod_fee', 'codFee']),
       otherCharge: paymentMoney(body, ['other_charge', 'otherCharge', 'additional_charge', 'additionalCharge']),

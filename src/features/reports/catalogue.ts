@@ -213,7 +213,7 @@ export const REPORTS: ReportDefinition[] = [
     title: 'Profit and loss',
     category: 'Profit and loss',
     description:
-      'Shared order profit/loss: total collected (pre-collected amount counted once) plus captured exchange item cost, less courier delivery and COD charges, recorded refunds, and historical cost of Delivered, Exchanged, and Exchange Processing quantities. Cancelled, Returned, Damaged, and Lost quantities are excluded.',
+      'Shared order profit/loss: total collected (pre-collected amount counted once) plus linked original exchange-item cost, less the recorded courier delivery charge and historical cost of Delivered, Exchanged, and Exchange Processing quantities. COD charges and recorded refunds are excluded; Cancelled, Returned, Damaged, and Lost quantities are not costed.',
     needsProfit: true,
     filters: [],
   },

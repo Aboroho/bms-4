@@ -1633,9 +1633,12 @@ model Order {
   deliveryCharge           Decimal  @default(0) @db.Decimal(14, 2)
   customerCollectable      Decimal  @default(0) @db.Decimal(14, 2)
   amountPaid               Decimal? @db.Decimal(14, 2)
+  /// Total collected across pre-payment and courier collection; kept distinct from the courier-reported portion below.
   collectedAmount          Decimal? @db.Decimal(14, 2)
+  /// Courier-reported collection for this consignment, never inferred from COD due or a payment-batch total.
+  courierCollectedAmount   Decimal? @db.Decimal(14, 2)
   refundedAmount           Decimal  @default(0) @db.Decimal(14, 2)
-  /// Historical replacement-item cost captured when this order is initiated as an exchange.
+  /// Legacy header snapshot retained for history; exchange P/L reads the cost of its linked original item.
   exchangeItemCost           Decimal   @default(0) @db.Decimal(14, 2)
   exchangeItemCostSnapshotAt DateTime? @db.Timestamptz(3)
   /// Delivery fee reported/retained by the courier for this order; independent of deliveryCharge.
@@ -1942,6 +1945,10 @@ model CourierConsignment {
   recipientAddress String    @db.VarChar(500)
   codAmount        Decimal   @db.Decimal(14, 2)
   note             String?   @db.VarChar(500)
+  /// Latest tracking message from the courier; separate from the booking note.
+  trackingMessage  String?   @db.VarChar(1000)
+  /// Timestamp reported by the latest accepted courier webhook, falling back to receipt time.
+  webhookUpdatedAt DateTime? @db.Timestamptz(3)
   requestPayload   Json?
   responsePayload  Json?
   submittedAt      DateTime  @default(now()) @db.Timestamptz(3)
@@ -2006,12 +2013,14 @@ model CourierPayment {
   paidAt              DateTime? @db.Timestamptz(3)
   /// Received total used for reconciliation; API payments mirror the latest courier snapshot, while manual-only entries use the entered amount.
   amount              Decimal                   @db.Decimal(14, 2)
-  /// Latest collected total from the courier, or the sum of complete courier-reported consignment amounts if omitted.
+  /// Payment-level collection total reported by the courier API; not inferred from consignment rows.
   apiTotalCollected   Decimal?                  @db.Decimal(14, 2)
   /// Legacy override data retained for history. Current application code does not read or write this field.
   totalCollectedOverride Decimal?               @db.Decimal(14, 2)
   /// Original total received reported by the courier.
   apiTotalReceived    Decimal?                  @db.Decimal(14, 2)
+  /// Aggregate Payment ID API `charges` value, deducted once from payment P/L when present.
+  apiCharges          Decimal?                  @db.Decimal(14, 2)
   /// Legacy override data retained for history. Current application code does not read or write this field.
   totalReceivedOverride Decimal?                @db.Decimal(14, 2)
   /// Total order rows reported in the latest complete payment detail response.

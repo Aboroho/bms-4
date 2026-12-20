@@ -16,16 +16,18 @@ describe('courier payment associated-order details', () => {
     expect(orderTable).not.toContain('trackingLink');
   });
 
-  it('shows customer contact, both order status dimensions, split collections, charges, and P/L', () => {
+  it('shows per-order Payment API rows alongside order projections without conflating P/L', () => {
     for (const label of [
       'Customer',
       'Payment status',
       'Order status',
       'Pre-collected',
-      'Courier collected',
-      'Courier delivery',
-      'Courier COD',
-      'Received from courier',
+      'Payment API collected',
+      'Order courier collected',
+      'Payment-row delivery',
+      'Order delivery charge',
+      'Payment-row COD',
+      'Payment-row received',
       'Individual P/L',
     ]) {
       expect(orderTable).toContain(label);
@@ -36,33 +38,35 @@ describe('courier payment associated-order details', () => {
     expect(orderTable).toContain('association.order.settlementStatus');
     expect(orderTable).toContain('association.order.status');
     expect(orderTable).toContain('association.order.amountPaid');
-    expect(orderTable).toContain('const reconciliationDisplay = association.reconciliationDisplay');
-    expect(orderTable).toContain('reconciliationDisplay.courierCollected');
-    expect(orderTable).toContain('reconciliationDisplay.deliveryCharge');
-    expect(orderTable).toContain('reconciliationDisplay.codCharge');
-    expect(orderTable).toContain('reconciliationDisplay.receivedFromCourier');
-    expect(orderTable).toContain("'Matched order'");
+    expect(orderTable).toContain('association.courierCollectedAmount');
+    expect(orderTable).toContain('association.order.courierCollectedAmount');
+    expect(orderTable).toContain('association.allocatedDelivery');
+    expect(orderTable).toContain('association.order.courierDeductionDelivery');
+    expect(orderTable).toContain('association.allocatedCod');
+    expect(orderTable).toContain('association.receivedFromCourier');
     expect(orderTable).toContain('association.financials.profitLossAmount');
+    expect(orderTable).toContain('CourierDeliveryChargeEditor');
+    expect(orderTable).not.toContain('reconciliationDisplay');
   });
 
-  it('selects the per-consignment collection and customer/order details for the page', () => {
+  it('selects payment-row and order webhook collection values without fallback conflation', () => {
     expect(paymentDetailQuery).toContain('courierCollectedAmount: true');
     expect(paymentDetailQuery).toContain('receivedFromCourier: hasCourierReportedComponents');
-    expect(paymentDetailQuery).toContain('association.courierCollectedAmount ?? financials.courierCollected');
-    expect(paymentDetailQuery).toContain('association.allocatedDelivery ?? financials.courierDeliveryCharge');
-    expect(paymentDetailQuery).toContain('association.allocatedCod ?? financials.codCharge');
-    expect(paymentDetailQuery).toContain('money(displayCollected.minus(displayDelivery).minus(displayCod))');
+    expect(paymentDetailQuery).toContain('association.courierCollectedAmount!.minus(association.allocatedDelivery!).minus(association.allocatedCod!)');
+    expect(paymentDetailQuery).not.toContain('association.courierCollectedAmount ?? financials.courierCollected');
+    expect(paymentDetailQuery).not.toContain('association.allocatedDelivery ?? financials.courierDeliveryCharge');
     expect(paymentDetailQuery).toContain('customerPhone: true');
     expect(paymentDetailQuery).toContain('deliveryDistrict: true');
     expect(paymentDetailQuery).toContain('consignment: { select: { consignmentId: true } }');
     expect(paymentDetailQuery).not.toContain('trackingCode: true');
   });
 
-  it('uses matched-order financial projections instead of hiding received amounts when courier fields are absent', () => {
-    expect(orderPage).toContain('profitSnapshot.courierCollected.minus(profitSnapshot.courierDeliveryCharge).minus(profitSnapshot.codCharge)');
-    expect(orderPage).toContain("'Matched order projection'");
-    expect(orderPage).toContain('formatMoney(receivedFromCourier)} · {receivedSource}');
-    expect(orderPage).not.toContain("receivedFromCourier === null ? 'Not reported'");
+  it('does not substitute order projections when Payment ID API collection is absent', () => {
+    expect(orderPage).toContain('const receivedFromCourier = courierReportedReceived;');
+    expect(orderPage).toContain("'Not reported by payment API'");
+    expect(orderPage).toContain("receivedFromCourier === null ? 'Not reported'");
+    expect(orderPage).not.toContain('profitSnapshot.courierCollected.minus(profitSnapshot.courierDeliveryCharge).minus(profitSnapshot.codCharge)');
+    expect(orderPage).not.toContain("'Matched order projection'");
   });
 
   it('persists and displays the latest unmatched consignment money and contact fields', () => {

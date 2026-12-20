@@ -16,7 +16,7 @@ describe('shared order profit snapshot', () => {
       courierDeductionDelivery: money(50),
       courierDeductionCod: money(20),
       refundedAmount: money(100),
-      exchangeItemCost: money(300),
+      exchangeLinksAsNew: [{ quantity: 2, status: 'EXCHANGED', originalLine: { productCostSnapshot: money(150) } }],
       lines: [
         line('DELIVERED', 2),
         line('EXCHANGED', 1),
@@ -31,15 +31,15 @@ describe('shared order profit snapshot', () => {
 
     // CollectedAmount already includes the advance: it is not added to AmountPaid.
     // Delivered + exchanged + exchange-processing units cost 500; excluded
-    // outcomes carry no qualifying cost. The linked exchange cost is a separate
-    // captured snapshot, and refunds remain outside this specified P/L formula.
+    // outcomes carry no qualifying cost. Linked original-item cost comes from
+    // ExchangeLink, while COD and refunds stay outside order P/L.
     expect(snapshot.totalCollected.toFixed(2)).toBe('1000.00');
     expect(snapshot.paidSoFar.toFixed(2)).toBe('200.00');
     expect(snapshot.courierCollected.toFixed(2)).toBe('800.00');
     expect(snapshot.resolvedLineItemCost.toFixed(2)).toBe('500.00');
     expect(snapshot.refundedAmount.toFixed(2)).toBe('100.00');
     expect(snapshot.exchangeItemCost.toFixed(2)).toBe('300.00');
-    expect(snapshot.profitLossAmount.toFixed(2)).toBe('730.00');
+    expect(snapshot.profitLossAmount.toFixed(2)).toBe('750.00');
     expect(snapshot.resolved).toBe(false);
   });
 
@@ -53,15 +53,15 @@ describe('shared order profit snapshot', () => {
       courierDeductionDelivery: money(40),
       courierDeductionCod: money(10),
       refundedAmount: money(25),
-      // This captured value intentionally differs from the replacement line cost.
-      exchangeItemCost: money(120),
+      // The original item cost intentionally differs from replacement cost.
+      exchangeLinksAsNew: [{ quantity: 2, status: 'EXCHANGED', originalLine: { productCostSnapshot: money(60) } }],
       lines: [line('EXCHANGE_PROCESSING', 1, 60)],
     });
 
     expect(snapshot.totalCollected.toFixed(2)).toBe('250.00');
     expect(snapshot.exchangeItemCost.toFixed(2)).toBe('120.00');
     expect(snapshot.resolvedLineItemCost.toFixed(2)).toBe('60.00');
-    expect(snapshot.profitLossAmount.toFixed(2)).toBe('260.00');
+    expect(snapshot.profitLossAmount.toFixed(2)).toBe('270.00');
   });
 
   it('does not apply the exchange snapshot unless the exchange is linked to its original order', () => {
@@ -74,14 +74,14 @@ describe('shared order profit snapshot', () => {
       courierDeductionDelivery: money(40),
       courierDeductionCod: money(10),
       refundedAmount: money(25),
-      exchangeItemCost: money(120),
+      exchangeLinksAsNew: [{ quantity: 2, status: 'EXCHANGED', originalLine: { productCostSnapshot: money(60) } }],
       lines: [line('DELIVERED', 1, 60)],
     });
 
     expect(snapshot.totalCollected.toFixed(2)).toBe('250.00');
     expect(snapshot.courierCollected.toFixed(2)).toBe('200.00');
     expect(snapshot.exchangeItemCost.toFixed(2)).toBe('0.00');
-    expect(snapshot.profitLossAmount.toFixed(2)).toBe('140.00');
+    expect(snapshot.profitLossAmount.toFixed(2)).toBe('150.00');
   });
 
   it('ignores courier-only charges for in-store orders and falls back to amountPaid once', () => {
@@ -94,7 +94,6 @@ describe('shared order profit snapshot', () => {
       courierDeductionDelivery: money(80),
       courierDeductionCod: money(20),
       refundedAmount: money(30),
-      exchangeItemCost: money(0),
       lines: [line('DELIVERED', 2, 50), line('RETURNED', 1, 50)],
     });
 

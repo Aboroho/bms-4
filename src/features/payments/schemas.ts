@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { idempotencyKey, optionalMoney, optionalText, reasonField, requiredMoney } from '@/lib/validation/primitives';
+import { idempotencyKey, optionalMoney, optionalReason, optionalText, reasonField, requiredMoney } from '@/lib/validation/primitives';
 
 const paymentBase = z.object({
   provider: z.string().trim().min(2, 'Enter the courier name').max(40),
@@ -49,4 +49,10 @@ export const importPaymentSchema = z.object({
 
 export const verifyPaymentSchema = z.object({
   paymentId: z.string().min(1),
+});
+
+export const updateOrderCourierDeliveryChargeSchema = z.object({
+  orderId: z.string().trim().min(1),
+  deliveryCharge: requiredMoney,
+  reason: optionalReason,
 });

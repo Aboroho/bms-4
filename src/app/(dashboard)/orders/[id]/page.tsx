@@ -32,6 +32,7 @@ import { ResolveAttentionButton } from '@/features/orders/components/resolve-att
 import { OrderCustomerEditor } from '@/features/orders/components/order-customer-editor';
 import { OrderLifecycleActions } from '@/features/orders/components/order-lifecycle-actions';
 import { OrderLabelManager } from '@/features/orders/components/order-label-manager';
+import { CourierDeliveryChargeEditor } from '@/features/payments/components/courier-delivery-charge-editor';
 import { fromPrismaOrderLabelType } from '@/features/orders/order-labels';
 import type { OrderLabelDisplay } from '@/features/orders/components/order-label-badges';
 import { getCatalogueOptions } from '@/features/catalogue/queries';
@@ -89,6 +90,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             : null;
   const can = (permission: string) => user.isAdministrator || user.permissions.has(permission as never);
   const canManageOrderLabels = can('orders.labels.manage');
+  const canEditCourierDeliveryCharge = order.channel !== 'IN_STORE'
+    && can('payments.match')
+    && order.paymentAssociations.every((association) =>
+      association.courierPayment?.accountingStatus !== 'ACCOUNTED' && association.inStorePayment?.accountingStatus !== 'ACCOUNTED',
+    );
   const orderLabels: OrderLabelDisplay[] = order.labels.map((label) => ({
     id: label.id,
     text: label.text,
@@ -460,7 +466,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     courierDeductionDelivery: order.courierDeductionDelivery,
     courierDeductionCod: order.courierDeductionCod,
     refundedAmount: order.refundedAmount,
-    exchangeItemCost: order.exchangeItemCost,
+    exchangeLinksAsNew: order.exchangeLinksAsNew,
     lines: order.lines.map((l) => ({ quantity: l.quantity, status: l.status, productCostSnapshot: l.productCostSnapshot })),
   });
   const canViewFinancialSummary = user.isAdministrator || user.permissions.has('audit.accounting');
@@ -724,9 +730,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               <p className="mt-1 text-xs text-muted-foreground">Amount the courier is expected to collect.</p>
             </div>
             <div className="rounded-xl border border-success/30 bg-success/5 px-4 py-3">
-              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Collected</p>
-              <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{formatMoney(order.collectedAmount ?? 0)}</p>
-              <p className="mt-1 text-xs text-muted-foreground">Actual amount collected by the courier.</p>
+              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Total collected</p>
+              <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{formatMoney(order.collectedAmount ?? order.amountPaid ?? 0)}</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Courier-reported collection: {order.courierCollectedAmount === null ? 'Not reported' : formatMoney(order.courierCollectedAmount)}.
+              </p>
             </div>
           </>
         )}
@@ -1015,7 +1023,10 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 <span>{order.consignment.consignmentId ?? 'no id'}</span><CopyButton value={order.consignment.consignmentId} label="Consignment ID" />
                 <span>·</span><span>{order.consignment.trackingCode ?? 'no tracking code'}</span><CopyButton value={order.consignment.trackingCode} label="Tracking code" />
               </p>
-              <Row label="COD amount" value={formatMoney(order.consignment.codAmount)} />
+              <Row label="COD due on booking" value={formatMoney(order.consignment.codAmount)} />
+              {order.courierCollectedAmount !== null ? <Row label="Courier-reported collection" value={formatMoney(order.courierCollectedAmount)} /> : null}
+              {order.consignment.trackingMessage ? <Row label="Latest tracking message" value={order.consignment.trackingMessage} /> : null}
+              {order.consignment.webhookUpdatedAt ? <Row label="Latest webhook update" value={formatDateTime(order.consignment.webhookUpdatedAt)} /> : null}
               <Row label="Submitted" value={formatDateTime(order.consignment.submittedAt)} />
             </div>
           ) : null}
@@ -1037,6 +1048,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 cancelledAt: order.consignment.cancelledAt?.toISOString() ?? null,
                 submittedAt: order.consignment.submittedAt.toISOString(),
                 note: order.consignment.note,
+                trackingMessage: order.consignment.trackingMessage,
+                webhookUpdatedAt: order.consignment.webhookUpdatedAt?.toISOString() ?? null,
                 codAmount: order.consignment.codAmount.toFixed(2),
               } : null}
               defaults={{ recipientName: order.customerName, recipientPhone: order.customerPhone ?? '', recipientAddress: defaultRecipientAddress, codAmount: codDue.toFixed(2) }}
@@ -1123,14 +1136,28 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 </CardHeader>
                 <CardContent className="space-y-2 text-sm">
                   <Row
-                    label={order.channel === 'IN_STORE' ? 'Actual amount collected (in-store)' : 'Actual amount collected by the courier'}
-                    value={formatMoney(order.collectedAmount ?? (order.channel === 'IN_STORE' ? (order.amountPaid ?? 0) : 0))}
+                    label={order.channel === 'IN_STORE' ? 'Actual amount collected (in-store)' : 'Total collected (including amount paid)'}
+                    value={formatMoney(order.collectedAmount ?? (order.channel === 'IN_STORE' ? (order.amountPaid ?? 0) : order.amountPaid ?? 0))}
                   />
+                  {order.channel !== 'IN_STORE' ? (
+                    <Row
+                      label="Courier-reported collection"
+                      value={order.courierCollectedAmount === null ? 'Not reported' : formatMoney(order.courierCollectedAmount)}
+                    />
+                  ) : null}
                   <Row label="Total refunded amount" value={`−${formatMoney(order.refundedAmount ?? 0)}`} />
                   {order.channel !== 'IN_STORE' ? (
                     <>
-                      <Row label="Courier delivery charge" value={formatMoney(order.courierDeductionDelivery ?? 0)} />
-                      <Row label="Courier COD charge" value={formatMoney(order.courierDeductionCod ?? 0)} />
+                      <div className="flex items-center justify-between gap-3">
+                        <Row label="Courier delivery charge" value={order.courierDeductionDelivery === null ? 'Missing' : formatMoney(order.courierDeductionDelivery)} />
+                        <CourierDeliveryChargeEditor
+                          orderId={order.id}
+                          orderCode={order.code}
+                          value={order.courierDeductionDelivery?.toString() ?? null}
+                          disabled={!canEditCourierDeliveryCharge}
+                        />
+                      </div>
+                      <Row label="Courier COD charge (excluded from order P/L)" value={formatMoney(order.courierDeductionCod ?? 0)} />
                       {showCosts && order.courierDeductionOther ? <Row label="Other courier deduction" value={formatMoney(order.courierDeductionOther)} /> : null}
                       {showCosts && order.courierDeductionReturn ? <Row label="Courier return deduction" value={formatMoney(order.courierDeductionReturn)} /> : null}
                     </>
@@ -1147,9 +1174,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                           || association.allocatedCod === undefined
                           ? null
                           : money(dec(association.courierCollectedAmount).minus(association.allocatedDelivery).minus(association.allocatedCod));
-                        const receivedFromCourier = courierReportedReceived
-                          ?? money(profitSnapshot.courierCollected.minus(profitSnapshot.courierDeliveryCharge).minus(profitSnapshot.codCharge));
-                        const receivedSource = courierReportedReceived === null ? 'Matched order projection' : 'Courier API';
+                        const receivedFromCourier = courierReportedReceived;
+                        const receivedSource = courierReportedReceived === null ? 'Not reported by payment API' : 'Payment ID API';
                         return (
                           <div key={association.id} className="text-[11px]">
                             <p className="flex items-center justify-between gap-2">
@@ -1168,7 +1194,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                             </p>
                             {association.courierPayment ? (
                               <p className="text-muted-foreground">
-                                Received from courier: {formatMoney(receivedFromCourier)} · {receivedSource}
+                                Received from payment row: {receivedFromCourier === null ? 'Not reported' : formatMoney(receivedFromCourier)} · {receivedSource}
                               </p>
                             ) : null}
                           </div>
@@ -1208,9 +1234,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   </div>
                   <div className="space-y-1.5 rounded-md bg-muted/30 p-3 text-xs text-muted-foreground">
                     <p className="font-medium text-foreground/80">Calculation</p>
-                    <p>Total collected + linked exchange item cost − COD charge − Courier delivery charge − qualifying historical item cost</p>
+                    <p>Total collected + linked original exchange-item cost − actual courier delivery charge − qualifying historical item cost. COD charge is excluded.</p>
                     <p className="tabular-nums text-foreground/80">
-                      {formatMoney(profitSnapshot.totalCollected)} + {formatMoney(profitSnapshot.exchangeItemCost)} − {formatMoney(profitSnapshot.codCharge)} − {formatMoney(profitSnapshot.courierDeliveryCharge)} − {formatMoney(profitSnapshot.resolvedLineItemCost)}
+                      {formatMoney(profitSnapshot.totalCollected)} + {formatMoney(profitSnapshot.exchangeItemCost)} − {formatMoney(profitSnapshot.courierDeliveryCharge)} − {formatMoney(profitSnapshot.resolvedLineItemCost)}
                     </p>
                     {profitSnapshot.refundedAmount.greaterThan(0) ? (
                       <p className="text-[11px]">Recorded refunds are tracked separately and are not included in this order P/L formula.</p>

@@ -217,21 +217,58 @@ describe('Steadfast webhook authentication and parsing', () => {
     expect(steadfastProvider.verifyWebhook({ headers: new Headers(), rawBody, credentials })).toBe(false);
   });
 
-  it('parses status, tracking and invoice identifiers and creates a deterministic fallback ID', () => {
-    const payload = { notification_type: 'delivery_status', invoice: 'ORD-8', tracking_code: 'SF-8', status: 'delivered' };
+  it('parses consignment-led status, tracking, timestamp and financial values with a deterministic fallback ID', () => {
+    const payload = {
+      notification_type: 'delivery_status',
+      consignment_id: 'CID-8',
+      invoice: 'ORD-8',
+      tracking_code: 'SF-8',
+      status: 'delivered',
+      tracking_message: 'Delivered to receiver',
+      updated_at: '2026-12-13 10:30:00',
+      cod_amount: '990.00',
+      delivery_charge: '70.00',
+    };
     const first = steadfastProvider.parseWebhook(payload);
     const second = steadfastProvider.parseWebhook(payload);
     expect(first).toMatchObject({
       eventType: 'delivery_status',
+      consignmentId: 'CID-8',
       invoice: 'ORD-8',
       trackingCode: 'SF-8',
       status: 'delivered',
       normalizedStatus: 'delivered',
+      note: 'Delivered to receiver',
+      occurredAt: '2026-12-13 10:30:00',
+      codAmount: '990.00',
+      deliveryCharge: '70.00',
     });
     expect(first?.providerEventId).toBe(second?.providerEventId);
 
     const approvalPending = steadfastProvider.parseWebhook({ ...payload, status: 'delivered_approval_pending' });
     expect(approvalPending).toMatchObject({ status: 'delivered_approval_pending', normalizedStatus: 'unknown' });
+    expect(steadfastProvider.parseWebhook({ ...payload, delivery_charge: '-1.00' })).toBeNull();
+  });
+
+  it('keeps status-bearing tracking_update notifications on the tracking event path', () => {
+    const event = steadfastProvider.parseWebhook({
+      event_type: 'tracking_update',
+      consignmentId: 'CID-9',
+      trackingCode: 'SF-9',
+      deliveryStatus: 'delivery_processing',
+      trackingMessage: 'Parcel reached the local hub',
+      updatedAt: '2026-12-13T10:30:00.000Z',
+    });
+
+    expect(event).toMatchObject({
+      eventType: 'tracking_update',
+      consignmentId: 'CID-9',
+      trackingCode: 'SF-9',
+      status: 'delivery_processing',
+      normalizedStatus: 'in_transit',
+      note: 'Parcel reached the local hub',
+      occurredAt: '2026-12-13T10:30:00.000Z',
+    });
   });
 });
 
@@ -367,6 +404,7 @@ describe('Steadfast payment adapter', () => {
       total: '41802.00',
       totalCollected: '50250.00',
       totalReceived: '41802.00',
+      charges: '423.00',
       totalOrderCount: 1,
       deliveryCharge: '120.00',
       codCharge: '8.00',

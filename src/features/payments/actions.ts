@@ -7,6 +7,7 @@ import {
   recordCourierPaymentSchema,
   resyncPaymentSchema,
   setPaymentOrderIncludedSchema,
+  updateOrderCourierDeliveryChargeSchema,
   syncPaymentsSchema,
   unallocatePaymentSchema,
   verifyPaymentSchema,
@@ -16,6 +17,7 @@ import {
   recordCourierPayment,
   resyncCourierPayment,
   setPaymentOrderIncluded,
+  updateOrderCourierDeliveryCharge,
   syncCourierPayments,
   unallocatePayment,
   verifyCourierPayment,
@@ -54,6 +56,18 @@ export const setPaymentOrderIncludedAction = guardedAction(
     const result = await setPaymentOrderIncluded(user, input);
     refresh(result.paymentId);
     revalidatePath(`/orders/${result.orderId}`);
+    return result;
+  },
+);
+
+export const updateOrderCourierDeliveryChargeAction = guardedAction(
+  { permissions: ['payments.match'], schema: updateOrderCourierDeliveryChargeSchema, module: 'payments', action: 'UPDATE_ORDER_DELIVERY_CHARGE', entityType: 'Order' },
+  async ({ input, user }) => {
+    const result = await updateOrderCourierDeliveryCharge(user, input);
+    revalidatePath(`/orders/${result.orderId}`);
+    revalidatePath('/orders');
+    revalidatePath('/payments');
+    if (result.paymentId) revalidatePath(`/payments/${result.paymentId}`);
     return result;
   },
 );

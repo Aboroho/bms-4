@@ -6,7 +6,7 @@ import { prisma, type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
 import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
-import { money } from '@/lib/money';
+import { dec, money } from '@/lib/money';
 import { payableAfterAdvance } from '@/features/orders/pricing';
 import { applyCourierDeliveryPolicy, assertOrderNotCancelledExchange, moveLinesToReady, setCourierStatusFromProvider, stockShortagesFor } from '@/features/orders/service';
 import { canTransitionCourier } from '@/features/orders/status';
@@ -52,6 +52,9 @@ import {
 } from '@/integrations/courier/demo';
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import { normalizePhone } from '@/lib/validation/phone';
+import { courierWebhookMatchKey } from '@/features/courier/webhook-match';
+import { isCourierWebhookOutOfOrder } from '@/features/courier/webhook-freshness';
+import { lockOrderRow, recalculateOrderFinancials } from '@/features/financials/recalculation';
 
 /**
  * Courier workflow.
@@ -992,6 +995,7 @@ export async function attemptCourierCancellationForOrderCancellation(
         where: { id: order.consignment!.id },
         data: { cancelledAt: new Date(), status: 'cancelled' },
       });
+      await clearOrderCourierCollection(tx, order.id);
       await tx.orderDeliveryLog.create({
         data: { orderId: order.id, event: 'COURIER_CANCELLED', detail: result.detail ?? reason, actorId: user.id, actorName: user.name, isSystem: false },
       });
@@ -1122,6 +1126,7 @@ export async function cancelConsignment(user: SessionUser, input: { orderId: str
 
   await withTransaction(async (tx) => {
     await tx.courierConsignment.update({ where: { id: order.consignment!.id }, data: { cancelledAt: new Date(), status: 'cancelled' } });
+    await clearOrderCourierCollection(tx, order.id);
     await tx.orderDeliveryLog.create({
       data: { orderId: order.id, event: 'COURIER_CANCELLED', detail: detail ?? input.reason, actorId: user.id, actorName: user.name },
     });
@@ -1216,6 +1221,7 @@ export async function syncCourierStatus(
       data: {
         status: rawStatus,
         responsePayload: jsonInput(snapshot.responsePayload),
+        ...(snapshot.note ? { trackingMessage: snapshot.note.slice(0, 1000) } : {}),
         metadata: {
           ...metadata,
           rawStatus,
@@ -1280,6 +1286,10 @@ export async function syncCourierStatus(
         note,
         lastSyncedAt: syncedAt.toISOString(),
       };
+    }
+
+    if (nextStatus === 'CANCELLED') {
+      await clearOrderCourierCollection(tx, order.id);
     }
 
     if (same) {
@@ -1387,17 +1397,19 @@ async function findWebhookConsignment(
   provider: string,
   event: import('@/integrations/courier/types').CourierWebhookEvent,
 ) {
-  const identifiers: Prisma.CourierConsignmentWhereInput[] = [];
-  if (event.invoice) identifiers.push({ order: { is: { code: event.invoice } } });
-  if (event.consignmentId) identifiers.push({ consignmentId: event.consignmentId });
-  if (event.trackingCode) identifiers.push({ trackingCode: event.trackingCode });
-  if (identifiers.length === 0) return null;
-  // Every identifier supplied by the courier must agree. OR matching could
-  // attach a stale tracking code to an unrelated invoice's order.
-  return tx.courierConsignment.findFirst({
-    where: { provider, AND: identifiers },
-    select: { id: true, orderId: true, status: true, metadata: true },
+  const key = courierWebhookMatchKey(event);
+  if (!key) return { consignment: null, ambiguous: false };
+  const where: Prisma.CourierConsignmentWhereInput = key.kind === 'consignmentId'
+    ? { provider, consignmentId: key.value }
+    : key.kind === 'trackingCode'
+      ? { provider, trackingCode: key.value }
+      : { provider, order: { is: { code: key.value } } };
+  const matches = await tx.courierConsignment.findMany({
+    where,
+    select: { id: true, orderId: true },
+    take: 2,
   });
+  return { consignment: matches.length === 1 ? matches[0] : null, ambiguous: matches.length > 1 };
 }
 
 function eventMetadata(value: unknown): Record<string, unknown> {
@@ -1408,6 +1420,19 @@ function webhookTimestamp(raw: string | null): Date | null {
   if (!raw) return null;
   const date = new Date(raw.replace(' ', 'T'));
   return Number.isNaN(date.getTime()) ? null : date;
+}
+
+async function clearOrderCourierCollection(tx: Tx, orderId: string): Promise<void> {
+  if (!(await lockOrderRow(tx, orderId))) return;
+  const order = await tx.order.findUnique({
+    where: { id: orderId },
+    select: { courierCollectedAmount: true },
+  });
+  if (!order || order.courierCollectedAmount?.equals(0)) return;
+  await tx.order.update({
+    where: { id: orderId },
+    data: { courierCollectedAmount: money(0) },
+  });
 }
 
 function isUnmatchedWebhookResult(value: string | null): boolean {
@@ -1447,7 +1472,8 @@ async function processStoredCourierEvent(input: {
       throw new DomainError('Webhook processing is already in progress. Retry this event.', 'WEBHOOK_RETRY');
     }
 
-    const matchedConsignment = await findWebhookConsignment(tx, input.providerId, input.event);
+    const lookup = await findWebhookConsignment(tx, input.providerId, input.event);
+    const matchedConsignment = lookup.consignment;
     const nextStatus = input.event.status ? toCourierStatus(input.event.normalizedStatus ?? 'unknown') : null;
     let result = `Recorded ${input.event.eventType} notification.`;
     let orderId: string | null = null;
@@ -1462,14 +1488,21 @@ async function processStoredCourierEvent(input: {
       await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${matchedConsignment.orderId} FOR UPDATE`;
       const consignment = await tx.courierConsignment.findUniqueOrThrow({
         where: { id: matchedConsignment.id },
-        select: { id: true, orderId: true, status: true, metadata: true },
+        select: { id: true, orderId: true, status: true, trackingCode: true, trackingMessage: true, webhookUpdatedAt: true, metadata: true },
       });
       orderId = consignment.orderId;
       const order = await tx.order.findUnique({
         where: { id: consignment.orderId },
-        select: { id: true, code: true, storeId: true, courierStatus: true },
+        select: {
+          id: true,
+          code: true,
+          storeId: true,
+          courierStatus: true,
+          courierCollectedAmount: true,
+          courierDeductionDelivery: true,
+        },
       });
-      if (eventKind === 'delivery_status' && order && input.event.status && nextStatus) {
+      if (['delivery_status', 'tracking_update'].includes(eventKind) && order && input.event.status && nextStatus) {
         // An active parcel may still report after its exchange replacement is
         // cancelled. Preserve provider facts and any review signal on the
         // courier dimension; user-initiated courier actions are guarded above,
@@ -1477,20 +1510,19 @@ async function processStoredCourierEvent(input: {
         const rawPayload = eventMetadata(input.event.payload);
         const metadata = eventMetadata(consignment.metadata);
         const incomingAt = webhookTimestamp(input.event.occurredAt);
-        const previousAt = typeof metadata.latestDeliveryStatusAt === 'string'
-          ? webhookTimestamp(metadata.latestDeliveryStatusAt)
-          : null;
-        const sameTimeDifferentStatus = Boolean(
-          incomingAt && previousAt && incomingAt.getTime() === previousAt.getTime() &&
-          typeof metadata.rawStatus === 'string' && metadata.rawStatus !== input.event.status,
-        );
-        const ambiguousTerminalCorrectionWithoutTime = !incomingAt &&
-          ['DELIVERED', 'RETURNED'].includes(order.courierStatus) &&
-          ['DELIVERED', 'RETURNED'].includes(nextStatus) && order.courierStatus !== nextStatus;
-        const outOfOrder = Boolean(
-          (incomingAt && previousAt && incomingAt.getTime() < previousAt.getTime()) ||
-          sameTimeDifferentStatus || ambiguousTerminalCorrectionWithoutTime,
-        );
+        const previousAt = consignment.webhookUpdatedAt
+          ?? (typeof metadata.latestDeliveryStatusAt === 'string' ? webhookTimestamp(metadata.latestDeliveryStatusAt) : null)
+          ?? (typeof metadata.latestTrackingAt === 'string' ? webhookTimestamp(metadata.latestTrackingAt) : null);
+        const latestRawStatus = typeof metadata.rawStatus === 'string' ? metadata.rawStatus : consignment.status;
+        const outOfOrder = isCourierWebhookOutOfOrder({
+          incomingAt,
+          latestAt: previousAt,
+          incomingStatus: input.event.status,
+          latestStatus: latestRawStatus,
+          currentCourierStatus: order.courierStatus,
+          nextCourierStatus: nextStatus,
+        });
+        const eventAt = incomingAt ?? new Date();
         const unrecognizedStatus = input.event.normalizedStatus === null || input.event.normalizedStatus === 'unknown';
         const allowed = canTransitionCourier(order.courierStatus, nextStatus);
         const applied = !unrecognizedStatus && !outOfOrder && allowed && order.courierStatus !== nextStatus
@@ -1502,8 +1534,8 @@ async function processStoredCourierEvent(input: {
               consignmentStatus: input.event.status,
             })
           : { changed: false, needsSync: false };
-        const codAmount = rawPayload.cod_amount;
-        const deliveryCharge = rawPayload.delivery_charge;
+        const codAmount = input.event.codAmount ?? rawPayload.cod_amount;
+        const deliveryCharge = input.event.deliveryCharge ?? rawPayload.delivery_charge;
         const nextMetadata = outOfOrder
           ? {
               ...metadata,
@@ -1514,7 +1546,7 @@ async function processStoredCourierEvent(input: {
               invoice: input.event.invoice ?? metadata.invoice ?? order.code,
               rawStatus: input.event.status,
               normalizedStatus: input.event.normalizedStatus ?? 'unknown',
-              latestDeliveryStatusAt: input.event.occurredAt,
+              latestDeliveryStatusAt: eventAt.toISOString(),
               ...(codAmount !== undefined ? { reportedCodAmount: codAmount } : {}),
               ...(deliveryCharge !== undefined ? { reportedDeliveryCharge: deliveryCharge } : {}),
               ...(rawPayload.return_status !== undefined ? { returnStatus: rawPayload.return_status } : {}),
@@ -1522,10 +1554,46 @@ async function processStoredCourierEvent(input: {
         await tx.courierConsignment.update({
           where: { id: consignment.id },
           data: {
-            ...(!outOfOrder ? { status: input.event.status } : {}),
+            ...(!outOfOrder ? {
+              status: input.event.status.slice(0, 40),
+              ...(input.event.trackingCode ? { trackingCode: input.event.trackingCode.slice(0, 80) } : {}),
+              ...(input.event.note ? { trackingMessage: input.event.note.slice(0, 1000) } : {}),
+              webhookUpdatedAt: eventAt,
+            } : {}),
             metadata: nextMetadata as Prisma.InputJsonValue,
           },
         });
+
+        let orderFinancialsChanged = false;
+        const reportedCollection = order.courierStatus === 'CANCELLED' || nextStatus === 'CANCELLED'
+          ? money(0)
+          : input.providerId === 'steadfast'
+            && (typeof codAmount === 'string' || typeof codAmount === 'number')
+            ? money(dec(codAmount))
+            : null;
+        const reportedDeliveryCharge = input.providerId === 'steadfast'
+          && (typeof deliveryCharge === 'string' || typeof deliveryCharge === 'number')
+          ? money(dec(deliveryCharge))
+          : null;
+        const orderFinancialPatch: Prisma.OrderUpdateInput = {};
+        if (!outOfOrder && reportedCollection !== null) {
+          if (order.courierCollectedAmount === null || !order.courierCollectedAmount.equals(reportedCollection)) {
+            orderFinancialPatch.courierCollectedAmount = reportedCollection;
+          }
+        }
+        if (!outOfOrder && reportedDeliveryCharge !== null) {
+          if (order.courierDeductionDelivery === null || !order.courierDeductionDelivery.equals(reportedDeliveryCharge)) {
+            orderFinancialPatch.courierDeductionDelivery = reportedDeliveryCharge;
+            orderFinancialsChanged = true;
+          }
+        }
+        if (Object.keys(orderFinancialPatch).length > 0) {
+          if (!applied.changed && !unrecognizedStatus && allowed) {
+            orderFinancialPatch.version = { increment: 1 };
+          }
+          await tx.order.update({ where: { id: order.id }, data: orderFinancialPatch });
+          if (orderFinancialsChanged) await recalculateOrderFinancials(tx, order.id);
+        }
 
         if (outOfOrder || unrecognizedStatus || !allowed) {
           const conflict = outOfOrder
@@ -1558,6 +1626,21 @@ async function processStoredCourierEvent(input: {
         } else {
           result = `Courier status moved to ${nextStatus}; external status is ${input.event.status}.`;
         }
+        // A status-bearing tracking_update already writes its note through the
+        // status-transition log when the state changes. Preserve same-status or
+        // conflicted tracking notes in the order timeline as well.
+        if (eventKind === 'tracking_update' && !outOfOrder && !applied.changed && input.event.note) {
+          await tx.orderDeliveryLog.create({
+            data: {
+              orderId: order.id,
+              event: 'COURIER_TRACKING_UPDATE',
+              detail: input.event.note.slice(0, 1000),
+              actorName: input.provider.info.name,
+              isSystem: true,
+              createdAt: eventAt,
+            },
+          });
+        }
         if (!outOfOrder && !unrecognizedStatus && allowed && ['PARTIAL_DELIVERED', 'DELIVERED', 'RETURNED'].includes(nextStatus)) {
           await applyCourierDeliveryPolicy(tx, order.id, nextStatus as 'DELIVERED' | 'PARTIAL_DELIVERED' | 'RETURNED', {
             providerName: input.provider.info.name,
@@ -1567,18 +1650,67 @@ async function processStoredCourierEvent(input: {
         }
       } else if (eventKind === 'tracking_update') {
         const metadata = eventMetadata(consignment.metadata);
+        const incomingAt = webhookTimestamp(input.event.occurredAt);
+        const previousAt = consignment.webhookUpdatedAt
+          ?? (typeof metadata.latestDeliveryStatusAt === 'string' ? webhookTimestamp(metadata.latestDeliveryStatusAt) : null)
+          ?? (typeof metadata.latestTrackingAt === 'string' ? webhookTimestamp(metadata.latestTrackingAt) : null);
+        const latestRawStatus = typeof metadata.rawStatus === 'string' ? metadata.rawStatus : consignment.status;
+        const outOfOrder = isCourierWebhookOutOfOrder({
+          incomingAt,
+          latestAt: previousAt,
+          incomingStatus: input.event.status,
+          latestStatus: latestRawStatus,
+          currentCourierStatus: order?.courierStatus ?? 'UNKNOWN',
+          nextCourierStatus: nextStatus,
+        });
+        const eventAt = incomingAt ?? new Date();
+        const nextMetadata = outOfOrder
+          ? { ...metadata, lastOutOfOrderTrackingReport: { note: input.event.note, occurredAt: input.event.occurredAt } }
+          : {
+              ...metadata,
+              ...(input.event.note ? { latestTrackingMessage: input.event.note } : {}),
+              ...(input.event.codAmount !== null && input.event.codAmount !== undefined ? { reportedCodAmount: input.event.codAmount } : {}),
+              ...(input.event.deliveryCharge !== null && input.event.deliveryCharge !== undefined ? { reportedDeliveryCharge: input.event.deliveryCharge } : {}),
+              latestTrackingAt: eventAt.toISOString(),
+            };
         await tx.courierConsignment.update({
           where: { id: consignment.id },
           data: {
-            metadata: {
-              ...metadata,
-              ...(input.event.note ? { latestTrackingMessage: input.event.note } : {}),
-              ...(input.event.occurredAt ? { latestTrackingAt: input.event.occurredAt } : {}),
-            } as Prisma.InputJsonValue,
+            ...(!outOfOrder ? {
+              ...(input.event.trackingCode ? { trackingCode: input.event.trackingCode.slice(0, 80) } : {}),
+              ...(input.event.note ? { trackingMessage: input.event.note.slice(0, 1000) } : {}),
+              webhookUpdatedAt: eventAt,
+            } : {}),
+            metadata: nextMetadata as Prisma.InputJsonValue,
           },
         });
-        const occurredAt = webhookTimestamp(input.event.occurredAt);
-        if (input.event.note) {
+
+        if (!outOfOrder && input.providerId === 'steadfast' && order) {
+          const orderPatch: Prisma.OrderUpdateInput = {};
+          let orderFinancialsChanged = false;
+          const reportedCollection = order.courierStatus === 'CANCELLED'
+            ? money(0)
+            : input.event.codAmount !== null && input.event.codAmount !== undefined
+              ? money(dec(input.event.codAmount))
+              : null;
+          if (reportedCollection !== null && (order.courierCollectedAmount === null || !order.courierCollectedAmount.equals(reportedCollection))) {
+            orderPatch.courierCollectedAmount = reportedCollection;
+          }
+          if (input.event.deliveryCharge !== null && input.event.deliveryCharge !== undefined) {
+            const deliveryCharge = money(dec(input.event.deliveryCharge));
+            if (order.courierDeductionDelivery === null || !order.courierDeductionDelivery.equals(deliveryCharge)) {
+              orderPatch.courierDeductionDelivery = deliveryCharge;
+              orderFinancialsChanged = true;
+            }
+          }
+          if (Object.keys(orderPatch).length > 0) {
+            orderPatch.version = { increment: 1 };
+            await tx.order.update({ where: { id: order.id }, data: orderPatch });
+            if (orderFinancialsChanged) await recalculateOrderFinancials(tx, order.id);
+          }
+        }
+
+        if (!outOfOrder && input.event.note) {
           await tx.orderDeliveryLog.create({
             data: {
               orderId: consignment.orderId,
@@ -1586,11 +1718,13 @@ async function processStoredCourierEvent(input: {
               detail: input.event.note.slice(0, 1000),
               actorName: input.provider.info.name,
               isSystem: true,
-              ...(occurredAt ? { createdAt: occurredAt } : {}),
+              createdAt: eventAt,
             },
           });
         }
-        result = input.event.note ? 'Tracking message appended to the order history.' : 'Tracking update stored; it did not include a message.';
+        result = outOfOrder
+          ? 'Out-of-order tracking update stored for audit; newer courier fields were preserved.'
+          : input.event.note ? 'Tracking message appended to the order history.' : 'Tracking update stored; it did not include a message.';
       } else if (eventKind === 'consignment_update') {
         const rawPayload = eventMetadata(input.event.payload);
         const changed = Array.isArray(rawPayload.changed) ? rawPayload.changed.filter((value): value is string => typeof value === 'string') : [];
@@ -1616,7 +1750,9 @@ async function processStoredCourierEvent(input: {
         }
       }
     } else {
-      result = 'Unmatched: webhook stored for staff review; no courier consignment matched all supplied identifiers.';
+      result = lookup.ambiguous
+        ? 'Unmatched: webhook identifier points to multiple courier consignments; no order was changed.'
+        : 'Unmatched: webhook stored for staff review; no courier consignment matched its preferred identifier.';
       processed = false;
     }
 

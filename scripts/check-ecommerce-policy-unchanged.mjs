@@ -14,7 +14,9 @@ const protectedFiles = new Map([
   ['src/features/orders/status-rules.ts', '9ff2b3b9da7bcc689ebfd6df96070289e3461528e4c7180e000de0ea5bd92cd3'],
   // Ready Parcel changes rack stock without posting a ledger movement. Dispatch
   // posts the movement once and suppresses only the duplicate pending rack-out.
-  ['src/features/orders/line-service.ts', 'ef75b7dd99eb2b0ad986ea472a9c164364582e965af69ebae40855feaf5ebcb6'],
+  // Baseline also includes the additive order-profit select for linked exchange
+  // item costs; no line transition, reservation, or inventory policy changed.
+  ['src/features/orders/line-service.ts', 'd31273088303272d9ba5946924e3031a5d0a96021ccc4b860751dc886cc55d54'],
   ['src/features/orders/pricing.ts', '80b2429eb93374fec6022efe08f8481c052f0626ed151e33c15bae64316253f7'],
   // Pinned inventory policy includes the reviewed PostgreSQL implementation
   // and Ready Parcel's no-duplicate-pending-rack-out dispatch exception.

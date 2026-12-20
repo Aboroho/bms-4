@@ -147,6 +147,10 @@ export type CourierWebhookEvent = {
   normalizedStatus: CourierProviderStatus | null;
   note: string | null;
   occurredAt: string | null;
+  /** Steadfast webhook COD field, used as the reported courier-collected amount (not COD due). */
+  codAmount?: string | null;
+  /** Per-order delivery deduction from the webhook; never sourced from Payment ID API detail rows. */
+  deliveryCharge?: string | null;
   /** Original provider event after adapter-owned credential redaction. */
   payload: unknown;
 };
@@ -205,9 +209,11 @@ export type CourierPaymentSnapshot = {
   /** Legacy provider amount field, normalized as total received. */
   amount: string;
   total?: string | null;
-  /** Payment-level collection total; payment sync may sum complete row-level amounts when omitted. */
+  /** Payment-level collection total; null means the API did not report a batch total. */
   totalCollected?: string | null;
   totalReceived?: string | null;
+  /** Aggregate `payment.charges` amount, separate from optional payment-level fee breakdowns. */
+  charges?: string | null;
   totalOrderCount?: number | null;
   dueBills?: number | null;
   paidBills: number | null;

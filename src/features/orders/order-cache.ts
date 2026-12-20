@@ -58,6 +58,7 @@ const ORDER_DETAIL_SELECT = {
   customerCollectable: true,
   amountPaid: true,
   collectedAmount: true,
+  courierCollectedAmount: true,
   refundedAmount: true,
   exchangeItemCost: true,
   courierDeductionDelivery: true,
@@ -129,6 +130,8 @@ const ORDER_DETAIL_SELECT = {
       status: true,
       codAmount: true,
       note: true,
+      trackingMessage: true,
+      webhookUpdatedAt: true,
       submittedAt: true,
       cancelledAt: true,
     },
@@ -149,9 +152,16 @@ const ORDER_DETAIL_SELECT = {
     select: { id: true, quantity: true, status: true, exchangeOrderId: true, originalLineId: true, acceptedAt: true, acceptedByName: true },
   },
   exchangeLinksAsNew: {
+    // This projection also feeds shared order P/L, so it must include every
+    // linked original item rather than truncating the financial input.
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    take: 250,
-    select: { id: true, quantity: true, status: true, acceptedAt: true },
+    select: {
+      id: true,
+      quantity: true,
+      status: true,
+      acceptedAt: true,
+      originalLine: { select: { productCostSnapshot: true } },
+    },
   },
   paymentAssociations: {
     where: { isActive: true },
@@ -164,8 +174,8 @@ const ORDER_DETAIL_SELECT = {
       allocatedCod: true,
       matchedBy: true,
       createdAt: true,
-      courierPayment: { select: { id: true, paymentId: true, paidAt: true, amount: true, status: true } },
-      inStorePayment: { select: { id: true, reference: true, createdAt: true } },
+      courierPayment: { select: { id: true, paymentId: true, paidAt: true, amount: true, status: true, accountingStatus: true } },
+      inStorePayment: { select: { id: true, reference: true, createdAt: true, accountingStatus: true } },
     },
   },
   originalOrder: { select: { id: true, code: true } },

@@ -63,6 +63,8 @@ export function CourierPanel({
     cancelledAt: string | null;
     submittedAt: string;
     note: string | null;
+    trackingMessage: string | null;
+    webhookUpdatedAt: string | null;
     codAmount: string;
   } | null;
   defaults: { recipientName: string; recipientPhone: string; recipientAddress: string; codAmount: string };
@@ -250,7 +252,7 @@ export function CourierPanel({
                 </p>
               </div>
               <div className="text-right">
-                <p className="text-xs text-muted-foreground">COD</p>
+                <p className="text-xs text-muted-foreground">COD due</p>
                 <p className="tabular-nums">{formatMoney(consignment.codAmount)}</p>
               </div>
             </div>
@@ -264,7 +266,9 @@ export function CourierPanel({
                 </a>
               ) : null}
             </div>
-            {consignment.note ? <p className="text-xs">{consignment.note}</p> : null}
+            {consignment.note ? <p className="text-xs">Booking note: {consignment.note}</p> : null}
+            {consignment.trackingMessage ? <p className="text-xs">Tracking message: {consignment.trackingMessage}</p> : null}
+            {consignment.webhookUpdatedAt ? <p className="text-[10px] text-muted-foreground">Courier update {formatDateTime(consignment.webhookUpdatedAt)}</p> : null}
           </div>
         ) : null}
 

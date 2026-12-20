@@ -38,6 +38,10 @@ export async function orderProfitDetail(orderId: string) {
       courierDeductionCod: true,
       refundedAmount: true,
       exchangeItemCost: true,
+      exchangeLinksAsNew: {
+        where: { status: { not: 'CANCELLED' } },
+        select: { quantity: true, status: true, originalLine: { select: { productCostSnapshot: true } } },
+      },
       lines: {
         orderBy: { position: 'asc' },
         select: {
@@ -71,7 +75,7 @@ export async function orderProfitDetail(orderId: string) {
   });
 
   const lineRevenue = lines.reduce((sum, line) => sum.plus(line.revenue), dec(0));
-  const courierCharge = snapshot.courierDeliveryCharge.plus(snapshot.codCharge);
+  const courierCharge = snapshot.courierDeliveryCharge;
   const refunds = snapshot.refundedAmount;
   const profit = snapshot.profitLossAmount;
   const inStore = order.channel === 'IN_STORE';
@@ -104,7 +108,7 @@ export async function orderProfitDetail(orderId: string) {
       resolved: snapshot.resolved,
       marginOnCollected: snapshot.totalCollected.isZero() ? null : Number(profit.div(snapshot.totalCollected).times(100).toFixed(1)),
     },
-    formula: 'Total collected (pre-collected amount counted once) + captured linked exchange item cost − COD charge − courier delivery charge − historical cost of Delivered, Exchanged, and Exchange Processing quantities',
+    formula: 'Total collected (pre-collected amount counted once) + linked original exchange-item cost − courier delivery charge − historical cost of Delivered, Exchanged, and Exchange Processing quantities. COD charge is excluded.',
   };
 }
 

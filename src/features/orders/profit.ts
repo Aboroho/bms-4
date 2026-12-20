@@ -16,7 +16,11 @@ export type ProfitOrder = {
   courierDeductionDelivery: Prisma.Decimal | null;
   courierDeductionCod: Prisma.Decimal | null;
   refundedAmount?: Prisma.Decimal | null;
-  exchangeItemCost?: Prisma.Decimal | null;
+  exchangeLinksAsNew?: Array<{
+    quantity: number;
+    status: string;
+    originalLine: { productCostSnapshot: Prisma.Decimal | null };
+  }>;
   lines: ProfitOrderLine[];
 };
 
@@ -57,11 +61,11 @@ const FINAL_LINE_STATUSES = new Set([
  * `amountPaid` to it would count that money twice. `amountPaid` is only a fallback
  * for older rows where the total collection was not stored.
  *
- * P/L = Total Collected - COD Charge - Courier Delivery Charge - historical
- * cost of Delivered, Exchanged, and Exchange Processing quantities. Linked
- * exchange orders also add the historical exchange-item cost captured at
- * initiation. Missing or non-applicable fields are zero. Partial outcomes use
- * each split line's actual quantity and historical product-cost snapshot.
+ * P/L = Total Collected + linked original exchange-item cost - Courier Delivery
+ * Charge - historical cost of Delivered, Exchanged, and Exchange Processing
+ * quantities. COD charges are excluded from order P/L and applied once at the
+ * courier-payment level. Missing or non-applicable fields are zero. Partial
+ * outcomes use each split line's actual quantity and historical product-cost snapshot.
  */
 export function computeOrderProfitSnapshot(order: ProfitOrder): OrderProfitSnapshot {
   const isInStore = order.channel === 'IN_STORE';
@@ -78,10 +82,13 @@ export function computeOrderProfitSnapshot(order: ProfitOrder): OrderProfitSnaps
   }, dec(0)));
   const resolved = order.lines.length > 0 && order.lines.every((line) => FINAL_LINE_STATUSES.has(line.status));
 
-  // The replacement cost is read only from the persisted exchange header snapshot.
-  // It is not recomputed from the exchange order's current line items.
+  // Exchange cost belongs to the original item attached through ExchangeLink,
+  // not the replacement order's own line costs or its legacy header snapshot.
   const exchangeItemCost = order.isExchange && order.originalOrderId
-    ? money(dec(order.exchangeItemCost ?? 0))
+    ? money((order.exchangeLinksAsNew ?? []).reduce((total, link) => {
+        if (link.status === 'CANCELLED' || link.quantity <= 0) return total;
+        return total.plus(dec(link.originalLine.productCostSnapshot ?? 0).times(link.quantity));
+      }, dec(0)))
     : dec(0);
   const courierDeliveryCharge = isInStore ? dec(0) : money(dec(order.courierDeductionDelivery ?? 0));
   const codCharge = isInStore ? dec(0) : money(dec(order.courierDeductionCod ?? 0));
@@ -89,7 +96,6 @@ export function computeOrderProfitSnapshot(order: ProfitOrder): OrderProfitSnaps
   const profitLossAmount = money(
     totalCollected
       .plus(exchangeItemCost)
-      .minus(codCharge)
       .minus(courierDeliveryCharge)
       .minus(resolvedLineItemCost),
   );

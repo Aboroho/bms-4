@@ -25,7 +25,8 @@ type CourierCandidate = {
 };
 type InStoreCandidate = { id: string; reference: string; totalCollected: string; profitLossAmount: string; createdAt: string; activeOrderCount: number };
 type ExpenseCandidate = { id: string; type: string; amount: string; notes: string | null; salaryUser: { id: string; name: string } | null; createdAt: string };
-type Candidates = { courierPayments: CourierCandidate[]; inStorePayments: InStoreCandidate[]; expenses: ExpenseCandidate[] };
+type BlockedCourierPayment = { id: string; provider: string; paymentId: string; orders: Array<{ id: string; code: string }> };
+type Candidates = { courierPayments: CourierCandidate[]; blockedCourierPayments: BlockedCourierPayment[]; inStorePayments: InStoreCandidate[]; expenses: ExpenseCandidate[] };
 type BatchRow = {
   id: string; reference: string; accountingPeriod: string; accountingStatus: 'NOT_ACCOUNTED' | 'ACCOUNTED';
   totalInStoreProfitLoss: string; totalCourierPaymentProfitLoss: string; totalExpenses: string; profitLossAmount: string;
@@ -114,6 +115,28 @@ export function AccountingBatchesWorkspace({
         <div><p className="text-sm font-medium">{batches.length} {batches.length === 1 ? 'batch' : 'batches'}</p><p className="text-xs text-muted-foreground">Unaccounted batches hold record references; finalization freezes their period summary.</p></div>
         {canCreate ? <Button onClick={openCreate} disabled={candidates.courierPayments.length + candidates.inStorePayments.length + candidates.expenses.length === 0}><Plus className="size-4" /> Create batch</Button> : null}
       </div>
+
+      {canCreate && candidates.blockedCourierPayments.length > 0 ? (
+        <section aria-labelledby="blocked-courier-batch-title" className="space-y-2 rounded-xl border border-warning/40 bg-warning/5 p-4">
+          <div>
+            <h2 id="blocked-courier-batch-title" className="text-sm font-semibold">Courier payments blocked from accounting</h2>
+            <p className="mt-1 text-xs text-muted-foreground">Record a delivery charge for every included order before adding these payments to a batch. An explicit 0.00 is valid; missing is not.</p>
+          </div>
+          <div className="space-y-2">
+            {candidates.blockedCourierPayments.map((payment) => (
+              <div key={payment.id} className="rounded-lg border bg-background/70 px-3 py-2 text-sm">
+                <Link href={`/payments/${payment.id}`} className="font-mono font-medium underline-offset-2 hover:underline">
+                  {payment.provider} · {payment.paymentId}
+                </Link>
+                <span className="ml-2 text-xs text-muted-foreground">{payment.orders.length} order{payment.orders.length === 1 ? '' : 's'} missing a delivery charge:</span>
+                <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                  {payment.orders.map((order) => <Link key={order.id} href={`/orders/${order.id}`} className="underline-offset-2 hover:underline">{order.code}</Link>)}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       {batches.length === 0 ? (
         <div className="rounded-2xl border border-dashed bg-card px-6 py-14 text-center">

@@ -45,6 +45,10 @@ const ORDER_FINANCIAL_SELECT = {
   exchangeItemCost: true,
   profitLossAmount: true,
   lines: { select: { quantity: true, status: true, productCostSnapshot: true } },
+  exchangeLinksAsNew: {
+    where: { status: { not: 'CANCELLED' } },
+    select: { quantity: true, status: true, originalLine: { select: { productCostSnapshot: true } } },
+  },
 } satisfies Prisma.OrderSelect;
 
 type OrderFinancialRow = Prisma.OrderGetPayload<{ select: typeof ORDER_FINANCIAL_SELECT }>;

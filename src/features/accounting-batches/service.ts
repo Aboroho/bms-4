@@ -8,9 +8,11 @@ import { nextDocumentNumber } from '@/lib/documents';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { dec, money } from '@/lib/money';
+import { ordersMissingCourierDeliveryCharge } from '@/features/accounting-batches/eligibility';
 import {
   lockCourierPaymentRow,
   lockInStorePaymentRow,
+  lockOrderRow,
   refreshAccountingBatchSummary,
   refreshCourierPaymentSummary,
   refreshInStorePaymentSummary,
@@ -43,6 +45,10 @@ const ELIGIBLE_COURIER_SELECT = {
   unmatchedOrderCount: true,
   createdAt: true,
   _count: { select: { associations: { where: { isActive: true, isIncluded: true } } } },
+  associations: {
+    where: { isActive: true, isIncluded: true },
+    select: { order: { select: { id: true, code: true, courierDeductionDelivery: true } } },
+  },
 } satisfies Prisma.CourierPaymentSelect;
 
 const ELIGIBLE_IN_STORE_SELECT = {
@@ -103,11 +109,55 @@ async function loadBatchSources(tx: Tx, batchId: string): Promise<BatchSources> 
 }
 
 async function lockBatchSourceRows(tx: Tx, batchId: string, sources: BatchSources): Promise<void> {
+  const courierOrders = sources.courierPaymentIds.length === 0
+    ? []
+    : await tx.orderPaymentAssociation.findMany({
+      where: { courierPaymentId: { in: sources.courierPaymentIds }, isActive: true, isIncluded: true },
+      select: { orderId: true },
+    });
+  for (const orderId of [...new Set(courierOrders.map((association) => association.orderId))].sort()) await lockOrderRow(tx, orderId);
   for (const paymentId of [...sources.courierPaymentIds].sort()) await lockCourierPaymentRow(tx, paymentId);
   for (const paymentId of [...sources.inStorePaymentIds].sort()) await lockInStorePaymentRow(tx, paymentId);
   await tx.$queryRaw<Array<{ id: string }>>`
     SELECT "id" FROM "Expense" WHERE "accountingBatchId" = ${batchId} ORDER BY "id" FOR UPDATE
   `;
+}
+
+/** Locks and revalidates the included orders before a courier payment enters/is finalized in a batch. */
+async function assertCourierBatchPaymentEligible(tx: Tx, paymentIds: string[]): Promise<void> {
+  if (paymentIds.length === 0) return;
+  const uniquePaymentIds = [...new Set(paymentIds)].sort();
+  const observedAssociations = await tx.orderPaymentAssociation.findMany({
+    where: { courierPaymentId: { in: uniquePaymentIds }, isActive: true, isIncluded: true },
+    select: { orderId: true },
+  });
+  const lockedOrderIds = new Set(observedAssociations.map((association) => association.orderId));
+  for (const orderId of [...lockedOrderIds].sort()) await lockOrderRow(tx, orderId);
+  for (const paymentId of uniquePaymentIds) {
+    if (!(await lockCourierPaymentRow(tx, paymentId))) throw new NotFoundError('Courier payment');
+  }
+
+  const payments = await tx.courierPayment.findMany({
+    where: { id: { in: uniquePaymentIds } },
+    select: {
+      id: true,
+      provider: true,
+      paymentId: true,
+      associations: {
+        where: { isActive: true, isIncluded: true },
+        select: { order: { select: { id: true, code: true, courierDeductionDelivery: true } } },
+      },
+    },
+  });
+  const currentOrderIds = new Set(payments.flatMap((payment) => payment.associations.map((association) => association.order.id)));
+  if ([...currentOrderIds].some((orderId) => !lockedOrderIds.has(orderId))) {
+    throw new ConflictError('The matched-order list changed while accounting eligibility was checked. Retry the batch action.');
+  }
+  const blockers = payments.flatMap((payment) => ordersMissingCourierDeliveryCharge(payment.associations.map((association) => association.order))
+    .map((order) => `${payment.provider}/${payment.paymentId}: ${order.code}`));
+  if (blockers.length > 0) {
+    throw new ValidationError(`Courier payment inclusion is blocked until each included order has a recorded delivery charge (0 is valid): ${blockers.join(', ')}.`);
+  }
 }
 
 function hasAnySource(sources: BatchSources): boolean {
@@ -162,8 +212,34 @@ export async function listAccountingBatchCandidates(user: SessionUser) {
     }),
   ]);
 
-  return {
-    courierPayments: courierPayments.map((payment) => ({
+  const eligibleCourierPayments: Array<{
+    id: string;
+    provider: string;
+    paymentId: string;
+    status: string;
+    paidAt: string | null;
+    amount: string;
+    apiTotalCollected: string | null;
+    apiTotalReceived: string | null;
+    profitLossAmount: string;
+    totalOrderCount: number | null;
+    matchedOrderCount: number | null;
+    unmatchedOrderCount: number | null;
+    activeOrderCount: number;
+  }> = [];
+  const blockedCourierPayments: Array<{ id: string; provider: string; paymentId: string; orders: Array<{ id: string; code: string }> }> = [];
+  for (const payment of courierPayments) {
+    const missingOrders = ordersMissingCourierDeliveryCharge(payment.associations.map((association) => association.order));
+    if (missingOrders.length > 0) {
+      blockedCourierPayments.push({
+        id: payment.id,
+        provider: payment.provider,
+        paymentId: payment.paymentId,
+        orders: missingOrders.map(({ id, code }) => ({ id, code })),
+      });
+      continue;
+    }
+    eligibleCourierPayments.push({
       id: payment.id,
       provider: payment.provider,
       paymentId: payment.paymentId,
@@ -177,7 +253,12 @@ export async function listAccountingBatchCandidates(user: SessionUser) {
       matchedOrderCount: payment.matchedOrderCount,
       unmatchedOrderCount: payment.unmatchedOrderCount,
       activeOrderCount: payment._count.associations,
-    })),
+    });
+  }
+
+  return {
+    courierPayments: eligibleCourierPayments,
+    blockedCourierPayments,
     inStorePayments: inStorePayments.map((payment) => ({
       id: payment.id,
       reference: payment.reference,
@@ -274,6 +355,7 @@ export async function createAccountingBatch(user: SessionUser, raw: unknown): Pr
 
   return prisma.$transaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'accounting-batch.create');
+    await assertCourierBatchPaymentEligible(tx, sourceIds.courierPaymentIds);
     const reference = await nextDocumentNumber(tx, 'ACCOUNTING_BATCH');
     const batch = await tx.accountingBatch.create({
       data: {
@@ -336,6 +418,7 @@ export async function finalizeAccountingBatch(user: SessionUser, raw: unknown): 
     if (before.accountingStatus !== 'NOT_ACCOUNTED') throw new ConflictError('This batch has already been accounted.');
     const sourceIds = await loadBatchSources(tx, before.id);
     if (!hasAnySource(sourceIds)) throw new ConflictError('This batch has no associated records to finalize.');
+    await assertCourierBatchPaymentEligible(tx, sourceIds.courierPaymentIds);
     await lockBatchSourceRows(tx, before.id, sourceIds);
 
     for (const paymentId of sourceIds.courierPaymentIds) await refreshCourierPaymentSummary(tx, paymentId, { refreshBatch: false });

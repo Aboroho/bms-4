@@ -485,7 +485,7 @@ export async function createExchangeOrder(
         version: true,
         ecommerceOrder: { select: { siteId: true, customerAccountId: true, isTest: true } },
         lines: {
-          select: { id: true, stockItemId: true, quantity: true, status: true, returnedQuantity: true, exchangedQuantity: true, productTitle: true, variantLabel: true, sku: true },
+          select: { id: true, stockItemId: true, quantity: true, status: true, returnedQuantity: true, exchangedQuantity: true, productTitle: true, variantLabel: true, sku: true, productCostSnapshot: true },
         },
       },
     });
@@ -588,12 +588,8 @@ export async function createExchangeOrder(
       });
     }
 
-    const replacementLines = await tx.orderLine.findMany({
-      where: { orderId: created.id },
-      select: { quantity: true, productCostSnapshot: true },
-    });
-    const exchangeItemCost = money(replacementLines.reduce(
-      (total, line) => total.plus(dec(line.productCostSnapshot ?? 0).times(line.quantity)),
+    const exchangeItemCost = money(selectedLines.reduce(
+      (total, { selection, line }) => total.plus(dec(line.productCostSnapshot ?? 0).times(selection.quantity)),
       dec(0),
     ));
     await tx.order.update({
@@ -975,6 +971,7 @@ export async function receiveExchangeGoods(
     );
     await rederiveOrderStatusTx(tx, original.id, { user, reason: 'Exchange goods received' });
     await recalculateOrderFinancials(tx, original.id);
+    await recalculateOrderFinancials(tx, link.exchangeOrderId);
     await recordActivity(tx, user, {
       module: 'exchanges',
       action: 'EXCHANGE_GOODS_RECEIVED',
