@@ -1,0 +1,316 @@
+import 'server-only';
+import { type SessionUser } from '@/lib/auth/session';
+import { Prisma } from '@prisma/client';
+import { withTransaction } from '@/lib/db-utils';
+import { ConflictError, DomainError, NotFoundError, VersionConflictError } from '@/lib/errors';
+import { reserveIdempotencyKey } from '@/lib/idempotency';
+import { recordActivity } from '@/lib/activity';
+import { suggestReadyParcelAllocation, validateReadyParcelAllocation } from '@/features/inventory/domain/policies/ready-parcel.policy';
+import { allocationFrom, assertStoreAccess, entryRecord, loadRackState, packagedAllocations, readOrderSnapshot, requireCapability, snapshotLines } from '../queries/ready-parcel-page';
+import { READY_PARCEL_SCOPE, createEvent, rackShortages, assertOrderSnapshotStillReady, refreshUnfrozenSuggestions } from './ready-parcel-support';
+import { lockStore, lockBatch, lockEntries, lockOrders } from './ready-parcel-locks';
+
+
+export async function setReadyParcelDecision(
+  user: SessionUser,
+  input: {
+    storeId: string;
+    batchId: string;
+    expectedBatchVersion: number;
+    entryId: string;
+    expectedEntryVersion: number;
+    decision: 'PACKAGED' | 'UNPROCESSED';
+    idempotencyKey: string;
+  },
+): Promise<void> {
+  requireCapability(user, 'inventory.ready_parcel.update');
+  assertStoreAccess(user, input.storeId);
+  return withTransaction(async (tx) => {
+    await reserveIdempotencyKey(tx, input.idempotencyKey, `${READY_PARCEL_SCOPE}.decision`);
+    await lockStore(tx, user, input.storeId);
+    const batch = await lockBatch(tx, input);
+    if (batch.status !== 'IN_PROGRESS') throw new ConflictError('Resume the batch before changing parcel decisions.');
+    await lockEntries(tx, input.batchId);
+    const entries = (await tx.readyParcelBatchOrder.findMany({ where: { batchId: input.batchId }, orderBy: { sequence: 'asc' } })).map(entryRecord);
+    const entry = entries.find((row) => row.id === input.entryId);
+    if (!entry) throw new NotFoundError('Parcel in Ready Parcel batch');
+    if (entry.sequence !== batch.currentSequence) throw new ConflictError('Navigate to this parcel before changing its decision.');
+    if (entry.version !== input.expectedEntryVersion) throw new VersionConflictError('Ready Parcel parcel');
+    if (entry.decision === input.decision) throw new ConflictError('This parcel already has that saved decision. Refresh the batch.');
+    if (input.decision === 'PACKAGED' && entry.decision !== 'UNPROCESSED') {
+      throw new ConflictError('Undo the skipped decision before packaging this parcel.');
+    }
+    const frozenOrder = readOrderSnapshot(entry.orderSnapshot);
+    if (!frozenOrder) throw new DomainError('The saved order snapshot is invalid. Discard this batch and start a new one.', 'INVALID_BATCH_SNAPSHOT');
+    await lockOrders(tx, [entry.orderId]);
+    await assertOrderSnapshotStillReady(tx, entry.orderId, input.storeId, frozenOrder);
+
+    let savedAllocation = allocationFrom(entry.savedAllocation);
+    if (input.decision === 'PACKAGED') {
+      const allocation = savedAllocation ?? allocationFrom(entry.suggestion);
+      if (!allocation) throw new DomainError('This parcel has no valid saved rack suggestion. Refresh the page.', 'INVALID_RACK_SUGGESTION');
+      const itemIds = entries.flatMap((row) => readOrderSnapshot(row.orderSnapshot)?.lines.map((line) => line.stockItemId) ?? []);
+      const rackState = await loadRackState(tx, input.storeId, itemIds);
+      const otherPackaged = packagedAllocations(entries, entry.id);
+      const shortages = rackShortages(frozenOrder, rackState, otherPackaged);
+      if (shortages.length > 0) throw new ConflictError(shortages.join('\n'));
+      const conflicts = validateReadyParcelAllocation({
+        allocation,
+        lines: snapshotLines(frozenOrder),
+        rackStocks: rackState.rackStocks,
+        packagedAllocations: otherPackaged,
+        pendingByStockItem: rackState.pendingByStockItem,
+      });
+      if (conflicts.length > 0) {
+        throw new ConflictError(`This frozen rack pick is no longer valid: ${conflicts[0]} Refresh the suggestion only if no allocation has been frozen.`);
+      }
+      if (!savedAllocation) savedAllocation = allocation;
+    }
+
+    const now = new Date();
+    const updated = await tx.readyParcelBatchOrder.updateMany({
+      where: { id: entry.id, batchId: input.batchId, version: input.expectedEntryVersion },
+      data: {
+        decision: input.decision,
+        ...(input.decision === 'PACKAGED' ? { savedAllocation: savedAllocation as unknown as Prisma.InputJsonValue } : {}),
+        decisionAt: now,
+        decisionById: user.id,
+        decisionByName: user.name,
+        version: { increment: 1 },
+      },
+    });
+    if (updated.count !== 1) throw new VersionConflictError('Ready Parcel parcel');
+    const batchUpdated = await tx.readyParcelBatch.updateMany({
+      where: { id: input.batchId, version: input.expectedBatchVersion, status: 'IN_PROGRESS' },
+      data: { version: { increment: 1 } },
+    });
+    if (batchUpdated.count !== 1) throw new VersionConflictError('Ready Parcel batch');
+    await createEvent(tx, {
+      batchId: input.batchId,
+      eventType: input.decision === 'PACKAGED' ? 'PARCEL_PACKAGED' : 'PACKAGE_UNCHECKED',
+      user,
+      sequence: entry.sequence,
+      fromDecision: entry.decision,
+      toDecision: input.decision,
+      detail: { orderId: entry.orderId, allocationFrozen: input.decision === 'PACKAGED' },
+    });
+    const changedEntries = entries.map((row) => row.id === entry.id ? {
+      ...row,
+      decision: input.decision,
+      savedAllocation: savedAllocation as unknown as Prisma.JsonValue | null,
+      version: row.version + 1,
+    } : row);
+    await refreshUnfrozenSuggestions(tx, input.storeId, changedEntries);
+    await recordActivity(tx, user, {
+      module: 'inventory.ready-parcel',
+      action: input.decision === 'PACKAGED' ? 'READY_PARCEL_DECISION_PACKAGED' : 'READY_PARCEL_DECISION_UNPROCESSED',
+      entityType: 'ReadyParcelBatchOrder',
+      entityId: entry.id,
+      entityRef: frozenOrder.code,
+      storeId: input.storeId,
+      afterData: { decision: input.decision, sequence: entry.sequence },
+    });
+  });
+}
+
+export async function skipReadyParcelOrder(
+  user: SessionUser,
+  input: {
+    storeId: string;
+    batchId: string;
+    expectedBatchVersion: number;
+    entryId: string;
+    expectedEntryVersion: number;
+    expectedSequence: number;
+    confirmation: 'SKIP';
+    idempotencyKey: string;
+  },
+): Promise<void> {
+  requireCapability(user, 'inventory.ready_parcel.update');
+  assertStoreAccess(user, input.storeId);
+  return withTransaction(async (tx) => {
+    await reserveIdempotencyKey(tx, input.idempotencyKey, `${READY_PARCEL_SCOPE}.skip`);
+    await lockStore(tx, user, input.storeId);
+    const batch = await lockBatch(tx, input);
+    if (batch.status !== 'IN_PROGRESS') throw new ConflictError('Resume the batch before skipping an order.');
+    await lockEntries(tx, input.batchId);
+    const entries = (await tx.readyParcelBatchOrder.findMany({ where: { batchId: input.batchId }, orderBy: { sequence: 'asc' } })).map(entryRecord);
+    const entry = entries.find((row) => row.id === input.entryId);
+    if (!entry) throw new NotFoundError('Parcel in Ready Parcel batch');
+    if (entry.sequence !== input.expectedSequence || entry.sequence !== batch.currentSequence) throw new ConflictError('Navigate to this parcel again before skipping.');
+    if (entry.version !== input.expectedEntryVersion) throw new VersionConflictError('Ready Parcel parcel');
+    if (entry.decision === 'SKIPPED') throw new ConflictError('This parcel is already skipped.');
+    const frozenOrder = readOrderSnapshot(entry.orderSnapshot);
+    if (!frozenOrder) throw new DomainError('The saved order snapshot is invalid. Discard this batch and start a new one.', 'INVALID_BATCH_SNAPSHOT');
+    await lockOrders(tx, [entry.orderId]);
+    await assertOrderSnapshotStillReady(tx, entry.orderId, input.storeId, frozenOrder);
+
+    const updated = await tx.readyParcelBatchOrder.updateMany({
+      where: { id: entry.id, batchId: input.batchId, version: input.expectedEntryVersion },
+      data: {
+        decision: 'SKIPPED',
+        decisionAt: new Date(),
+        decisionById: user.id,
+        decisionByName: user.name,
+        version: { increment: 1 },
+      },
+    });
+    if (updated.count !== 1) throw new VersionConflictError('Ready Parcel parcel');
+    const nextSequence = Math.min(entry.sequence + 1, entries.length + 1);
+    const batchUpdated = await tx.readyParcelBatch.updateMany({
+      where: { id: input.batchId, version: input.expectedBatchVersion, status: 'IN_PROGRESS' },
+      data: { currentSequence: nextSequence, version: { increment: 1 } },
+    });
+    if (batchUpdated.count !== 1) throw new VersionConflictError('Ready Parcel batch');
+    await createEvent(tx, {
+      batchId: input.batchId,
+      eventType: 'PARCEL_SKIPPED',
+      user,
+      sequence: entry.sequence,
+      fromDecision: entry.decision,
+      toDecision: 'SKIPPED',
+      detail: { orderId: entry.orderId, inventoryMovement: false, advancedToSequence: nextSequence, openedOverview: nextSequence > entries.length },
+    });
+    const changedEntries = entries.map((row) => row.id === entry.id ? { ...row, decision: 'SKIPPED' as const, version: row.version + 1 } : row);
+    await refreshUnfrozenSuggestions(tx, input.storeId, changedEntries);
+    await recordActivity(tx, user, {
+      module: 'inventory.ready-parcel',
+      action: 'READY_PARCEL_ORDER_SKIPPED',
+      entityType: 'ReadyParcelBatchOrder',
+      entityId: entry.id,
+      entityRef: frozenOrder.code,
+      storeId: input.storeId,
+      afterData: { decision: 'SKIPPED', sequence: entry.sequence },
+    });
+  });
+}
+
+export async function refreshReadyParcelSuggestion(
+  user: SessionUser,
+  input: {
+    storeId: string;
+    batchId: string;
+    expectedBatchVersion: number;
+    entryId: string;
+    expectedEntryVersion: number;
+    idempotencyKey: string;
+  },
+): Promise<void> {
+  requireCapability(user, 'inventory.ready_parcel.update');
+  assertStoreAccess(user, input.storeId);
+  return withTransaction(async (tx) => {
+    await reserveIdempotencyKey(tx, input.idempotencyKey, `${READY_PARCEL_SCOPE}.refresh-suggestion`);
+    await lockStore(tx, user, input.storeId);
+    const batch = await lockBatch(tx, input);
+    if (batch.status !== 'IN_PROGRESS') throw new ConflictError('Resume the batch before refreshing a suggestion.');
+    await lockEntries(tx, input.batchId);
+    const entries = (await tx.readyParcelBatchOrder.findMany({ where: { batchId: input.batchId }, orderBy: { sequence: 'asc' } })).map(entryRecord);
+    const entry = entries.find((row) => row.id === input.entryId);
+    if (!entry) throw new NotFoundError('Parcel in Ready Parcel batch');
+    if (entry.sequence !== batch.currentSequence) throw new ConflictError('Navigate to this parcel before refreshing its suggestion.');
+    if (entry.version !== input.expectedEntryVersion) throw new VersionConflictError('Ready Parcel parcel');
+    if (entry.decision === 'PACKAGED' || allocationFrom(entry.savedAllocation)) {
+      throw new ConflictError('This parcel has a frozen rack allocation. It cannot be silently recalculated; uncheck it or discard the batch.');
+    }
+    const frozenOrder = readOrderSnapshot(entry.orderSnapshot);
+    if (!frozenOrder) throw new DomainError('The saved order snapshot is invalid. Discard this batch and start a new one.', 'INVALID_BATCH_SNAPSHOT');
+    await lockOrders(tx, [entry.orderId]);
+    await assertOrderSnapshotStillReady(tx, entry.orderId, input.storeId, frozenOrder);
+    const stockItemIds = entries.flatMap((row) => readOrderSnapshot(row.orderSnapshot)?.lines.map((line) => line.stockItemId) ?? []);
+    const rackState = await loadRackState(tx, input.storeId, stockItemIds);
+    const suggestion = suggestReadyParcelAllocation({
+      lines: snapshotLines(frozenOrder),
+      rackStocks: rackState.rackStocks,
+      packagedAllocations: packagedAllocations(entries),
+      pendingByStockItem: rackState.pendingByStockItem,
+    });
+    const updatedEntry = await tx.readyParcelBatchOrder.updateMany({
+      where: { id: entry.id, version: input.expectedEntryVersion },
+      data: { suggestion: suggestion as unknown as Prisma.InputJsonValue, version: { increment: 1 } },
+    });
+    if (updatedEntry.count !== 1) throw new VersionConflictError('Ready Parcel parcel');
+    const updatedBatch = await tx.readyParcelBatch.updateMany({
+      where: { id: input.batchId, version: input.expectedBatchVersion, status: 'IN_PROGRESS' },
+      data: { version: { increment: 1 } },
+    });
+    if (updatedBatch.count !== 1) throw new VersionConflictError('Ready Parcel batch');
+    await createEvent(tx, {
+      batchId: input.batchId,
+      eventType: 'SUGGESTION_REFRESHED',
+      user,
+      sequence: entry.sequence,
+      detail: { orderId: entry.orderId },
+    });
+  });
+}
+
+export async function resetReadyParcelAllocation(
+  user: SessionUser,
+  input: {
+    storeId: string;
+    batchId: string;
+    expectedBatchVersion: number;
+    entryId: string;
+    expectedEntryVersion: number;
+    idempotencyKey: string;
+  },
+): Promise<void> {
+  requireCapability(user, 'inventory.ready_parcel.update');
+  assertStoreAccess(user, input.storeId);
+  return withTransaction(async (tx) => {
+    await reserveIdempotencyKey(tx, input.idempotencyKey, `${READY_PARCEL_SCOPE}.reset-allocation`);
+    await lockStore(tx, user, input.storeId);
+    const batch = await lockBatch(tx, input);
+    if (batch.status !== 'IN_PROGRESS') throw new ConflictError('Resume the batch before resetting a rack allocation.');
+    await lockEntries(tx, input.batchId);
+    const entries = (await tx.readyParcelBatchOrder.findMany({ where: { batchId: input.batchId }, orderBy: { sequence: 'asc' } })).map(entryRecord);
+    const entry = entries.find((row) => row.id === input.entryId);
+    if (!entry) throw new NotFoundError('Parcel in Ready Parcel batch');
+    if (entry.sequence !== batch.currentSequence) throw new ConflictError('Navigate to this parcel before resetting its rack allocation.');
+    if (entry.version !== input.expectedEntryVersion) throw new VersionConflictError('Ready Parcel parcel');
+    if (entry.decision === 'PACKAGED') throw new ConflictError('Uncheck or skip this package decision before resetting its frozen rack allocation.');
+    if (entry.savedAllocation === null) throw new ConflictError('This parcel has no frozen rack allocation to reset.');
+    const frozenOrder = readOrderSnapshot(entry.orderSnapshot);
+    if (!frozenOrder) throw new DomainError('The saved order snapshot is invalid. Discard this batch and start a new one.', 'INVALID_BATCH_SNAPSHOT');
+    await lockOrders(tx, [entry.orderId]);
+    await assertOrderSnapshotStillReady(tx, entry.orderId, input.storeId, frozenOrder);
+    const stockItemIds = entries.flatMap((row) => readOrderSnapshot(row.orderSnapshot)?.lines.map((line) => line.stockItemId) ?? []);
+    const rackState = await loadRackState(tx, input.storeId, stockItemIds);
+    const suggestion = suggestReadyParcelAllocation({
+      lines: snapshotLines(frozenOrder),
+      rackStocks: rackState.rackStocks,
+      packagedAllocations: packagedAllocations(entries, entry.id),
+      pendingByStockItem: rackState.pendingByStockItem,
+    });
+    const updatedEntry = await tx.readyParcelBatchOrder.updateMany({
+      where: { id: entry.id, batchId: input.batchId, version: input.expectedEntryVersion },
+      data: {
+        savedAllocation: Prisma.DbNull,
+        suggestion: suggestion as unknown as Prisma.InputJsonValue,
+        version: { increment: 1 },
+      },
+    });
+    if (updatedEntry.count !== 1) throw new VersionConflictError('Ready Parcel parcel');
+    const updatedBatch = await tx.readyParcelBatch.updateMany({
+      where: { id: input.batchId, version: input.expectedBatchVersion, status: 'IN_PROGRESS' },
+      data: { version: { increment: 1 } },
+    });
+    if (updatedBatch.count !== 1) throw new VersionConflictError('Ready Parcel batch');
+    await createEvent(tx, {
+      batchId: input.batchId,
+      eventType: 'ALLOCATION_RESET',
+      user,
+      sequence: entry.sequence,
+      detail: { orderId: entry.orderId, allocationReleased: true },
+    });
+    await recordActivity(tx, user, {
+      module: 'inventory.ready-parcel',
+      action: 'READY_PARCEL_ALLOCATION_RESET',
+      entityType: 'ReadyParcelBatchOrder',
+      entityId: entry.id,
+      entityRef: frozenOrder.code,
+      storeId: input.storeId,
+      afterData: { decision: entry.decision, sequence: entry.sequence, allocationReleased: true },
+    });
+  });
+}
