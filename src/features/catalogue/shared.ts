@@ -5,3 +5,4 @@ export * from './domain/image-inheritance';
 export * from './domain/policies/cost-visibility.policy';
 export * from './domain/slug';
 export * from './schemas/catalogue.schema';
+export * from './ui/hooks/use-variant-matrix';

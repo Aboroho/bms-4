@@ -1,9 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
 import { Pencil, Package, Star } from 'lucide-react';
-import { requirePermission, getStoreContext } from '@/lib/auth/session';
-import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { CopyButton } from '@/components/shared/copy-button';
@@ -15,38 +12,23 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ProductStatusActions } from '@/features/catalogue/ui/components//product-status-actions';
 import { CostEditor } from '@/features/catalogue/ui/components//cost-editor';
-import { getProductDetail } from '@/features/catalogue/server';
-import { costVisible } from '@/features/catalogue/shared';
-import { getAvailability } from '@/features/inventory/server';
+import { getProductTitle } from '@/features/catalogue/server';
+import { loadProductDetailPage } from '@/features/catalogue/server';
 import { BUCKET_LABELS } from '@/features/inventory/shared';
-import { Prisma } from '@prisma/client';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
 import { formatMoney } from '@/lib/money';
 import { formatDateTime } from '@/lib/dates';
-import { DomainError } from '@/lib/errors';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
-  const product = await prisma.product.findUnique({ where: { id }, select: { title: true } });
-  return { title: product?.title ?? 'Product' };
+  const title = await getProductTitle(id);
+  return { title: title ?? 'Product' };
 }
 
 export default async function ProductDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  const user = await requirePermission('products.view');
   const { id } = await params;
-  const context = await getStoreContext();
-  const showCosts = costVisible(user);
-  const canViewMovements = user.isAdministrator || user.permissions.has('inventory.movements.view');
-
-  let product;
-  try {
-    product = await getProductDetail(id, user);
-  } catch (error) {
-    if (error instanceof DomainError && error.code === 'NOT_FOUND') notFound();
-    throw error;
-  }
-
-  const storeId = context.isAllStores ? null : context.activeStoreId;
+  const { user, context, storeId, showCosts, canViewMovements, product, balances, scopedBalances, movements, totalStock, estimatedValue } =
+    await loadProductDetailPage(id);
   const attributeImages = attributeImageMap(product.attributes);
   const imageForStockItem = (item: (typeof product.stockItems)[number]) => {
     const variant = product.variants.find((candidate) => candidate.id === item.variantId);
@@ -62,91 +44,6 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
       productImage: product.primaryImage,
     });
   };
-  // Availability is stored directly in its bucket; the shared service also
-  // derives physical on-hand as Available + Booked.
-  const stockItemIds = product.stockItems.map((item) => item.id);
-  const availabilityByStore = await Promise.all(
-    context.stores.map(async (store) => ({ store, availability: await getAvailability(store.id, stockItemIds) })),
-  );
-  const balances = product.stockItems.flatMap((item) => {
-    const storeRows = availabilityByStore.map(({ store, availability }) => {
-      const balance = availability.get(item.id);
-      return {
-        stockItemId: item.id,
-        storeId: store.id,
-        storeName: store.name,
-        onHand: balance?.onHand ?? 0,
-        booked: balance?.booked ?? 0,
-        available: balance?.available ?? 0,
-        damaged: balance?.damaged ?? 0,
-        incomingTransit: balance?.incomingTransit ?? 0,
-        outgoingTransit: balance?.outgoingTransit ?? 0,
-        complete: balance?.complete ?? 0,
-        lost: balance?.lost ?? 0,
-        isBusinessWideTotal: false,
-      };
-    });
-    const total = storeRows.reduce(
-      (sum, balance) => ({
-        onHand: sum.onHand + balance.onHand,
-        booked: sum.booked + balance.booked,
-        available: sum.available + balance.available,
-        damaged: sum.damaged + balance.damaged,
-        incomingTransit: sum.incomingTransit + balance.incomingTransit,
-        outgoingTransit: sum.outgoingTransit + balance.outgoingTransit,
-        complete: sum.complete + balance.complete,
-        lost: sum.lost + balance.lost,
-      }),
-      { onHand: 0, booked: 0, available: 0, damaged: 0, incomingTransit: 0, outgoingTransit: 0, complete: 0, lost: 0 },
-    );
-    return [
-      ...storeRows,
-      {
-        stockItemId: item.id,
-        storeId: `total:${item.id}`,
-        storeName: user.isAdministrator ? 'Business-wide total' : 'Visible-store total',
-        ...total,
-        isBusinessWideTotal: true,
-      },
-    ];
-  });
-  const scopedBalances = balances.filter((balance) => !balance.isBusinessWideTotal && (!storeId || balance.storeId === storeId));
-  const movements = canViewMovements
-    ? await prisma.inventoryMovement.findMany({
-        where: {
-          stockItemId: { in: stockItemIds },
-          OR: [
-            { sourceStoreId: { in: context.stores.map((store) => store.id) } },
-            { destinationStoreId: { in: context.stores.map((store) => store.id) } },
-          ],
-        },
-        orderBy: { createdAt: 'desc' },
-        take: 30,
-        select: {
-          id: true,
-          movementType: true,
-          quantity: true,
-          sourceBucket: true,
-          destinationBucket: true,
-          reason: true,
-          referenceNumber: true,
-          createdAt: true,
-          sourceStore: { select: { name: true } },
-          destinationStore: { select: { name: true } },
-          stockItem: { select: { sku: true } },
-          actorName: true,
-        },
-      })
-    : [];
-  const totalStock = scopedBalances.reduce((sum, balance) => sum + balance.onHand, 0);
-  // Latest variant cost × on-hand units, per stock item (estimate only, §6).
-  const costByStockItem = new Map(
-    product.variants.flatMap((variant) => (variant.stockItem ? [[variant.stockItem.id, variant.cost] as const] : [])),
-  );
-  const estimatedValue = scopedBalances.reduce((sum, balance) => {
-    const cost = costByStockItem.get(balance.stockItemId);
-    return cost ? sum.plus(cost.mul(balance.onHand)) : sum;
-  }, new Prisma.Decimal(0));
   const canEdit = user.isAdministrator || user.permissions.has('products.edit');
 
   return (

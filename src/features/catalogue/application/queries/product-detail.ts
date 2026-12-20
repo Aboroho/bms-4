@@ -10,6 +10,12 @@ import { redactCosts, requiresCostVisibility } from '../../domain/policies/cost-
 
 export type ProductDetail = Prisma.ProductGetPayload<{ select: typeof productSelect }>;
 
+/** Lightweight title lookup for route metadata (avoids loading the full detail). */
+export async function getProductTitle(id: string): Promise<string | null> {
+  const product = await prisma.product.findUnique({ where: { id }, select: { title: true } });
+  return product?.title ?? null;
+}
+
 export async function getProductDetail(id: string, user: Actor): Promise<ProductDetail> {
   const product = await prisma.product.findUnique({ where: { id }, select: productSelect });
   if (!product) throw new NotFoundError('Product');

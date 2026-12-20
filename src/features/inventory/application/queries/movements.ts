@@ -357,3 +357,30 @@ export async function reconcileInventory(options: { storeId?: string | null; lim
   const limit = Math.max(0, options.limit ?? 5000);
   return { checked: balances.length, mismatchCount: rows.length, mismatches: rows.slice(0, limit), truncated: rows.length > limit };
 }
+
+/** Ledger excerpt shown on the product detail page across every visible store. */
+export async function getProductLedgerMovements(options: { stockItemIds: string[]; storeIds: string[]; take?: number }) {
+  if (options.stockItemIds.length === 0 || options.storeIds.length === 0) return [];
+  return prisma.inventoryMovement.findMany({
+    where: {
+      stockItemId: { in: options.stockItemIds },
+      OR: [{ sourceStoreId: { in: options.storeIds } }, { destinationStoreId: { in: options.storeIds } }],
+    },
+    orderBy: { createdAt: 'desc' },
+    take: options.take ?? 30,
+    select: {
+      id: true,
+      movementType: true,
+      quantity: true,
+      sourceBucket: true,
+      destinationBucket: true,
+      reason: true,
+      referenceNumber: true,
+      createdAt: true,
+      sourceStore: { select: { name: true } },
+      destinationStore: { select: { name: true } },
+      stockItem: { select: { sku: true } },
+      actorName: true,
+    },
+  });
+}
