@@ -1,0 +1,76 @@
+import { CourierIntegrationError } from '@/integrations/courier/types';
+import type {
+  CourierBookingRequest,
+  CourierBookingResult,
+  CourierBulkBookingResult,
+} from '@/integrations/courier/types';
+
+/** Steadfast's versioned API root. Deployments may override this per account or by env. */
+import { callJson } from './steadfast-transport';
+import { asObject, asString, unwrapObject, responseRows } from './steadfast-normalize';
+import { buildBookingBody, parseBooking, stableInvoice, validateOrThrow, bulkRowToResult } from './steadfast-booking';
+import type { SteadfastProvider } from './steadfast-transport';
+import { MAX_BULK_ORDERS } from './steadfast-transport';
+import { validateBookingRequest } from './steadfast-booking';
+
+export const steadfastBookingOps: Pick<SteadfastProvider, 'book' | 'bookBulk'> & ThisType<SteadfastProvider> = {
+  async book(credentials, request: CourierBookingRequest): Promise<CourierBookingResult> {
+    validateOrThrow(request);
+    const payload = buildBookingBody(request);
+    try {
+      const response = await callJson(credentials, '/create_order', 'POST', payload);
+      return parseBooking(response, request, payload);
+    } catch (error) {
+      if (!(error instanceof CourierIntegrationError) || error.code?.toUpperCase() !== 'THIS_INVOICE_ALREADY_EXISTS') throw error;
+      // A lost response after a successful remote booking is reconciled by the
+      // stable invoice. Never invent a second invoice on a retry.
+      try {
+        const existing = await this.statusByInvoice(credentials, stableInvoice(request));
+        const candidate = unwrapObject(asObject(existing));
+        if (asString(candidate?.consignment_id) || asString(candidate?.tracking_code)) {
+          return parseBooking(asObject(existing), request, payload);
+        }
+      } catch {
+        // Preserve the original duplicate-invoice error; it contains the safe
+        // staff instruction and does not expose credentials.
+      }
+      throw error;
+    }
+  },
+
+  async bookBulk(credentials, requests: CourierBookingRequest[]): Promise<CourierBulkBookingResult[]> {
+    if (requests.length < 1 || requests.length > MAX_BULK_ORDERS) {
+      throw new CourierIntegrationError('steadfast', `Steadfast bulk booking accepts 1 to ${MAX_BULK_ORDERS} parcels per request.`);
+    }
+    const validation = requests.map((request) => ({ request, errors: validateBookingRequest(request) })).filter((entry) => Object.keys(entry.errors).length > 0);
+    if (validation.length > 0) {
+      throw new CourierIntegrationError('steadfast', 'Correct the booking details before sending the bulk request.', null, null, {
+        fieldErrors: Object.fromEntries(validation.flatMap(({ request, errors }) => Object.entries(errors).map(([field, messages]) => [`${request.orderId}.${field}`, messages]))),
+      });
+    }
+    const response = await callJson(credentials, '/create_order/bulk-order/extended', 'POST', {
+      data: requests.map(buildBookingBody),
+    });
+    const rows = responseRows(response, ['data', 'results']);
+    const results: CourierBulkBookingResult[] = [];
+    for (let index = 0; index < requests.length; index += 1) {
+      const request = requests[index]!;
+      const row = rows[index];
+      if (!row) {
+        results.push({ invoice: request.orderCode, success: false, message: 'Steadfast returned no result for this parcel.', responsePayload: response });
+        continue;
+      }
+      const result = bulkRowToResult(row, request);
+      // The extended endpoint promises request-order results. Validate both the
+      // invoice and its position to avoid attaching a parcel to the wrong order.
+      if (result.invoice !== request.orderCode) {
+        result.success = false;
+        result.booking = undefined;
+        result.message = `Response at position ${index + 1} did not match invoice ${request.orderCode}; no order was updated.`;
+      }
+      results.push(result);
+    }
+    return results;
+  },
+
+};
