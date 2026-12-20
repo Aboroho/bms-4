@@ -83,3 +83,9 @@ export async function getOrderTitle(id: string): Promise<string | null> {
   const order = await prisma.order.findUnique({ where: { id }, select: { code: true } });
   return order?.code ?? null;
 }
+
+/** Current optimistic-lock version so forms can detect conflicts. */
+export async function getOrderVersion(id: string): Promise<number> {
+  const order = await prisma.order.findUnique({ where: { id }, select: { version: true } });
+  return order?.version ?? 0;
+}

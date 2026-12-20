@@ -1,7 +1,7 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
-import { type Tx } from '@/lib/db';
+import { prisma, type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
 import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
@@ -721,4 +721,34 @@ function isUniqueConstraint(error: unknown): boolean {
       'code' in error &&
       (error as { code?: unknown }).code === 'P2002',
   );
+}
+
+/**
+ * Rack store is a profile preference, separate from the global store switcher.
+ * Validates rack access and store scope, then persists the preference on the
+ * user's metadata.
+ */
+export async function setRackStorePreference(user: SessionUser, storeId: string): Promise<void> {
+  const hasRackAccess =
+    user.isAdministrator ||
+    ([
+      'inventory.racks.view',
+      'inventory.racks.manage',
+      'inventory.racks.in',
+      'inventory.racks.out',
+      'inventory.racks.transfer',
+      'inventory.ready_parcel.view',
+    ] as const).some((permission) => user.permissions.has(permission));
+  if (!hasRackAccess) throw new ForbiddenError('You do not have permission to use rack operations.');
+  if (!canAccessStore(user, storeId)) throw new ForbiddenError('You do not have access to that store.');
+  const store = await prisma.store.findFirst({ where: { id: storeId, isActive: true }, select: { id: true } });
+  if (!store) throw new NotFoundError('Store');
+  const current = await prisma.user.findUnique({ where: { id: user.id }, select: { metadata: true } });
+  const metadata = current?.metadata && typeof current.metadata === 'object' && !Array.isArray(current.metadata)
+    ? (current.metadata as Record<string, Prisma.JsonValue>)
+    : {};
+  await prisma.user.update({
+    where: { id: user.id },
+    data: { metadata: { ...metadata, rackStoreId: storeId } as Prisma.InputJsonValue },
+  });
 }

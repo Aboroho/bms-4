@@ -1,6 +1,7 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
+import { getOrderVersion } from '@/features/orders/server';
 import { guardedAction } from '@/lib/action-guard';
 import { DomainError, ValidationError } from '@/lib/errors';
 import { getStoreContext, requirePermission, requireStoreAccess } from '@/lib/auth/session';
@@ -412,9 +413,7 @@ export async function refreshOrderVersionAction(rawInput: unknown) {
     return await guardedAction(
       { permissions: ['orders.view'], schema: idInput, module: 'orders', action: 'VERSION', entityType: 'Order' },
       async ({ input }) => {
-        const { prisma } = await import('@/lib/db');
-        const order = await prisma.order.findUnique({ where: { id: input.orderId }, select: { version: true } });
-        return { version: order?.version ?? 0 };
+        return { version: await getOrderVersion(input.orderId) };
       },
     )(rawInput);
   } catch (error) {

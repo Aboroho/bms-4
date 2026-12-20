@@ -1,11 +1,9 @@
 'use server';
 
-import { Prisma } from '@prisma/client';
 import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
-import { canAccessStore, requireUser } from '@/lib/auth/session';
-import { prisma } from '@/lib/db';
-import { ForbiddenError, NotFoundError, toActionResult } from '@/lib/errors';
+import { requireUser } from '@/lib/auth/session';
+import { toActionResult } from '@/lib/errors';
 import { rackInSchema, rackOutSchema, rackOutPlanSchema, rackManagementSchema, rackPickRequestSchema, rackStorePreferenceSchema, rackDetailSchema, rackTransferPageSchema, rackTransferSchema, rackVariantDetailSchema } from '@/features/inventory/schemas/rack.schema';
 import {
   applyRackOutPlan,
@@ -14,6 +12,7 @@ import {
   deleteRack,
   renumberRack,
   transferRackStock,
+  setRackStorePreference,
 } from '@/features/inventory/application/commands/racks';
 import {
   createRackOutPlan,
@@ -112,27 +111,7 @@ export async function setRackStorePreferenceAction(rawInput: unknown): Promise<{
     const user = await requireUser();
     const parsed = rackStorePreferenceSchema.safeParse(rawInput);
     if (!parsed.success) return { ok: false, error: 'Choose an accessible store.' };
-    const hasRackAccess = user.isAdministrator || [
-      'inventory.racks.view',
-      'inventory.racks.manage',
-      'inventory.racks.in',
-      'inventory.racks.out',
-      'inventory.racks.transfer',
-      'inventory.ready_parcel.view',
-    ].some((permission) => user.permissions.has(permission as never));
-    if (!hasRackAccess) throw new ForbiddenError('You do not have permission to use rack operations.');
-    const storeId = parsed.data.storeId;
-    if (!canAccessStore(user, storeId)) throw new ForbiddenError('You do not have access to that store.');
-    const store = await prisma.store.findFirst({ where: { id: storeId, isActive: true }, select: { id: true } });
-    if (!store) throw new NotFoundError('Store');
-    const current = await prisma.user.findUnique({ where: { id: user.id }, select: { metadata: true } });
-    const metadata = current?.metadata && typeof current.metadata === 'object' && !Array.isArray(current.metadata)
-      ? current.metadata as Record<string, Prisma.JsonValue>
-      : {};
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { metadata: { ...metadata, rackStoreId: storeId } as Prisma.InputJsonValue },
-    });
+    await setRackStorePreference(user, parsed.data.storeId);
     return { ok: true };
   } catch (error) {
     const result = toActionResult(error);
