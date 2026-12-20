@@ -14,6 +14,9 @@ const orderPage =
 const service = [
   'application/commands/payment-allocation.ts',
   'application/commands/payment-sync.ts',
+  'application/commands/payment-sync-normalize.ts',
+  'application/commands/payment-sync-snapshot.ts',
+  'application/commands/payment-sync-settlement.ts',
   'application/queries/payment-list.ts',
   'application/queries/payment-summary.ts',
   'application/queries/payment-reconciliation.ts',

@@ -1,0 +1,178 @@
+import 'server-only';
+import type { Prisma } from '@prisma/client';
+import { type Tx } from '@/lib/db';
+import { isUniqueConstraintError, withTransaction } from '@/lib/db-utils';
+import { ConflictError, DomainError, NotFoundError } from '@/lib/errors';
+import { dec, money } from '@/lib/money';
+import type { SessionUser } from '@/lib/auth/session';
+import type { CourierPaymentConsignment, CourierPaymentSnapshot } from '@/integrations/courier/types';
+import { lockCourierPaymentRow, lockOrderRow, refreshCourierPaymentSummary } from '@/features/financials/server';
+import { isValidCourierConsignmentId } from '../queries/payment-summary';
+import { findPaymentBySnapshotId, recomputePaymentTotals, refreshCourierPaymentMatchCounts } from './payment-allocation';
+import type { UnmatchedPaymentReference } from '../queries/payment-reconciliation';
+import { preferredPaymentId, toPaymentStatus } from './payment-sync-normalize';
+import { matchConsignments, apiPaymentLevelCollectedTotal, apiPaymentLevelChargeTotal, validatePaymentSnapshot } from './payment-sync-snapshot';
+function toUnmatchedPaymentReference(consignment: CourierPaymentConsignment, reason: string): UnmatchedPaymentReference {
+  const totalReceived = consignment.collectedAmount === null
+    || consignment.deliveryCharge === null
+    || consignment.codCharge === null
+    ? null
+    : money(dec(consignment.collectedAmount).minus(consignment.deliveryCharge).minus(consignment.codCharge)).toFixed(2);
+  return {
+    invoice: consignment.invoice,
+    consignmentId: consignment.consignmentId,
+    customerName: consignment.recipientName ?? null,
+    customerPhone: consignment.recipientPhone ?? null,
+    codAmount: consignment.codAmount ?? null,
+    collectedAmount: consignment.collectedAmount,
+    deliveryCharge: consignment.deliveryCharge,
+    codCharge: consignment.codCharge,
+    totalReceived,
+    reason,
+  };
+}
+
+type SnapshotApplyResult = {
+  id: string;
+  created: boolean;
+  unmatched: number;
+  matched: number;
+  matchedOrders: string[];
+  unmatchedRows: UnmatchedPaymentReference[];
+};
+
+/** Lock exact-match system orders before the payment row to serialize association changes safely. */
+export async function lockOrdersForPaymentSnapshots(
+  tx: Tx,
+  providerId: string,
+  snapshots: CourierPaymentSnapshot[],
+): Promise<string[]> {
+  const consignmentIds = [...new Set(snapshots.flatMap((snapshot) => snapshot.consignments)
+    .map((consignment) => isValidCourierConsignmentId(consignment.consignmentId) ? consignment.consignmentId!.trim() : null)
+    .filter((consignmentId): consignmentId is string => consignmentId !== null))];
+  const [orders, existingPayments] = await Promise.all([
+    consignmentIds.length === 0
+      ? Promise.resolve([])
+      : tx.order.findMany({
+        where: { consignment: { is: { provider: providerId, consignmentId: { in: consignmentIds } } } },
+        select: { id: true },
+      }),
+    Promise.all(snapshots.map((snapshot) => findPaymentBySnapshotId(tx, providerId, snapshot.paymentId))),
+  ]);
+  const paymentIds = [...new Set(existingPayments.filter((payment) => payment !== null).map((payment) => payment.id))].sort();
+  const existingAssociations = paymentIds.length === 0
+    ? []
+    : await tx.orderPaymentAssociation.findMany({
+      where: { courierPaymentId: { in: paymentIds }, isActive: true },
+      select: { orderId: true },
+    });
+  const orderIds = [...new Set([
+    ...orders.map((order) => order.id),
+    ...existingAssociations.map((association) => association.orderId),
+  ])].sort();
+  // Matching a new snapshot may also remove associations that disappeared from
+  // the provider response, so lock both exact-ID matches and currently-linked
+  // orders in one stable order before taking any payment-row locks.
+  for (const orderId of orderIds) await lockOrderRow(tx, orderId);
+  return paymentIds;
+}
+
+export async function lockExistingPaymentRowsForSnapshots(tx: Tx, paymentIds: string[]): Promise<void> {
+  for (const paymentId of [...paymentIds].sort()) {
+    if (!(await lockCourierPaymentRow(tx, paymentId))) throw new NotFoundError('Courier payment');
+  }
+}
+
+/** Writes a validated provider snapshot and its order reconciliation in one transaction. */
+export async function applyProviderSnapshot(
+  tx: Tx,
+  user: SessionUser,
+  providerId: string,
+  snapshot: CourierPaymentSnapshot,
+  ordersAlreadyLocked = false,
+): Promise<SnapshotApplyResult> {
+  if (!ordersAlreadyLocked) await lockOrdersForPaymentSnapshots(tx, providerId, [snapshot]);
+  const existing = await findPaymentBySnapshotId(tx, providerId, snapshot.paymentId);
+  if (existing) {
+    const accountingStatus = await lockCourierPaymentRow(tx, existing.id);
+    if (!accountingStatus) throw new NotFoundError('Courier payment');
+    if (accountingStatus === 'ACCOUNTED') {
+      throw new DomainError('This courier payment is Accounted and locked. Resync would change historical financial data.', 'ACCOUNTED_RECORD_LOCKED');
+    }
+  }
+  const paymentId = existing
+    ? preferredPaymentId(providerId, existing.paymentId, snapshot.paymentId)
+    : snapshot.paymentId;
+  const apiTotalCollected = apiPaymentLevelCollectedTotal(snapshot);
+  const apiTotalReceived = money(dec(snapshot.totalReceived ?? snapshot.amount));
+  const effectiveTotalReceived = apiTotalReceived;
+  const data: Prisma.CourierPaymentUpdateInput = {
+    paymentId,
+    status: toPaymentStatus(snapshot.status),
+    apiStatus: snapshot.status,
+    apiStatusLabel: snapshot.statusLabel ?? null,
+    apiCreatedAt: snapshot.createdAt ? new Date(snapshot.createdAt) : null,
+    apiReadyAt: snapshot.readyAt ? new Date(snapshot.readyAt) : null,
+    method: snapshot.method ?? null,
+    paidAt: snapshot.paidAt ? new Date(snapshot.paidAt) : null,
+    amount: effectiveTotalReceived,
+    apiTotalCollected,
+    apiTotalReceived,
+    totalOrderCount: snapshot.totalOrderCount ?? snapshot.consignments.length,
+    deliveryCharge: apiPaymentLevelChargeTotal(snapshot, 'deliveryCharge'),
+    codCharge: apiPaymentLevelChargeTotal(snapshot, 'codCharge'),
+    otherCharge: apiPaymentLevelChargeTotal(snapshot, 'otherCharge'),
+    returnCharge: apiPaymentLevelChargeTotal(snapshot, 'returnCharge'),
+    paidBills: snapshot.paidBills,
+    dueBills: snapshot.dueBills ?? null,
+    isVerified: true,
+    verificationError: null,
+  };
+  const payment = existing
+    ? await tx.courierPayment.update({ where: { id: existing.id }, data, select: { id: true } })
+    : await tx.courierPayment.create({
+        data: {
+          ...(data as Prisma.CourierPaymentCreateInput),
+          provider: providerId,
+          paymentId,
+          unallocatedAmount: effectiveTotalReceived,
+        },
+        select: { id: true },
+      });
+
+  const match = await matchConsignments(tx, user, { id: payment.id, provider: providerId }, snapshot.consignments);
+  await refreshCourierPaymentMatchCounts(tx, payment.id, match.unmatched.length);
+  await recomputePaymentTotals(tx, payment.id);
+  await refreshCourierPaymentSummary(tx, payment.id);
+  const unmatchedRows = match.unmatched.map(({ consignment, reason }) => toUnmatchedPaymentReference(consignment, reason));
+  await tx.courierPayment.update({
+    where: { id: payment.id },
+    data: { unmatchedRows: unmatchedRows as Prisma.InputJsonValue },
+  });
+  return {
+    id: payment.id,
+    created: !existing,
+    unmatched: match.unmatched.length,
+    matched: match.matched.length,
+    matchedOrders: match.matched,
+    unmatchedRows,
+  };
+}
+
+/** Persists one provider snapshot, creating or updating by provider + payment id. */
+export async function upsertPaymentFromProvider(
+  user: SessionUser,
+  providerId: string,
+  snapshot: CourierPaymentSnapshot,
+  expectedPaymentId: string,
+): Promise<SnapshotApplyResult> {
+  const validated = validatePaymentSnapshot(providerId, snapshot, expectedPaymentId);
+  try {
+    return await withTransaction((tx) => applyProviderSnapshot(tx, user, providerId, validated));
+  } catch (error) {
+    if (isUniqueConstraintError(error)) {
+      throw new ConflictError('The payment could not be resynced because this order is already linked to another courier payment. Nothing was changed.');
+    }
+    throw error;
+  }
+}
