@@ -118,7 +118,7 @@ describe('payment matching keys', () => {
   it('keeps non-numeric provider IDs opaque instead of truncating them', () => {
     const key = paymentIdIdentityKey('steadfast', 'SFC-ABC-9.1');
     expect(key).toContain('SFC-ABC-9.1');
-    expect(paymentIdIdentityKey('demo', 'AbC')).toBe('demo:AbC');
+    expect(paymentIdIdentityKey('manual', 'AbC')).toBe('manual:AbC');
   });
 
   it('prefers the documented SFC display form when choosing a stored ID', () => {
