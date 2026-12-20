@@ -321,7 +321,8 @@ async function main() {
   });
   await waitForHttp(`http://127.0.0.1:${WEB_PORT}/login`, 180_000);
   console.log('• running Playwright — courier phase (@courier on dev server)');
-  const { NODE_ENV: _phase1NodeEnv, ...phase2Env } = testEnv;
+  const phase2Env = { ...testEnv };
+  delete phase2Env.NODE_ENV;
   const phase2 = spawnSync('npx', ['playwright', 'test', '--grep', '@courier'], {
     cwd: ROOT,
     stdio: 'inherit',
