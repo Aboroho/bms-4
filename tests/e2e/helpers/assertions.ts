@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { balanceOf, balancesFor, count, one, query } from './db';
+import { balanceOf, count, one, query } from './db';
 
 /**
  * Business-outcome assertions (Stage 2). Every helper verifies persisted

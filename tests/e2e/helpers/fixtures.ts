@@ -300,3 +300,12 @@ export async function ensureRack(storeId: string, number: number): Promise<{ id:
   );
   return { id };
 }
+
+/** A demo courier provider account so booking flows have somewhere to send. */
+export async function ensureDemoCourierAccount(): Promise<void> {
+  await execSetup(
+    `INSERT INTO "CourierAccount" (id, provider, "isActive", "isDefault", "createdAt", "updatedAt")
+     VALUES ('fxcouriere2edemo000001', 'demo', true, true, now(), now())
+     ON CONFLICT (provider) DO UPDATE SET "isActive" = true, "isDefault" = true`,
+  );
+}

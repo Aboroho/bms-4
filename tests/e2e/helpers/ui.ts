@@ -68,16 +68,17 @@ export async function addProductViaPicker(page: Page, search: string): Promise<v
   await expect(dialog).toBeVisible();
   const searchBox = dialog.getByLabel(/search products/i).or(dialog.getByPlaceholder(/search/i)).first();
   await searchBox.fill(search);
-  await page.waitForTimeout(400);
   // Desktop: the product card is a button that expands to the variant row.
   // Mobile: the card is a plain <li> with its Add button already rendered.
   const card = dialog.getByRole('button', { name: new RegExp(escapeRegExp(search), 'i') }).first();
+  const addButton = dialog.getByRole('button', { name: /^add$/i }).first();
+  // Wait for results (either shape) before deciding which flow we are in.
+  await expect(card.or(addButton).first(), `picker result for "${search}"`).toBeVisible({ timeout: 25_000 });
   if (await card.isVisible().catch(() => false)) {
     await card.click();
   }
   // The search leaves a single matching product, so its Add is the only one.
-  const addButton = dialog.getByRole('button', { name: /^add$/i }).first();
-  await expect(addButton, `picker Add button for "${search}"`).toBeVisible({ timeout: 10_000 });
+  await expect(addButton, `picker Add button for "${search}"`).toBeVisible({ timeout: 25_000 });
   await addButton.click();
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
@@ -132,4 +133,30 @@ export async function createShippingOrder(page: Page, input: ShippingOrderInput)
   await page.waitForURL(/\/orders\/(?!new)[a-z0-9]{15,}/i, { timeout: 30_000 });
   const url = new URL(page.url());
   return url.pathname.split('/').pop()!;
+}
+
+/**
+ * Drives the detail-page status flow: "Change status" menu → pick the target
+ * label → confirm in the dialog. Returns once the dialog closes.
+ */
+export async function changeOrderStatusViaUi(
+  page: Page,
+  targetLabel: string,
+  options: { confirmLabel?: string; reason?: string } = {},
+): Promise<void> {
+  const confirmLabel = options.confirmLabel ?? 'Confirm change';
+  const trigger = page.getByRole('button', { name: /change status/i }).first();
+  await trigger.scrollIntoViewIfNeeded().catch(() => undefined);
+  await trigger.click({ timeout: 10_000 });
+  const item = page.getByRole('menuitem', { name: targetLabel, exact: true }).first();
+  await expect(item, `status menu item "${targetLabel}"`).toBeVisible({ timeout: 5_000 });
+  await item.click();
+  const confirm = page.getByRole('button', { name: confirmLabel }).first();
+  await expect(confirm, `confirm button "${confirmLabel}"`).toBeVisible({ timeout: 5_000 });
+  if (options.reason) {
+    // Cancellations and overrides require a reason of at least 5 characters.
+    await page.getByLabel(/^reason/i).fill(options.reason);
+  }
+  await confirm.click();
+  await expect(confirm).toBeHidden({ timeout: 15_000 });
 }
