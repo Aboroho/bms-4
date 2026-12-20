@@ -15,7 +15,7 @@ Browser / external client
 ## Entry points
 
 - `src/app/(dashboard)/...` contains authenticated server-rendered pages and loading/error states. `src/app/(auth)` contains login pages.
-- `src/app/api/v1/[...path]/route.ts` dispatches the versioned internal API through the existing feature services/actions. Better Auth, courier webhook/status, uploads, and report routes remain dedicated handlers.
+- `src/app/api/v1/[...path]/route.ts` dispatches the versioned internal API through the existing feature services/actions. The dispatch layer itself lives in `src/lib/api/v1/`: `queries.ts` is a thin feature-organized switch (`runApiQuery`) delegating to `api-queries-{orders,catalogue,inventory,purchases,parties,payments,reports,dashboard}.ts`, with cross-feature helpers in `api-query-shared.ts` and route wiring in `router.ts`. Routes, envelopes, permission checks and errors are unchanged by the split. Better Auth, courier webhook/status, uploads, and report routes remain dedicated handlers.
 - `src/app/api/ecommerce/v1/[...path]/route.ts` is a separate site-key-authenticated API surface. It derives site identity from the credential; it is not the internal user-session API.
 - Feature Server Actions are grouped in `src/features/<domain>/actions.ts`. `guardedAction` authenticates, checks declared permissions, validates Zod input, calls the handler, and normalizes domain errors as `ActionResult`.
 - `src/features/<domain>/service.ts` and supporting modules hold business rules, database reads/writes, transaction boundaries, and workflow orchestration. Pure policy modules (status, pricing, money/formatters) are separated where useful.
@@ -52,6 +52,30 @@ Ecommerce owns a site-bound API credential model and site policy. Its event/webh
 - `src/features/reports/` implements a catalogue-driven report engine and synchronous/background exports.
 - Root scripts provide schema/client generation, migration/reset/seed, test DB setup, policy checks, and E2E orchestration.
 
+## Feature folder responsibilities
+
+Twenty-one features live under `src/features/`. Each follows the same layout: `domain/` (pure rules), `application/` (commands, queries, workflows with transaction boundaries), `server/` (server-only persistence/IO helpers), `ui/` (components, hooks, forms), and an optional `index.ts` barrel (server modules are never re-exported through shared barrels — see [architecture/dependency-rules.md](architecture/dependency-rules.md)).
+
+| Feature | Responsibility |
+|---|---|
+| `orders` | Order lifecycle, create/edit forms, detail tabs, product picker, status rules |
+| `catalogue` | Products, variants, categories/brands, images, product forms |
+| `inventory` | Stock movements (single-writer `applyMovements`), racks, transfers, Ready Parcel |
+| `purchases` | Purchase orders, receiving, receipt corrections, cost snapshots |
+| `payments` | Payment sync/matching, reconciliation math, profit projections |
+| `courier` | Courier accounts and reconciliation UI (provider HTTP lives in `src/integrations/courier/`) |
+| `returns` | Returns and exchanges workflows |
+| `customers` / `suppliers` | Party records, profiles, search |
+| `notifications` | Notification reads/mark-read, unread counts, application commands/queries |
+| `auth` | Sign-in/out, session, active-store cookie selection (`store.actions.ts` selects only) |
+| `admin` | Users/roles/employees, store records (`listStores`), permission administration |
+| `reports` / `financials` / `accounting-batches` / `expenses` | Reporting surfaces and financial postings |
+| `in-store-payments` / `pos` | Counter-sale payments and POS flow |
+| `ecommerce` | Public site: catalogue, checkout (idempotent place-order), tracking event delivery, webhooks |
+| `settings` / `search` | Application settings; global search |
+
+Cross-cutting shared code: `src/components/shared/`, `src/lib/api/v1/` (versioned API dispatch), `src/lib/` (auth, db, validation), `src/integrations/` (external providers), `src/hooks/`.
+
 ## Current constraints
 
-The current baseline migration is only a fresh-database bootstrap, not a populated-database upgrade path. The production build and a production-server E2E run were not verified in this audit. Docker runtime checks could not be performed because Docker CLI is unavailable. See [testing-report.md](testing-report.md).
+The current baseline migration is only a fresh-database bootstrap, not a populated-database upgrade path — see [operations/data-preserving-upgrades.md](operations/data-preserving-upgrades.md) for the forward-only upgrade contract. Docker runtime checks could not be performed because Docker CLI is unavailable. The production build and a real-browser E2E run (40 tests, desktop+mobile) **were** verified on 2026-12-20; see [testing-report.md](testing-report.md).

@@ -2,6 +2,23 @@
 
 **Repository snapshot:** 2026-12-13 UTC. Counts below distinguish checks rerun for this snapshot from historical integration results. Explicit user approval is required before connecting to or changing any database; a script's exact-name reset confirmation is only a guard, not authorization.
 
+## Rerun results — 2026-12-20 (refactor session)
+
+All checks below were executed in this workspace on 2026-12-20 UTC against the refactored tree (`arena/fd86352e-bms-4`). No connection was made to any pre-existing database; the browser E2E provisions its own disposable embedded PostgreSQL (port 5434, `/tmp`) and never touches port 55439.
+
+| Suite / check | Result | Notes |
+|---|---|---|
+| Unit + policy | **58 files passed, 1 skipped; 378 tests passed, 1 skipped** (`npm run test:unit`), exit 0 | Includes the ecommerce policy guard (5 pins) and the four new behaviour suites (purchase corrective reversals, payment reconciliation math, Ready Parcel single-writer, checkout idempotency/tracking retries). No database connection. |
+| UI (jsdom) | **24 files passed; 90 tests passed** (`npm run test:ui`), exit 0 | React plugin required by `vitest.config.ts`; no browser, no database. |
+| TypeScript | `npm run typecheck` exit 0 | Includes `tests/e2e` and `playwright.config.ts`. |
+| ESLint | `npm run lint`: **0 errors, 7 warnings** | The seven warnings are the pre-existing set (responsive-audit unused vars, `<img>` perf). |
+| Architecture checker | `node scripts/check-architecture.mjs` exit 0 — **668 files, 21 features** | R1–R9 with fixtures (`tests/fixtures/architecture`, 17 negative + 1 positive) and `tests/unit/architecture-checker.test.ts`. |
+| Production build | **Passed** (`npm run build`, `DATABASE_URL` set to the disposable E2E database) | Previously recorded as unverified; the E2E orchestrator now builds on every run. |
+| Browser E2E (Playwright) | **40 tests passed (desktop 1280×800 + mobile 390×844), exit 0** (`npm run test:e2e-browser`) | Real Chromium from `@sparticuz/chromium` (npm-hosted). Covers sign-in/wrong-password/guards/sign-out, product create+edit round-trip, order form stages/validation/customer panel/list filters/product picker, nine shell pages without error boundaries, and document-level horizontal-overflow checks at both viewports. Full pipeline: fresh embedded PostgreSQL → migrations (raw SQL, schema-engine binary unreachable) → dev seed → forced-password clear → `next build` → `next start` → both projects → teardown with ports verified free. |
+| HTTP smoke (`scripts/e2e.mjs`) | Not rerun in this session | Superseded for verification purposes by the browser suite above; the script remains available against a running server. |
+| PostgreSQL integration suite | **Not run** | Standing rule: only against a separately authorized disposable database. No authorization was requested or given in this session. |
+| Docker Compose runtime | Not run | Docker CLI unavailable. |
+
 ## Recorded results
 
 | Suite / check | Result | Notes |
