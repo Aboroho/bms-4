@@ -79,14 +79,122 @@ Each variant carries `id` (stock item id, what carts and orders use), `sku`, `ti
 
 | Method | Route | Notes |
 |---|---|---|
-| GET | `/shipping/methods` | Read site delivery configuration, including any descending-priority district templates. |
-| POST | `/shipping/quote` | Body: `{ "subtotal": "…", "district": "Dhaka" }`; the highest-priority matching template wins. If configured templates do not match, the default applies; legacy district rates apply only when the template list is empty. The free-shipping threshold is applied server-side. |
+| GET | `/shipping/methods` | Returns the connected order store's rate card: `currency`, `deliveryChargeSource: "STORE"`, `defaultDeliveryCharge` and `groups` (`name`, `priority`, `deliveryCharge`, `districts`). The store's identity is not exposed. |
+| POST | `/shipping/quote` | Body: `{ "subtotal": "…", "district": "Dhaka" }`. The server resolves the site's `orderStoreId` store, matches the district's highest-priority group, else the store default, and returns `{ district, currency, deliveryCharge, rateSource }` with `rateSource` `GROUP` or `DEFAULT`. `subtotal` is accepted for compatibility and does not change the amount (there is no free-shipping threshold). |
 | GET | `/payments/methods` | Returns only methods enabled and fully configured for the site: COD and/or bKash. |
 | POST | `/payments/bkash` | Starts a bKash Tokenized Checkout and creates/replays the site order. Requires a live site API credential, write scope, `Idempotency-Key`, enabled bKash credentials, HTTPS storefront configuration, and body `paymentMethod: "BKASH"`, `items`, customer/delivery fields and a same-origin HTTPS `returnUrl`. The server calculates the amount. Returns order data plus payment ID, redirect URL, one-time payment status token and expiry. Use only a sandbox merchant/wallet unless a live payment is intended. |
 | POST | `/payments/bkash/status` | Requires a non-test site API key with read scope. Body: `{ "paymentId": "…", "paymentToken": "…" }`. The token is a payment-specific capability returned at checkout; keep it out of URLs and logs. The server queries bKash before reporting/settling provider completion. |
 | GET | `/payments/bkash/callback` | Provider callback; no site API key. bKash supplies `state`, `paymentID`, `status` and `signature`. Callback state/signature are checked and payment is executed/queried before settlement. The response redirects to the return origin/path pinned at checkout with non-sensitive payment status parameters. |
 
 Payment errors that cannot be reconciled are left for review rather than treated as paid. Callback values alone do not mark an order paid.
+
+### Delivery rates: ownership, resolution and errors
+
+Delivery charges belong to the physical store connected as the site's order store (`EcommerceSiteConfig.orderStoreId`). A site cannot choose a store per request, cannot supply a price and cannot read another store's rates. The store is derived from the authenticated credential's site, so a caller-supplied site ID is ignored.
+
+Resolution for one request:
+
+1. Read the site's `orderStoreId`.
+2. The store must exist, be active and still be associated with the site (`EcommerceSiteStore`).
+3. Read the store's current rules (never a cached rate card) and run the shared calculator: the district's highest-priority group wins; districts without a group use the store default.
+4. When a step fails, respond with a structured configuration error rather than a fallback rate.
+
+```http
+GET /api/ecommerce/v1/shipping/methods
+Authorization: Bearer ec_live_<issued-key>
+
+200 OK
+{
+  "ok": true,
+  "data": {
+    "currency": "BDT",
+    "deliveryChargeSource": "STORE",
+    "defaultDeliveryCharge": "60.00",
+    "groups": [
+      { "name": "Bogura local", "priority": 100, "deliveryCharge": "40.00", "districts": ["Bogura"] }
+    ]
+  }
+}
+```
+
+```http
+POST /api/ecommerce/v1/shipping/quote
+Authorization: Bearer ec_live_<issued-key>
+Content-Type: application/json
+
+{ "subtotal": "1250.00", "district": "Bogura" }
+
+200 OK
+{ "ok": true, "data": { "district": "Bogura", "currency": "BDT", "deliveryCharge": "40.00", "rateSource": "GROUP" } }
+```
+
+A district the store has no group for returns the store default:
+
+```json
+{ "ok": true, "data": { "district": "Rangpur", "currency": "BDT", "deliveryCharge": "60.00", "rateSource": "DEFAULT" } }
+```
+
+Configuration errors use the normal error envelope with `code: "DELIVERY_CONFIGURATION"` (HTTP 422) and a stable `details.reason`:
+
+```json
+{
+  "ok": false,
+  "error": {
+    "code": "DELIVERY_CONFIGURATION",
+    "message": "This storefront has no connected order store, so delivery charges cannot be calculated.",
+    "details": { "reason": "NO_ORDER_STORE" }
+  }
+}
+```
+
+| `details.reason` | Meaning |
+|---|---|
+| `NO_ORDER_STORE` | The site has no `orderStoreId` configured. |
+| `STORE_NOT_ASSOCIATED` | The store exists but is no longer associated with this site, or its record is gone. |
+| `STORE_INACTIVE` | The connected store is inactive. |
+| `INVALID_CONFIGURATION` | A stored amount, priority or district assignment is unusable. Deliberately not papered over with a zero. |
+
+`/cart/quote`, `/checkout/quote` and `/checkout/validate` report the same condition inside their payload instead of failing the whole request: `deliveryCharge` and `customerCollectable` are `null`, `deliveryError` carries `{ code, reason, message }`, and `canPlaceOrder` is `false`. The storefront shows "delivery unavailable" rather than a made-up total.
+
+### Order placement and configuration changes
+
+`POST /checkout` and `POST /orders` recalculate the delivery charge on the server, inside the order transaction, from the connected store's rules and the `deliveryDistrict` in the body. There is no client-supplied delivery amount in the contract — the schema rejects unknown keys — so a submitted price can never become an order's charge. A quote the storefront displayed earlier is not authoritative: if the store's rates changed in between, the placement value is stored.
+
+```http
+POST /api/ecommerce/v1/orders
+Authorization: Bearer ec_live_<issued-key>
+Idempotency-Key: web-checkout-8842
+Content-Type: application/json
+
+{
+  "items": [{ "stockItemId": "<published-stock-item>", "quantity": 1 }],
+  "customerName": "Example Customer",
+  "customerPhone": "01712345678",
+  "deliveryAddress": "House 1, Road 1",
+  "deliveryDistrict": "Bogura",
+  "deliveryUpazila": "Sadar",
+  "deliveryNote": null
+}
+
+201 Created
+{
+  "ok": true,
+  "data": {
+    "id": "ord_…",
+    "code": "ORD-000123",
+    "status": "pending",
+    "courierStatus": "NOT_BOOKED",
+    "deliveryCharge": "40",
+    "customerCollectable": "1290",
+    "paymentMethod": "COD",
+    "paymentStatus": "UNPAID"
+  }
+}
+```
+
+The created order is associated with the connected store (`Order.storeId`) and the site (`EcommerceOrder.siteId`), and `Order.deliveryCharge` is saved as history. Later rate changes never rewrite it.
+
+Configuration changes apply as soon as they are saved: a store's rate edit invalidates the cached public configuration and the next quote or order uses the new amount. Repointing a site to a different order store changes every future quote and order; the target store must still be associated with the site or requests fail with `STORE_NOT_ASSOCIATED`.
 
 ## Tracking and feeds
 

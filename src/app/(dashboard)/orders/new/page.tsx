@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge';
 import { OrderForm } from '@/features/orders/ui/components//order-form';
 import { purchasePickerFilters } from '@/features/purchases/server';
 import { getExchangeDraft } from '@/features/returns/server';
+import { listStoreDeliveryConfigs } from '@/features/store-delivery/server';
 
 export const metadata: Metadata = { title: 'Create order' };
 
@@ -17,6 +18,7 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
   const context = await getStoreContext();
   const stores = context.stores.filter((store) => user.isAdministrator || user.storeIds.includes(store.id));
   const filters = await purchasePickerFilters();
+  const deliveryRateCards = await listStoreDeliveryConfigs(stores.map((store) => store.id));
   const params = await searchParams;
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
 
@@ -90,6 +92,8 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
         categories={filters.categories}
         brands={filters.brands}
         canPrintInvoice={user.isAdministrator || user.permissions.has('invoices.print')}
+        deliveryRateCards={deliveryRateCards}
+        canOverrideDeliveryCharge={user.isAdministrator || user.permissions.has('orders.edit_price')}
         exchange={
           draft
             ? {

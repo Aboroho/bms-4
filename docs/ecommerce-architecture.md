@@ -26,7 +26,7 @@ The implementation is a modular monolith. It does not create a second stock ledg
 
 ## Main boundaries
 
-- **Tenant boundary:** normal API credentials identify a site from the stored credential, never from a caller-supplied `siteId`. Site bindings control catalogue publication, active stores, order-store selection, shipping configuration, customers, orders and analytics.
+- **Tenant boundary:** normal API credentials identify a site from the stored credential, never from a caller-supplied `siteId`. Site bindings control catalogue publication, active stores, order-store selection, customers, orders and analytics. Delivery charges are **not** a site setting: they belong to the order store, and the storefront only inherits them.
 - **Inventory boundary:** the storefront receives aggregate `AVAILABLE` stock for associated active stores. It does not receive store-by-store quantities or choose an order-creation store. Order placement revalidates and uses the configured site order store through BMS order services.
 - **Credential boundary:** API keys, feed tokens, customer/cart tokens, callback state and status capabilities are distinct. Secret API credentials are hashed; bKash and tracking provider credentials use the Ecommerce AES-256-GCM encryption helper. Public pixel IDs and the publishable tracking key are not provider secrets.
 - **Transaction boundary:** database writes that change order, payment settlement, configuration, attribution or audited state use Prisma transactions where appropriate. External HTTP calls occur outside database transactions. bKash initialization is recorded before the provider request and moves to a reviewable state if the response cannot be safely reconciled.
@@ -57,4 +57,4 @@ Meta, Google and TikTok event delivery uses the existing Ecommerce tracking conf
 
 ## Known scope limits
 
-Only COD and bKash are operational payment methods. Delivery rules calculate a fee; they do not themselves book a courier. The current code has unit coverage and static validation, but no live/sandbox payment run, production build, or database migration verification is recorded for this change set.
+Only COD and bKash are operational payment methods. Store delivery rules calculate a fee; they do not themselves book a courier. The storefront's rates follow its order store, and no request can select a store or submit a charge. The current code has unit coverage and static validation, but no live/sandbox payment run, production build, or database migration verification is recorded for this change set.

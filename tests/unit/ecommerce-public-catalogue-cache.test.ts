@@ -83,8 +83,8 @@ describe('public Ecommerce product catalogue cache policy', () => {
         id: 'public-site', name: 'Public shop', slug: 'public-shop', publicBaseUrl: null, isActive: true,
         configuration: {
           orderStoreId: null, allowLowStockOrders: true, currency: 'BDT', codEnabled: true,
-          guestCheckoutEnabled: true, defaultDeliveryCharge: '0.00', freeShippingThreshold: null,
-          shippingRules: { districtCharges: {} }, catalogMode: 'ALL_ACTIVE', metaFeedEnabled: false,
+          guestCheckoutEnabled: true,
+          catalogMode: 'ALL_ACTIVE', metaFeedEnabled: false,
           metaFeedTitle: null, metaFeedDescription: null, trackingWebhookUrl: null, trackingWebhookSecret: null,
         },
         stores: [],
@@ -129,8 +129,8 @@ describe('public Ecommerce product catalogue cache policy', () => {
         id: 'public-site', name: 'Public shop', slug: 'public-shop', publicBaseUrl: null, isActive: true,
         configuration: {
           orderStoreId: null, allowLowStockOrders: true, currency: 'BDT', codEnabled: true,
-          guestCheckoutEnabled: true, defaultDeliveryCharge: '0.00', freeShippingThreshold: null,
-          shippingRules: { districtCharges: {} }, catalogMode: 'ALL_ACTIVE', metaFeedEnabled: false,
+          guestCheckoutEnabled: true,
+          catalogMode: 'ALL_ACTIVE', metaFeedEnabled: false,
           metaFeedTitle: null, metaFeedDescription: null, trackingWebhookUrl: null, trackingWebhookSecret: null,
         },
         stores: [{

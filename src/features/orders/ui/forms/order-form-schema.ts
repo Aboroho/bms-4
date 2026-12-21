@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { OrderDraftLine } from '@/features/orders/ui/components/order-line-table';
+import type { StoreDeliveryConfig } from '@/features/store-delivery/shared';
 
 export const formSchema = z.object({
   storeId: z.string().min(1, 'Choose a store'),
@@ -87,5 +88,9 @@ export type OrderFormProps = {
   canPrintInvoice?: boolean;
   /** Restricted lifecycle edits must carry an audit reason. */
   requiresEditReason?: boolean;
+  /** Delivery rules of every store the user can sell from, for the auto-calculation. */
+  deliveryRateCards?: StoreDeliveryConfig[];
+  /** Only holders of orders.edit_price may replace the calculated amount. */
+  canOverrideDeliveryCharge?: boolean;
 };
 

@@ -1,10 +1,8 @@
 import { z } from 'zod';
 import { customerAddressSchema } from '@/features/customers/shared';
 import { canonicalDistrict, isKnownDistrict, isUpazilaOf } from '@/lib/geo/bd-locations';
-import { idempotencyKey, moneyString, optionalMoney, optionalPhoneField, optionalText, phoneField, positiveInt } from '@/lib/validation/primitives';
+import { idempotencyKey, optionalPhoneField, optionalText, phoneField, positiveInt } from '@/lib/validation/primitives';
 
-const nonNegativeMoney = moneyString.refine((value) => value === '' || Number(value) >= 0, 'Amount cannot be negative');
-const requiredNonNegativeMoney = moneyString.refine((value) => value !== '' && Number(value) >= 0, 'Enter a non-negative amount.');
 const siteSlug = z.string().trim().min(2).max(100).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Use lowercase letters, numbers and hyphens.');
 const httpsUrl = z.string().trim().url().max(500).refine((value) => {
   try {
@@ -21,49 +19,6 @@ export const createEcommerceSiteSchema = z.object({
   publicBaseUrl: httpsUrl.nullable().optional(),
 }).strict();
 
-const deliveryTemplateDistrict = z.string().trim().min(2).max(100)
-  .refine((district) => isKnownDistrict(canonicalDistrict(district)), 'Choose a valid Bangladesh district.')
-  .transform(canonicalDistrict);
-
-const ecommerceDeliveryChargeTemplateSchema = z.object({
-  name: z.string().trim().min(1).max(80),
-  priority: z.number().int().min(1).max(10000),
-  districts: z.array(deliveryTemplateDistrict).min(1).max(64)
-    .refine((districts) => new Set(districts.map((district) => district.toLowerCase())).size === districts.length, 'A district may appear only once in a template.'),
-  deliveryCharge: requiredNonNegativeMoney,
-}).strict();
-
-export const shippingRulesSchema = z.object({
-  defaultCharge: nonNegativeMoney.optional(),
-  districtCharges: z.record(
-    z.string().trim().min(2).max(100).refine((district) => isKnownDistrict(canonicalDistrict(district)), 'Choose a valid Bangladesh district.'),
-    nonNegativeMoney,
-  ).default({}),
-  deliveryChargeTemplates: z.array(ecommerceDeliveryChargeTemplateSchema).max(100).optional(),
-  freeShippingThreshold: optionalMoney.optional(),
-}).strict().superRefine((rules, ctx) => {
-  const priorities = new Set<number>();
-  const names = new Set<string>();
-  for (const [index, template] of (rules.deliveryChargeTemplates ?? []).entries()) {
-    if (priorities.has(template.priority)) {
-      ctx.addIssue({ code: 'custom', path: ['deliveryChargeTemplates', index, 'priority'], message: 'Template priorities must be unique.' });
-    }
-    priorities.add(template.priority);
-    const normalizedName = template.name.toLowerCase();
-    if (names.has(normalizedName)) {
-      ctx.addIssue({ code: 'custom', path: ['deliveryChargeTemplates', index, 'name'], message: 'Template names must be unique.' });
-    }
-    names.add(normalizedName);
-  }
-});
-
-export const ecommerceDeliveryRatesPreviewSchema = z.object({
-  defaultDeliveryCharge: nonNegativeMoney,
-  freeShippingThreshold: optionalMoney,
-  shippingRules: shippingRulesSchema,
-  subtotal: requiredNonNegativeMoney,
-}).strict();
-
 export const updateEcommerceSiteSchema = z.object({
   siteId: z.string().min(1),
   name: z.string().trim().min(2).max(150).optional(),
@@ -75,9 +30,6 @@ export const updateEcommerceSiteSchema = z.object({
   currency: z.literal('BDT').optional(),
   codEnabled: z.boolean().optional(),
   guestCheckoutEnabled: z.boolean().optional(),
-  defaultDeliveryCharge: nonNegativeMoney.optional(),
-  freeShippingThreshold: optionalMoney.optional(),
-  shippingRules: shippingRulesSchema.optional(),
   catalogMode: z.enum(['ALL_ACTIVE', 'SELECTED']).optional(),
   metaFeedEnabled: z.boolean().optional(),
   metaFeedTitle: optionalText(150).optional(),
@@ -351,7 +303,6 @@ export const ecommerceIdempotencyKeySchema = idempotencyKey;
 
 export type CreateEcommerceSiteInput = z.infer<typeof createEcommerceSiteSchema>;
 export type UpdateEcommerceSiteInput = z.infer<typeof updateEcommerceSiteSchema>;
-export type EcommerceDeliveryRatesPreviewInput = z.infer<typeof ecommerceDeliveryRatesPreviewSchema>;
 export type EcommerceCartQuoteInput = z.infer<typeof ecommerceCartQuoteSchema>;
 export type EcommercePlaceOrderInput = z.infer<typeof ecommercePlaceOrderSchema>;
 export type EcommerceBkashCheckoutInput = z.infer<typeof ecommerceBkashCheckoutSchema>;

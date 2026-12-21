@@ -83,6 +83,12 @@ export function OrderForm(props: OrderFormProps) {
     brands,
     canPrintInvoice,
     requiresEditReason,
+    deliveryRateCard,
+    calculatedDeliveryCharge,
+    deliveryOverride,
+    setDeliveryOverride,
+    restoreCalculatedDelivery,
+    canOverrideDeliveryCharge,
   } = useOrderForm(props);
   return (
     /*
@@ -373,7 +379,39 @@ export function OrderForm(props: OrderFormProps) {
                 label="Delivery charge (৳)"
                 hint="Billed to the customer and added to their amount due. Courier delivery charges are tracked separately."
               >
-                <Input id="deliveryCharge" inputMode="decimal" className="text-right tabular-nums" {...form.register('deliveryCharge')} />
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <Input
+                    id="deliveryCharge"
+                    inputMode="decimal"
+                    className="text-right tabular-nums"
+                    readOnly={!canOverrideDeliveryCharge || !deliveryOverride}
+                    aria-describedby="delivery-charge-source"
+                    {...form.register('deliveryCharge')}
+                    onChange={(event) => {
+                      form.register('deliveryCharge').onChange(event);
+                      // Typing while unlocked is the deliberate override.
+                      if (canOverrideDeliveryCharge) setDeliveryOverride(true);
+                    }}
+                  />
+                  {canOverrideDeliveryCharge ? (
+                    deliveryOverride ? (
+                      <Button type="button" variant="outline" onClick={restoreCalculatedDelivery}>
+                        Restore calculated amount
+                      </Button>
+                    ) : (
+                      <Button type="button" variant="outline" onClick={() => setDeliveryOverride(true)}>
+                        Override
+                      </Button>
+                    )
+                  ) : null}
+                </div>
+                <p id="delivery-charge-source" className="text-xs text-muted-foreground">
+                  {deliveryOverride
+                    ? `Manual override — replaces the ${deliveryRateCard?.storeName ?? 'store'} rate for this order.`
+                    : calculatedDeliveryCharge
+                      ? `Calculated from ${deliveryRateCard?.storeName ?? 'the selected store'} for ${customer.district || 'the selected district'}.`
+                      : 'Choose a store and district to calculate the delivery charge.'}
+                </p>
               </FormField>
             ) : null}
             <div className="grid grid-cols-2 gap-2">

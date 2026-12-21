@@ -2,7 +2,6 @@
 // and named ui exports). Regenerate with scripts/refactor/barrels.mjs --generate.
 export * from './domain/openapi';
 export * from './domain/playground-catalog';
-export * from './domain/policies/delivery.policy';
 export * from './domain/policies/store.policy';
 export * from './domain/purchase-event';
 export * from './schemas/ecommerce.schema';

@@ -22,6 +22,7 @@ export default async function GeneralSettingsPage() {
         label="Settings sections"
         items={[
           { href: '/settings/general', label: 'General' },
+          { href: '/settings/delivery', label: 'Delivery' },
           { href: '/settings/catalog', label: 'Catalogue' },
           { href: '/settings/courier', label: 'Courier' },
           { href: '/settings/price-tags', label: 'Price tags' },

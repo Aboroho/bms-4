@@ -21,6 +21,7 @@ export * from './application/queries/meta-feed';
 export * from './application/queries/order-tracking';
 export * from './application/queries/public-catalogue';
 export * from './application/queries/public-offers';
+export * from './application/queries/site-delivery';
 export * from './application/queries/site-admin-queries';
 export * from './application/queries/tracking-logs';
 export * from './application/workflows/place-order';

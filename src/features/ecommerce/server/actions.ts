@@ -5,7 +5,6 @@ import { guardedAction } from '@/lib/action-guard';
 import {
   createEcommerceSiteSchema,
   ecommerceAttributionCorrectionSchema,
-  ecommerceDeliveryRatesPreviewSchema,
   ecommercePaymentSettingsSchema,
   ecommerceSiteIdSchema,
   ecommerceTrackingPreviewSchema,
@@ -19,7 +18,6 @@ import {
 } from '@/features/ecommerce/schemas/ecommerce.schema';
 import { correctEcommerceOrderSiteAttribution, createEcommerceSite, updateEcommerceProducts, updateEcommerceSite, updateEcommerceStores } from '@/features/ecommerce/application/commands/site-admin';
 import { issueEcommerceCredential, issueEcommerceFeedToken, revokeEcommerceCredential } from '@/features/ecommerce/application/commands/site-credentials';
-import { previewEcommerceDeliveryRates } from '@/features/ecommerce/application/queries/public-offers';
 import { retryEcommerceTracking } from '@/features/ecommerce/application/commands/site-tracking';
 import { issueEcommercePublicTrackingToken } from '@/features/ecommerce/application/queries/analytics';
 import { testEcommerceBkashCredentials, updateEcommercePaymentSettings } from '@/features/ecommerce/application/payments';
@@ -51,11 +49,6 @@ export const updateEcommerceSiteAction = guardedAction(
     refreshSite(input.siteId);
     return result;
   },
-);
-
-export const previewEcommerceDeliveryRatesAction = guardedAction(
-  { permissions: ['ecommerce.manage'], schema: ecommerceDeliveryRatesPreviewSchema, module: 'ecommerce', action: 'DELIVERY_RATES_PREVIEW', entityType: 'EcommerceSite' },
-  async ({ input, user }) => previewEcommerceDeliveryRates(user, input),
 );
 
 export const updateEcommerceStoresAction = guardedAction(

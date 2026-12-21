@@ -162,7 +162,17 @@ export async function createShippingOrder(page: Page, input: ShippingOrderInput)
   if (input.lineDiscount) {
     await page.getByLabel(`Discount value for ${input.sku}`).locator('visible=true').first().fill(input.lineDiscount);
   }
-  if (input.deliveryCharge) await page.locator('#deliveryCharge').fill(input.deliveryCharge);
+  if (input.deliveryCharge) {
+    /*
+     * Delivery is calculated from the store's rules now, so the field starts
+     * read-only. These specs assert an exact amount, so they take the field over
+     * through the permitted override and then type it — the same path an
+     * operator uses.
+     */
+    const override = page.getByRole('button', { name: /^override$/i }).locator('visible=true').first();
+    if (await override.count()) await override.click();
+    await page.locator('#deliveryCharge').locator('visible=true').first().fill(input.deliveryCharge);
+  }
   if (input.orderDiscountValue) {
     await page.locator('#orderDiscountValue').fill(input.orderDiscountValue);
     if (input.orderDiscountType) {

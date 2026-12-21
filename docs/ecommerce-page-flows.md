@@ -9,7 +9,6 @@ All routes live under the authenticated BMS dashboard:
 | `/ecommerce` | Search, status-filter and paginate storefront sites; create, deactivate/reactivate with confirmation, and link to API docs / attribution tools. Deactivation is reversible and preserves site history. | `ecommerce.view`; site creation/status changes require `ecommerce.manage`. |
 | `/ecommerce/[siteId]` | Site overview, status and quick links. | `ecommerce.view`. |
 | `/ecommerce/[siteId]/config` | Public URL, order-store, catalogue/site, feed and webhook configuration. | `ecommerce.manage` for edits. |
-| `/ecommerce/[siteId]/delivery` | Default fee, legacy district rates, priority templates, free-shipping threshold and an effective-rate preview across all Bangladesh districts at a selected subtotal. | `ecommerce.manage`. |
 | `/ecommerce/[siteId]/payments` | COD and bKash settings, encrypted credential entry, credential test. | `ecommerce.manage`. |
 | `/ecommerce/[siteId]/stores` and `/catalog` | Associate stores/order store and publish products. | `ecommerce.manage`. |
 | `/ecommerce/[siteId]/keys` | Issue/revoke site API credentials and view non-secret metadata. | Key-management permission; live issuance is admin-gated. |
@@ -18,6 +17,7 @@ All routes live under the authenticated BMS dashboard:
 | `/ecommerce/[siteId]/analytics` | Site-scoped order/payment/visitor reports. | `ecommerce.analytics.view`. |
 | `/ecommerce/attribution` | Correct eligible Ecommerce order-to-site attribution with a reason and audit record. | `ecommerce.attribution.correct` (admin-only). |
 | `/ecommerce/docs` | API reference rendered from OpenAPI. | `ecommerce.view`. |
+| `/settings/delivery` and `/settings/delivery/[storeId]` | Store-owned delivery charges: default rate, district groups, priority reordering and an effective-rate preview for every Bangladesh district. | `settings.manage`. |
 
 The Store Manager seed includes `ecommerce.analytics.view`; attribution correction and API playground remain admin-only.
 
@@ -25,7 +25,7 @@ The Store Manager seed includes `ecommerce.analytics.view`; attribution correcti
 
 1. Create a site and set its HTTPS public storefront URL.
 2. Associate active BMS stores, choose one active associated order store, and publish products via `ALL_ACTIVE` or selected overrides.
-3. Configure descending-priority district templates, default fee, free-shipping threshold and COD/guest-checkout policy. Legacy district-charge maps still work when the template list is empty; unmatched configured templates fall back directly to default.
+3. Configure the order store's delivery charges at `/settings/delivery/[storeId]` (default charge plus priority-ordered district groups) and set the site's COD/guest-checkout policy. The storefront inherits those rates; there is no per-site delivery configuration.
 4. Issue a scoped site API key for the storefront integration. Keep live keys in the storefront server environment, not browser JavaScript.
 5. If using bKash, configure sandbox credentials first, enable only after all four credentials are present, and validate credentials with the non-charging token test. The test consumes the shared token-call budget.
 6. Configure server-side tracking providers as needed. Rotate/copy the publishable browser tracking key once, and wire it only into the consent-aware storefront client.

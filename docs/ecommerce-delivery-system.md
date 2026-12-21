@@ -1,46 +1,88 @@
-# Ecommerce delivery and shipping system
+# Delivery charges: store-owned rules
 
-This feature describes storefront delivery **pricing and address validation**. It does not create a separate courier integration or book a carrier; after order creation, the existing BMS order/courier lifecycle remains authoritative.
+Delivery pricing has one owner: the physical **store**. A store holds one default charge plus any number of named district groups, and both normal order entry and every storefront call the same pure calculator. A storefront does not have delivery settings of its own; it inherits the rates of the store selected as its `EcommerceSiteConfig.orderStoreId`.
 
-## Site configuration
+This document covers pricing and address validation only. It does not add a courier integration, book a carrier or change courier/accounting behaviour: after an order exists, the existing BMS order, courier and settlement workflow is authoritative.
 
-`EcommerceSiteConfig` stores:
+## Where the configuration lives
 
-- `defaultDeliveryCharge` — fallback fee if no district-specific fee exists.
-- `freeShippingThreshold` — site-level threshold fallback.
-- `shippingRules` JSON — optional `defaultCharge`, legacy `districtCharges` map, priority-ordered `deliveryChargeTemplates`, and `freeShippingThreshold` override.
-- `orderStoreId` — the associated active BMS store used for order creation; clients cannot select a store.
-- `allowLowStockOrders` — controls the existing aggregate Available-stock check at checkout.
+| Table | Holds |
+|---|---|
+| `Store.defaultDeliveryCharge` | The store's fallback charge, used for every district no group covers. |
+| `StoreDeliveryChargeGroup` | One named group per store: `name`, `priority` (1–10000), `deliveryCharge`. Unique `(storeId, priority)` and unique `(storeId, name)`. |
+| `StoreDeliveryChargeDistrict` | District assignment: one row per `(storeId, districtKey)`, with `groupId`, the official `district` spelling and its normalised `districtKey`. |
 
-All storefront currency and order prices are in BDT. The admin delivery form saves through the existing site update action. Its rate preview evaluates all supported districts at a chosen subtotal through the same policy calculator as checkout; it is illustrative and does not save or reserve anything. Changes are audited with before/after values and apply to future quotes/orders; existing orders keep their stored delivery charge.
+Normalised rows — not a JSON blob — so a district can be assigned, moved and validated relationally. Historical `Order.deliveryCharge` values are never recomputed: an order keeps the amount it was created with, whatever the store's rules become later.
 
-## Fee resolution and priority templates
+`EcommerceSiteConfig` no longer carries `defaultDeliveryCharge`, `freeShippingThreshold` or `shippingRules`. It keeps `orderStoreId` (and the site↔store association in `EcommerceSiteStore`), which is how a storefront resolves the store that owns its delivery rates.
 
-For a subtotal and normalized Bangladesh district:
+## The one calculator
 
-1. If `shippingRules.deliveryChargeTemplates` contains templates, sort them by numeric `priority` descending and use the first template whose `districts` contains the selected district. A larger priority number wins; template priorities and names must be unique, and a district can appear only once within each template.
-2. If templates are configured but none matches, use the default directly; do not fall back to the legacy district map.
-3. When no templates are configured, preserve the existing behavior and use a matching `districtCharges[district]` rate if present.
-4. Otherwise use `shippingRules.defaultCharge`, then `defaultDeliveryCharge`.
-5. Resolve the free-shipping threshold from `shippingRules.freeShippingThreshold`, falling back to the site-level `freeShippingThreshold`. If the discounted customer-collectable subtotal is greater than or equal to the threshold, delivery is `0.00` regardless of the matched rate.
+`src/features/store-delivery/domain/store-delivery.policy.ts` is a pure module (no Prisma, no React, no I/O) and is the only implementation of the rule. Its consumers are the Ecommerce quote/placement path and the dashboard order form; neither re-implements matching.
 
-A template has this shape: `{ "name": "Dhaka Metro", "priority": 100, "districts": ["Dhaka", "Gazipur"], "deliveryCharge": "60.00" }`. District aliases are canonicalized and validated against supported Bangladesh districts. Amounts must be non-negative. If an upazila is supplied, it must belong to the selected district. No database migration is needed because templates are stored in the existing `shippingRules` JSON configuration.
+Resolution for a store and a district:
 
-## API
+1. Canonicalise the district (official Bangladesh spelling, case-insensitive key).
+2. Find the group assigned to that district. Priorities are unique per store and a district belongs to exactly one group, so the winner is unique; the calculator still sorts totally (priority desc → name → id) so a hand-edited database can never produce two different answers.
+3. If no group matches — including when no district was supplied — use the store's `defaultDeliveryCharge`.
+4. If the store is missing, inactive, unassociated with the storefront, or its stored amounts are invalid, return a structured `DELIVERY_CONFIGURATION` error with a `reason` of `NO_ORDER_STORE`, `STORE_NOT_ASSOCIATED`, `STORE_INACTIVE` or `INVALID_CONFIGURATION`. There is no global fallback and no borrowing another store's rates.
 
-- `GET /api/ecommerce/v1/shipping/methods` reads public site delivery settings.
-- `POST /api/ecommerce/v1/shipping/quote` accepts `{ subtotal, district }` and returns the server-calculated amount/currency.
-- `/cart/quote`, `/checkout/quote` and `/checkout/validate` quote current line prices, coupons, inventory availability and delivery.
-- Both COD and bKash order creation calculate the final delivery charge on the server. Caller-provided totals are not trusted.
+Amounts are non-negative decimals with two places, capped at `999999.99`. A group carries at most 64 districts; a store at most 100 groups. There is no free-shipping threshold: the old site-level threshold has no store equivalent, and the migration keeps its value in the audit record rather than inventing a new rule.
 
-## Order and inventory behavior
+Duplicate policy is enforced twice: the application names the owning group when a district is assigned twice, and unique indexes on `(storeId, districtKey)` and `(storeId, priority)` make the invariant hold at the database level.
 
-The storefront submits published stock-item IDs and quantities. Checkout re-fetches active/published items, prices, coupon policy and aggregate stock, then calls BMS order creation with the configured order store. The inventory/order transaction and reservation semantics are inherited from BMS. A customer cannot use a shipping quote to reserve stock; reservation only occurs in successful order creation.
+## Store management UI
 
-After order placement, subsequent courier booking, handoff, delivery status and settlement are managed through BMS's existing operations. Ecommerce shipping rules are not courier-service selection, label generation or carrier API settings.
+- `/settings/delivery` lists every store with its default charge, group count and the storefronts that inherit it.
+- `/settings/delivery/[storeId]` edits one store: the default charge, the priority-ordered groups, a searchable multi-district assignment, and a preview of every supported district at the saved rates.
+- Priority changes use labelled **Up/Down** buttons (no drag), so they work from a keyboard, a screen reader and a phone. The same priority can also be typed in the edit dialog.
+- Every write goes through a server command (`create/update/delete/moveStoreDeliveryGroup`, `updateStoreDefaultDeliveryCharge`) inside a transaction, gated by the existing `settings.manage` permission and recorded in `ActivityLog` with before/after snapshots. No new permission was introduced.
+- Saved changes invalidate the `ecommercePublicConfig` cache domain and revalidate `/settings/delivery*`, `/orders/new`, `/ecommerce` and `/ecommerce/docs`.
 
-## Admin and audit
+## Normal order creation
 
-The site **Delivery** page (`/ecommerce/[siteId]/delivery`) is permission-gated by `ecommerce.manage`. Saved defaults, legacy district rates, priority templates and threshold values are audited. The preview identifies the winning template/priority or default fallback. Site store and order-store bindings are managed separately; the configured order store must remain associated and active.
+The order form receives the delivery configuration of the stores the user can sell from (`listStoreDeliveryConfigs`, one query) and calls the shared calculator as the store or district changes:
 
-For route payloads and current schema constraints, see `src/features/ecommerce/schemas.ts`, `src/features/ecommerce/service.ts` and the [API reference](ecommerce-api-reference.md).
+- The field is **read-only by default** and shows the calculated amount plus its source ("Calculated from Main Showroom for Bogura").
+- A user holding `orders.edit_price` may press **Override**, type an amount, and later **Restore calculated amount**. The override is clearly marked.
+- Changing the store or district clears the override and recalculates.
+- Counter sales (`IN_STORE`) never carry a delivery charge and keep the field hidden.
+
+The server never trusts the browser's amount. `resolveOrderDeliveryCharge` recomputes it inside the order transaction from the store's current rules; a submitted override is honoured only when the user holds `orders.edit_price`, is range-checked, and is recorded as `ORDER_DELIVERY_CHARGE_OVERRIDE` with the calculated amount alongside it. An edit that does not move the delivery location and leaves the amount alone keeps the stored historical charge; moving the order to another district re-derives it.
+
+## Ecommerce checkout
+
+A storefront's quote and placement both resolve the same way:
+
+1. Authenticate the site API credential; the site is derived from the credential, never from the request.
+2. Read `EcommerceSiteConfig.orderStoreId`.
+3. Verify the store still exists, is active and is associated with this site (`EcommerceSiteStore`). Otherwise the request fails with `DELIVERY_CONFIGURATION` and the reason above.
+4. Read the store's configuration fresh (never a cached rate card) and run the shared calculator for the requested district.
+
+Quotes expose the amount, its source and any configuration error. When the connected store cannot quote, a cart quote reports `deliveryCharge: null`, `customerCollectable: null`, `deliveryError` and `canPlaceOrder: false` rather than guessing. Order placement recalculates server-side inside the order transaction, ignores any client-supplied amount (the request schema has no such field and rejects unknown keys), associates the order with the connected store and saves the resulting charge as history. Stale quotes are not authoritative: if rates changed between quote and placement, the placement value is the one stored.
+
+Switching a site's order store changes all future quotes and orders; existing orders keep their stored charge.
+
+## Migration
+
+`prisma/migrations/20261221120000_store_delivery_charge_config` is additive first: it creates the store columns/tables, preserves every site's old configuration in `ActivityLog`, then maps the old settings onto the site's `orderStoreId` store:
+
+- `shippingRules.defaultCharge` (else `defaultDeliveryCharge`) → the store default.
+- `shippingRules.deliveryChargeTemplates` → groups, in descending priority, so a district shared by two templates stays with the template that used to win.
+- A legacy `districtCharges` map → one group per distinct amount (and only when the site had no templates, matching the old behaviour).
+- `freeShippingThreshold` has no replacement; its value survives in the audit record.
+- Sites with no connected store keep their old values only in the audit record.
+
+Sites that share a store must agree. If two storefronts on the same store carry different configurations the migration raises an exception, lists the affected stores/sites and rolls back entirely — nothing is overwritten silently.
+
+Operator tooling: `node scripts/store-delivery-migration.mjs --check` reports the mapping and any conflict (exit 1), `--align` prints each conflicting site's fingerprint side by side, `--align --apply --canonical-site=<siteId>` deliberately copies one storefront's configuration onto the others before migrating, and `--verify` validates the post-migration state (connected stores active, groups non-empty, amounts in range, district keys normalised, audit record present).
+
+## Tests
+
+- `tests/unit/store-delivery-policy.test.ts` — highest-priority match, default fallback, deterministic tie-breaking, duplicate-district reporting, invalid/inactive/missing configuration, preview.
+- `tests/unit/store-delivery-schemas.test.ts` — amounts, canonical districts, uniqueness, priority bounds, strict keys.
+- `tests/integration/store-delivery.test.ts` — commands, permissions, audit, duplicate rejection, reorder/delete, recalculation on order creation, override authorisation and audit, counter sales, history preserved across rate changes and edits.
+- `tests/integration/ecommerce-delivery.test.ts` — rate card, district quote, store switch, structured configuration errors, cart quote with unknown payable, placement recalculation, client-charge ignoring, store association, history preserved.
+- `tests/ui/store-delivery-settings.test.tsx` and the delivery block of `tests/ui/order-form.test.tsx` — the settings editor and the order form's calculation/override behaviour.
+
+For request/response details see [the API reference](ecommerce-api-reference.md); for the wider storefront model see [the site data model](ecommerce-site-data-model.md).

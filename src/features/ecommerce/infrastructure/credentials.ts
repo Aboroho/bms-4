@@ -27,9 +27,6 @@ export type EcommerceApiContext = {
       currency: string;
       codEnabled: boolean;
       guestCheckoutEnabled: boolean;
-      defaultDeliveryCharge: unknown;
-      freeShippingThreshold: unknown;
-      shippingRules: unknown;
       catalogMode: 'ALL_ACTIVE' | 'SELECTED';
       metaFeedEnabled: boolean;
       metaFeedTitle: string | null;

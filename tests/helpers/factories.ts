@@ -32,7 +32,8 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
     'RackStock', 'RackPending', 'InventoryRack',
     'ProductAttributeValue', 'ProductVariantAttribute', 'ProductAttribute', 'ProductImage',
     'StockItem', 'ProductVariant', 'Product', 'AttributeValue', 'Attribute', 'Category', 'Brand',
-    'CustomerAddress', 'Customer', 'CourierPayment', 'CourierAccount', 'Store',
+    'CustomerAddress', 'Customer', 'CourierPayment', 'CourierAccount',
+    'StoreDeliveryChargeDistrict', 'StoreDeliveryChargeGroup', 'Store',
     'BarcodeSequence', 'IdempotencyKey', 'DocumentSequence', 'ReportExport', 'ActivityLog', 'AppSetting',
     'Employee', 'UserStore', 'Session', 'Account', 'Verification', 'User', 'RolePermission', 'Permission', 'Role',
   ];
@@ -54,8 +55,40 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
   });
 }
 
-export async function createStore(prisma: PrismaClient, name = unique('Store')) {
-  return prisma.store.create({ data: { name, code: unique('ST').toUpperCase().slice(0, 25) } });
+/**
+ * A store with an explicit delivery-charge default, because orders now take
+ * their delivery charge from the store's own rules rather than from the request.
+ */
+export async function createStore(
+  prisma: PrismaClient,
+  name = unique('Store'),
+  options: { defaultDeliveryCharge?: string } = {},
+) {
+  return prisma.store.create({
+    data: {
+      name,
+      code: unique('ST').toUpperCase().slice(0, 25),
+      defaultDeliveryCharge: options.defaultDeliveryCharge ?? '0.00',
+    },
+  });
+}
+
+/** A district group on a store, for delivery-quote tests. */
+export async function createStoreDeliveryGroup(
+  prisma: PrismaClient,
+  input: { storeId: string; name: string; priority: number; deliveryCharge: string; districts: string[] },
+) {
+  return prisma.storeDeliveryChargeGroup.create({
+    data: {
+      storeId: input.storeId,
+      name: input.name,
+      priority: input.priority,
+      deliveryCharge: input.deliveryCharge,
+      districts: {
+        create: input.districts.map((district) => ({ storeId: input.storeId, district, districtKey: district.toLowerCase() })),
+      },
+    },
+  });
 }
 
 export async function createUserContext(

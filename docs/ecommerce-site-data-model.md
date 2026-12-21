@@ -6,7 +6,7 @@ The authoritative model is `prisma/schema.prisma`. Ecommerce extends the existin
 
 ```text
 EcommerceSite
-  ├─ EcommerceSiteConfig            storefront, catalogue, shipping and order-store policy
+  ├─ EcommerceSiteConfig            storefront, catalogue and order-store policy
   ├─ EcommerceSiteStore             active store associations
   ├─ EcommerceSiteProduct           optional per-site product publication overrides
   ├─ EcommerceApiCredential         hashed live/test site credentials
@@ -25,9 +25,23 @@ EcommerceBkashTokenBudget is shared by (application-key hash, environment), not 
 ## Site and catalogue policy
 
 - `EcommerceSite` is the tenant root and stores its slug, public storefront base URL and active status.
-- `EcommerceSiteConfig` holds the configured order-creation store, BDT currency, low-stock and COD/guest-checkout switches, default delivery fee, free-shipping threshold, district rules, catalogue mode, Meta feed settings and optional tracking-webhook settings. Provider secrets are excluded from public responses.
+- `EcommerceSiteConfig` holds the configured order-creation store, BDT currency, low-stock and COD/guest-checkout switches, catalogue mode, Meta feed settings and optional tracking-webhook settings. It carries **no** delivery settings: delivery charges belong to the order store (see below). Provider secrets are excluded from public responses.
 - `EcommerceSiteStore` associates active BMS stores with a site. `orderStoreId` must refer to an associated active store. The order API never accepts a caller-selected store.
 - `EcommerceSiteProduct` supports `ALL_ACTIVE` or explicit `SELECTED` publication. Site product overrides do not replace BMS product or stock-item records.
+
+## Store-owned delivery configuration
+
+```text
+Store
+  ├─ defaultDeliveryCharge                 fallback rate for every unassigned district
+  └─ StoreDeliveryChargeGroup              one named group: name, priority (unique per store), deliveryCharge
+       └─ StoreDeliveryChargeDistrict      one row per district: district + districtKey (unique per store)
+```
+
+- A storefront inherits the rates of its `EcommerceSiteConfig.orderStoreId` store; it has no rate settings of its own and the API never lets a request name a store.
+- Districts are stored relationally with a normalised `districtKey`, so a district belongs to exactly one group per store and a group's priority is unique per store. Both are database unique indexes.
+- `Order.deliveryCharge` stays a historical snapshot: changing a store's rules never rewrites an existing order.
+- The free-shipping threshold and the site-level shipping JSON no longer exist; the migration preserved their values in `ActivityLog` only.
 
 ## API identities and checkout records
 

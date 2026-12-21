@@ -1,6 +1,5 @@
 import 'server-only';
 import { randomBytes } from 'node:crypto';
-import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
 import { NotFoundError, ValidationError } from '@/lib/errors';
@@ -52,7 +51,7 @@ export async function issueEcommerceFeedToken(user: SessionUser, siteId: string)
   await withTransaction(async (tx) => {
     await tx.ecommerceSiteConfig.upsert({
       where: { siteId },
-      create: { siteId, shippingRules: { districtCharges: {} } as Prisma.InputJsonObject, feedTokenHash: tokenHash },
+      create: { siteId, feedTokenHash: tokenHash },
       update: { feedTokenHash: tokenHash },
     });
     await recordActivity(tx, user, {

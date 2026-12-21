@@ -21,7 +21,7 @@ export default async function EcommerceSiteConfigPage({ params }: PageContext) {
     canAnalytics: user.isAdministrator || user.permissions.has('ecommerce.analytics.view'),
   };
   return <div className="space-y-5">
-    <PageHeader title={`${site.name} · Configuration`} description="Site identity, order policy, catalogue mode, Meta feed and encrypted tracking webhook settings. District delivery rates are managed separately." breadcrumbs={[{ label: 'Administration' }, { label: 'Ecommerce', href: '/ecommerce' }, { label: site.name, href: `/ecommerce/${site.id}` }, { label: 'Configuration' }]} />
+    <PageHeader title={`${site.name} · Configuration`} description="Site identity, order policy, catalogue mode, Meta feed and encrypted tracking webhook settings. Delivery rates belong to the connected order store and are managed under Settings → Delivery." breadcrumbs={[{ label: 'Administration' }, { label: 'Ecommerce', href: '/ecommerce' }, { label: site.name, href: `/ecommerce/${site.id}` }, { label: 'Configuration' }]} />
     <EcommerceSiteNav site={site} {...permissions} />
     <EcommerceConfigForm site={site} />
   </div>;

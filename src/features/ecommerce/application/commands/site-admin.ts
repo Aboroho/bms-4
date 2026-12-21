@@ -19,11 +19,7 @@ export async function createEcommerceSite(user: SessionUser, input: CreateEcomme
         name: input.name,
         slug: input.slug,
         publicBaseUrl: input.publicBaseUrl ?? null,
-        configuration: {
-          create: {
-            shippingRules: { districtCharges: {} } as Prisma.InputJsonObject,
-          },
-        },
+        configuration: { create: {} },
       },
       select: { id: true, name: true, slug: true },
     });
@@ -59,22 +55,12 @@ export async function updateEcommerceSite(user: SessionUser, input: UpdateEcomme
     if (Object.keys(siteData).length) await tx.ecommerceSite.update({ where: { id: input.siteId }, data: siteData });
 
     const configData: Prisma.EcommerceSiteConfigUncheckedUpdateInput = {};
-    const createData: Prisma.EcommerceSiteConfigUncheckedCreateInput = {
-      siteId: input.siteId,
-      shippingRules: { districtCharges: {} } as Prisma.InputJsonObject,
-    };
+    const createData: Prisma.EcommerceSiteConfigUncheckedCreateInput = { siteId: input.siteId };
     if (input.orderStoreId !== undefined) { configData.orderStoreId = input.orderStoreId; createData.orderStoreId = input.orderStoreId; }
     if (input.allowLowStockOrders !== undefined) { configData.allowLowStockOrders = input.allowLowStockOrders; createData.allowLowStockOrders = input.allowLowStockOrders; }
     if (input.currency !== undefined) { configData.currency = input.currency; createData.currency = input.currency; }
     if (input.codEnabled !== undefined) { configData.codEnabled = input.codEnabled; createData.codEnabled = input.codEnabled; }
     if (input.guestCheckoutEnabled !== undefined) { configData.guestCheckoutEnabled = input.guestCheckoutEnabled; createData.guestCheckoutEnabled = input.guestCheckoutEnabled; }
-    if (input.defaultDeliveryCharge !== undefined) { configData.defaultDeliveryCharge = input.defaultDeliveryCharge; createData.defaultDeliveryCharge = input.defaultDeliveryCharge; }
-    if (input.freeShippingThreshold !== undefined) { configData.freeShippingThreshold = input.freeShippingThreshold; createData.freeShippingThreshold = input.freeShippingThreshold; }
-    if (input.shippingRules !== undefined) {
-      const shippingRules = JSON.parse(JSON.stringify(input.shippingRules)) as Prisma.InputJsonValue;
-      configData.shippingRules = shippingRules;
-      createData.shippingRules = shippingRules;
-    }
     if (input.catalogMode !== undefined) { configData.catalogMode = input.catalogMode; createData.catalogMode = input.catalogMode; }
     if (input.metaFeedEnabled !== undefined) { configData.metaFeedEnabled = input.metaFeedEnabled; createData.metaFeedEnabled = input.metaFeedEnabled; }
     if (input.metaFeedTitle !== undefined) { configData.metaFeedTitle = input.metaFeedTitle; createData.metaFeedTitle = input.metaFeedTitle; }
@@ -87,30 +73,12 @@ export async function updateEcommerceSite(user: SessionUser, input: UpdateEcomme
     }
 
     await tx.ecommerceSiteConfig.upsert({ where: { siteId: input.siteId }, create: createData, update: configData });
-    const beforeDelivery = {
-      defaultDeliveryCharge: String(existing.configuration?.defaultDeliveryCharge ?? '0.00'),
-      freeShippingThreshold: existing.configuration?.freeShippingThreshold === null || existing.configuration?.freeShippingThreshold === undefined ? null : String(existing.configuration.freeShippingThreshold),
-      shippingRules: existing.configuration?.shippingRules ?? { districtCharges: {} },
-    };
-    const afterDelivery = {
-      defaultDeliveryCharge: input.defaultDeliveryCharge === undefined ? beforeDelivery.defaultDeliveryCharge : input.defaultDeliveryCharge,
-      freeShippingThreshold: input.freeShippingThreshold === undefined ? beforeDelivery.freeShippingThreshold : input.freeShippingThreshold,
-      shippingRules: input.shippingRules === undefined ? beforeDelivery.shippingRules : JSON.parse(JSON.stringify(input.shippingRules)),
-    };
-    if (JSON.stringify(beforeDelivery) !== JSON.stringify(afterDelivery)) {
-      await recordActivity(tx, user, {
-        module: 'ecommerce', action: 'DELIVERY_RULES_UPDATE', entityType: 'EcommerceSite', entityId: input.siteId,
-        beforeData: beforeDelivery,
-        afterData: afterDelivery,
-        reason: 'Site-specific district delivery rules are server-calculated for future checkouts; existing orders are unchanged.',
-      });
-    }
     if (input.orderStoreId !== undefined && input.orderStoreId !== (existing.configuration?.orderStoreId ?? null)) {
       await recordActivity(tx, user, {
         module: 'ecommerce', action: 'ORDER_STORE_POLICY_UPDATE', entityType: 'EcommerceSite', entityId: input.siteId,
         beforeData: { orderStoreId: existing.configuration?.orderStoreId ?? null },
         afterData: { orderStoreId: input.orderStoreId },
-        reason: 'Order-creation store changes apply to future orders only.',
+        reason: 'Order-creation store changes apply to future orders only and also move the storefront to the new store\'s delivery charges.',
       });
     }
     if (input.allowLowStockOrders !== undefined && input.allowLowStockOrders !== (existing.configuration?.allowLowStockOrders ?? true)) {

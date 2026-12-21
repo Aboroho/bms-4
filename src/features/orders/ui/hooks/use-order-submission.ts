@@ -40,6 +40,8 @@ type SubmissionDeps = {
   initial?: OrderFormInitial;
   exchange?: ExchangeContext | null;
   requiresEditReason: boolean;
+  /** True only when the operator deliberately replaced the store's amount. */
+  deliveryChargeOverride: boolean;
 };
 
 /**
@@ -67,6 +69,7 @@ export function useOrderSubmission({
   initial,
   exchange,
   requiresEditReason,
+  deliveryChargeOverride,
 }: SubmissionDeps) {
   const router = useRouter();
   const [editReason, setEditReason] = React.useState('');
@@ -240,6 +243,7 @@ export function useOrderSubmission({
         discountValue: line.discountValue || null,
       })),
       deliveryCharge: values.deliveryCharge || null,
+      deliveryChargeOverride,
       orderDiscountType: values.orderDiscountValue ? values.orderDiscountType : null,
       orderDiscountValue: values.orderDiscountValue || null,
     };

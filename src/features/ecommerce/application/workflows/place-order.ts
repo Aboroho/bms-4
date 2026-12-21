@@ -7,15 +7,16 @@ import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
 import type { SessionUser } from '@/lib/auth/session';
 import type { PermissionKey } from '@/lib/permissions';
 import { canonicalDistrict } from '@/lib/geo/bd-locations';
-import { findConfiguredOrderStore, isAggregateStockSufficient, storefrontOrderStatus } from '@/features/ecommerce/domain/policies/store.policy';
+import { isAggregateStockSufficient, storefrontOrderStatus } from '@/features/ecommerce/domain/policies/store.policy';
 import { priceOrder } from '@/features/orders/shared';
 import { createOrder, type EcommerceOrderCreateContext } from '@/features/orders/server';
 import { sha256, type EcommerceApiContext } from '@/features/ecommerce/infrastructure/credentials';
 import type { EcommerceBkashCheckoutInput, EcommercePlaceOrderInput } from '@/features/ecommerce/schemas/ecommerce.schema';
 import { stableEcommercePurchaseEventId } from '../../domain/purchase-event';
-import { EcommerceStoreBinding, getAggregatedAvailability, inventoryStores, requireSiteConfig } from '../queries/public-catalogue';
+import { getAggregatedAvailability, requireSiteConfig } from '../queries/public-catalogue';
 import type { EcommerceCustomerIdentity } from '../commands/cart';
-import { getPurchasableItems, resolveEcommerceCoupon, shippingCharge } from '../queries/public-offers';
+import { getPurchasableItems, resolveEcommerceCoupon } from '../queries/public-offers';
+import { connectedOrderStore, storeDeliveryQuoteForSite } from '../queries/site-delivery';
 
 export async function placeEcommerceOrder(
   context: EcommerceApiContext,
@@ -55,7 +56,7 @@ export async function placeEcommerceOrder(
     const config = requireSiteConfig(context);
     if (paymentMethod === 'COD' && !config.codEnabled) throw new ValidationError('Cash on delivery is not enabled for this storefront.');
     if (!customer && !config.guestCheckoutEnabled) throw new ValidationError('Sign in to a customer account before checking out.');
-    const binding = configuredOrderStore(context);
+    const binding = connectedOrderStore(context);
     const actor = apiActor(context.site, [binding.storeId], customer?.accountId, customer?.name);
 
     await tx.ecommerceIdempotencyRecord.create({ data: { siteId: context.siteId, key: idempotencyKey, requestHash } });
@@ -69,8 +70,14 @@ export async function placeEcommerceOrder(
     const linePricing = purchased.map((item) => ({ quantity: item.quantity, unitPrice: item.unitPrice }));
     const subtotal = priceOrder({ lines: linePricing });
     const coupon = input.couponCode ? await resolveEcommerceCoupon(tx, context, input.couponCode, subtotal.customerCollectable) : null;
-    const discounted = priceOrder({ lines: linePricing, orderDiscountType: coupon?.discountType, orderDiscountValue: coupon?.discountValue });
-    const deliveryCharge = shippingCharge(context, discounted.customerCollectable.toString(), normalizedInput.deliveryDistrict);
+    /*
+     * Delivery is always recalculated here, server-side, from the connected
+     * store's current configuration and the district in this request. A quote the
+     * storefront may have shown earlier is not authoritative: if the store's
+     * rates changed in between, this is the amount the order is created with.
+     */
+    const deliveryQuote = await storeDeliveryQuoteForSite(context, normalizedInput.deliveryDistrict, tx);
+    const deliveryCharge = deliveryQuote.deliveryCharge;
     const stockItems = purchased.map((item) => ({ stockItemId: item.stockItemId, quantity: item.quantity, unitPrice: item.unitPrice }));
     const createInput = {
       storeId: binding.storeId,
@@ -89,7 +96,10 @@ export async function placeEcommerceOrder(
       courierNote: null,
       lines: stockItems.map((item) => ({ stockItemId: item.stockItemId, quantity: item.quantity, unitPrice: item.unitPrice, discountType: null, discountValue: null })),
       initialStatus: 'PENDING' as const,
+      /// Recorded as the order's historical charge; never re-derived later.
       deliveryCharge,
+      /// The storefront cannot submit an override: the server value stands.
+      deliveryChargeOverride: false,
       orderDiscountType: coupon?.discountType ?? null,
       orderDiscountValue: coupon?.discountValue ?? null,
       amountPaid: null,
@@ -160,22 +170,6 @@ export function apiActor(site: { id: string; name: string }, stores: string[], a
     mustChangePassword: false,
     themePreference: null,
   };
-}
-
-function configuredOrderStore(context: EcommerceApiContext): EcommerceStoreBinding {
-  const config = requireSiteConfig(context);
-  if (!config.orderStoreId) {
-    throw new ValidationError('An order-creation store must be configured before this storefront can accept orders.', {
-      orderStoreId: ['Choose one associated order-creation store'],
-    });
-  }
-  const binding = findConfiguredOrderStore(config.orderStoreId, inventoryStores(context));
-  if (!binding) {
-    throw new ValidationError('The configured order-creation store is no longer associated with this storefront.', {
-      orderStoreId: ['Choose an active store associated with this site'],
-    });
-  }
-  return binding;
 }
 
 export const publicOrderStatus = storefrontOrderStatus;

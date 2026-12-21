@@ -5,7 +5,6 @@ import { prisma, type Tx } from '@/lib/db';
 import { cacheAside, cacheKeys } from '@/lib/cache';
 import { NotFoundError, ValidationError } from '@/lib/errors';
 import { buildAssociatedAvailabilityMap, findConfiguredOrderStore } from '@/features/ecommerce/domain/policies/store.policy';
-import { parseEcommerceShippingRules } from '@/features/ecommerce/domain/policies/delivery.policy';
 import { type EcommerceApiContext } from '@/features/ecommerce/infrastructure/credentials';
 
 export async function getPublicEcommerceConfig(context: EcommerceApiContext) {
@@ -21,9 +20,8 @@ export async function getPublicEcommerceConfig(context: EcommerceApiContext) {
         guestCheckoutEnabled: config.guestCheckoutEnabled,
         allowLowStockOrders: config.allowLowStockOrders,
         orderStoreConfigured: Boolean(findConfiguredOrderStore(config.orderStoreId, inventoryStores(context))),
-        defaultDeliveryCharge: String(config.defaultDeliveryCharge ?? '0.00'),
-        freeShippingThreshold: config.freeShippingThreshold === null ? null : String(config.freeShippingThreshold),
-        shippingRules: parseEcommerceShippingRules(config.shippingRules),
+        /// Delivery charges are owned by the connected store, not by this site.
+        deliveryChargeSource: 'STORE' as const,
         catalogMode: config.catalogMode,
       };
     },
@@ -405,19 +403,7 @@ const publicEcommerceConfigSchema = z.object({
   guestCheckoutEnabled: z.boolean(),
   allowLowStockOrders: z.boolean(),
   orderStoreConfigured: z.boolean(),
-  defaultDeliveryCharge: z.string(),
-  freeShippingThreshold: z.string().nullable(),
-  shippingRules: z.object({
-    defaultCharge: z.union([z.string(), z.number()]).optional(),
-    districtCharges: z.record(z.string(), z.union([z.string(), z.number()])),
-    deliveryChargeTemplates: z.array(z.object({
-      name: z.string(),
-      priority: z.number(),
-      districts: z.array(z.string()),
-      deliveryCharge: z.union([z.string(), z.number()]),
-    }).strict()).optional(),
-    freeShippingThreshold: z.union([z.string(), z.number(), z.null()]).optional(),
-  }).strict(),
+  deliveryChargeSource: z.literal('STORE'),
   catalogMode: z.enum(['ALL_ACTIVE', 'SELECTED']),
 }).strict();
 

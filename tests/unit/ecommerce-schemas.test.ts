@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createEcommerceSiteSchema, ecommerceCartQuoteSchema, ecommercePlaceOrderSchema, ecommerceRegisterSchema, ecommerceProfilePatchSchema, ecommerceInventoryQuerySchema, shippingRulesSchema, updateEcommerceSiteSchema } from '@/features/ecommerce/shared';
+import { createEcommerceSiteSchema, ecommerceCartQuoteSchema, ecommercePlaceOrderSchema, ecommerceRegisterSchema, ecommerceProfilePatchSchema, ecommerceInventoryQuerySchema, updateEcommerceSiteSchema } from '@/features/ecommerce/shared';
 
 describe('Ecommerce request schemas', () => {
   it('validates site identity and requires an HTTPS public URL', () => {
@@ -54,38 +54,6 @@ describe('Ecommerce request schemas', () => {
     expect(ecommerceInventoryQuerySchema.parse({ stockItemId: 'stock-1' })).toEqual({ stockItemId: 'stock-1' });
     expect(() => ecommerceInventoryQuerySchema.parse({})).toThrow();
     expect(() => ecommerceInventoryQuerySchema.parse({ sku: 'SKU-1', stockItemId: 'stock-1' })).toThrow();
-  });
-
-  it('accepts only non-negative district shipping rates for known districts', () => {
-    expect(shippingRulesSchema.parse({ districtCharges: { Dhaka: '80.00' } }).districtCharges.Dhaka).toBe('80.00');
-    expect(() => shippingRulesSchema.parse({ districtCharges: { Dhaka: '-1' } })).toThrow();
-    expect(() => shippingRulesSchema.parse({ districtCharges: { Atlantis: '80.00' } })).toThrow();
-  });
-
-  it('canonicalizes priority-template districts and rejects ambiguous priorities or duplicate districts', () => {
-    const parsed = shippingRulesSchema.parse({
-      districtCharges: {},
-      deliveryChargeTemplates: [{
-        name: 'Coastal', priority: 50, districts: ['Chittagong', 'Cox Bazar'], deliveryCharge: '120.00',
-      }],
-    });
-    expect(parsed.deliveryChargeTemplates?.[0]?.districts).toEqual(['Chattogram', "Cox's Bazar"]);
-
-    expect(() => shippingRulesSchema.parse({
-      districtCharges: {},
-      deliveryChargeTemplates: [
-        { name: 'First', priority: 50, districts: ['Dhaka'], deliveryCharge: '50.00' },
-        { name: 'Second', priority: 50, districts: ['Gazipur'], deliveryCharge: '60.00' },
-      ],
-    })).toThrow(/priorities must be unique/i);
-    expect(() => shippingRulesSchema.parse({
-      districtCharges: {},
-      deliveryChargeTemplates: [{ name: 'Aliases', priority: 50, districts: ['Chittagong', 'Chattogram'], deliveryCharge: '60.00' }],
-    })).toThrow(/district may appear only once/i);
-    expect(() => shippingRulesSchema.parse({
-      districtCharges: {},
-      deliveryChargeTemplates: [{ name: 'Blank', priority: 50, districts: ['Dhaka'], deliveryCharge: '' }],
-    })).toThrow(/non-negative amount/i);
   });
 
   it('keeps storefront currency aligned with the BDT-denominated order policy', () => {

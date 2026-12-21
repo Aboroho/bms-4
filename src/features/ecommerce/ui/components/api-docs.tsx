@@ -35,7 +35,7 @@ export function EcommerceApiDocs() {
       <SectionCard title="Reusable OpenAPI schemas" description="Expand shared security, parameter and request/response schema definitions referenced by the route catalog.">
         <div className="space-y-3"><details><summary className="cursor-pointer text-sm font-medium">Security schemes</summary><pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs">{JSON.stringify(ECOMMERCE_OPENAPI.components.securitySchemes, null, 2)}</pre></details><details><summary className="cursor-pointer text-sm font-medium">Parameters</summary><pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs">{JSON.stringify(ECOMMERCE_OPENAPI.components.parameters, null, 2)}</pre></details><details><summary className="cursor-pointer text-sm font-medium">JSON schemas</summary><pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs">{JSON.stringify(ECOMMERCE_OPENAPI.components.schemas, null, 2)}</pre></details></div>
       </SectionCard>
-      <SectionCard title="Order request example" description="The server derives prices, shipping, aggregate availability and the configured order store.">
+      <SectionCard title="Order request example" description="The server derives prices, the connected store&rsquo;s delivery charge, aggregate availability and the order store itself.">
         <pre className="overflow-auto rounded-lg bg-muted p-3 text-xs">{`POST /api/ecommerce/v1/orders
 Authorization: Bearer <SITE_API_KEY>
 Idempotency-Key: web-cart-2026-00001
@@ -81,7 +81,7 @@ Content-Type: application/json
       <SectionCard title="Environment setup">
         <ul className="list-disc space-y-2 pl-5 text-sm text-muted-foreground"><li><code>ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY</code>: 32-byte AES-256-GCM key for webhook and tracking-provider credentials.</li><li><code>ECOMMERCE_CRON_SECRET</code>: long random bearer secret for webhook and platform-event retry processing.</li><li>Back up the encryption key securely. Losing it makes stored webhook and tracking-provider secrets unrecoverable.</li></ul>
       </SectionCard>
-      <SectionCard title="Limits and assumptions"><ul className="list-disc space-y-2 pl-5 text-sm text-muted-foreground"><li>Currency conversion and payment-provider capture/refund are not implemented.</li><li>Shipping supports district rates and a free-shipping threshold; courier rates are not inferred.</li><li>Browser CORS requires the exact origin in <code>API_CORS_ORIGINS</code>; CORS is not authentication.</li><li>Product feed tokens and cart/customer tokens are secrets. Do not put the site API key in a public storefront bundle.</li></ul></SectionCard>
+      <SectionCard title="Limits and assumptions"><ul className="list-disc space-y-2 pl-5 text-sm text-muted-foreground"><li>Currency conversion and payment-provider capture/refund are not implemented.</li><li>Delivery charges come from the store connected as the site&rsquo;s order store: its default charge plus its district groups. The browser never sends a delivery amount, and courier rates are not inferred.</li><li>Browser CORS requires the exact origin in <code>API_CORS_ORIGINS</code>; CORS is not authentication.</li><li>Product feed tokens and cart/customer tokens are secrets. Do not put the site API key in a public storefront bundle.</li></ul></SectionCard>
     </div>
   </div>;
 }

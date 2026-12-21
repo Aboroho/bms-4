@@ -9,11 +9,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { correctEcommerceOrderSiteAttributionAction, issueEcommerceFeedTokenAction, previewEcommerceDeliveryRatesAction, testEcommerceBkashCredentialsAction, updateEcommercePaymentSettingsAction, updateEcommerceProductsAction, updateEcommerceSiteAction, updateEcommerceStoresAction } from '@/features/ecommerce/server/actions';
-import type { StoreOption, SiteStore, ProductOption, EcommerceDeliveryPreview, EcommerceDeliveryTemplateInput, SiteDetail } from '@/features/ecommerce/ui/components/admin-shared';
-import { actionError, parseDeliveryRulesJson, SectionCard } from '@/features/ecommerce/ui/components/admin-shared';
+import { correctEcommerceOrderSiteAttributionAction, issueEcommerceFeedTokenAction, testEcommerceBkashCredentialsAction, updateEcommercePaymentSettingsAction, updateEcommerceProductsAction, updateEcommerceSiteAction, updateEcommerceStoresAction } from '@/features/ecommerce/server/actions';
+import type { StoreOption, SiteStore, ProductOption, SiteDetail } from '@/features/ecommerce/ui/components/admin-shared';
+import { actionError, SectionCard } from '@/features/ecommerce/ui/components/admin-shared';
 
-/** Site settings forms: payments, delivery, attribution, config, stores, catalog. */
+/** Site settings forms: payments, attribution, config, stores, catalog. Delivery rates are store-owned. */
 type PaymentSettings = {
   siteId: string;
   codEnabled: boolean;
@@ -95,77 +95,6 @@ export function EcommercePaymentSettingsForm({ settings }: { settings: PaymentSe
   </div>;
 }
 
-export function EcommerceDeliverySettingsForm({ site }: { site: SiteDetail }) {
-  const router = useRouter();
-  const [pending, startTransition] = React.useTransition();
-  const config = site.configuration;
-  const rules = config?.shippingRules && typeof config.shippingRules === 'object' && !Array.isArray(config.shippingRules)
-    ? config.shippingRules as {
-      defaultCharge?: string | number;
-      districtCharges?: Record<string, string | number>;
-      deliveryChargeTemplates?: EcommerceDeliveryTemplateInput[];
-      freeShippingThreshold?: string | number | null;
-    }
-    : {};
-  const [defaultCharge, setDefaultCharge] = React.useState(String(rules.defaultCharge ?? config?.defaultDeliveryCharge ?? '0.00'));
-  const [freeThreshold, setFreeThreshold] = React.useState(String(rules.freeShippingThreshold ?? config?.freeShippingThreshold ?? ''));
-  const [districtCharges, setDistrictCharges] = React.useState(JSON.stringify(rules.districtCharges ?? {}, null, 2));
-  const [templatesJson, setTemplatesJson] = React.useState(JSON.stringify(rules.deliveryChargeTemplates ?? [], null, 2));
-  const [previewSubtotal, setPreviewSubtotal] = React.useState('1000.00');
-  const [preview, setPreview] = React.useState<EcommerceDeliveryPreview | null>(null);
-  const previewRates = () => {
-    const parsed = parseDeliveryRulesJson(districtCharges, templatesJson);
-    if (!parsed) return;
-    startTransition(async () => {
-      const result = await previewEcommerceDeliveryRatesAction({
-        defaultDeliveryCharge: defaultCharge,
-        freeShippingThreshold: freeThreshold || null,
-        shippingRules: { defaultCharge, ...parsed, freeShippingThreshold: freeThreshold || null },
-        subtotal: previewSubtotal,
-      });
-      if (!result.ok) { toast.error(actionError(result)); return; }
-      setPreview(result.data);
-    });
-  };
-  const save = () => {
-    const parsed = parseDeliveryRulesJson(districtCharges, templatesJson);
-    if (!parsed) return;
-    startTransition(async () => {
-      const result = await updateEcommerceSiteAction({
-        siteId: site.id,
-        defaultDeliveryCharge: defaultCharge,
-        freeShippingThreshold: freeThreshold || null,
-        shippingRules: { defaultCharge, ...parsed, freeShippingThreshold: freeThreshold || null },
-      });
-      if (!result.ok) { toast.error(actionError(result)); return; }
-      toast.success('Site delivery rules saved. Checkout charges remain server-calculated.');
-      router.refresh();
-    });
-  };
-  return <SectionCard title="Bangladesh district delivery rules" description="Rates belong to this storefront. The client cannot submit a trusted delivery price; quotes and final order totals are calculated by the server.">
-    <div className="grid gap-3 sm:grid-cols-2">
-      <div className="space-y-1"><Label htmlFor="delivery-default-charge">Default delivery charge (BDT)</Label><Input id="delivery-default-charge" inputMode="decimal" value={defaultCharge} onChange={(event) => { setDefaultCharge(event.target.value); setPreview(null); }} /></div>
-      <div className="space-y-1"><Label htmlFor="delivery-free-threshold">Free delivery from subtotal (optional, BDT)</Label><Input id="delivery-free-threshold" inputMode="decimal" value={freeThreshold} onChange={(event) => { setFreeThreshold(event.target.value); setPreview(null); }} /></div>
-      <div className="space-y-1 sm:col-span-2"><Label htmlFor="delivery-district-charges">Legacy district-specific charges (JSON)</Label><Textarea id="delivery-district-charges" rows={6} spellCheck={false} className="font-mono text-xs" value={districtCharges} onChange={(event) => { setDistrictCharges(event.target.value); setPreview(null); }} placeholder={'{\n  "Dhaka": "80.00",\n  "Chattogram": "120.00"\n}'} /><p className="text-xs text-muted-foreground">These existing per-district rates apply only when no priority templates are configured. Use official district names; unknown districts and negative amounts are rejected.</p></div>
-      <div className="space-y-1 sm:col-span-2"><Label htmlFor="delivery-priority-templates">Priority delivery-charge templates (JSON)</Label><Textarea id="delivery-priority-templates" rows={9} spellCheck={false} className="font-mono text-xs" value={templatesJson} onChange={(event) => { setTemplatesJson(event.target.value); setPreview(null); }} placeholder={'[\n  {\n    "name": "Dhaka Metro",\n    "priority": 100,\n    "districts": ["Dhaka", "Gazipur"],\n    "deliveryCharge": "60.00"\n  },\n  {\n    "name": "Outer Dhaka",\n    "priority": 50,\n    "districts": ["Narayanganj"],\n    "deliveryCharge": "90.00"\n  }\n]'} /><p className="text-xs text-muted-foreground">Higher numbers are checked first. Priorities and names must be unique; a district matching multiple templates uses the highest priority. When templates are configured, an unmatched district uses the default charge. The legacy map above applies only with an empty template list.</p></div>
-      <div className="flex flex-wrap items-end gap-2 sm:col-span-2">
-        <div className="w-full space-y-1 sm:max-w-xs"><Label htmlFor="delivery-preview-subtotal">Preview subtotal (BDT)</Label><Input id="delivery-preview-subtotal" inputMode="decimal" value={previewSubtotal} onChange={(event) => { setPreviewSubtotal(event.target.value); setPreview(null); }} /></div>
-        <Button type="button" variant="outline" onClick={previewRates} disabled={pending}>{pending ? 'Working…' : 'Preview all district rates'}</Button>
-        <Button type="button" onClick={save} disabled={pending}>{pending ? 'Saving…' : 'Save delivery rules'}</Button>
-      </div>
-      {preview ? <div className="space-y-2 sm:col-span-2">
-        <p className="text-xs text-muted-foreground">Effective charges at a BDT {preview.subtotal} subtotal. This is a preview only; checkout recalculates from the saved server settings.</p>
-        <div className="max-h-80 overflow-auto rounded-lg border">
-          <table className="w-full text-left text-xs">
-            <thead className="sticky top-0 bg-muted"><tr><th className="p-2">District</th><th className="p-2">Delivery charge</th><th className="p-2">Applied rule</th></tr></thead>
-            <tbody>{preview.rates.map((rate) => <tr key={rate.district} className="border-t"><td className="p-2">{rate.district}</td><td className="p-2">{preview.currency} {rate.deliveryCharge}</td><td className="p-2">{rate.rateSource === 'FREE_SHIPPING_THRESHOLD' ? 'Free-shipping threshold' : rate.rateSource === 'TEMPLATE_RATE' ? `Template: ${rate.templateName} (priority ${rate.templatePriority})` : rate.rateSource === 'DISTRICT_RATE' ? 'Legacy district rate' : 'Default rate'}</td></tr>)}</tbody>
-          </table>
-        </div>
-      </div> : null}
-    </div>
-  </SectionCard>;
-}
-
 export function EcommerceAttributionCorrectionForm({ sites }: { sites: Array<{ id: string; name: string }> }) {
   const router = useRouter();
   const [pending, startTransition] = React.useTransition();
@@ -244,7 +173,7 @@ export function EcommerceConfigForm({ site }: { site: SiteDetail }) {
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={isActive} onChange={(event) => setIsActive(event.target.checked)} />Site active</label>
       </div>
     </SectionCard>
-    <SectionCard title="Storefront and order policy" description="Order placement continues to use the established BMS store, inventory and order lifecycle. Configure district rates on the dedicated Delivery page.">
+    <SectionCard title="Storefront and order policy" description="Order placement continues to use the established BMS store, inventory and order lifecycle. Configure the connected store's default and district rates under Settings → Delivery.">
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1"><Label htmlFor="ecommerce-order-store">Order-creation store</Label><select id="ecommerce-order-store" className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={orderStoreId} onChange={(event) => setOrderStoreId(event.target.value)}><option value="">Not configured — orders are blocked</option>{site.stores.filter((store) => store.isActive).map((store) => <option key={store.storeId} value={store.storeId}>{store.name} ({store.code})</option>)}</select><p className="text-xs text-muted-foreground">Exactly one associated store is used for every new order. Existing orders are unchanged.</p></div>
         <div className="space-y-1"><Label htmlFor="ecommerce-catalog-mode">Catalogue mode</Label><select id="ecommerce-catalog-mode" className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={catalogMode} onChange={(event) => setCatalogMode(event.target.value as 'ALL_ACTIVE' | 'SELECTED')}><option value="ALL_ACTIVE">All active products (with site exclusions)</option><option value="SELECTED">Only selected products</option></select></div>

@@ -19,6 +19,7 @@ import { recalculateOrderFinancials, recordOrderCollection, syncOrderCollectable
 import { type SessionUser } from '@/lib/auth/session';
 import type { CreateOrderInput } from '@/features/orders/schemas/orders.schema';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas/orders.schema';
+import { resolveOrderDeliveryCharge } from '@/features/orders/application/order-delivery';
 import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/server';
 
 export type EcommerceOrderCreateContext = {
@@ -74,7 +75,21 @@ export async function createOrder(
     });
     if (stockItems.length !== input.lines.length) throw new ValidationError('One or more items are no longer available.');
 
-    const totals = priceOrder(input);
+    /*
+     * The browser's delivery amount is a suggestion: the store's own rules are
+     * applied here, inside the transaction, so the stored charge is always the
+     * one the counter or storefront would quote for this store and district.
+     */
+    const delivery = await resolveOrderDeliveryCharge(tx, {
+      user,
+      storeId: input.storeId,
+      district: input.deliveryDistrict,
+      channel: input.channel,
+      submitted: input.deliveryCharge,
+      overrideRequested: input.deliveryChargeOverride === true,
+      ecommerce: Boolean(ecommerce),
+    });
+    const totals = priceOrder({ ...input, deliveryCharge: delivery.charge });
     const code = await nextDocumentNumber(tx, 'ORDER');
     const phone = normalizePhone(input.customerPhone) ?? input.customerPhone;
 
@@ -333,8 +348,21 @@ export async function createOrder(
       entityId: order.id,
       entityRef: order.code,
       storeId: input.storeId,
-      afterData: { collectable: totals.customerCollectable.toString(), lines: input.lines.length, status },
+      afterData: { collectable: totals.customerCollectable.toString(), lines: input.lines.length, status, deliveryCharge: totals.deliveryCharge.toString() },
     });
+    if (delivery.overridden) {
+      await recordActivity(tx, user, {
+        module: 'orders',
+        action: 'ORDER_DELIVERY_CHARGE_OVERRIDE',
+        entityType: 'Order',
+        entityId: order.id,
+        entityRef: order.code,
+        storeId: input.storeId,
+        reason: `Delivery charge overridden from ${delivery.calculated} to ${delivery.charge}`,
+        beforeData: { deliveryCharge: delivery.calculated },
+        afterData: { deliveryCharge: delivery.charge },
+      });
+    }
     await recalculateOrderFinancials(tx, order.id);
     if (ecommerce) await enqueueEcommerceTrackingEvent(tx, order.id, 'order.created');
     return order;

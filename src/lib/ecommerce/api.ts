@@ -11,7 +11,7 @@ import { ecommerceAddressSchema, ecommerceBkashCheckoutSchema, ecommercePaymentS
 import { DISTRICTS, DIVISIONS, upazilasOf } from '@/lib/geo/bd-locations';
 import { addEcommerceCustomerAddress, buildMetaCommerceFeed, cancelEcommerceCustomerOrder, changeEcommerceCustomerPassword, createEcommerceCart, deleteEcommerceCart, deleteEcommerceCustomerAddress, getEcommerceCart, getEcommerceCustomerIdentity, getEcommerceCustomerOrder, getEcommerceCustomerOrderTracking, getEcommerceGuestOrderTracking, getEcommerceCustomerProfile, getEcommerceShippingQuote, getPublicEcommerceConfig, getPublicEcommerceInventory, getPublicEcommerceInventoryBulk, getPublicEcommerceProduct, getPublicEcommerceRelatedProducts, getPublicEcommerceSearchSuggestions, listPublicEcommerceBrands, listPublicEcommerceCategories, listPublicEcommerceCoupons, listEcommerceCustomerOrders, listPublicEcommerceProducts, loginEcommerceCustomer, logoutEcommerceCustomer, mergeEcommerceCart, placeEcommerceOrder, quoteEcommerceCart, registerEcommerceCustomer, updateEcommerceCart, updateEcommerceCustomerProfile, validateEcommerceCart, validatePublicEcommerceCoupon } from '@/features/ecommerce/server';
 import { getPublicEcommerceTrackingConfig, storeEcommerceTrackingEvent, storeEcommerceTrackingEvents } from '@/features/ecommerce/server';
-import { assertEcommerceStorefrontOrigin, recordEcommerceVisitorHeartbeat } from '@/features/ecommerce/server';
+import { assertEcommerceStorefrontOrigin, connectedStoreRateCard, recordEcommerceVisitorHeartbeat } from '@/features/ecommerce/server';
 import { completeEcommerceBkashCallback, getEcommerceBkashPaymentStatus, listEcommercePaymentMethods, startEcommerceBkashCheckout } from '@/features/ecommerce/server';
 import { recordRuntimeOperation } from '@/lib/db-query-profiler';
 
@@ -319,8 +319,17 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
 
   if (path.length === 2 && path[0] === 'shipping' && path[1] === 'methods' && method === 'GET') {
     requireRead(context);
-    const config = await getPublicEcommerceConfig(context);
-    return apiSuccess({ currency: config.currency, defaultDeliveryCharge: config.defaultDeliveryCharge, freeShippingThreshold: config.freeShippingThreshold, rules: config.shippingRules });
+    // Rates belong to the connected store; the site key only selects the site.
+    const [config, rateCard] = await Promise.all([
+      getPublicEcommerceConfig(context),
+      connectedStoreRateCard(context),
+    ]);
+    return apiSuccess({
+      currency: config.currency,
+      deliveryChargeSource: 'STORE' as const,
+      defaultDeliveryCharge: rateCard.defaultDeliveryCharge,
+      groups: rateCard.groups,
+    });
   }
 
   if (path.length === 2 && path[0] === 'shipping' && path[1] === 'quote' && method === 'POST') {

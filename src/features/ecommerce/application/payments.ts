@@ -523,7 +523,7 @@ export async function updateEcommercePaymentSettings(
     await tx.ecommercePaymentConfig.upsert({ where: { siteId: input.siteId }, create: createData, update: configData });
     await tx.ecommerceSiteConfig.upsert({
       where: { siteId: input.siteId },
-      create: { siteId: input.siteId, codEnabled: input.codEnabled, shippingRules: { districtCharges: {} } },
+      create: { siteId: input.siteId, codEnabled: input.codEnabled },
       update: { codEnabled: input.codEnabled },
     });
     await recordActivity(tx, user, {

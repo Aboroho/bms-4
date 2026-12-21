@@ -45,7 +45,7 @@ beforeEach(async () => {
   env.NODE_ENV = 'development';
   await resetDatabase(prisma);
   admin = await createUserContext(prisma, { isAdministrator: true });
-  storeId = (await createStore(prisma)).id;
+  storeId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   stockItemId = await makeProduct(unique('Policy item'));
   secondStockItemId = await makeProduct(unique('Policy item B'), '1500.00', '900.00');
   clerk = await createUserContext(prisma, {

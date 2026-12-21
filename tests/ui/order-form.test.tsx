@@ -423,3 +423,78 @@ describe('restricted order edit', () => {
     });
   });
 });
+
+describe('delivery charge calculation', () => {
+  const rateCards = [{
+    storeId: 'store-1',
+    storeName: 'Main Store',
+    isActive: true,
+    defaultDeliveryCharge: '60.00',
+    groups: [{ id: 'g-bogura', name: 'Bogura local', priority: 100, deliveryCharge: '40.00', districts: ['Bogura'] }],
+  }];
+
+  it('fills the field from the store and district and keeps it read-only', async () => {
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" deliveryRateCards={rateCards} canOverrideDeliveryCharge />);
+
+    const field = () => screen.getAllByLabelText(/delivery charge/i)[0] as HTMLInputElement;
+    expect(field().value).toBe('60.00');
+    expect(field()).toHaveAttribute('readonly');
+
+    await fillCustomer(user);
+    await waitFor(() => expect(field().value).toBe('40.00'));
+    expect(screen.getAllByText(/Calculated from Main Store for Bogura/).length).toBeGreaterThan(0);
+  });
+
+  it('recalculates and clears an override when the district changes', async () => {
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" deliveryRateCards={rateCards} canOverrideDeliveryCharge />);
+
+    await press(user, /^override$/i);
+    const field = screen.getAllByLabelText(/delivery charge/i)[0] as HTMLInputElement;
+    expect(field).not.toHaveAttribute('readonly');
+    fireEvent.change(field, { target: { value: '5.00' } });
+    expect(screen.getAllByText(/Manual override/).length).toBeGreaterThan(0);
+
+    await fillCustomer(user);
+    await waitFor(() => expect((screen.getAllByLabelText(/delivery charge/i)[0] as HTMLInputElement).value).toBe('40.00'));
+    expect(screen.queryAllByText(/Manual override/)).toHaveLength(0);
+  });
+
+  it('submits an override flag only when the operator overrode the amount', async () => {
+    createOrderAction.mockResolvedValue({ ok: true, data: { id: 'order-99', code: 'ORD-000099' } });
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" deliveryRateCards={rateCards} canOverrideDeliveryCharge />);
+
+    await fillCustomer(user);
+    await user.click(screen.getAllByText('stub-add-item')[0]);
+    await press(user, /^override$/i);
+    const field = screen.getAllByLabelText(/delivery charge/i)[0] as HTMLInputElement;
+    fireEvent.change(field, { target: { value: '15.00' } });
+    await press(user, /^create order$/i);
+
+    await waitFor(() => expect(createOrderAction).toHaveBeenCalledTimes(1));
+    expect(createOrderAction.mock.calls[0]?.[0]).toMatchObject({ deliveryCharge: '15.00', deliveryChargeOverride: true });
+  });
+
+  it('hides the override control from users without the price-override permission', async () => {
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" deliveryRateCards={rateCards} canOverrideDeliveryCharge={false} />);
+
+    expect(screen.queryByRole('button', { name: /^override$/i })).not.toBeInTheDocument();
+    await fillCustomer(user);
+    expect((screen.getAllByLabelText(/delivery charge/i)[0] as HTMLInputElement)).toHaveAttribute('readonly');
+  });
+
+  it('restores the calculated amount after an override', async () => {
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" deliveryRateCards={rateCards} canOverrideDeliveryCharge />);
+
+    await fillCustomer(user);
+    await press(user, /^override$/i);
+    const field = screen.getAllByLabelText(/delivery charge/i)[0] as HTMLInputElement;
+    fireEvent.change(field, { target: { value: '5.00' } });
+    await press(user, /restore calculated amount/i);
+    expect((screen.getAllByLabelText(/delivery charge/i)[0] as HTMLInputElement).value).toBe('40.00');
+  });
+});

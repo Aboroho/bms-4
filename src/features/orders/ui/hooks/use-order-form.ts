@@ -7,6 +7,7 @@ import type { FormStage } from '@/components/shared/form-stages';
 import { formatMoney, dec } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
 import { priceOrder } from '@/features/orders/domain/pricing';
+import { calculateStoreDeliveryCharge } from '@/features/store-delivery/shared';
 import { useOrderCustomer } from './use-order-customer';
 import { useOrderLineSelection } from './use-order-line-selection';
 import { useOrderSubmission } from './use-order-submission';
@@ -33,6 +34,8 @@ export function useOrderForm({
   brands = [],
   canPrintInvoice = false,
   requiresEditReason = false,
+  deliveryRateCards = [],
+  canOverrideDeliveryCharge = false,
 }: OrderFormProps) {
   const isEdit = Boolean(initial);
   // Spec 10.2: the exchange form starts empty — the new items are chosen here.
@@ -70,6 +73,13 @@ export function useOrderForm({
   // Field-level errors are shared: the customer, line and submission hooks all
   // read and clear slices of the same map, so the state lives here.
   const [errors, setErrors] = React.useState<Record<string, string>>({});
+  /*
+   * The delivery charge is calculated from the store's own rules for the
+   * selected district. The field stays read-only until a permitted operator
+   * explicitly takes it over; changing the store or district always restores
+   * the calculated amount.
+   */
+  const [deliveryOverride, setDeliveryOverride] = React.useState(false);
 
   const {
     pendingOrders,
@@ -87,6 +97,21 @@ export function useOrderForm({
     resetCustomer,
   } = useOrderCustomer({ initial, exchange, setErrors });
 
+  const deliveryRateCard = React.useMemo(
+    () => deliveryRateCards.find((card) => card.storeId === storeId) ?? null,
+    [deliveryRateCards, storeId],
+  );
+  const calculatedDeliveryCharge = React.useMemo(() => {
+    if (!deliveryRateCard) return '';
+    try {
+      return calculateStoreDeliveryCharge(deliveryRateCard, customer.district).deliveryCharge;
+    } catch {
+      // A store with no usable configuration leaves the field empty; saving
+      // reports the configuration problem from the server.
+      return '';
+    }
+  }, [deliveryRateCard, customer.district]);
+
   const {
     lines,
     setLines,
@@ -102,6 +127,40 @@ export function useOrderForm({
     stockCheckKey,
     resetLines,
   } = useOrderLineSelection({ initialLines: initial?.lines ?? [], inStore, storeId, setErrors });
+
+  const deliveryLocationKey = `${channel}|${storeId}|${customer.district}`;
+  const lastDeliveryLocationKey = React.useRef(deliveryLocationKey);
+
+  /*
+   * First paint: a new order starts at the store's calculated amount. An edit
+   * keeps the amount it was saved with, and shows it as an override when the
+   * store's current rules would price it differently.
+   */
+  React.useEffect(() => {
+    if (inStore) return;
+    if (initial) {
+      setDeliveryOverride(Boolean(initial.deliveryCharge) && initial.deliveryCharge !== calculatedDeliveryCharge);
+      return;
+    }
+    form.setValue('deliveryCharge', calculatedDeliveryCharge);
+    // Runs once per mounted form, not on every rate-card refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // A new store or district means the old amount no longer applies: drop any
+  // override and show the freshly calculated charge.
+  React.useEffect(() => {
+    if (lastDeliveryLocationKey.current === deliveryLocationKey) return;
+    lastDeliveryLocationKey.current = deliveryLocationKey;
+    if (inStore) return;
+    form.setValue('deliveryCharge', calculatedDeliveryCharge);
+    setDeliveryOverride(false);
+  }, [deliveryLocationKey, calculatedDeliveryCharge, form, inStore]);
+
+  const restoreCalculatedDelivery = React.useCallback(() => {
+    form.setValue('deliveryCharge', calculatedDeliveryCharge);
+    setDeliveryOverride(false);
+  }, [form, calculatedDeliveryCharge]);
 
   const totals = React.useMemo(
     () =>
@@ -164,6 +223,7 @@ export function useOrderForm({
     initial,
     exchange,
     requiresEditReason,
+    deliveryChargeOverride: deliveryOverride,
   });
 
   // Spec 7.4 A: switching to In-store changes what is being promised, so the
@@ -308,5 +368,11 @@ export function useOrderForm({
     brands,
     canPrintInvoice,
     requiresEditReason,
+    deliveryRateCard,
+    calculatedDeliveryCharge,
+    deliveryOverride,
+    setDeliveryOverride,
+    restoreCalculatedDelivery,
+    canOverrideDeliveryCharge,
   };
 }

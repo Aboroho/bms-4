@@ -2,16 +2,15 @@ import 'server-only';
 import { Prisma } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
 import { ValidationError } from '@/lib/errors';
-import type { SessionUser } from '@/lib/auth/session';
 import { canonicalDistrict, isKnownDistrict } from '@/lib/geo/bd-locations';
 import { dec } from '@/lib/money';
+import type { StoreDeliveryQuote } from '@/features/store-delivery/shared';
 import { findConfiguredOrderStore, isAggregateStockSufficient } from '@/features/ecommerce/domain/policies/store.policy';
-import { calculateEcommerceDeliveryCharge, previewEcommerceDistrictDeliveryRates } from '@/features/ecommerce/domain/policies/delivery.policy';
 import { priceOrder } from '@/features/orders/shared';
 import { type EcommerceApiContext } from '@/features/ecommerce/infrastructure/credentials';
-import type { EcommerceCartQuoteInput, EcommerceDeliveryRatesPreviewInput } from '@/features/ecommerce/schemas/ecommerce.schema';
-import { assertPermission } from './site-admin-queries';
+import type { EcommerceCartQuoteInput } from '@/features/ecommerce/schemas/ecommerce.schema';
 import { getAggregatedAvailability, inventoryStores, productsForSiteWhere, requireSiteConfig } from './public-catalogue';
+import { isDeliveryConfigurationError, storeDeliveryQuoteForSite } from './site-delivery';
 
 export async function quoteEcommerceCart(context: EcommerceApiContext, input: EcommerceCartQuoteInput) {
   const config = requireSiteConfig(context);
@@ -23,8 +22,34 @@ export async function quoteEcommerceCart(context: EcommerceApiContext, input: Ec
   const subtotal = priceOrder({ lines: linePricing });
   const coupon = input.couponCode ? await resolveEcommerceCoupon(prisma, context, input.couponCode, subtotal.customerCollectable) : null;
   const discounted = priceOrder({ lines: linePricing, orderDiscountType: coupon?.discountType, orderDiscountValue: coupon?.discountValue });
-  const deliveryCharge = shippingCharge(context, discounted.customerCollectable.toString(), input.deliveryDistrict);
-  const finalTotals = priceOrder({ lines: linePricing, orderDiscountType: coupon?.discountType, orderDiscountValue: coupon?.discountValue, deliveryCharge });
+  /*
+   * Delivery is quoted by the connected store, exactly as checkout will charge
+   * it. When that store cannot quote, the cart quote says so instead of
+   * inventing a fallback: the final payable amount is genuinely unknown, so it
+   * is reported as null and canPlaceOrder stays false.
+   */
+  let deliveryQuote: StoreDeliveryQuote | null = null;
+  let deliveryError: { code: string; reason: string | null; message: string } | null = null;
+  try {
+    deliveryQuote = await storeDeliveryQuoteForSite(context, input.deliveryDistrict);
+  } catch (error) {
+    if (!isDeliveryConfigurationError(error)) throw error;
+    deliveryError = {
+      code: error.code,
+      reason: typeof (error.details as { reason?: unknown } | undefined)?.reason === 'string'
+        ? String((error.details as { reason?: unknown }).reason)
+        : null,
+      message: error.message,
+    };
+  }
+  const finalTotals = deliveryQuote
+    ? priceOrder({
+      lines: linePricing,
+      orderDiscountType: coupon?.discountType,
+      orderDiscountValue: coupon?.discountValue,
+      deliveryCharge: deliveryQuote.deliveryCharge,
+    })
+    : null;
   return {
     currency: config.currency,
     items: items.map((item) => ({
@@ -37,12 +62,17 @@ export async function quoteEcommerceCart(context: EcommerceApiContext, input: Ec
     })),
     stockSufficient,
     orderStoreConfigured,
-    canPlaceOrder: config.codEnabled && orderStoreConfigured && (config.allowLowStockOrders || stockSufficient),
+    /** Delivery charges belong to the connected store; clients never choose one. */
+    deliveryChargeSource: 'STORE' as const,
+    deliveryAvailable: Boolean(deliveryQuote),
+    deliveryCharge: deliveryQuote?.deliveryCharge ?? null,
+    deliveryRateSource: deliveryQuote?.source ?? null,
+    deliveryError,
+    canPlaceOrder: config.codEnabled && Boolean(deliveryQuote) && (config.allowLowStockOrders || stockSufficient),
     subtotal: subtotal.customerCollectable.toFixed(2),
-    discount: finalTotals.orderDiscountAmount.toFixed(2),
+    discount: discounted.orderDiscountAmount.toFixed(2),
     couponCode: coupon?.code ?? null,
-    deliveryCharge: finalTotals.deliveryCharge.toFixed(2),
-    customerCollectable: finalTotals.customerCollectable.toFixed(2),
+    customerCollectable: finalTotals ? finalTotals.customerCollectable.toFixed(2) : null,
     codAvailable: config.codEnabled,
   };
 }
@@ -50,21 +80,15 @@ export async function quoteEcommerceCart(context: EcommerceApiContext, input: Ec
 export async function getEcommerceShippingQuote(context: EcommerceApiContext, input: { subtotal: string | number; district: string }) {
   const district = canonicalDistrict(input.district);
   if (!isKnownDistrict(district)) throw new ValidationError('Choose a valid Bangladesh district.');
-  const charge = shippingCharge(context, input.subtotal, district);
-  return { district, currency: requireSiteConfig(context).currency, deliveryCharge: charge };
-}
-
-export async function previewEcommerceDeliveryRates(user: SessionUser, input: EcommerceDeliveryRatesPreviewInput) {
-  assertPermission(user, 'ecommerce.manage');
-  const config = {
-    defaultDeliveryCharge: dec(input.defaultDeliveryCharge),
-    freeShippingThreshold: input.freeShippingThreshold === null ? null : dec(input.freeShippingThreshold),
-    shippingRules: input.shippingRules,
-  };
+  // The storefront's subtotal is accepted for compatibility but no longer
+  // changes the amount: delivery is a store-owned district rate, with no
+  // free-shipping threshold.
+  const quote = await storeDeliveryQuoteForSite(context, district);
   return {
-    subtotal: dec(input.subtotal).toFixed(2),
-    currency: 'BDT' as const,
-    rates: previewEcommerceDistrictDeliveryRates(config, input.subtotal),
+    district,
+    currency: requireSiteConfig(context).currency,
+    deliveryCharge: quote.deliveryCharge,
+    rateSource: quote.source,
   };
 }
 
@@ -81,17 +105,6 @@ export async function validatePublicEcommerceCoupon(context: EcommerceApiContext
   const coupon = await resolveEcommerceCoupon(prisma, context, input.code, input.subtotal);
   const preview = priceOrder({ lines: [{ quantity: 1, unitPrice: input.subtotal }], orderDiscountType: coupon.discountType, orderDiscountValue: coupon.discountValue });
   return { valid: true, code: coupon.code, discountType: coupon.discountType, discountValue: coupon.discountValue, estimatedDiscount: preview.orderDiscountAmount.toFixed(2), currency: requireSiteConfig(context).currency };
-}
-
-export function shippingCharge(context: EcommerceApiContext, subtotal: string | number, district?: string | null): string {
-  const config = requireSiteConfig(context);
-  return calculateEcommerceDeliveryCharge({
-    defaultDeliveryCharge: String(config.defaultDeliveryCharge ?? '0'),
-    freeShippingThreshold: config.freeShippingThreshold === null || config.freeShippingThreshold === undefined
-      ? null
-      : String(config.freeShippingThreshold),
-    shippingRules: config.shippingRules,
-  }, subtotal, district);
 }
 
 export async function getPurchasableItems(tx: Pick<Tx, 'stockItem'>, context: EcommerceApiContext, input: Array<{ stockItemId: string; quantity: number }>) {

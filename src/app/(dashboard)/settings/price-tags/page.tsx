@@ -21,6 +21,7 @@ export default async function PriceTagSettingsPage() {
         label="Settings sections"
         items={[
           { href: '/settings/general', label: 'General' },
+          { href: '/settings/delivery', label: 'Delivery' },
           { href: '/settings/catalog', label: 'Catalogue' },
           { href: '/settings/courier', label: 'Courier' },
           { href: '/settings/price-tags', label: 'Price tags' },

@@ -439,37 +439,79 @@ model UserStore {
 // ---------------------------------------------------------------------------
 
 model Store {
-  id        String    @id @default(cuid())
-  name      String    @db.VarChar(150)
-  code      String    @unique @db.VarChar(30)
-  type      StoreType @default(STORE)
-  address   String?   @db.VarChar(500)
-  phone     String?   @db.VarChar(30)
-  isActive  Boolean   @default(true)
-  metadata  Json?
-  createdAt DateTime  @default(now()) @db.Timestamptz(3)
-  updatedAt DateTime  @updatedAt @db.Timestamptz(3)
+  id                    String    @id @default(cuid())
+  name                  String    @db.VarChar(150)
+  code                  String    @unique @db.VarChar(30)
+  type                  StoreType @default(STORE)
+  address               String?   @db.VarChar(500)
+  phone                 String?   @db.VarChar(30)
+  isActive              Boolean   @default(true)
+  metadata              Json?
+  /// Fallback delivery charge for this store. The store, not an Ecommerce site,
+  /// owns delivery pricing; district groups may override this amount.
+  defaultDeliveryCharge Decimal   @default(0) @db.Decimal(14, 2)
+  createdAt             DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime  @updatedAt @db.Timestamptz(3)
 
-  balances               InventoryBalance[]
-  movementsOut           InventoryMovement[]   @relation("MovementSourceStore")
-  movementsIn            InventoryMovement[]   @relation("MovementDestinationStore")
-  orders                 Order[]
-  paymentBatches         PaymentBatch[]
-  accountingBatches      AccountingBatch[]
-  expenses               Expense[]
-  purchases              Purchase[]
-  transfersOut           Transfer[]            @relation("TransferFromStore")
-  transfersIn            Transfer[]            @relation("TransferToStore")
-  userStores             UserStore[]
-  primaryForUsers        User[]                @relation("UserPrimaryStore")
-  adjustments            InventoryAdjustment[]
-  receipts               PurchaseReceipt[]
-  notifications          Notification[]
-  racks                  InventoryRack[]
-  rackPending            RackPending[]
-  readyParcelBatches     ReadyParcelBatch[]
-  ecommerceSiteStores    EcommerceSiteStore[]
-  ecommerceOrderForSites EcommerceSiteConfig[] @relation("EcommerceOrderStore")
+  balances                InventoryBalance[]
+  movementsOut            InventoryMovement[]           @relation("MovementSourceStore")
+  movementsIn             InventoryMovement[]           @relation("MovementDestinationStore")
+  orders                  Order[]
+  paymentBatches          PaymentBatch[]
+  accountingBatches       AccountingBatch[]
+  expenses                Expense[]
+  purchases               Purchase[]
+  transfersOut            Transfer[]                    @relation("TransferFromStore")
+  transfersIn             Transfer[]                    @relation("TransferToStore")
+  userStores              UserStore[]
+  primaryForUsers         User[]                        @relation("UserPrimaryStore")
+  adjustments             InventoryAdjustment[]
+  receipts                PurchaseReceipt[]
+  notifications           Notification[]
+  racks                   InventoryRack[]
+  rackPending             RackPending[]
+  readyParcelBatches      ReadyParcelBatch[]
+  ecommerceSiteStores     EcommerceSiteStore[]
+  ecommerceOrderForSites  EcommerceSiteConfig[]         @relation("EcommerceOrderStore")
+  deliveryChargeGroups    StoreDeliveryChargeGroup[]
+  deliveryChargeDistricts StoreDeliveryChargeDistrict[]
+}
+
+/// A named, priority-ordered delivery-charge rule owned by a store.
+///
+/// A district belongs to at most one group per store (enforced by the unique
+/// district key), and priorities are unique per store, so "the highest-priority
+/// matching group" can never be ambiguous.
+model StoreDeliveryChargeGroup {
+  id             String                        @id @default(cuid())
+  storeId        String
+  store          Store                         @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  name           String                        @db.VarChar(80)
+  /// Higher numbers are applied first. Unique per store.
+  priority       Int
+  deliveryCharge Decimal                       @db.Decimal(14, 2)
+  districts      StoreDeliveryChargeDistrict[]
+  createdAt      DateTime                      @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime                      @updatedAt @db.Timestamptz(3)
+
+  @@unique([storeId, priority])
+  @@index([storeId])
+}
+
+/// One Bangladesh district assigned to a store delivery-charge group.
+model StoreDeliveryChargeDistrict {
+  id          String                   @id @default(cuid())
+  storeId     String
+  store       Store                    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  groupId     String
+  group       StoreDeliveryChargeGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  /// Official district spelling, as the operator picked it.
+  district    String                   @db.VarChar(100)
+  /// canonicalDistrict(district).toLowerCase(): one assignment per store.
+  districtKey String                   @db.VarChar(100)
+
+  @@unique([storeId, districtKey])
+  @@index([groupId])
 }
 
 model Employee {
@@ -534,16 +576,15 @@ model EcommerceSite {
 model EcommerceSiteConfig {
   siteId                String               @id
   site                  EcommerceSite        @relation(fields: [siteId], references: [id], onDelete: Cascade)
-  /// Required before accepting orders. Must reference a store bound in EcommerceSiteStore.
+  /// Required before accepting orders. Must reference a store bound in
+  /// EcommerceSiteStore. This store also owns the delivery-charge configuration
+  /// the storefront quotes and charges.
   orderStoreId          String?
   orderStore            Store?               @relation("EcommerceOrderStore", fields: [orderStoreId], references: [id], onDelete: SetNull)
   allowLowStockOrders   Boolean              @default(true)
   currency              String               @default("BDT") @db.Char(3)
   codEnabled            Boolean              @default(true)
   guestCheckoutEnabled  Boolean              @default(true)
-  defaultDeliveryCharge Decimal              @default(0) @db.Decimal(14, 2)
-  freeShippingThreshold Decimal?             @db.Decimal(14, 2)
-  shippingRules         Json
   catalogMode           EcommerceCatalogMode @default(ALL_ACTIVE)
   metaFeedEnabled       Boolean              @default(false)
   metaFeedTitle         String?              @db.VarChar(150)
@@ -1351,6 +1392,8 @@ model InventoryMovement {
    * Other reference types use one matching line column (database check, policy §2.2).
    */
   /**
+   * /**
+   * /**
    * /**
    * /**
    * Typed line references deliberately restrict deletes and updates: a document

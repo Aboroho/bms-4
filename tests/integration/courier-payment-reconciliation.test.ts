@@ -184,7 +184,7 @@ describe('courier payment reconciliation money', () => {
     prisma = createTestClient();
     nodeEnv.NODE_ENV = 'development';
     admin = await createUserContext(prisma, { isAdministrator: true });
-    const store = await createStore(prisma);
+    const store = await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' });
     storeId = store.id;
     stockItemId = await makeProduct();
   });
@@ -192,7 +192,7 @@ describe('courier payment reconciliation money', () => {
   beforeEach(async () => {
     registered = new Map();
     await resetDatabase(prisma);
-    storeId = (await createStore(prisma)).id;
+    storeId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
     stockItemId = await makeProduct();
     nodeEnv.NODE_ENV = 'development';
   });

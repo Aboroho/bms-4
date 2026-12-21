@@ -38,6 +38,11 @@ type OrderOptions = {
 /** Creates an order; delivery/collection is left to each test so the numbers stay explicit. */
 async function makeOrder(options: OrderOptions = {}) {
   const { quantity = 1, unitPrice = '1000.00', delivery = '60.00', channel = 'FACEBOOK', orderDate = '', amountPaid = null } = options;
+  // Delivery comes from the store's own rules now, so the fixture sets the rate
+  // it is asserting instead of passing an amount the server would ignore.
+  if (channel !== 'IN_STORE') {
+    await prisma.store.update({ where: { id: storeId }, data: { defaultDeliveryCharge: delivery } });
+  }
   const created = await createOrder(admin, {
     storeId,
     channel,
@@ -120,7 +125,7 @@ beforeEach(async () => {
   setNodeEnv('development');
   await resetDatabase(prisma);
   admin = await createUserContext(prisma, { isAdministrator: true });
-  storeId = (await createStore(prisma)).id;
+  storeId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   const category = await createCategory(prisma);
   const { id } = await createProduct(admin, {
     title: unique('Report shoe'),

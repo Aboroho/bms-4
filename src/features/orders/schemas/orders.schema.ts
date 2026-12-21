@@ -85,6 +85,8 @@ export const createOrderSchema = createOrderAddressSchema.extend({
    */
   initialStatus: z.enum(['PENDING', 'PRE_ORDER', 'ON_HOLD']).optional(),
   deliveryCharge: optionalMoney,
+  /** Set only when a permitted user deliberately replaced the store's amount. */
+  deliveryChargeOverride: z.boolean().optional(),
   orderDiscountType: z.enum(['FIXED', 'PERCENT']).nullable().optional(),
   orderDiscountValue: optionalMoney,
   /// Advance already received with the order. Stored as a manual OrderCollection.
@@ -110,6 +112,8 @@ export const updateOrderSchema = orderAddressSchema.extend({
   courierNote: optionalText(500).optional(),
   lines: z.array(orderLineSchema.extend({ id: z.string().optional() })).min(1).max(50),
   deliveryCharge: optionalMoney,
+  /** Set only when a permitted user deliberately replaced the store's amount. */
+  deliveryChargeOverride: z.boolean().optional(),
   orderDiscountType: z.enum(['FIXED', 'PERCENT']).nullable().optional(),
   orderDiscountValue: optionalMoney,
   reason: z.string().trim().max(500).nullish().transform((value) => (value ? value : null)),

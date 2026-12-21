@@ -8,7 +8,7 @@ import type { SiteDetail } from '@/features/ecommerce/ui/components/admin-shared
 export function EcommerceSiteNav({ site, canManage, canKeys, canPlayground, canTracking, canAnalytics = false }: { site: Pick<SiteDetail, 'id' | 'name' | 'isActive'>; canManage: boolean; canKeys: boolean; canPlayground: boolean; canTracking: boolean; canAnalytics?: boolean }) {
   const base = `/ecommerce/${site.id}`;
   const links: Array<[string, string]> = [['Overview', base]];
-  if (canManage) links.push(['Configuration', `${base}/config`], ['Delivery', `${base}/delivery`], ['Payments', `${base}/payments`], ['Stores', `${base}/stores`], ['Catalogue', `${base}/catalog`]);
+  if (canManage) links.push(['Configuration', `${base}/config`], ['Payments', `${base}/payments`], ['Stores', `${base}/stores`], ['Catalogue', `${base}/catalog`]);
   if (canKeys) links.push(['API keys', `${base}/keys`]);
   if (canPlayground) links.push(['Playground', `${base}/playground`]);
   if (canTracking) links.push(['Tracking', `${base}/tracking`]);

@@ -139,7 +139,7 @@ beforeEach(async () => {
   setNodeEnv('development');
   await resetDatabase(prisma);
   admin = await createUserContext(prisma, { isAdministrator: true });
-  storeId = (await createStore(prisma)).id;
+  storeId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   const category = await createCategory(prisma);
   const { id } = await createProduct(admin, {
     title: unique('Webhook item'),

@@ -17,6 +17,7 @@ import { recalculateOrderFinancials, syncOrderCollectable } from '@/features/fin
 import { canAccessStore, type SessionUser } from '@/lib/auth/session';
 import type { UpdateOrderInput } from '@/features/orders/schemas/orders.schema';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas/orders.schema';
+import { resolveOrderDeliveryCharge } from '@/features/orders/application/order-delivery';
 import { assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
 import { changeOrderStatus } from './change-order-status';
 import { holdUntilNote, resolveHoldUntil, syncCustomerAddress } from './create-order';
@@ -65,11 +66,14 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
         storeId: true,
         version: true,
         status: true,
+        channel: true,
         isExchange: true,
         courierStatus: true,
         settlementStatus: true,
         customerId: true,
         holdUntil: true,
+        deliveryCharge: true,
+        deliveryDistrict: true,
         internalNote: true,
         lines: {
           select: {
@@ -111,7 +115,31 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
 
     const requestedIds = input.lines.map((line) => line.stockItemId);
     if (new Set(requestedIds).size !== requestedIds.length) throw new ValidationError('Duplicate items on the order.', { lines: ['Duplicate item'] });
-    const totals = priceOrder(input);
+    /*
+     * The delivery charge is re-derived from the order's own store and the
+     * district being saved, exactly as it is at creation. Only an explicit,
+     * permitted override can move it away from the store's rate.
+     */
+    /*
+     * An edit that does not move the delivery location and leaves the amount
+     * alone keeps the stored (historical) charge. Moving to another district,
+     * or submitting a different amount, re-derives it from the store's rules.
+     */
+    const locationChanged = order.deliveryDistrict !== input.deliveryDistrict;
+    const submittedMatchesStored = input.deliveryCharge != null && dec(input.deliveryCharge).equals(order.deliveryCharge);
+    const delivery =
+      !locationChanged && submittedMatchesStored && order.channel !== 'IN_STORE'
+        ? { charge: order.deliveryCharge.toFixed(2), overridden: false, calculated: order.deliveryCharge.toFixed(2) }
+        : await resolveOrderDeliveryCharge(tx, {
+            user,
+            storeId: order.storeId,
+            district: input.deliveryDistrict,
+            channel: order.channel,
+            submitted: input.deliveryCharge,
+            overrideRequested: input.deliveryChargeOverride === true,
+            ecommerce: order.channel === 'WEBSITE',
+          });
+    const totals = priceOrder({ ...input, deliveryCharge: delivery.charge });
     const items = await tx.stockItem.findMany({
       where: { id: { in: requestedIds } },
       select: {
@@ -368,8 +396,21 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
       storeId: order.storeId,
       reason: input.reason ?? null,
       beforeData: { lines: order.lines.length, status: order.status, holdUntil: holdUntilKey(order.holdUntil) },
-      afterData: { collectable: totals.customerCollectable.toString(), lines: input.lines.length, status: statusChange?.to ?? order.status, holdUntil: holdUntilDateKey },
+      afterData: { collectable: totals.customerCollectable.toString(), lines: input.lines.length, status: statusChange?.to ?? order.status, holdUntil: holdUntilDateKey, deliveryCharge: totals.deliveryCharge.toString() },
     });
+    if (delivery.overridden) {
+      await recordActivity(tx, user, {
+        module: 'orders',
+        action: 'ORDER_DELIVERY_CHARGE_OVERRIDE',
+        entityType: 'Order',
+        entityId: order.id,
+        entityRef: order.code,
+        storeId: order.storeId,
+        reason: `Delivery charge overridden from ${delivery.calculated} to ${delivery.charge}`,
+        beforeData: { deliveryCharge: delivery.calculated },
+        afterData: { deliveryCharge: delivery.charge },
+      });
+    }
     if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: order.id } });
   });
 }

@@ -57,8 +57,8 @@ describe('Ecommerce API authentication and credentials', () => {
         createdAt: now, updatedAt: now,
         configuration: {
           siteId: 'etag-site', orderStoreId: null, allowLowStockOrders: true, currency: 'BDT', codEnabled: true,
-          guestCheckoutEnabled: true, defaultDeliveryCharge: '0.00', freeShippingThreshold: null,
-          shippingRules: { districtCharges: {}, deliveryChargeTemplates: [{ name: 'Dhaka Metro', priority: 100, districts: ['Dhaka'], deliveryCharge: '60.00' }] }, catalogMode: 'ALL_ACTIVE', metaFeedEnabled: false,
+          guestCheckoutEnabled: true,
+          catalogMode: 'ALL_ACTIVE', metaFeedEnabled: false,
           metaFeedTitle: null, metaFeedDescription: null, trackingWebhookUrl: null,
           trackingWebhookSecret: 'encrypted-webhook-secret', feedTokenHash: 'hash-only-feed-token',
           version: 0, createdAt: now, updatedAt: now,
@@ -88,7 +88,6 @@ describe('Ecommerce API authentication and credentials', () => {
         ok: true,
         data: {
           site: { name: 'ETag shop' }, currency: 'BDT', orderStoreConfigured: false,
-          shippingRules: { deliveryChargeTemplates: [{ name: 'Dhaka Metro', priority: 100, districts: ['Dhaka'], deliveryCharge: '60.00' }] },
         },
       });
 
@@ -157,9 +156,6 @@ describe('Ecommerce API authentication and credentials', () => {
         currency: 'BDT',
         codEnabled: true,
         guestCheckoutEnabled: true,
-        defaultDeliveryCharge: '0.00',
-        freeShippingThreshold: null,
-        shippingRules: { districtCharges: {} },
         catalogMode: 'ALL_ACTIVE',
         metaFeedEnabled: false,
         metaFeedTitle: null,
