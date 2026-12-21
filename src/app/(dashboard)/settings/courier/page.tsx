@@ -2,24 +2,38 @@ import type { Metadata } from 'next';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { SectionTabs } from '@/components/shared/section-tabs';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { CourierSettings } from '@/features/courier/ui/components//courier-settings';
 import { DemoSimulator } from '@/features/courier/ui/components//demo-simulator';
-import { CourierEventList } from '@/features/courier/ui/components//courier-event-list';
-import { demoParcelsAwaitingEvent, getCourierSettings, recentCourierEvents } from '@/features/courier/server';
+import { CourierWebhookHistory } from '@/features/courier/ui/components//courier-webhook-history';
+import {
+  canRevealCourierWebhookRaw,
+  courierWebhookFilterOptions,
+  demoParcelsAwaitingEvent,
+  getCourierSettings,
+  listCourierWebhookHistory,
+} from '@/features/courier/server';
 
 export const metadata: Metadata = { title: 'Courier settings' };
 
 export default async function CourierSettingsPage() {
   const user = await requirePermission('settings.manage');
-  if (!user.isAdministrator) await requirePermission('settings.manage');
-  const [settings, parcels, events] = await Promise.all([getCourierSettings(user), demoParcelsAwaitingEvent(), recentCourierEvents()]);
+  const [settings, parcels, history, filterOptions] = await Promise.all([
+    getCourierSettings(user),
+    demoParcelsAwaitingEvent(),
+    listCourierWebhookHistory({
+      filters: { provider: null, result: null, authentication: null, eventType: null, query: null },
+    }),
+    courierWebhookFilterOptions(),
+  ]);
+  // Raw request material is a separate grant from ordinary settings access.
+  const canRevealRaw = canRevealCourierWebhookRaw(user);
 
   return (
     <div className="space-y-5">
       <PageHeader
         title="Courier settings"
-        description="Configure registered courier integrations, test their connections, review authenticated webhook events, and reconcile statements through Payments."
+        description="Configure registered courier integrations, copy the webhook address each provider should call, review every authenticated or rejected delivery, and reconcile statements through Payments."
         breadcrumbs={[{ label: 'Administration' }, { label: 'Courier settings' }]}
       />
       <SectionTabs
@@ -39,7 +53,7 @@ export default async function CourierSettingsPage() {
         providers={settings.providers.map((entry) => ({ provider: entry.provider, account: entry.account, configured: entry.configured, effective: entry.effective, isActive: entry.isActive, isDefault: entry.isDefault, webhookConfigured: entry.webhookConfigured, supportsPayments: entry.supportsPayments }))}
         effective={settings.effective}
         demoAllowed={settings.demoAllowed}
-        webhookPath={settings.webhookPath}
+        webhook={settings.webhookEndpoint}
       />
 
       {settings.demoAllowed ? (
@@ -59,15 +73,18 @@ export default async function CourierSettingsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Recent courier events</CardTitle>
+          <CardTitle className="text-base">Webhook delivery history</CardTitle>
+          <CardDescription>
+            Every request that reached the webhook endpoint, newest first — accepted, duplicated, unmatched,
+            rejected or failed. One row per HTTP attempt; the logical event is linked inside.
+          </CardDescription>
         </CardHeader>
         <CardContent>
-          <CourierEventList
-            events={events.map((event) => ({
-              ...event,
-              receivedAt: event.receivedAt.toISOString(),
-              processedAt: event.processedAt?.toISOString() ?? null,
-            }))}
+          <CourierWebhookHistory
+            initialRows={history.rows.map((row) => ({ ...row, receivedAt: row.receivedAt.toISOString() }))}
+            initialCursor={history.nextCursor}
+            canRevealRaw={canRevealRaw}
+            options={filterOptions}
           />
         </CardContent>
       </Card>

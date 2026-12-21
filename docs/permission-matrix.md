@@ -26,7 +26,7 @@
 | Expenses | `expenses.view`, `expenses.create`, `expenses.edit`, `expenses.delete` |
 | Accounting batches | `accounting_batches.view`, `accounting_batches.create`, `accounting_batches.finalize`, `accounting_batches.revert`, `accounting_batches.delete` |
 | Reports & finance | `reports.view`, `reports.export`, `reports.profit`, `audit.accounting` |
-| Administration | `users.manage`, `roles.manage`, `employees.manage`, `settings.manage`, `activity.view`, `pos.settings` |
+| Administration | `users.manage`, `roles.manage`, `employees.manage`, `settings.manage`, `activity.view`, `pos.settings`, `courier.webhooks.raw` |
 | Ecommerce | `ecommerce.view`, `ecommerce.playground` **(A)**, `ecommerce.manage` **(A)**, `ecommerce.keys.manage` **(A)**, `ecommerce.tracking.view`, `ecommerce.tracking.retry` **(A)** |
 
 ## High-impact action mapping
@@ -55,6 +55,7 @@
 | Finalize, reopen or delete an accounting batch | `accounting_batches.finalize` / `accounting_batches.revert` / `accounting_batches.delete`; finalize and reopen also require `confirmed: true`, reopen requires a reason, and only an open batch may be deleted. |
 | Report and export | `reports.view`; export needs `reports.export`; profit data additionally needs `reports.profit`; purchase costs additionally need `costs.view`; movement reports may need `inventory.movements.view`. |
 | Courier booking/settings | Booking actions require `orders.courier`; saving provider accounts is restricted to administrator. Provider capability and configuration are also checked. |
+| Courier webhook history | The screen requires `settings.manage`. Attempt metadata is visible there; revealing stored raw bodies, headers or provider payloads additionally requires `courier.webhooks.raw` (or administrator). Replaying a stored event needs `settings.manage` and is audited as its own attempt. |
 | Internal v1 API | Better Auth user session plus the same feature permission/store checks as the web action. |
 | Ecommerce API | Site API credential scopes and site policy; independent of internal employee roles. Admin maintenance/playground screens use Ecommerce permission keys. |
 

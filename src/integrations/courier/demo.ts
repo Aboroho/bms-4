@@ -101,9 +101,28 @@ export function demoBookingWindow(trackingCode: string): number {
   return journeyFor(trackingCode).totalMinutes;
 }
 
-/** Builds the payload the demo webhook endpoint and the simulator both send. */
-export function demoWebhookPayload(trackingCode: string, status: CourierProviderStatus, note: string | null, occurredAt: string) {
-  return { trackingCode, status, note, occurredAt, eventId: `${trackingCode}:${status}:${occurredAt}` };
+/**
+ * Builds the payload the demo webhook endpoint and the simulator both send.
+ *
+ * The demo courier identifies a parcel the same way a real one does — by its
+ * consignment ID — so the production matching rules are exercised here too.
+ * The tracking code stays as a cross-check.
+ */
+export function demoWebhookPayload(
+  trackingCode: string,
+  status: CourierProviderStatus,
+  note: string | null,
+  occurredAt: string,
+  consignmentId: string | null = null,
+) {
+  return {
+    trackingCode,
+    ...(consignmentId ? { consignment_id: consignmentId } : {}),
+    status,
+    note,
+    occurredAt,
+    eventId: `${trackingCode}:${status}:${occurredAt}`,
+  };
 }
 
 export function demoWebhookSignature(rawBody: string, secret = DEMO_SECRET): string {

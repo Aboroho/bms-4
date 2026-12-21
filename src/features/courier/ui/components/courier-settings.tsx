@@ -3,13 +3,15 @@
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { FlaskConical, PlugZap, Save, Trash2, Webhook } from 'lucide-react';
+import { AlertTriangle, BookOpen, FlaskConical, PlugZap, Save, Trash2, Webhook } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { CopyButton } from '@/components/shared/copy-button';
+import { CourierWebhookGuide } from './courier-webhook-guide';
 import { clearCourierAccountAction, saveCourierAccountAction, testCourierConnectionAction } from '@/features/courier/server/actions';
 
 type CredentialField = {
@@ -40,6 +42,13 @@ type AccountView = {
   fields: Record<string, string | null>;
 } | null;
 
+export type CourierWebhookEndpointInfo = {
+  baseUrl: string | null;
+  source: string | null;
+  pathFor: Record<string, string>;
+  warnings: string[];
+};
+
 type ProviderState = {
   provider: ProviderInfo;
   account: AccountView;
@@ -56,12 +65,12 @@ export function CourierSettings({
   providers,
   effective,
   demoAllowed,
-  webhookPath,
+  webhook,
 }: {
   providers: ProviderState[];
   effective: { provider: string; name: string; source: string } | null;
   demoAllowed: boolean;
-  webhookPath: string;
+  webhook: CourierWebhookEndpointInfo;
 }) {
   const needsSetup = !effective || effective.source === 'demo';
   return (
@@ -84,14 +93,30 @@ export function CourierSettings({
                 {demoAllowed ? ' Development builds can fall back to the simulator.' : ''}
               </p>
             ) : null}
-            <p className="font-mono text-xs text-muted-foreground">Webhook endpoint pattern: {webhookPath}/&lt;provider&gt;</p>
+            <p className="text-xs text-muted-foreground">
+              Each provider card shows the exact address to register with that courier. It is built from the
+              deployment&apos;s canonical public base URL, never from the address this page was opened with.
+            </p>
           </div>
         </CardContent>
       </Card>
 
+      {/* The address a provider must call is configuration, not something to guess. */}
+      {webhook.warnings.length > 0 ? (
+        <div className="space-y-1 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm">
+          <p className="flex items-center gap-2 font-medium">
+            <AlertTriangle className="size-4 shrink-0 text-warning" aria-hidden />
+            Webhook address not ready
+          </p>
+          {webhook.warnings.map((warning) => (
+            <p key={warning} className="text-xs text-muted-foreground">{warning}</p>
+          ))}
+        </div>
+      ) : null}
+
       <div className="grid gap-4 lg:grid-cols-2">
         {providers.map((state) => (
-          <ProviderCard key={state.provider.id} state={state} demoAllowed={demoAllowed} />
+          <ProviderCard key={state.provider.id} state={state} demoAllowed={demoAllowed} webhook={webhook} />
         ))}
       </div>
     </div>
@@ -101,12 +126,25 @@ export function CourierSettings({
 const CORE_FIELDS = new Set(['apiKey', 'secretKey', 'baseUrl', 'webhookSecret', 'paymentApiPath']);
 const LEGACY_SECRET_FIELDS = new Set(['apiKey', 'secretKey', 'webhookSecret']);
 
-function ProviderCard({ state, demoAllowed }: { state: ProviderState; demoAllowed: boolean }) {
+function ProviderCard({
+  state,
+  demoAllowed,
+  webhook,
+}: {
+  state: ProviderState;
+  demoAllowed: boolean;
+  webhook: CourierWebhookEndpointInfo;
+}) {
   const router = useRouter();
+  const [guideOpen, setGuideOpen] = React.useState(false);
   const { provider, account } = state;
   const isDemo = provider.id === 'demo';
   const disabled = isDemo && !demoAllowed;
   const canBook = provider.capabilities.includes('booking');
+  const acceptsWebhooks = provider.capabilities.includes('webhooks');
+  const webhookEndpoint = acceptsWebhooks && webhook.baseUrl
+    ? `${webhook.baseUrl}${webhook.pathFor[provider.id] ?? `/api/courier/webhook/${provider.id}`}`
+    : null;
   const [isActive, setIsActive] = React.useState(state.isActive);
   const [isDefault, setIsDefault] = React.useState(state.isDefault);
   const [fieldValues, setFieldValues] = React.useState<Record<string, string>>({});
@@ -187,7 +225,38 @@ function ProviderCard({ state, demoAllowed }: { state: ProviderState; demoAllowe
         </CardTitle>
         <CardDescription>{provider.description}</CardDescription>
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-4">
+        {acceptsWebhooks ? (
+          <div className="space-y-2 rounded-lg border bg-muted/30 p-3">
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Webhook endpoint</p>
+            {webhookEndpoint ? (
+              <p className="flex flex-wrap items-center gap-2">
+                <span className="min-w-0 break-all font-mono text-xs">{webhookEndpoint}</span>
+                <CopyButton
+                  value={webhookEndpoint}
+                  label="Webhook endpoint"
+                  srLabel={`Copy the ${provider.name} webhook endpoint`}
+                  compact
+                />
+              </p>
+            ) : (
+              <p className="flex items-start gap-2 text-xs text-warning-foreground">
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                No public base URL is configured. Set <code className="font-mono">PUBLIC_BASE_URL</code> before
+                registering this address with the provider.
+              </p>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => setGuideOpen(true)}>
+                <BookOpen className="size-3.5" /> Webhook guide
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                Headers, retry rules, payload examples and the status table.
+              </span>
+            </div>
+          </div>
+        ) : null}
+
         <form onSubmit={save} className="space-y-3">
           {provider.credentialFields.map((field) => (
             <div key={field.key} className="space-y-1.5">
@@ -247,6 +316,15 @@ function ProviderCard({ state, demoAllowed }: { state: ProviderState; demoAllowe
           </div>
         </form>
       </CardContent>
+      {acceptsWebhooks ? (
+        <CourierWebhookGuide
+          open={guideOpen}
+          onOpenChange={setGuideOpen}
+          providerId={provider.id}
+          providerName={provider.name}
+          endpointUrl={webhookEndpoint}
+        />
+      ) : null}
     </Card>
   );
 }

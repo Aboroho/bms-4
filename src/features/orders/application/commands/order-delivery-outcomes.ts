@@ -19,7 +19,7 @@ export async function applyCourierDeliveryPolicy(
   tx: Tx,
   orderId: string,
   courierStatus: 'DELIVERED' | 'PARTIAL_DELIVERED' | 'RETURNED',
-  detail: { providerName: string; rawStatus: string; note?: string | null },
+  detail: { providerName: string; rawStatus: string; note?: string | null; courierEventId?: string | null },
 ): Promise<void> {
   const order = await tx.order.findUnique({
     where: { id: orderId },
@@ -56,7 +56,14 @@ export async function applyCourierDeliveryPolicy(
       data: { orderId: order.id, fromStatus: 'false', toStatus: 'true', scope: 'ATTENTION', reason, actorName: detail.providerName, isSystem: true },
     });
     await tx.orderDeliveryLog.create({
-      data: { orderId: order.id, event: 'DELIVERY_ATTENTION_RAISED', detail: reason, actorName: detail.providerName, isSystem: true },
+      data: {
+        orderId: order.id,
+        event: 'DELIVERY_ATTENTION_RAISED',
+        detail: reason,
+        actorName: detail.providerName,
+        isSystem: true,
+        courierEventId: detail.courierEventId ?? null,
+      },
     });
   }
   await tx.orderDeliveryLog.create({
@@ -66,6 +73,7 @@ export async function applyCourierDeliveryPolicy(
       detail: `${detail.rawStatus}${detail.note ? ` · ${detail.note}` : ''}`.slice(0, 1000),
       actorName: detail.providerName,
       isSystem: true,
+      courierEventId: detail.courierEventId ?? null,
     },
   });
   await recordActivity(tx, null, {
@@ -85,7 +93,15 @@ export async function setCourierStatusFromProvider(
   tx: Tx,
   orderId: string,
   courierStatus: CourierStatus,
-  detail: { note?: string | null; actorName?: string; isSystem?: boolean; trackingCode?: string | null; consignmentStatus?: string | null },
+  detail: {
+    note?: string | null;
+    actorName?: string;
+    isSystem?: boolean;
+    trackingCode?: string | null;
+    consignmentStatus?: string | null;
+    /** Courier webhook event this status came from, when it came from a webhook. */
+    courierEventId?: string | null;
+  },
 ): Promise<{ changed: boolean; needsSync: boolean }> {
   const order = await tx.order.findUnique({ where: { id: orderId }, select: { id: true, code: true, courierStatus: true, status: true } });
   if (!order) throw new NotFoundError('Order');
@@ -124,6 +140,7 @@ export async function setCourierStatusFromProvider(
         detail: detail.note ?? null,
         actorName: detail.actorName ?? 'Courier',
         isSystem: detail.isSystem ?? true,
+        courierEventId: detail.courierEventId ?? null,
       },
     });
     await enqueueEcommerceTrackingEvent(tx, order.id, `courier.${courierStatus.toLowerCase()}`);

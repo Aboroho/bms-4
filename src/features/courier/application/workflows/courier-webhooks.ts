@@ -1,93 +1,164 @@
 import 'server-only';
-import { createHash } from 'node:crypto';
+
 import type { Prisma } from '@prisma/client';
-import { prisma, type Tx } from '@/lib/db';
-import { withTransaction } from '@/lib/db-utils';
+import { prisma } from '@/lib/db';
 import { DomainError, ForbiddenError, NotFoundError } from '@/lib/errors';
-import { recordActivity } from '@/lib/activity';
-import { applyCourierDeliveryPolicy, setCourierStatusFromProvider } from '@/features/orders/server';
-import { canTransitionCourier } from '@/features/orders/shared';
 import { getProvider, hasCourierCapability, providerCredentials } from '@/integrations/courier';
 import { parseCourierWebhook, sanitizeCourierWebhookEvent, verifyCourierWebhook } from '@/integrations/courier/service';
-import { toCourierStatus } from '@/integrations/courier/status-map';
+import type { CourierCredentials, CourierWebhookEvent } from '@/integrations/courier/types';
 import { isCourierDemoAllowed } from '@/integrations/courier/demo';
 import { type SessionUser } from '@/lib/auth/session';
 import { getCourierWebhookEvent } from '../queries/courier-webhook-events';
 import { isUniqueConflict } from '../commands/book-consignment';
-import { eventMetadata, webhookTimestamp } from '../commands/courier-status-sync';
+import {
+  isRetryableWebhookResult,
+  rejectedCourierWebhookResult,
+  type CourierWebhookEventFacts,
+  type CourierWebhookResult,
+} from './courier-webhook-result';
+import { processStoredCourierEvent } from './courier-webhook-processing';
+import {
+  changeSummaryJson,
+  completeCourierWebhookRequest,
+  courierWebhookCredentialPresence,
+  recordCourierWebhookRetryAttempt,
+  sha256Hex,
+} from './courier-webhook-requests';
+
+export { findWebhookConsignment } from './courier-webhook-processing';
+export { isMismatchedWebhookResult, isRetryableWebhookResult, isUnmatchedWebhookResult } from './courier-webhook-result';
+export type { CourierWebhookChangeSummary, CourierWebhookResult } from './courier-webhook-result';
 
 /**
- * Public webhook entry point. Authentication is verified against the exact raw
- * request body before any event or payload is persisted.
+ * Public webhook entry point.
+ *
+ * Authentication is verified against the exact raw request body before any
+ * event is stored, and the provider event ID is the authoritative logical
+ * identity. The caller (see `courier-webhook-http.ts`) records one audit row per
+ * HTTP attempt around this function, so duplicates, rejections and retries are
+ * all visible without changing the processing rules here.
  */
 export async function processCourierWebhook(input: {
   provider: string;
   rawBody: string;
   headers: Headers;
   payload: unknown;
-}): Promise<WebhookResult> {
+}): Promise<CourierWebhookResult> {
   const providerId = input.provider.trim().toLowerCase();
   if (providerId === 'demo' && !isCourierDemoAllowed()) {
-    return { accepted: false, duplicate: false, reason: 'The demo courier is disabled outside development builds.', statusCode: 403 };
+    return rejectedCourierWebhookResult({
+      reason: 'The demo courier is disabled outside development builds.',
+      statusCode: 403,
+      errorCode: 'DEMO_DISABLED',
+    });
   }
   let provider: ReturnType<typeof getProvider>;
   try {
     provider = getProvider(providerId);
   } catch {
-    return { accepted: false, duplicate: false, reason: 'Unknown or unavailable courier provider.', statusCode: 404 };
+    return rejectedCourierWebhookResult({
+      reason: 'Unknown or unavailable courier provider.',
+      statusCode: 404,
+      errorCode: 'PROVIDER_UNKNOWN',
+    });
   }
   if (!hasCourierCapability(provider, 'webhooks')) {
-    return { accepted: false, duplicate: false, reason: `${provider.info.name} does not accept webhooks.`, statusCode: 404 };
+    return rejectedCourierWebhookResult({
+      reason: `${provider.info.name} does not accept webhooks.`,
+      statusCode: 404,
+      errorCode: 'PROVIDER_NO_WEBHOOKS',
+    });
   }
   const account = await prisma.courierAccount.findUnique({ where: { provider: providerId } });
   const credentials = providerCredentials(account, providerId);
+  const presence = courierWebhookCredentialPresence(input.headers);
+  const credentialsPresent = presence.authorizationProvided || presence.signatureProvided;
   if (!verifyCourierWebhook(provider, { headers: input.headers, rawBody: input.rawBody, credentials })) {
-    return { accepted: false, duplicate: false, reason: 'Webhook authentication failed.', statusCode: 401 };
+    return rejectedCourierWebhookResult({
+      reason: 'Webhook authentication failed.',
+      statusCode: 401,
+      errorCode: credentialsPresent ? 'SIGNATURE_INVALID' : 'CREDENTIALS_MISSING',
+      authentication: credentialsPresent ? 'INVALID_SIGNATURE' : 'MISSING_CREDENTIALS',
+    });
   }
   const parsed = parseCourierWebhook(provider, input.payload);
   if (!parsed) {
-    return { accepted: false, duplicate: false, reason: 'Webhook payload does not match a supported event shape.', statusCode: 400 };
+    return rejectedCourierWebhookResult({
+      reason: 'Webhook payload does not match a supported event shape.',
+      statusCode: 400,
+      errorCode: 'UNSUPPORTED_PAYLOAD',
+      authentication: 'VERIFIED',
+    });
   }
   const event = sanitizeCourierWebhookEvent(provider, parsed, credentials);
+  const facts: CourierWebhookEventFacts = {
+    providerEventId: event.providerEventId,
+    eventType: event.eventType,
+    rawStatus: event.status,
+    consignmentId: event.consignmentId,
+    invoice: event.invoice,
+  };
   const providerEventId = webhookEventId({ headers: input.headers, event, rawBody: input.rawBody, credentials });
-  const rawBodyHash = createHash('sha256').update(input.rawBody, 'utf8').digest('hex');
-  let stored = await prisma.courierEvent.findUnique({
-    where: { provider_providerEventId: { provider: providerId, providerEventId } },
-    select: { id: true, processed: true, processingResult: true, orderId: true },
+  const rawBodyHash = sha256Hex(input.rawBody);
+
+  const idempotencyConflict = await findIdempotencyConflict({
+    providerId,
+    idempotencyKey: input.headers.get('idempotency-key')?.trim() || null,
+    rawBodyHash,
   });
-  if (stored?.processed) {
-    return { accepted: true, duplicate: true, reason: stored.processingResult ?? 'Duplicate webhook already processed.', statusCode: 200, orderId: stored.orderId };
-  }
-  if (stored && isUnmatchedWebhookResult(stored.processingResult)) {
-    return { accepted: true, duplicate: true, reason: stored.processingResult, statusCode: 200, orderId: stored.orderId };
-  }
-  if (!stored) {
-    try {
-      stored = await prisma.courierEvent.create({
-        data: {
-          provider: providerId,
-          providerEventId,
-          eventType: event.eventType.slice(0, 60),
-          payload: event.payload as Prisma.InputJsonValue,
-          rawBodyHash,
-          signatureValid: true,
-          processed: false,
-        },
-        select: { id: true, processed: true, processingResult: true, orderId: true },
-      });
-    } catch (error) {
-      if (!isUniqueConflict(error)) throw error;
-      stored = await prisma.courierEvent.findUniqueOrThrow({
-        where: { provider_providerEventId: { provider: providerId, providerEventId } },
-        select: { id: true, processed: true, processingResult: true, orderId: true },
-      });
-      if (stored.processed || isUnmatchedWebhookResult(stored.processingResult)) {
-        return { accepted: true, duplicate: true, reason: stored.processingResult ?? 'Duplicate webhook already processed.', statusCode: 200, orderId: stored.orderId };
-      }
-    }
+  if (idempotencyConflict) {
+    /*
+     * A transport key must not turn a different payload into an ordinary
+     * duplicate: the attempt is retained, the event is stored unprocessed and
+     * flagged, and the provider gets a non-retryable conflict answer.
+     */
+    const conflict = `Conflict: the idempotency key was already used for a different body (request ${idempotencyConflict.id.slice(0, 12)}…, received ${idempotencyConflict.receivedAt.toISOString()}). Nothing was applied.`;
+    const stored = await storeCourierEvent({ providerId, providerEventId, event, rawBodyHash });
+    await prisma.courierEvent.update({
+      where: { id: stored.id },
+      data: {
+        processingResult: conflict.slice(0, 500),
+        processed: false,
+        eventType: event.eventType.slice(0, 60),
+        rawStatus: event.status?.slice(0, 80) ?? null,
+        consignmentId: event.consignmentId?.slice(0, 80) ?? null,
+        invoice: event.invoice?.slice(0, 80) ?? null,
+        trackingCode: event.trackingCode?.slice(0, 80) ?? null,
+      },
+    });
+    return {
+      accepted: false,
+      duplicate: false,
+      reason: conflict,
+      statusCode: 409,
+      outcome: 'CONFLICT',
+      authentication: 'VERIFIED',
+      errorCode: 'IDEMPOTENCY_KEY_REUSED',
+      eventId: stored.id,
+      event: facts,
+      orderId: stored.orderId,
+      changes: { note: conflict },
+    };
   }
 
-  return processStoredCourierEvent({ storedEventId: stored.id, providerId, provider, event });
+  let stored = await findStoredEvent(providerId, providerEventId);
+  if (stored) {
+    const existing = duplicateWebhookResult(stored, facts);
+    if (existing) return existing;
+  }
+  if (!stored) {
+    stored = await storeCourierEvent({ providerId, providerEventId, event, rawBodyHash });
+    const existing = duplicateWebhookResult(stored, facts);
+    if (existing) return existing;
+  }
+
+  const outcome = await processStoredCourierEvent({
+    storedEventId: stored.id,
+    providerId,
+    provider,
+    event,
+  });
+  return { ...outcome, eventId: outcome.eventId ?? stored.id, event: outcome.event ?? facts };
 }
 
 /** Retry a previously authenticated event after staff have linked its parcel. */
@@ -99,7 +170,7 @@ export async function retryCourierWebhookEvent(user: SessionUser, eventId: strin
   if (!stored) throw new NotFoundError('Courier event');
   if (!stored.signatureValid) throw new DomainError('An event without valid authentication cannot be replayed.', 'WEBHOOK_UNTRUSTED');
   if (stored.processed) throw new DomainError('This courier event has already been applied.', 'WEBHOOK_ALREADY_PROCESSED');
-  if (!isUnmatchedWebhookResult(stored.processingResult) && stored.processingResult !== null) {
+  if (!isRetryableWebhookResult(stored.processingResult) && stored.processingResult !== null) {
     throw new DomainError('This courier event is not in a retryable state.', 'WEBHOOK_NOT_RETRYABLE');
   }
   const provider = getProvider(stored.provider);
@@ -109,297 +180,174 @@ export async function retryCourierWebhookEvent(user: SessionUser, eventId: strin
   const parsed = parseCourierWebhook(provider, stored.payload);
   if (!parsed) throw new DomainError('The stored courier event no longer matches its provider format.', 'WEBHOOK_INVALID_EVENT');
   const event = sanitizeCourierWebhookEvent(provider, parsed, credentials);
-  const outcome = await processStoredCourierEvent({
-    storedEventId: stored.id,
-    providerId: stored.provider,
-    provider,
-    event,
-    allowUnmatchedRetry: true,
-    actor: user,
+
+  const attemptId = await recordCourierWebhookRetryAttempt({
+    provider: stored.provider,
+    authentication: 'VERIFIED',
+    courierEventId: stored.id,
   });
-  if (!outcome.accepted) throw new DomainError(outcome.reason ?? 'Courier event retry failed.', 'WEBHOOK_RETRY_REJECTED');
-  return { orderId: outcome.orderId ?? null };
+  const startedAt = new Date();
+  try {
+    const outcome = await processStoredCourierEvent({
+      storedEventId: stored.id,
+      providerId: stored.provider,
+      provider,
+      event,
+      allowUnmatchedRetry: true,
+      actor: user,
+    });
+    if (!outcome.accepted) throw new DomainError(outcome.reason ?? 'Courier event retry failed.', 'WEBHOOK_RETRY_REJECTED');
+    await completeCourierWebhookRequest(attemptId, {
+      outcome: outcome.outcome,
+      httpStatus: 200,
+      authentication: 'VERIFIED',
+      message: outcome.reason,
+      courierEventId: stored.id,
+      orderId: outcome.orderId,
+      changeSummary: changeSummaryJson(outcome.changes),
+      processingStartedAt: startedAt,
+      processingFinishedAt: new Date(),
+      durationMs: Date.now() - startedAt.getTime(),
+    });
+    return { orderId: outcome.orderId ?? null };
+  } catch (error) {
+    await completeCourierWebhookRequest(attemptId, {
+      outcome: 'FAILED',
+      httpStatus: 500,
+      authentication: 'VERIFIED',
+      message: 'The stored event could not be replayed.',
+      errorCode: error instanceof DomainError ? error.code : 'RETRY_FAILED',
+      courierEventId: stored.id,
+      processingStartedAt: startedAt,
+      processingFinishedAt: new Date(),
+      durationMs: Date.now() - startedAt.getTime(),
+    }).catch(() => undefined);
+    throw error;
+  }
 }
 
-/**
- * Applies a courier webhook. Idempotent on (provider, providerEventId): a retried
- * delivery is recorded once and the second call reports it was a duplicate.
- * Unknown tracking codes are stored as unprocessed events rather than dropped, so
- * a mis-keyed parcel can be investigated.
+/*
+ * Provider event ids are authoritative. A caller-supplied transport key must
+ * never make the same provider event apply twice under a different identifier,
+ * and a credential must never end up inside a stored identifier.
  */
-type WebhookResult = {
-  accepted: boolean;
-  duplicate: boolean;
-  reason: string | null;
-  statusCode: number;
-  orderId?: string | null;
-};
-
 function webhookEventId(input: {
   headers: Headers;
-  event: import('@/integrations/courier/types').CourierWebhookEvent;
+  event: CourierWebhookEvent;
   rawBody: string;
-  credentials: import('@/integrations/courier/types').CourierCredentials;
+  credentials: CourierCredentials;
 }): string {
   const idempotencyKey = input.headers.get('idempotency-key')?.trim();
-  // Provider event ids are authoritative. A caller-supplied transport key must
-  // never make the same provider event apply twice under a different identifier.
   const source = input.event.providerEventId || idempotencyKey || input.rawBody;
   const containsCredential = [input.credentials.apiKey, input.credentials.secretKey, input.credentials.baseUrl, input.credentials.webhookSecret, input.credentials.paymentApiPath, ...Object.values(input.credentials.fields ?? {})]
     .some((secret) => Boolean(secret && source.includes(secret)));
   if (!containsCredential && source.length <= 120 && /^[\w.:/-]+$/.test(source)) return source;
-  return createHash('sha256').update(source).digest('hex');
+  return sha256Hex(source);
 }
 
-async function findWebhookConsignment(
-  tx: Tx,
-  provider: string,
-  event: import('@/integrations/courier/types').CourierWebhookEvent,
-) {
-  const identifiers: Prisma.CourierConsignmentWhereInput[] = [];
-  if (event.invoice) identifiers.push({ order: { is: { code: event.invoice } } });
-  if (event.consignmentId) identifiers.push({ consignmentId: event.consignmentId });
-  if (event.trackingCode) identifiers.push({ trackingCode: event.trackingCode });
-  if (identifiers.length === 0) return null;
-  // Every identifier supplied by the courier must agree. OR matching could
-  // attach a stale tracking code to an unrelated invoice's order.
-  return tx.courierConsignment.findFirst({
-    where: { provider, AND: identifiers },
-    select: { id: true, orderId: true, status: true, metadata: true },
+type StoredEventRow = { id: string; processed: boolean; processingResult: string | null; orderId: string | null };
+
+async function findStoredEvent(provider: string, providerEventId: string): Promise<StoredEventRow | null> {
+  return prisma.courierEvent.findUnique({
+    where: { provider_providerEventId: { provider, providerEventId } },
+    select: { id: true, processed: true, processingResult: true, orderId: true },
   });
 }
 
-function isUnmatchedWebhookResult(value: string | null): boolean {
-  return Boolean(value?.startsWith('Unmatched:'));
+/**
+ * Stores the authenticated logical event exactly once. Two deliveries can
+ * create the same identity at the same time; the unique constraint decides and
+ * the loser re-reads the winner.
+ */
+async function storeCourierEvent(input: {
+  providerId: string;
+  providerEventId: string;
+  event: CourierWebhookEvent;
+  rawBodyHash: string;
+}): Promise<StoredEventRow> {
+  try {
+    return await prisma.courierEvent.create({
+      data: {
+        provider: input.providerId,
+        providerEventId: input.providerEventId,
+        eventType: input.event.eventType.slice(0, 60),
+        payload: input.event.payload as Prisma.InputJsonValue,
+        rawBodyHash: input.rawBodyHash,
+        rawStatus: input.event.status?.slice(0, 80) ?? null,
+        consignmentId: input.event.consignmentId?.slice(0, 80) ?? null,
+        invoice: input.event.invoice?.slice(0, 80) ?? null,
+        trackingCode: input.event.trackingCode?.slice(0, 80) ?? null,
+        providerOccurredAt: parseProviderTimestamp(input.event.occurredAt),
+        signatureValid: true,
+        processed: false,
+      },
+      select: { id: true, processed: true, processingResult: true, orderId: true },
+    });
+  } catch (error) {
+    if (!isUniqueConflict(error)) throw error;
+    return prisma.courierEvent.findUniqueOrThrow({
+      where: { provider_providerEventId: { provider: input.providerId, providerEventId: input.providerEventId } },
+      select: { id: true, processed: true, processingResult: true, orderId: true },
+    });
+  }
 }
 
-/** Applies an authenticated, already-durable event. */
-async function processStoredCourierEvent(input: {
-  storedEventId: string;
+function parseProviderTimestamp(value: string | null | undefined): Date | null {
+  if (!value) return null;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+/** Already-applied and already-retained events are answered, never re-applied. */
+function duplicateWebhookResult(stored: StoredEventRow, facts: CourierWebhookEventFacts): CourierWebhookResult | null {
+  if (stored.processed) {
+    return {
+      accepted: true,
+      duplicate: true,
+      reason: stored.processingResult ?? 'Duplicate webhook already processed.',
+      statusCode: 200,
+      outcome: 'DUPLICATE',
+      authentication: 'VERIFIED',
+      errorCode: null,
+      eventId: stored.id,
+      event: facts,
+      orderId: stored.orderId,
+      changes: null,
+    };
+  }
+  if (isRetryableWebhookResult(stored.processingResult)) {
+    return {
+      accepted: true,
+      duplicate: true,
+      reason: stored.processingResult,
+      statusCode: 200,
+      outcome: 'UNMATCHED',
+      authentication: 'VERIFIED',
+      errorCode: null,
+      eventId: stored.id,
+      event: facts,
+      orderId: stored.orderId,
+      changes: null,
+    };
+  }
+  return null;
+}
+
+async function findIdempotencyConflict(input: {
   providerId: string;
-  provider: ReturnType<typeof getProvider>;
-  event: import('@/integrations/courier/types').CourierWebhookEvent;
-  allowUnmatchedRetry?: boolean;
-  actor?: SessionUser;
-}): Promise<WebhookResult> {
-  return withTransaction(async (tx) => {
-    const retryConditions: Prisma.CourierEventWhereInput[] = [{ processingResult: null }];
-    if (input.allowUnmatchedRetry) retryConditions.push({ processingResult: { startsWith: 'Unmatched:' } });
-    const claim = await tx.courierEvent.updateMany({
-      where: { id: input.storedEventId, processed: false, OR: retryConditions },
-      data: { processingResult: 'processing' },
-    });
-    if (claim.count === 0) {
-      const latest = await tx.courierEvent.findUniqueOrThrow({
-        where: { id: input.storedEventId },
-        select: { processed: true, processingResult: true, orderId: true },
-      });
-      if (latest.processed || isUnmatchedWebhookResult(latest.processingResult)) {
-        return {
-          accepted: true,
-          duplicate: true,
-          reason: latest.processingResult ?? 'Duplicate webhook already processed.',
-          statusCode: 200,
-          orderId: latest.orderId,
-        };
-      }
-      throw new DomainError('Webhook processing is already in progress. Retry this event.', 'WEBHOOK_RETRY');
-    }
-
-    const matchedConsignment = await findWebhookConsignment(tx, input.providerId, input.event);
-    const nextStatus = input.event.status ? toCourierStatus(input.event.normalizedStatus ?? 'unknown') : null;
-    let result = `Recorded ${input.event.eventType} notification.`;
-    let orderId: string | null = null;
-    let processed = true;
-    const eventKind = input.event.eventType.trim().toLowerCase();
-
-    if (matchedConsignment) {
-      // Different provider event IDs can arrive concurrently. Lock the parcel
-      // and order before reading the saved timestamp/status so a stale event is
-      // checked against the latest committed webhook, not a racing snapshot.
-      await tx.$queryRaw`SELECT "id" FROM "CourierConsignment" WHERE "id" = ${matchedConsignment.id} FOR UPDATE`;
-      await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${matchedConsignment.orderId} FOR UPDATE`;
-      const consignment = await tx.courierConsignment.findUniqueOrThrow({
-        where: { id: matchedConsignment.id },
-        select: { id: true, orderId: true, status: true, metadata: true },
-      });
-      orderId = consignment.orderId;
-      const order = await tx.order.findUnique({
-        where: { id: consignment.orderId },
-        select: { id: true, code: true, storeId: true, courierStatus: true },
-      });
-      if (eventKind === 'delivery_status' && order && input.event.status && nextStatus) {
-        // An active parcel may still report after its exchange replacement is
-        // cancelled. Preserve provider facts and any review signal on the
-        // courier dimension; user-initiated courier actions are guarded above,
-        // and this path never reopens the order or its cancelled lines.
-        const rawPayload = eventMetadata(input.event.payload);
-        const metadata = eventMetadata(consignment.metadata);
-        const incomingAt = webhookTimestamp(input.event.occurredAt);
-        const previousAt = typeof metadata.latestDeliveryStatusAt === 'string'
-          ? webhookTimestamp(metadata.latestDeliveryStatusAt)
-          : null;
-        const sameTimeDifferentStatus = Boolean(
-          incomingAt && previousAt && incomingAt.getTime() === previousAt.getTime() &&
-          typeof metadata.rawStatus === 'string' && metadata.rawStatus !== input.event.status,
-        );
-        const ambiguousTerminalCorrectionWithoutTime = !incomingAt &&
-          ['DELIVERED', 'RETURNED'].includes(order.courierStatus) &&
-          ['DELIVERED', 'RETURNED'].includes(nextStatus) && order.courierStatus !== nextStatus;
-        const outOfOrder = Boolean(
-          (incomingAt && previousAt && incomingAt.getTime() < previousAt.getTime()) ||
-          sameTimeDifferentStatus || ambiguousTerminalCorrectionWithoutTime,
-        );
-        const unrecognizedStatus = input.event.normalizedStatus === null || input.event.normalizedStatus === 'unknown';
-        const allowed = canTransitionCourier(order.courierStatus, nextStatus);
-        const applied = !unrecognizedStatus && !outOfOrder && allowed && order.courierStatus !== nextStatus
-          ? await setCourierStatusFromProvider(tx, order.id, nextStatus, {
-              note: input.event.note,
-              actorName: input.provider.info.name,
-              isSystem: true,
-              trackingCode: input.event.trackingCode,
-              consignmentStatus: input.event.status,
-            })
-          : { changed: false, needsSync: false };
-        const codAmount = rawPayload.cod_amount;
-        const deliveryCharge = rawPayload.delivery_charge;
-        const nextMetadata = outOfOrder
-          ? {
-              ...metadata,
-              lastOutOfOrderDeliveryReport: { status: input.event.status, occurredAt: input.event.occurredAt },
-            }
-          : {
-              ...metadata,
-              invoice: input.event.invoice ?? metadata.invoice ?? order.code,
-              rawStatus: input.event.status,
-              normalizedStatus: input.event.normalizedStatus ?? 'unknown',
-              latestDeliveryStatusAt: input.event.occurredAt,
-              ...(codAmount !== undefined ? { reportedCodAmount: codAmount } : {}),
-              ...(deliveryCharge !== undefined ? { reportedDeliveryCharge: deliveryCharge } : {}),
-              ...(rawPayload.return_status !== undefined ? { returnStatus: rawPayload.return_status } : {}),
-            };
-        await tx.courierConsignment.update({
-          where: { id: consignment.id },
-          data: {
-            ...(!outOfOrder ? { status: input.event.status } : {}),
-            metadata: nextMetadata as Prisma.InputJsonValue,
-          },
-        });
-
-        if (outOfOrder || unrecognizedStatus || !allowed) {
-          const conflict = outOfOrder
-            ? `${input.provider.info.name} sent a stale or unordered delivery event (${input.event.status} at ${input.event.occurredAt ?? 'unknown time'}); the current courier status ${order.courierStatus} was preserved.`
-            : unrecognizedStatus
-              ? `${input.provider.info.name} reported an unrecognized courier status "${input.event.status}". The raw status was retained and staff review is required.`
-              : `${input.provider.info.name} reports ${input.event.status}; the courier workflow does not allow it from ${order.courierStatus}. The current courier status was preserved.`;
-          await tx.order.update({
-            where: { id: order.id },
-            data: { courierSyncStatus: 'REQUIRED', courierSyncNote: conflict, version: { increment: 1 } },
-          });
-          result = outOfOrder
-            ? `Out-of-order courier event stored but not applied; ${order.courierStatus} remains current.`
-            : unrecognizedStatus
-              ? `Unknown courier status stored but not applied; ${order.courierStatus} remains current and needs review.`
-              : `Courier transition conflict stored but not applied; ${order.courierStatus} remains current.`;
-          await recordActivity(tx, input.actor ?? null, {
-            module: 'orders',
-            action: outOfOrder ? 'COURIER_WEBHOOK_OUT_OF_ORDER' : unrecognizedStatus ? 'COURIER_STATUS_UNKNOWN' : 'COURIER_SYNC_CONFLICT',
-            entityType: 'Order',
-            entityId: order.id,
-            entityRef: order.code,
-            storeId: order.storeId,
-            reason: conflict,
-            beforeData: { courierStatus: order.courierStatus },
-            afterData: { courierStatus: order.courierStatus, reportedStatus: nextStatus, rawStatus: input.event.status, occurredAt: input.event.occurredAt },
-          });
-        } else if (!applied.changed) {
-          result = `Status ${input.event.status} recorded; no courier status change was needed.`;
-        } else {
-          result = `Courier status moved to ${nextStatus}; external status is ${input.event.status}.`;
-        }
-        if (!outOfOrder && !unrecognizedStatus && allowed && ['PARTIAL_DELIVERED', 'DELIVERED', 'RETURNED'].includes(nextStatus)) {
-          await applyCourierDeliveryPolicy(tx, order.id, nextStatus as 'DELIVERED' | 'PARTIAL_DELIVERED' | 'RETURNED', {
-            providerName: input.provider.info.name,
-            rawStatus: input.event.status,
-            note: input.event.note,
-          });
-        }
-      } else if (eventKind === 'tracking_update') {
-        const metadata = eventMetadata(consignment.metadata);
-        await tx.courierConsignment.update({
-          where: { id: consignment.id },
-          data: {
-            metadata: {
-              ...metadata,
-              ...(input.event.note ? { latestTrackingMessage: input.event.note } : {}),
-              ...(input.event.occurredAt ? { latestTrackingAt: input.event.occurredAt } : {}),
-            } as Prisma.InputJsonValue,
-          },
-        });
-        const occurredAt = webhookTimestamp(input.event.occurredAt);
-        if (input.event.note) {
-          await tx.orderDeliveryLog.create({
-            data: {
-              orderId: consignment.orderId,
-              event: 'COURIER_TRACKING_UPDATE',
-              detail: input.event.note.slice(0, 1000),
-              actorName: input.provider.info.name,
-              isSystem: true,
-              ...(occurredAt ? { createdAt: occurredAt } : {}),
-            },
-          });
-        }
-        result = input.event.note ? 'Tracking message appended to the order history.' : 'Tracking update stored; it did not include a message.';
-      } else if (eventKind === 'consignment_update') {
-        const rawPayload = eventMetadata(input.event.payload);
-        const changed = Array.isArray(rawPayload.changed) ? rawPayload.changed.filter((value): value is string => typeof value === 'string') : [];
-        const metadata = eventMetadata(consignment.metadata);
-        await tx.courierConsignment.update({
-          where: { id: consignment.id },
-          data: {
-            metadata: {
-              ...metadata,
-              latestConsignmentUpdate: rawPayload.values ?? rawPayload,
-              latestConsignmentUpdateAt: input.event.occurredAt,
-              changedCourierFields: changed,
-            } as Prisma.InputJsonValue,
-          },
-        });
-        if (order && changed.length > 0) {
-          const note = `${input.provider.info.name} changed courier-side fields: ${changed.join(', ')}. Review the courier event; internal customer details were not overwritten.`;
-          await tx.order.update({ where: { id: order.id }, data: { courierSyncStatus: 'REQUIRED', courierSyncNote: note } });
-          result = `Courier-side changes recorded for staff review: ${changed.join(', ')}.`;
-          await tx.orderDeliveryLog.create({
-            data: { orderId: order.id, event: 'COURIER_CONSIGNMENT_UPDATE', detail: result, actorName: input.provider.info.name, isSystem: true },
-          });
-        }
-      }
-    } else {
-      result = 'Unmatched: webhook stored for staff review; no courier consignment matched all supplied identifiers.';
-      processed = false;
-    }
-
-    await tx.courierEvent.update({
-      where: { id: input.storedEventId },
-      data: {
-        orderId,
-        eventType: input.event.eventType.slice(0, 60),
-        normalizedStatus: nextStatus,
-        processingResult: result.slice(0, 500),
-        processed,
-        processedAt: processed ? new Date() : null,
-      },
-    });
-    if (input.actor) {
-      await recordActivity(tx, input.actor, {
-        module: 'settings',
-        action: 'COURIER_WEBHOOK_RETRIED',
-        entityType: 'CourierEvent',
-        entityId: input.storedEventId,
-        entityRef: input.event.providerEventId,
-        afterData: { result, orderId },
-      });
-    }
-    return { accepted: true, duplicate: false, reason: result, statusCode: 200, orderId };
+  idempotencyKey: string | null;
+  rawBodyHash: string;
+}): Promise<{ id: string; receivedAt: Date } | null> {
+  if (!input.idempotencyKey) return null;
+  return prisma.courierWebhookRequest.findFirst({
+    where: {
+      provider: input.providerId,
+      idempotencyKey: input.idempotencyKey,
+      // Only rows that kept their body can be compared; an oversize attempt
+      // stored no bytes and cannot prove a different payload.
+      rawBodyHash: { not: input.rawBodyHash },
+    },
+    orderBy: { receivedAt: 'asc' },
+    select: { id: true, receivedAt: true },
   });
 }

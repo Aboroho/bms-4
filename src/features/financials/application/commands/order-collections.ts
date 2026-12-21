@@ -8,6 +8,7 @@ import { recordActivity } from '@/lib/activity';
 import { computeCollectableAmount, inStoreDeliveryChargeViolation } from '@/features/financials/domain/order-financials';
 import { COURIER_COD_RATE, courierCodCharge, courierNetReceived, isCancelledProviderStatus, normalizeProviderStatus } from '@/features/financials/domain/courier-money';
 import { recalculateOrderFinancials } from '@/features/financials/application/workflows/recalculation';
+import { courierWebhookDeliveryChargeKey } from '@/features/financials/domain/courier-charge-keys';
 
 /**
  * Collection and charge writes.
@@ -407,6 +408,16 @@ export async function syncCourierConsignmentFinancials(tx: Tx, orderId: string, 
     };
     if (existingDelivery) await tx.orderCharge.update({ where: { id: existingDelivery.id }, data });
     else await tx.orderCharge.create({ data: { ...data, orderId } });
+    // A courier webhook may have recorded the same fee before this payment was
+    // reconciled. The authoritative payment row replaces it instead of stacking
+    // a second delivery charge on the order.
+    await tx.orderCharge.deleteMany({
+      where: {
+        orderId,
+        chargeType: 'COURIER_DELIVERY',
+        sourceKey: courierWebhookDeliveryChargeKey(input.providerId, input.consignmentId),
+      },
+    });
     if (overriding && input.actor) {
       await recordActivity(tx, input.actor, {
         module: 'payments',

@@ -29,7 +29,7 @@ export async function bookConsignment(
     note?: string | null;
     consignmentId?: string | null;
   },
-): Promise<{ trackingCode: string | null; invoice: string; provider: string }> {
+): Promise<{ trackingCode: string | null; consignmentId: string | null; invoice: string; provider: string }> {
   const prepared = await prepareCourierBooking(user, input);
   let result: import('@/integrations/courier/types').CourierBookingResult;
   try {
@@ -39,7 +39,12 @@ export async function bookConsignment(
     throw error;
   }
   await safelyPersistBooking(user, prepared, result);
-  return { trackingCode: result.trackingCode, invoice: result.invoice, provider: prepared.resolved.provider.info.id };
+  return {
+    trackingCode: result.trackingCode,
+    consignmentId: result.consignmentId ?? input.consignmentId ?? null,
+    invoice: result.invoice,
+    provider: prepared.resolved.provider.info.id,
+  };
 }
 
 export async function bookConsignmentsBulk(

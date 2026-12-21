@@ -4,6 +4,8 @@ import { prisma } from '@/lib/db';
 import { courierConfigurationSummary, resolveCourierForOrder } from '@/integrations/courier';
 import { isCourierDemoAllowed } from '@/integrations/courier/demo';
 import { type SessionUser } from '@/lib/auth/session';
+import { COURIER_WEBHOOK_ENDPOINT_PREFIX } from '@/features/courier/application/workflows/courier-webhook-requests';
+import { courierWebhookEndpointView } from '@/features/courier/infrastructure/webhook-endpoint';
 
 export type CourierSettingsView = Awaited<ReturnType<typeof courierConfigurationSummary>>;
 
@@ -35,7 +37,8 @@ export async function getCourierSettings(user: SessionUser) {
     })),
     demoAllowed: isCourierDemoAllowed(),
     effective: resolved ? { provider: resolved.provider.info.id, name: resolved.provider.info.name, source: resolved.source } : null,
-    webhookPath: '/api/courier/webhook',
+    webhookPath: COURIER_WEBHOOK_ENDPOINT_PREFIX,
+    webhookEndpoint: courierWebhookEndpointView(summary.map((entry) => entry.provider.id)),
     canManage: user.isAdministrator,
   };
 }

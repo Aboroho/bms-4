@@ -958,7 +958,7 @@ describe('atomic exchange replacement workflow', () => {
 
     // A live carrier may still report on its parcel after exchange cancellation.
     // Keep that external fact current, but never revive the cancelled order/lines.
-    const event = demoWebhookPayload(booking.trackingCode!, 'delivered', 'Carrier delivered after cancellation', new Date().toISOString());
+    const event = demoWebhookPayload(booking.trackingCode!, 'delivered', 'Carrier delivered after cancellation', new Date().toISOString(), booking.consignmentId);
     const rawBody = JSON.stringify(event);
     const report = await processCourierWebhook({
       provider: 'demo',

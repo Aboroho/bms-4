@@ -182,11 +182,6 @@ const ORDER_DETAIL_SELECT = {
       lines: { orderBy: [{ position: 'asc' }, { id: 'asc' }], select: { id: true, sku: true, quantity: true, status: true } },
     },
   },
-  courierEvents: {
-    orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
-    take: 100,
-    select: { id: true, provider: true, providerEventId: true, eventType: true, normalizedStatus: true, processed: true, signatureValid: true, receivedAt: true, processedAt: true },
-  },
   ecommerceOrder: {
     select: {
       id: true,

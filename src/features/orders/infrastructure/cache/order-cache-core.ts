@@ -282,7 +282,7 @@ function isOrderAggregate(value: unknown, expectedId: string): value is Record<s
   if (value.ecommerceOrder !== null && (!isRecord(value.ecommerceOrder) || !isRecord(value.ecommerceOrder.site) || typeof value.ecommerceOrder.site.id !== 'string')) return false;
   const boundedCollections = [
     'statusHistory', 'deliveries', 'refunds', 'returnEntries', 'exchangeLinks', 'exchangeLinksAsNew',
-    'paymentAssociations', 'exchangeOrders', 'courierEvents', 'ecommerceTrackingLogs', 'ecommerceTrackingEvents',
+    'paymentAssociations', 'exchangeOrders', 'ecommerceTrackingLogs', 'ecommerceTrackingEvents',
   ];
   if (!boundedCollections.every((field) => Array.isArray(value[field]))) return false;
   const exchangeOrders = value.exchangeOrders;

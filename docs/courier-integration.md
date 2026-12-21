@@ -35,6 +35,42 @@ A booking retry must not create a second provider parcel. For Steadfast the inte
 - `POST /api/courier/webhook/{provider}` validates a signature against the exact raw body. Body is capped at 256 KiB; malformed JSON and oversized events are rejected. Events are deduplicated by provider/event ID and retained with adapter-redacted payload and raw-body hash.
 - Manual status refresh is rate-limited by service policy (the UI note indicates once per minute); webhooks are preferred for live provider updates.
 
+## Webhook address and per-provider setup
+
+The address staff hand to a provider is always **`{base}/api/courier/webhook/{provider}`**, where `{base}` comes from configuration — `PUBLIC_BASE_URL`, falling back to `BETTER_AUTH_URL`. It is never inferred from the incoming request `Host` header, because a spoofed header would otherwise print a hostile URL on the settings screen. When neither variable is set, or the configured value is not an absolute public HTTPS origin, **Courier settings** shows a plain warning instead of an address; nothing is guessed.
+
+Courier settings shows each webhook-capable provider's absolute endpoint as a copyable value next to a **Webhook guide** dialog. The guide documents, per provider:
+
+- the exact endpoint and HTTP method,
+- the headers the provider sends (and which of them carry credentials),
+- the signature scheme used to verify the raw body,
+- the acknowledgement semantics (2xx accepted/duplicate, 4xx won't be fixed by retrying, 409 idempotency conflict, 5xx retry),
+- the payload shapes the adapter understands, including the status vocabulary.
+
+Credentials shown in the guide are placeholders; secret values are never rendered.
+
+## Webhook audit trail
+
+Every HTTP attempt that reaches the route is recorded, not only the ones that change an order. The record is created **before** the body is trusted, so rejected traffic is auditable too.
+
+Two levels are kept deliberately separate:
+
+- **`CourierEvent`** — one row per provider event identity (provider + provider event ID). This preserves retry/dedupe semantics: a repeated delivery never applies the same business change twice.
+- **`CourierWebhookRequest`** — one row per HTTP attempt, including duplicates, rejections and staff retries. Rejected or duplicated deliveries therefore stay individually visible instead of collapsing into the logical event.
+
+Each attempt keeps: provider, endpoint, method, content type, user agent, idempotency key, content length and observed body bytes, remote IP (only when the proxy is trusted — see `COURIER_WEBHOOK_TRUST_PROXY`), the allowlisted and redacted header set, authentication result plus "credentials were provided" flags, body hash, JSON-parsed flag and parse error, provider event/consignment/invoice identifiers, links to the logical event and order, outcome, HTTP status, human-readable message, error code, a structured change summary, and processing start/finish/duration.
+
+Raw material handling:
+
+- The **exact received bytes** are stored (also used for signature verification) and hashed with SHA-256. A raw body is never re-serialized from the parsed JSON, so what was signed is what is kept.
+- A body over the 256 KiB cap is discarded and the attempt records `bodyTruncated` plus the observed size rather than storing the payload.
+- Credential-bearing headers are redacted; header names are allowlisted.
+- Stored raw bodies, headers and provider payloads are readable only with the dedicated `courier.webhooks.raw` permission (administrators always can). Ordinary settings access shows the attempt metadata and a message explaining the restriction.
+
+**Courier settings → Webhook history** lists attempts newest-first with filters for provider, result, authentication, event type and a search over consignment, invoice, order and event identifiers, plus cursor pagination. A row expands to the full attempt detail and, where permitted, the raw body, headers and payload. A staff retry replays one stored event; the retry itself is audited as another attempt with HTTP method `RETRY`.
+
+Order detail shows the courier tracking timeline lazily (loaded when the courier tab section is opened, paged by cursor), merging provider events with courier-related delivery-log entries without duplicating the same webhook event.
+
 ## Payment reconciliation and ancillary capabilities
 
 Courier payment APIs return batch-level payment snapshots plus consignment rows and courier-specific deductions. The Payments service validates and normalizes those values, saves the latest unmatched consignment details with the payment, and creates order associations only for an exact provider-plus-consignment-ID match. Unmatched rows are review-only: they do not create local orders or enter order financial totals. Resync replaces the saved unmatched snapshot. The feature lives at **`/courier-payment`** (the internal module and its permission keys keep the `payments` name; old `/payments` links are permanently redirected).
@@ -70,5 +106,7 @@ Some adapters may additionally expose fraud-check data, balance, parcel states, 
 
 - The live Steadfast integration has not been exercised against a real account. Verify credentials, API base URL, webhook behavior, provider account limits, and payment response shape in a controlled deployment before go-live.
 - Only Steadfast is implemented as a live provider. Other courier workflows are manual.
-- Courier webhook route is intentionally public at the transport level but requires the provider signature; protect the secret and monitor rejected/duplicate events.
+- Courier webhook route is intentionally public at the transport level but requires the provider signature; protect the secret and monitor rejected/duplicate events in **Courier settings → Webhook history**.
+- Configure `PUBLIC_BASE_URL` (or `BETTER_AUTH_URL`) in every deployment: it is the only source of the webhook address shown to staff. Set `COURIER_WEBHOOK_TRUST_PROXY=true` only behind a trusted reverse proxy, since it decides whether the recorded remote IP is meaningful.
+- The webhook audit table grows with traffic and keeps request bodies for successful as well as rejected attempts; plan retention/archival for high-volume deployments.
 - Keep exception/response payload logging redacted; never place keys or full personal data in client-visible errors.

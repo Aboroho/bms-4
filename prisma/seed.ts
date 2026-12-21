@@ -77,7 +77,16 @@ async function main() {
   });
   await synchronizeRolePermissions(adminRole.id, PERMISSIONS.map((permission) => permission.key));
 
-  const managerKeys = PERMISSIONS.filter((permission) => !permission.adminOnly && permission.key !== 'orders.status.override').map((permission) => permission.key);
+  /*
+   * Store Manager runs day-to-day operations. Two grants are deliberately not
+   * seeded: overriding internal order status, and revealing raw courier webhook
+   * bodies (customer data, credentials-adjacent transport detail). An
+   * administrator can still grant the raw-data permission to a custom role.
+   */
+  const managerExcludedKeys = new Set<string>(['orders.status.override', 'courier.webhooks.raw']);
+  const managerKeys = PERMISSIONS
+    .filter((permission) => !permission.adminOnly && !managerExcludedKeys.has(permission.key))
+    .map((permission) => permission.key);
   const rackPermissionKeys = [
     'inventory.racks.view', 'inventory.racks.manage', 'inventory.racks.in', 'inventory.racks.out', 'inventory.racks.transfer',
   ];

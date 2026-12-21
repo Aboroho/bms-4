@@ -100,6 +100,7 @@ export type PermissionKey =
   | 'roles.manage'
   | 'employees.manage'
   | 'settings.manage'
+  | 'courier.webhooks.raw'
   | 'activity.view'
   | 'ecommerce.view'
   | 'ecommerce.playground'
@@ -235,6 +236,10 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'roles.manage', label: 'Manage roles & permissions', group: 'Administration', adminOnly: false },
   { key: 'employees.manage', label: 'Manage employees', group: 'Administration', adminOnly: false },
   { key: 'settings.manage', label: 'Manage settings', group: 'Administration', adminOnly: false },
+  // Raw courier webhook bodies, headers and provider payloads. Deliberately
+  // separate from ordinary settings access: an operator who reviews courier
+  // activity must not automatically read retained request material.
+  { key: 'courier.webhooks.raw', label: 'Reveal raw courier webhook bodies and headers', group: 'Administration', adminOnly: false },
   { key: 'pos.settings', label: 'Manage POS printing settings', group: 'Administration', adminOnly: false },
   { key: 'activity.view', label: 'View activity history', group: 'Administration', adminOnly: false },
 

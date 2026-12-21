@@ -1352,6 +1352,7 @@ model InventoryMovement {
    */
   /**
    * /**
+   * /**
    * Typed line references deliberately restrict deletes and updates: a document
    * line holding movements is history and is never removed or detached.
    */
@@ -1786,6 +1787,7 @@ model Order {
   returnEntries              ReturnEntry[]
   deliveries                 OrderDeliveryLog[]
   courierEvents              CourierEvent[]
+  courierWebhookRequests     CourierWebhookRequest[]
   notifications              Notification[]
   ecommerceOrder             EcommerceOrder?
   ecommerceIdempotencyRecord EcommerceIdempotencyRecord?
@@ -1914,17 +1916,22 @@ model OrderStatusHistory {
 }
 
 model OrderDeliveryLog {
-  id        String   @id @default(cuid())
-  orderId   String
-  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  event     String   @db.VarChar(60)
-  detail    String?  @db.VarChar(1000)
-  actorId   String?
-  actorName String?  @db.VarChar(150)
-  isSystem  Boolean  @default(false)
-  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  id             String        @id @default(cuid())
+  orderId        String
+  order          Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  event          String        @db.VarChar(60)
+  detail         String?       @db.VarChar(1000)
+  actorId        String?
+  actorName      String?       @db.VarChar(150)
+  isSystem       Boolean       @default(false)
+  /// Courier webhook event that produced this entry, so one provider event is
+  /// never shown twice alongside its own delivery-history record.
+  courierEventId String?
+  courierEvent   CourierEvent? @relation(fields: [courierEventId], references: [id], onDelete: SetNull)
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
 
   @@index([orderId])
+  @@index([courierEventId])
 }
 
 // ---------------------------------------------------------------------------
@@ -2064,26 +2071,127 @@ model CourierConsignment {
   @@index([trackingCode])
 }
 
+/// The authenticated logical provider event. One row per provider event identity;
+/// repeated HTTP deliveries of the same event are separate CourierWebhookRequest
+/// rows so retries, duplicates and rejected attempts stay individually auditable.
 model CourierEvent {
-  id               String    @id @default(cuid())
-  provider         String    @db.VarChar(40)
-  providerEventId  String    @db.VarChar(120)
-  orderId          String?
-  order            Order?    @relation(fields: [orderId], references: [id])
-  eventType        String    @db.VarChar(60)
-  normalizedStatus String?   @db.VarChar(40)
+  id                 String    @id @default(cuid())
+  provider           String    @db.VarChar(40)
+  providerEventId    String    @db.VarChar(120)
+  orderId            String?
+  order              Order?    @relation(fields: [orderId], references: [id])
+  eventType          String    @db.VarChar(60)
+  normalizedStatus   String?   @db.VarChar(40)
+  /// Provider status text exactly as received, so the raw fact survives normalization.
+  rawStatus          String?   @db.VarChar(80)
+  /// Provider parcel identifiers captured at receive time for search and review.
+  consignmentId      String?   @db.VarChar(80)
+  invoice            String?   @db.VarChar(80)
+  trackingCode       String?   @db.VarChar(80)
+  /// Timestamp the provider reported for the event, not the time we received it.
+  providerOccurredAt DateTime? @db.Timestamptz(3)
   /// Provider payload after adapter-owned credential redaction; rawBodyHash fingerprints the signed bytes.
-  payload          Json
-  rawBodyHash      String?   @db.VarChar(64)
-  processingResult String?   @db.VarChar(500)
-  processed        Boolean   @default(false)
-  signatureValid   Boolean   @default(true)
-  receivedAt       DateTime  @default(now()) @db.Timestamptz(3)
-  processedAt      DateTime? @db.Timestamptz(3)
+  payload            Json
+  rawBodyHash        String?   @db.VarChar(64)
+  processingResult   String?   @db.VarChar(500)
+  processed          Boolean   @default(false)
+  signatureValid     Boolean   @default(true)
+  receivedAt         DateTime  @default(now()) @db.Timestamptz(3)
+  processedAt        DateTime? @db.Timestamptz(3)
+
+  requests     CourierWebhookRequest[]
+  deliveryLogs OrderDeliveryLog[]
 
   @@unique([provider, providerEventId])
   @@index([orderId])
   @@index([receivedAt])
+  @@index([provider, receivedAt])
+  @@index([processed])
+  @@index([consignmentId])
+  @@index([invoice])
+}
+
+/// One HTTP delivery attempt on a courier webhook endpoint — including attempts
+/// rejected before an event could be parsed (bad signature, malformed or
+/// oversized body, unknown provider). Large raw data is isolated here so the
+/// event row and order lists stay cheap to read.
+model CourierWebhookRequest {
+  id                    String                @id @default(cuid())
+  provider              String                @db.VarChar(40)
+  /// Route the request arrived on, e.g. /api/courier/webhook/steadfast.
+  endpoint              String                @db.VarChar(160)
+  /// POST for a provider delivery, RETRY for a staff-initiated replay.
+  httpMethod            String                @db.VarChar(10)
+  contentType           String?               @db.VarChar(150)
+  userAgent             String?               @db.VarChar(300)
+  idempotencyKey        String?               @db.VarChar(200)
+  /// Only filled when the deployment declares the proxy trustworthy.
+  remoteIp              String?               @db.VarChar(64)
+  contentLength         Int?
+  /// Allowlisted transport headers with credentials removed.
+  headers               Json?
+  authentication        WebhookAuthentication @default(NOT_CHECKED)
+  /// Which credentials the adapter looked for, never their values.
+  authorizationProvided Boolean               @default(false)
+  signatureProvided     Boolean               @default(false)
+  /// Exact request bytes. Never rebuilt from the parsed payload; null when the
+  /// body was refused (oversize) before it was buffered.
+  rawBody               String?
+  rawBodyHash           String?               @db.VarChar(64)
+  bodyTruncated         Boolean               @default(false)
+  bodyBytes             Int?
+  jsonParsed            Boolean               @default(false)
+  parseError            String?               @db.VarChar(500)
+  providerEventId       String?               @db.VarChar(120)
+  eventType             String?               @db.VarChar(60)
+  consignmentId         String?               @db.VarChar(80)
+  invoice               String?               @db.VarChar(80)
+  courierEventId        String?
+  courierEvent          CourierEvent?         @relation(fields: [courierEventId], references: [id], onDelete: SetNull)
+  orderId               String?
+  order                 Order?                @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  outcome               WebhookRequestOutcome @default(PENDING)
+  httpStatus            Int                   @default(0)
+  /// Human-readable result or rejection reason (no credentials, no payload dump).
+  message               String?               @db.VarChar(500)
+  errorCode             String?               @db.VarChar(60)
+  /// Structured before/after facts produced by processing.
+  changeSummary         Json?
+  processingStartedAt   DateTime?             @db.Timestamptz(3)
+  processingFinishedAt  DateTime?             @db.Timestamptz(3)
+  durationMs            Int?
+  receivedAt            DateTime              @default(now()) @db.Timestamptz(3)
+  createdAt             DateTime              @default(now()) @db.Timestamptz(3)
+
+  @@index([provider, receivedAt])
+  @@index([receivedAt])
+  @@index([outcome, receivedAt])
+  @@index([courierEventId])
+  @@index([orderId])
+  @@index([providerEventId])
+  @@index([idempotencyKey])
+  @@index([consignmentId])
+  @@index([invoice])
+}
+
+/// Result of the adapter's authentication step for one request attempt.
+enum WebhookAuthentication {
+  NOT_CHECKED
+  VERIFIED
+  INVALID_SIGNATURE
+  MISSING_CREDENTIALS
+}
+
+/// Lifecycle of one webhook request attempt. PENDING means the receiver never
+/// finished recording (for example an interrupted process).
+enum WebhookRequestOutcome {
+  PENDING
+  PROCESSED
+  DUPLICATE
+  UNMATCHED
+  CONFLICT
+  REJECTED
+  FAILED
 }
 
 model CourierStatusOverride {

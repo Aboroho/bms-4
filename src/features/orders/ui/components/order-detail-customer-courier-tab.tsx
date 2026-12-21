@@ -12,6 +12,7 @@ import { formatDateTime } from '@/lib/dates';
 import { CopyButton } from '@/components/shared/copy-button';
 import { formatPhone } from '@/lib/validation/phone';
 import { Row } from './order-detail-tab-row';
+import { OrderCourierTracking } from '@/features/courier/ui/components/order-courier-tracking';
 
 export function OrderDetailCustomerCourierTab({
   user,
@@ -151,6 +152,12 @@ export function OrderDetailCustomerCourierTab({
               canDispatch={user.isAdministrator || user.permissions.has('orders.mark_dispatched')}
               canSync={canManageCourier}
             />
+          ) : null}
+
+          {/* Loaded on demand: the courier timeline is not part of the initial
+              order payload, so this section stays fast on a phone. */}
+          {order.courierStatus !== 'NOT_BOOKED' || order.consignment ? (
+            <OrderCourierTracking orderId={order.id} />
           ) : null}
         </TabsContent>
   );

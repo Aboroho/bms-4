@@ -18,7 +18,7 @@ export async function simulateDemoCourierTick(user: SessionUser, orderId: string
   if (!isCourierDemoAllowed()) throw new DomainError('The demo courier only runs in development builds.', 'DEMO_FORBIDDEN');
   const consignment = await prisma.courierConsignment.findFirst({
     where: { orderId, provider: 'demo' },
-    select: { trackingCode: true, submittedAt: true, orderId: true, order: { select: { storeId: true, status: true, isExchange: true } } },
+    select: { consignmentId: true, trackingCode: true, submittedAt: true, orderId: true, order: { select: { storeId: true, status: true, isExchange: true } } },
   });
   if (!consignment?.trackingCode) throw new DomainError('This order has no demo consignment.', 'NO_CONSIGNMENT');
   if (!canAccessStore(user, consignment.order.storeId)) throw new ForbiddenError('You do not have access to that order.');
@@ -33,7 +33,7 @@ export async function simulateDemoCourierTick(user: SessionUser, orderId: string
   );
   let applied: string | null = 'The demo parcel has not moved yet — its route has no event beyond booking.';
   for (const stop of stops) {
-    const payload = demoWebhookPayload(consignment.trackingCode, stop.status, stop.note, stop.at);
+    const payload = demoWebhookPayload(consignment.trackingCode, stop.status, stop.note, stop.at, consignment.consignmentId);
     const outcome = await processCourierWebhook({
       provider: 'demo',
       rawBody: JSON.stringify(payload),

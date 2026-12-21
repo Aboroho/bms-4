@@ -355,8 +355,8 @@ describe('booking concurrency', () => {
   it('applies exactly one of two identical webhook deliveries received at the same time', async () => {
     const order = await makeOrder();
     await prisma.order.update({ where: { id: order.id }, data: { status: 'CONFIRMED' } });
-    const { trackingCode } = await bookConsignment(admin, bookInput(order.id));
-    const body = demoWebhookPayload(trackingCode!, 'delivered', 'Delivered', new Date().toISOString());
+    const { trackingCode, consignmentId } = await bookConsignment(admin, bookInput(order.id));
+    const body = demoWebhookPayload(trackingCode!, 'delivered', 'Delivered', new Date().toISOString(), consignmentId);
 
     const results = await Promise.allSettled([
       processCourierWebhook({ provider: 'demo', ...signedDemoRequest(body) }),
@@ -376,10 +376,10 @@ describe('webhooks', () => {
   it('is idempotent: a retried delivery applies once and is reported as a duplicate', async () => {
     const order = await makeOrder();
     await prisma.order.update({ where: { id: order.id }, data: { status: 'CONFIRMED' } });
-    const { trackingCode } = await bookConsignment(admin, bookInput(order.id));
+    const { trackingCode, consignmentId } = await bookConsignment(admin, bookInput(order.id));
 
     const body = {
-      ...demoWebhookPayload(trackingCode!, 'delivered', 'Delivered to the customer', new Date().toISOString()),
+      ...demoWebhookPayload(trackingCode!, 'delivered', 'Delivered to the customer', new Date().toISOString(), consignmentId),
       apiKey: 'demo-key',
     };
     const signed = signedDemoRequest(body);
@@ -433,11 +433,13 @@ describe('webhooks', () => {
     const order = await makeOrder();
     await prisma.order.update({ where: { id: order.id }, data: { status: 'CONFIRMED' } });
     const lateTrackingCode = 'DEMO-LATE-MATCH-123';
-    const body = demoWebhookPayload(lateTrackingCode, 'delivered', 'Delivered after manual linking', '2026-05-01T10:00:00.000Z');
+    const lateConsignmentId = unique('DEMO-LATE');
+    const body = demoWebhookPayload(lateTrackingCode, 'delivered', 'Delivered after manual linking', '2026-05-01T10:00:00.000Z', lateConsignmentId);
     const received = await processCourierWebhook({ provider: 'demo', ...signedDemoRequest(body) });
     expect(received).toMatchObject({ accepted: true, duplicate: false });
 
-    await bookConsignment(admin, bookInput(order.id));
+    // Matching is by provider consignment ID; the tracking code must agree too.
+    await bookConsignment(admin, { ...bookInput(order.id), consignmentId: lateConsignmentId });
     await prisma.courierConsignment.update({ where: { orderId: order.id }, data: { trackingCode: lateTrackingCode } });
     const event = await prisma.courierEvent.findFirstOrThrow({ where: { provider: 'demo' } });
     const retried = await retryCourierWebhookEvent(admin, event.id);
@@ -450,21 +452,21 @@ describe('webhooks', () => {
   it('preserves and audits stale courier events after a newer status has been applied', async () => {
     const order = await makeOrder();
     await prisma.order.update({ where: { id: order.id }, data: { status: 'CONFIRMED' } });
-    const { trackingCode } = await bookConsignment(admin, bookInput(order.id));
+    const { trackingCode, consignmentId } = await bookConsignment(admin, bookInput(order.id));
 
     const transitAt = '2026-12-01T09:00:00.000Z';
     const deliveredAt = '2026-12-01T10:00:00.000Z';
     const first = await processCourierWebhook({
       provider: 'demo',
-      ...signedDemoRequest(demoWebhookPayload(trackingCode!, 'in_transit', 'In transit', transitAt)),
+      ...signedDemoRequest(demoWebhookPayload(trackingCode!, 'in_transit', 'In transit', transitAt, consignmentId)),
     });
     expect(first.accepted).toBe(true);
     await processCourierWebhook({
       provider: 'demo',
-      ...signedDemoRequest(demoWebhookPayload(trackingCode!, 'delivered', 'Delivered', deliveredAt)),
+      ...signedDemoRequest(demoWebhookPayload(trackingCode!, 'delivered', 'Delivered', deliveredAt, consignmentId)),
     });
 
-    const stalePayload = demoWebhookPayload(trackingCode!, 'in_transit', 'Late transit report', '2026-12-01T08:00:00.000Z');
+    const stalePayload = demoWebhookPayload(trackingCode!, 'in_transit', 'Late transit report', '2026-12-01T08:00:00.000Z', consignmentId);
     const stale = await processCourierWebhook({ provider: 'demo', ...signedDemoRequest(stalePayload) });
     expect(stale).toMatchObject({ accepted: true, duplicate: false });
     const duplicate = await processCourierWebhook({ provider: 'demo', ...signedDemoRequest(stalePayload) });
@@ -491,12 +493,12 @@ describe('webhooks', () => {
   it('flags a conflicting status instead of forcing an impossible courier move', async () => {
     const order = await makeOrder();
     await prisma.order.update({ where: { id: order.id }, data: { status: 'CONFIRMED' } });
-    const { trackingCode } = await bookConsignment(admin, bookInput(order.id));
+    const { trackingCode, consignmentId } = await bookConsignment(admin, bookInput(order.id));
 
     // IN_TRANSIT cannot follow DELIVERED under the matrix; the report is audited,
     // but it must not overwrite the current courier status.
     await prisma.order.update({ where: { id: order.id }, data: { courierStatus: 'DELIVERED' } });
-    const body = demoWebhookPayload(trackingCode!, 'in_transit', 'Out of the hub', new Date().toISOString());
+    const body = demoWebhookPayload(trackingCode!, 'in_transit', 'Out of the hub', new Date().toISOString(), consignmentId);
     const result = await processCourierWebhook({ provider: 'demo', ...signedDemoRequest(body) });
     expect(result.accepted).toBe(true);
 
