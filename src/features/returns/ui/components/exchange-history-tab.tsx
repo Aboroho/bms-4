@@ -5,6 +5,7 @@ import { ArrowLeftRight, CornerUpLeft, ExternalLink } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { StatusBadge } from '@/components/shared/status-badge';
+import { formatMoney } from '@/lib/money';
 
 type LinkedLine = {
   id: string;
@@ -18,7 +19,18 @@ type LinkedLine = {
   outstanding: number;
 };
 
-type RelatedOrder = { id: string; code: string; status: string; lines: LinkedLine[] };
+/** A replacement item with the price it was sold for on the exchange order. */
+type ExchangeItem = {
+  id: string;
+  sku: string;
+  productTitle: string;
+  variantLabel: string | null;
+  quantity: number;
+  unitPrice: string;
+  lineTotal: string;
+};
+
+type RelatedOrder = { id: string; code: string; status: string; lines: LinkedLine[]; exchangeItems?: ExchangeItem[] };
 
 /** Direct parent and direct replacement orders only; no traversal of the wider exchange chain. */
 export function ExchangeHistoryTab({
@@ -71,6 +83,30 @@ function RelatedOrderCard({ order, direction }: { order: RelatedOrder; direction
         </div>
         <StatusBadge status={order.status} />
       </div>
+      {direction === 'replacement' && order.exchangeItems && order.exchangeItems.length > 0 ? (
+        <div className="rounded border bg-muted/20 px-2.5 py-2 text-xs">
+          <p className="font-medium">
+            Exchange items
+            <span className="ml-1 font-normal text-muted-foreground">· sold price on this replacement order</span>
+          </p>
+          <ul className="mt-1 space-y-1">
+            {order.exchangeItems.map((item) => (
+              <li key={item.id} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                <span className="min-w-0 break-words">
+                  {item.productTitle}
+                  {item.variantLabel ? <span className="text-muted-foreground"> · {item.variantLabel}</span> : null}
+                  <span className="ml-1 font-mono text-[11px] text-muted-foreground">{item.sku}</span>
+                </span>
+                <span className="shrink-0 tabular-nums">
+                  {formatMoney(item.unitPrice)} each
+                  {item.quantity > 1 ? <span className="text-muted-foreground"> · {item.quantity} = {formatMoney(item.lineTotal)}</span> : null}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1 text-muted-foreground">The replacement item&apos;s own selling price — not the original item&apos;s price or cost.</p>
+        </div>
+      ) : null}
       {order.lines.length === 0 ? (
         <p className="text-xs text-muted-foreground">No direct source-quantity details are available for this historical link.</p>
       ) : (

@@ -17,6 +17,7 @@ import { InvoicePrintButton } from '@/features/pos/ui/components//invoice-print-
 import { PRE_DISPATCH_STATUSES } from '@/features/orders/shared';
 import { getOrderTitle, loadOrderDetailPage } from '@/features/orders/server';
 import { OrderDetailTabs } from '@/features/orders/ui/components/order-detail-tabs';
+import { OrderNextSteps } from '@/features/orders/ui/components//order-next-steps';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
@@ -45,6 +46,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     canEditLineItems,
     canResolveAttention,
     canRecordDelivery,
+    canCancelExchange,
     showFullOrderEdit,
     catalogueOptions,
     returns,
@@ -192,6 +194,33 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         }
       />
 
+      {/*
+        A confirmed order's forward action is the courier handoff. It is promoted
+        here, above the tabs, with the other valid order-status moves beside it;
+        both run through the existing booking and status workflows.
+      */}
+      {!isCancelledExchange ? (
+        <OrderNextSteps
+          orderId={order.id}
+          orderCode={order.code}
+          status={order.status}
+          version={order.version}
+          canChangeStatus={canChangeStatus}
+          canOverride={canOverride}
+          canBook={canManageCourier}
+          booked={order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment)}
+          consignmentCancelled={Boolean(order.consignment?.cancelledAt) || order.courierStatus === 'CANCELLED'}
+          isExchange={order.isExchange}
+          bookingDefaults={{
+            recipientName: order.customerName,
+            recipientPhone: order.customerPhone ?? '',
+            recipientAddress: defaultRecipientAddress,
+            codAmount: codDue.toFixed(2),
+          }}
+          providerOptions={courierOptions}
+        />
+      ) : null}
+
       {canManageOrderLabels || orderLabels.length > 0 ? (
         <OrderLabelManager orderId={order.id} orderCode={order.code} labels={orderLabels} canManage={canManageOrderLabels} />
       ) : null}
@@ -258,6 +287,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         canEditOrder={canEditOrder}
         canEditLineItems={canEditLineItems}
         canRecordDelivery={canRecordDelivery}
+        canCancelExchange={canCancelExchange}
         catalogueOptions={catalogueOptions}
         returns={returns}
         returnStores={returnStores}

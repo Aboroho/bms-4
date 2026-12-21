@@ -29,9 +29,11 @@ test.describe('Courier booking (demo provider)', () => {
     await page.goto(`/orders/${orderId}`);
     await changeOrderStatusViaUi(page, 'Confirmed');
 
-    // Booking is only offered from Confirmed onward (canBookNow).
+    // Booking is only offered from Confirmed onward. It now appears twice — the
+    // prominent next step at the top of the page and the courier card — and both
+    // open the same form, so the first one is the one to use here.
     await openOrderSection(page, /customer & courier/i);
-    const sendButton = page.getByRole('button', { name: /send to courier/i });
+    const sendButton = page.getByRole('button', { name: /send to courier/i }).first();
     await expect(sendButton).toBeVisible({ timeout: 10_000 });
 
     const consignmentId = `E2E-CMP-${Date.now().toString().slice(-9)}`;

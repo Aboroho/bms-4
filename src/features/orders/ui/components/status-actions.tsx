@@ -12,6 +12,45 @@ import { changeOrderStatusAction, overridePreviewAction, stockShortagesAction } 
 import { allowedOrderTransitions, isManualOrderStatus, ORDER_STATUS_LABELS } from '@/features/orders/domain/policies/order-status.policy';
 import type { OrderStatus } from '@prisma/client';
 
+/*
+ * Moves that have dedicated, audited workflows (quantity-level delivery, return
+ * receipt, exchange linking, Ready Parcel packaging) rather than being generic
+ * order-status edits. Neither the menu nor the next-step strip may offer them.
+ */
+const DERIVED_ONLY_STATUSES = new Set<OrderStatus>([
+  'PACKAGED',
+  'DELIVERED',
+  'PARTIALLY_DELIVERED',
+  'RETURN_PROCESSING',
+  'RETURNED',
+  'DAMAGED',
+  'EXCHANGE_PROCESSING',
+  'PARTIALLY_EXCHANGED',
+  'EXCHANGED',
+  'MIXED',
+]);
+
+/**
+ * The valid forward moves for the next-step strip.
+ *
+ * Same matrix and the same exclusions as the menu, minus the two entries that
+ * already have their own control there: moving back to Pending only un-confirms
+ * the order, and cancelling has a dedicated destructive confirmation.
+ */
+export function suggestedOrderStatuses(
+  currentStatus: OrderStatus,
+  options: { booked?: boolean; isExchange?: boolean } = {},
+): OrderStatus[] {
+  return allowedOrderTransitions(currentStatus).filter((status) =>
+    status !== 'PENDING' &&
+    status !== 'CANCELLED' &&
+    status !== 'READY_TO_DISPATCH' &&
+    !DERIVED_ONLY_STATUSES.has(status) &&
+    !(status === 'DISPATCHED' && !options.booked) &&
+    !(options.booked && status === 'CONFIRMED'),
+  );
+}
+
 /**
  * Status menu built from the transition matrix. Transitions that change stock
  * explain the effect before they run. Dispatch is offered from Ready to
@@ -29,6 +68,7 @@ export function OrderStatusActions({
   isExchange = false,
   booked = false,
   consignmentCancelled = false,
+  layout = 'menu',
 }: {
   orderId: string;
   currentStatus: OrderStatus;
@@ -40,6 +80,12 @@ export function OrderStatusActions({
   booked?: boolean;
   /** The courier booking was cancelled, so dispatch is refused until a live parcel is booked. */
   consignmentCancelled?: boolean;
+  /**
+   * `menu` is the full "Change status" dropdown (override targets included).
+   * `suggestions` renders the valid forward transitions as inline buttons for the
+   * next-step strip, and shares the same confirmation dialog and stock checks.
+   */
+  layout?: 'menu' | 'suggestions';
 }) {
   const router = useRouter();
   const [target, setTarget] = React.useState<OrderStatus | null>(null);
@@ -58,20 +104,6 @@ export function OrderStatusActions({
   } | null>(null);
   const allStatuses = Object.keys(ORDER_STATUS_LABELS) as OrderStatus[];
   const rawAllowed = allowedOrderTransitions(currentStatus);
-  // These moves have dedicated, audited workflows (quantity-level delivery,
-  // return receipt, exchange linking) and are not generic status edits.
-  const derivedOnly = new Set<OrderStatus>([
-    'PACKAGED',
-    'DELIVERED',
-    'PARTIALLY_DELIVERED',
-    'RETURN_PROCESSING',
-    'RETURNED',
-    'DAMAGED',
-    'EXCHANGE_PROCESSING',
-    'PARTIALLY_EXCHANGED',
-    'EXCHANGED',
-    'MIXED',
-  ]);
   // Dispatch appears only with a live booking. Ready-to-dispatch needs the
   // explicit pending-rack-out warning; Packaged posts its ledger movement but
   // must not create another rack-out or deduct rack stock.
@@ -83,7 +115,7 @@ export function OrderStatusActions({
    */
   const allowed = rawAllowed.filter((status) =>
     status !== 'READY_TO_DISPATCH' &&
-    !derivedOnly.has(status) &&
+    !DERIVED_ONLY_STATUSES.has(status) &&
     !(status === 'DISPATCHED' && !dispatchOffered) &&
     !(isExchange && status === 'CANCELLED') &&
     !(booked && (status === 'PENDING' || status === 'CONFIRMED')),
@@ -102,6 +134,15 @@ export function OrderStatusActions({
       !(isExchange && status === 'CANCELLED'),
   );
   const reasonRequired = Boolean(target) && (target === 'CANCELLED' || overrideMode);
+  /*
+   * The next-step strip offers the moves that take the order forward. Moving back
+   * to Pending only un-confirms it, and cancelling already has its own destructive
+   * confirmation beside this strip, so neither is repeated here. Both stay in the
+   * full menu, which remains the complete list.
+   */
+  const suggestions = layout === 'suggestions'
+    ? suggestedOrderStatuses(currentStatus, { booked, isExchange })
+    : [];
 
   const submit = () => {
     if (!target) return;
@@ -152,6 +193,7 @@ export function OrderStatusActions({
   };
 
   if (!canChangeStatus) return null;
+  if (layout === 'suggestions' && suggestions.length === 0) return null;
 
   /*
    * What the move does to stock, in the ledger's own terms (policy §9).
@@ -189,25 +231,89 @@ export function OrderStatusActions({
 
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button size="sm" variant="default" className="w-full gap-2 sm:w-auto">
-            Change status <ChevronDown className="size-3.5" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-60">
-          <DropdownMenuLabel>Allowed next steps</DropdownMenuLabel>
-          {allowed.length === 0 ? <DropdownMenuItem disabled>No further transitions</DropdownMenuItem> : null}
-          {allowed.map((status) => (
-            <DropdownMenuItem
+      {layout === 'menu' ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button size="sm" variant="default" className="w-full gap-2 sm:w-auto">
+              Change status <ChevronDown className="size-3.5" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-60">
+            <DropdownMenuLabel>Allowed next steps</DropdownMenuLabel>
+            {allowed.length === 0 ? <DropdownMenuItem disabled>No further transitions</DropdownMenuItem> : null}
+            {allowed.map((status) => (
+              <DropdownMenuItem
+                key={status}
+                onSelect={() => {
+                  setTarget(status);
+                  setOverrideMode(false);
+                  setReason('');
+                  setRackOutConfirmed(false);
+                  setShortages(null);
+                  const requiresStockCheck = status === 'CONFIRMED' || (currentStatus === 'PRE_ORDER' && status !== 'CANCELLED');
+                  if (requiresStockCheck) {
+                    setChecking(true);
+                    void stockShortagesAction({ orderId }).then((response) => {
+                      setChecking(false);
+                      if (response.ok) setShortages(response.data.shortages);
+                    });
+                  }
+                }}
+              >
+                {ORDER_STATUS_LABELS[status]}
+              </DropdownMenuItem>
+            ))}
+            {canOverride && unavailable.length > 0 ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>Administrator override</DropdownMenuLabel>
+                {unavailable.map((status) => (
+                  <DropdownMenuItem
+                    key={status}
+                    variant="destructive"
+                    onSelect={() => {
+                      setTarget(status);
+                      setOverrideMode(true);
+                      setReason('');
+                      setRackOutConfirmed(false);
+                      setShortages(null);
+                      setPreview(null);
+                      const requiresStockCheck = currentStatus === 'PRE_ORDER' && status !== 'CANCELLED';
+                      setChecking(requiresStockCheck);
+                      if (requiresStockCheck) {
+                        void stockShortagesAction({ orderId }).then((response) => {
+                          setChecking(false);
+                          if (response.ok) setShortages(response.data.shortages);
+                        });
+                      }
+                      void overridePreviewAction({ orderId, target: status }).then((response) => {
+                        if (response.ok) setPreview(response.data);
+                      });
+                    }}
+                  >
+                    Force {ORDER_STATUS_LABELS[status]}
+                  </DropdownMenuItem>
+                ))}
+              </>
+            ) : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          {suggestions.map((status) => (
+            <Button
               key={status}
-              onSelect={() => {
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
                 setTarget(status);
                 setOverrideMode(false);
                 setReason('');
                 setRackOutConfirmed(false);
                 setShortages(null);
-                const requiresStockCheck = status === 'CONFIRMED' || (currentStatus === 'PRE_ORDER' && status !== 'CANCELLED');
+                // Suggestions never include cancellation, so any pre-order move here is an advance.
+                const requiresStockCheck = status === 'CONFIRMED' || currentStatus === 'PRE_ORDER';
                 if (requiresStockCheck) {
                   setChecking(true);
                   void stockShortagesAction({ orderId }).then((response) => {
@@ -218,43 +324,10 @@ export function OrderStatusActions({
               }}
             >
               {ORDER_STATUS_LABELS[status]}
-            </DropdownMenuItem>
+            </Button>
           ))}
-          {canOverride && unavailable.length > 0 ? (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuLabel>Administrator override</DropdownMenuLabel>
-              {unavailable.map((status) => (
-                <DropdownMenuItem
-                  key={status}
-                  variant="destructive"
-                  onSelect={() => {
-                    setTarget(status);
-                    setOverrideMode(true);
-                    setReason('');
-                    setRackOutConfirmed(false);
-                    setShortages(null);
-                    setPreview(null);
-                    const requiresStockCheck = currentStatus === 'PRE_ORDER' && status !== 'CANCELLED';
-                    setChecking(requiresStockCheck);
-                    if (requiresStockCheck) {
-                      void stockShortagesAction({ orderId }).then((response) => {
-                        setChecking(false);
-                        if (response.ok) setShortages(response.data.shortages);
-                      });
-                    }
-                    void overridePreviewAction({ orderId, target: status }).then((response) => {
-                      if (response.ok) setPreview(response.data);
-                    });
-                  }}
-                >
-                  Force {ORDER_STATUS_LABELS[status]}
-                </DropdownMenuItem>
-              ))}
-            </>
-          ) : null}
-        </DropdownMenuContent>
-      </DropdownMenu>
+        </div>
+      )}
 
       <ResponsiveDialog mobileDefaultHeight={0.58}
         open={Boolean(target)}

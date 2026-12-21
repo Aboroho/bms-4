@@ -18,6 +18,35 @@ import { getCatalogueOptions } from '@/features/catalogue/server';
 import { hasOrderStatusOverride } from '@/lib/permissions';
 import { POST_DISPATCH_ORDER_STATUSES, RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/features/orders/shared';
 
+/**
+ * A replacement item on the linked exchange order, with the price it was sold
+ * for. This is the exchange item's own money — never the returned item's price
+ * and never either item's cost.
+ */
+export type ExchangeItem = {
+  id: string;
+  sku: string;
+  productTitle: string;
+  variantLabel: string | null;
+  quantity: number;
+  unitPrice: string;
+  lineTotal: string;
+};
+
+function exchangeItemsFromOrderLines(
+  lines: ReadonlyArray<{ id: string; sku: string; productTitle: string; variantLabel: string | null; quantity: number; unitPrice: { toFixed: (digits: number) => string }; lineTotal: { toFixed: (digits: number) => string } }>,
+): ExchangeItem[] {
+  return lines.map((line) => ({
+    id: line.id,
+    sku: line.sku,
+    productTitle: line.productTitle,
+    variantLabel: line.variantLabel,
+    quantity: line.quantity,
+    unitPrice: line.unitPrice.toFixed(2),
+    lineTotal: line.lineTotal.toFixed(2),
+  }));
+}
+
 function humanize(status: string) {
   return status
     .replaceAll('_', ' ')
@@ -92,6 +121,9 @@ export async function loadOrderDetailPage(id: string) {
   const canEditLineItems = !isCancelledExchange && (hasCourierStatus ? user.isAdministrator : canEditOrder);
   const canResolveAttention = !isCancelledExchange && (user.isAdministrator || canResolveDeliveryAttention(user.permissions));
   const canRecordDelivery = !isCancelledExchange && (user.isAdministrator || user.permissions.has('returns.delivery_result'));
+  // Sending an exchange-processing line back to Delivered cancels the linked
+  // replacement order, which needs both exchange management and order cancelling.
+  const canCancelExchange = !isCancelledExchange && can('exchanges.manage') && can('orders.cancel');
   // Use the focused editor for booked orders; the full form is intentionally
   // hidden because it cannot preserve a live courier booking.
   const showFullOrderEdit = canEditOrder && !hasDispatchedHistory;
@@ -282,6 +314,8 @@ export async function loadOrderDetailPage(id: string) {
         storeId: string;
         storeName: string;
         canReceive: boolean;
+        /** The replacement items and what each was sold for on the exchange order. */
+        exchangeItems: ExchangeItem[];
       } | null = null;
 
       switch (status) {
@@ -312,6 +346,8 @@ export async function loadOrderDetailPage(id: string) {
             availableByTarget.EXCHANGED = outstanding;
             const receipt = pendingExchangeReceipts.find((candidate) => candidate.id === link.id);
             if (receipt) {
+              const exchangeOrderLines = returns.order.exchangeLinks
+                .find((candidate) => candidate.id === link.id)?.exchangeOrder?.lines ?? [];
               exchangeReceipt = {
                 exchangeLinkId: receipt.id,
                 exchangeOrderCode: receipt.exchangeOrderCode,
@@ -322,6 +358,7 @@ export async function loadOrderDetailPage(id: string) {
                 storeId: receipt.storeId,
                 storeName: receipt.storeName,
                 canReceive: receipt.canReceive,
+                exchangeItems: exchangeItemsFromOrderLines(exchangeOrderLines),
               };
             }
           }
@@ -374,6 +411,7 @@ export async function loadOrderDetailPage(id: string) {
     code: string;
     status: string;
     lines: Array<{ id: string; sku: string; quantity: number; linkStatus: string; sourceLineStatus: string; received: number; restocked: number; damaged: number; outstanding: number }>;
+    exchangeItems: ExchangeItem[];
   }>();
   for (const link of returnsView.exchanges) {
     if (!link.exchangeOrder) continue;
@@ -382,6 +420,7 @@ export async function loadOrderDetailPage(id: string) {
       code: link.exchangeOrder.code,
       status: link.exchangeOrder.status,
       lines: [],
+      exchangeItems: exchangeItemsFromOrderLines(link.exchangeOrder.lines),
     };
     item.lines.push({
       id: link.id,
@@ -398,7 +437,19 @@ export async function loadOrderDetailPage(id: string) {
   }
   for (const child of order.exchangeOrders) {
     if (!createdExchangeOrdersById.has(child.id)) {
-      createdExchangeOrdersById.set(child.id, { id: child.id, code: child.code, status: child.status, lines: [] });
+      /*
+       * A replacement order with no surviving exchange link has no priced source
+       * for its items in the cached order projection, so it stays a historical
+       * header. Reading those prices would mean another query on every order
+       * detail view for a case that links have already covered.
+       */
+      createdExchangeOrdersById.set(child.id, {
+        id: child.id,
+        code: child.code,
+        status: child.status,
+        lines: [],
+        exchangeItems: [],
+      });
     }
   }
   const createdExchangeOrders = [...createdExchangeOrdersById.values()];
@@ -601,6 +652,7 @@ export async function loadOrderDetailPage(id: string) {
     canEditLineItems,
     canResolveAttention,
     canRecordDelivery,
+    canCancelExchange,
     showFullOrderEdit,
     catalogueOptions,
     returns,

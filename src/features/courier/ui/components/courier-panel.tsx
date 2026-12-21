@@ -14,8 +14,8 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { markOrderDispatchedAction } from '@/features/orders/server/actions';
+import { BookConsignmentDialog } from '@/features/courier/ui/components//book-consignment-dialog';
 import {
-  bookConsignmentAction,
   cancelConsignmentAction,
   resumeBookedOrderAction,
   recordManualConsignmentAction,
@@ -77,11 +77,6 @@ export function CourierPanel({
   const [dialog, setDialog] = React.useState<'book' | 'manual' | 'cancel' | 'dispatch' | null>(null);
   const [dispatchRackOutConfirmed, setDispatchRackOutConfirmed] = React.useState(false);
   const [pending, startTransition] = React.useTransition();
-  const [provider, setProvider] = React.useState(providerOptions[0]?.id ?? 'manual');
-  const [recipientName, setRecipientName] = React.useState(defaults.recipientName);
-  const [recipientPhone, setRecipientPhone] = React.useState(defaults.recipientPhone);
-  const [recipientAddress, setRecipientAddress] = React.useState(defaults.recipientAddress);
-  const [codAmount] = React.useState(defaults.codAmount);
   const [note, setNote] = React.useState('');
   const [trackingCode, setTrackingCode] = React.useState('');
   const [consignmentId, setConsignmentId] = React.useState('');
@@ -92,28 +87,6 @@ export function CourierPanel({
     startTransition(async () => {
       await task();
       router.refresh();
-    });
-  };
-
-  const book = (event: React.FormEvent) => {
-    event.preventDefault();
-    act(async () => {
-      const result = await bookConsignmentAction({
-        orderId,
-        provider,
-        recipientName,
-        recipientPhone,
-        recipientAddress,
-        codAmount,
-        note,
-        ...(provider === 'demo' ? { consignmentId: consignmentId.trim() } : {}),
-      });
-      if (result.ok) {
-        toast.success(`Booked with ${result.data.provider} · ${result.data.trackingCode}`);
-        setDialog(null);
-      } else {
-        toast.error(result.fieldErrors ? (Object.values(result.fieldErrors).flat()[0] ?? result.error) : result.error);
-      }
     });
   };
 
@@ -359,93 +332,15 @@ export function CourierPanel({
         </p>
       </CardContent>
 
-      {/* Book with a provider */}
-      <ResponsiveDialog mobileDefaultHeight={0.70}
+      {/* Book with a provider — the same form the page's prominent next step uses. */}
+      <BookConsignmentDialog
+        orderId={orderId}
+        orderCode={orderCode}
         open={dialog === 'book'}
-        onOpenChange={(open) => {
-          if (!open) setDialog(null);
-        }}
-        title={`Book ${orderCode} with a courier`}
-        description="Check the recipient details — the courier prints them on the parcel."
-        maxWidth="sm:max-w-lg"
-        contentClassName="py-0"
-        footer={
-          <>
-            <Button type="button" variant="outline" onClick={() => setDialog(null)} disabled={pending}>
-              Cancel
-            </Button>
-            <Button type="submit" form="courier-book-form" loading={pending} disabled={pending || (provider === 'demo' && !consignmentId.trim())}>
-              <Send className="size-4" /> Book parcel
-            </Button>
-          </>
-        }
-      >
-        <form id="courier-book-form" onSubmit={book} className="grid gap-3 py-4 sm:grid-cols-2">
-          <div className="space-y-1.5 sm:col-span-2">
-            <Label>Courier</Label>
-            <div className="flex flex-wrap gap-2">
-              {providerOptions.map((option) => (
-                <Button
-                  key={option.id}
-                  type="button"
-                  size="sm"
-                  variant={provider === option.id ? 'default' : 'outline'}
-                  onClick={() => setProvider(option.id)}
-                >
-                  {option.name}
-                </Button>
-              ))}
-            </div>
-          </div>
-          {provider === 'demo' ? (
-            <div className="space-y-1.5 sm:col-span-2">
-              <Label htmlFor="demo-consignment-id">Courier consignment ID</Label>
-              <Input
-                id="demo-consignment-id"
-                value={consignmentId}
-                onChange={(event) => setConsignmentId(event.target.value)}
-                placeholder="Enter the ID provided by the courier"
-                maxLength={80}
-                autoComplete="off"
-                required
-              />
-            </div>
-          ) : null}
-          <div className="space-y-1.5">
-            <Label htmlFor="recipient-name">Recipient</Label>
-            <Input id="recipient-name" value={recipientName} onChange={(event) => setRecipientName(event.target.value)} required />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="recipient-phone">Phone</Label>
-            <Input id="recipient-phone" value={recipientPhone} onChange={(event) => setRecipientPhone(event.target.value)} required />
-          </div>
-          <div className="space-y-1.5 sm:col-span-2">
-            <Label htmlFor="recipient-address">Delivery address</Label>
-            <Textarea
-              id="recipient-address"
-              value={recipientAddress}
-              onChange={(event) => setRecipientAddress(event.target.value)}
-              rows={2}
-              required
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="cod">Cash on delivery</Label>
-            {/*
-              Read-only on purpose. The courier is instructed to collect a
-              figure the business computed from the order — an editable box
-              here is just a way to hand over a parcel with the wrong amount
-              printed on it. Any advance already taken is excluded.
-            */}
-            <Input id="cod" value={codAmount} readOnly disabled className="tabular-nums" />
-            <p className="text-xs text-muted-foreground">Calculated from the order, less any advance already paid.</p>
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="courier-note">Courier note (optional)</Label>
-            <Input id="courier-note" value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} />
-          </div>
-        </form>
-      </ResponsiveDialog>
+        onOpenChange={(open) => { if (!open) setDialog(null); }}
+        defaults={defaults}
+        providerOptions={providerOptions}
+      />
 
       {/* Physical courier handoff */}
       <ResponsiveDialog mobileDefaultHeight={0.55}

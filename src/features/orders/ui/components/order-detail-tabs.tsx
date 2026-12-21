@@ -17,7 +17,7 @@ import { OrderDetailTabsShell } from './order-detail-tabs-shell';
  * phone versus a tablet or desktop.
  */
 export function OrderDetailTabs(props: OrderDetailTabProps) {
-  const { order, isCancelledExchange, can, canRecordDelivery, returnStores, pendingExchangeReceipts, defaultReturnStoreId, exchangeEligibleLines, lineOutcomeAllocations, previousExchangeOrder, createdExchangeOrders, canViewFinancialSummary } = props;
+  const { order, isCancelledExchange, can, canRecordDelivery, canCancelExchange, returnStores, pendingExchangeReceipts, defaultReturnStoreId, exchangeEligibleLines, lineOutcomeAllocations, previousExchangeOrder, createdExchangeOrders, canViewFinancialSummary } = props;
 
   const sections = [
     { value: 'line-items', label: 'Line items' },
@@ -41,6 +41,7 @@ export function OrderDetailTabs(props: OrderDetailTabProps) {
           canRecordDelivery={canRecordDelivery}
           canStartReturn={!isCancelledExchange && can('returns.process')}
           canReceiveReturn={!isCancelledExchange && can('returns.outcome')}
+          canCancelExchange={canCancelExchange}
           stores={returnStores}
           defaultStoreId={defaultReturnStoreId}
         />

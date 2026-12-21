@@ -66,10 +66,38 @@ export async function getReturnContext(orderId: string, user: SessionUser) {
           acceptedByName: true,
           actorName: true,
           originalLine: { select: { productTitle: true, variantLabel: true, sku: true, position: true, status: true } },
-          exchangeOrder: { select: { id: true, code: true, status: true, storeId: true, collectable: { select: { amount: true } }, orderDate: true } },
+          exchangeOrder: {
+            select: {
+              id: true,
+              code: true,
+              status: true,
+              storeId: true,
+              collectable: { select: { amount: true } },
+              orderDate: true,
+              // The replacement items and what they were sold for. Only these
+              // pricing fields are read: the exchange item's own sold price, never
+              // the returned item's price or either item's cost.
+              lines: {
+                orderBy: { position: 'asc' },
+                select: { id: true, sku: true, productTitle: true, variantLabel: true, quantity: true, unitPrice: true, lineTotal: true },
+              },
+            },
+          },
         },
       },
-      exchangeOrders: { select: { id: true, code: true, status: true, collectable: { select: { amount: true } }, orderDate: true } },
+      exchangeOrders: {
+        select: {
+          id: true,
+          code: true,
+          status: true,
+          collectable: { select: { amount: true } },
+          orderDate: true,
+          lines: {
+            orderBy: { position: 'asc' },
+            select: { id: true, sku: true, productTitle: true, variantLabel: true, quantity: true, unitPrice: true, lineTotal: true },
+          },
+        },
+      },
       originalOrder: { select: { id: true, code: true, status: true } },
       exchangeLinksAsNew: {
         select: {

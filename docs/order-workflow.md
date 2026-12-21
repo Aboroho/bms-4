@@ -23,6 +23,8 @@ For a normal online order, every requested item must be available at the selecte
 
 Typical pre-dispatch states are Pending, Confirmed, Pre-order, On hold, and Cancelled. These are whole-order actions. Pending/Confirmed/Ready-to-dispatch line statuses hold reservations; Pre-order and On hold hold none. Cancellation releases reserved units. A Cancelled order can be reopened to a pre-dispatch status before dispatch, but re-reserving requires available stock.
 
+A Confirmed order shows a Next step strip at the top of its detail page: a prominent Send to courier action next to the whole-order transitions still allowed from Confirmed (Pre-order, On hold, Cancel), each running its ordinary workflow. Booking from there opens the same courier form as the courier card; the strip is a shortcut, not a second booking path.
+
 Successful courier booking is the only ordinary path into Ready to dispatch. The booking establishes a provider consignment/courier status; it does not assert that the parcel has left the store. Ready Parcel adds an order-only Packaged state after an atomic batch confirmation moves its rack-picked units from Booked to Outgoing transit. Packaged is not yet courier-dispatched; delivery outcomes remain blocked until handoff. `markOrderDispatched` is a distinct action from Ready to dispatch or Packaged: the ordinary path transitions lines to Dispatched and moves Booked units to Outgoing transit, while the Packaged path records the courier handoff without a duplicate inventory movement. A Packaged order can only proceed through dispatch/delivery workflow; it cannot be cancelled through the pre-dispatch status action. Because Ready Parcel has already moved its stock to Outgoing transit, the application also blocks cancellation of its courier booking so the handoff remains possible; carrier exceptions require administrator handling.
 
 ## Post-dispatch outcomes
@@ -35,6 +37,8 @@ DELIVERED → RETURN_PROCESSING | EXCHANGE_PROCESSING
 RETURN_PROCESSING → RETURNED | DAMAGED | LOST
 EXCHANGE_PROCESSING → EXCHANGED (only through linked physical exchange receipt)
 ```
+
+These line-level outcomes live in the collapsible Line status transitions section of Return & Delivery on the order detail page. It is collapsed by default and appears only when at least one line still has a valid target; expanding it keeps the usual confirmation, reason and validation feedback. Each exchange-processing line uses the same status field as the other lines (on the exchange section's own unit count) with two outcomes owned by the exchange workflows: Returned posts the physical receipt (`receiveExchangeGoods`), Delivered records that the customer kept the original goods, which reverses the exchange movement and cancels the linked replacement order with a required reason (`cancelExchange`). Neither outcome writes line status directly. Exchange lines and the exchange history tab show the replacement item's own sold price (unit price and line total) instead of the returned item's price or cost.
 
 Terminal statuses have no ordinary outgoing edge. Corrections require the applicable override workflow/reason and compensating stock movement. Bulk actions cannot bypass ambiguous quantity states. Provider webhook/poll statuses do not automatically make a line Delivered/Returned; mismatches raise review/attention signals instead.
 

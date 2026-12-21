@@ -1,16 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-const { receiveAction, refreshRouter, changeLineAction } = vi.hoisted(() => ({
+const { receiveAction, cancelExchangeAction, refreshRouter, changeLineAction } = vi.hoisted(() => ({
   receiveAction: vi.fn(),
+  cancelExchangeAction: vi.fn(),
   refreshRouter: vi.fn(),
   changeLineAction: vi.fn(),
 }));
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: refreshRouter }) }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-vi.mock('@/features/returns/server/actions', () => ({ receiveExchangeGoodsAction: receiveAction }));
+vi.mock('@/features/returns/server/actions', () => ({
+  receiveExchangeGoodsAction: receiveAction,
+  cancelExchangeAction,
+}));
 vi.mock('@/features/orders/server/actions', () => ({ changeOrderLineAllocationAction: changeLineAction }));
 
 import { LineOutcomesPanel } from '@/features/orders/ui/components//line-outcomes-panel';
@@ -25,9 +29,18 @@ const exchangeReceipt = {
   storeId: 'store-1',
   storeName: 'Main store',
   canReceive: true,
+  exchangeItems: [{
+    id: 'replacement-line-1',
+    sku: 'LEATHER-BRN-42',
+    productTitle: 'Leather boot',
+    variantLabel: 'Brown · 42',
+    quantity: 1,
+    unitPrice: '2450.00',
+    lineTotal: '2450.00',
+  }],
 };
 
-const allocations = [{
+const exchangeAllocations = [{
   id: 'original-line-1',
   sku: 'CANVAS-BLK-42',
   variantLabel: 'Black · 42',
@@ -40,33 +53,115 @@ const allocations = [{
   exchangeReceipt,
 }];
 
+const returnProcessingAllocations = [{
+  id: 'returning-line-1',
+  sku: 'CANVAS-BLK-42',
+  variantLabel: 'Black · 42',
+  imageUrl: null,
+  quantity: 2,
+  availableQuantity: 2,
+  availableByTarget: { RETURNED: 2, DAMAGED: 2, LOST: 2 },
+  status: 'RETURN_PROCESSING',
+  history: [],
+  exchangeReceipt: null,
+}];
+
+function renderPanel(overrides: Partial<React.ComponentProps<typeof LineOutcomesPanel>> = {}) {
+  return render(
+    <LineOutcomesPanel
+      orderId="original-order-1"
+      version={4}
+      allocations={exchangeAllocations}
+      canRecordDelivery
+      canStartReturn
+      canReceiveReturn
+      canCancelExchange
+      stores={[{ id: 'store-1', name: 'Main store' }]}
+      defaultStoreId="store-1"
+      {...overrides}
+    />,
+  );
+}
+
+/** Opens the collapsed transition section and returns it. */
+async function openTransitions() {
+  const toggle = screen.getByRole('button', { name: /Line status transitions/ });
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  // Collapsed means the per-line controls are not rendered at all.
+  expect(screen.queryByLabelText('Target status for CANVAS-BLK-42')).not.toBeInTheDocument();
+  await userEvent.setup().click(toggle);
+  expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  return screen.getByLabelText('Target status for CANVAS-BLK-42');
+}
+
 afterEach(() => cleanup());
 beforeEach(() => {
   receiveAction.mockReset();
+  cancelExchangeAction.mockReset();
   refreshRouter.mockReset();
   changeLineAction.mockReset();
   receiveAction.mockResolvedValue({ ok: true, data: { orderId: 'original-order-1', units: 1 } });
+  cancelExchangeAction.mockResolvedValue({ ok: true, data: { id: 'exchange-link-1', orderId: 'original-order-1' } });
 });
 
-describe('Return & Delivery exchange receipt', () => {
-  it('requires physical receipt confirmation and calls the linked exchange action', async () => {
-    render(
-      <LineOutcomesPanel
-        orderId="original-order-1"
-        version={4}
-        allocations={allocations}
-        canRecordDelivery
-        canStartReturn
-        canReceiveReturn
-        stores={[{ id: 'store-1', name: 'Main store' }]}
-        defaultStoreId="store-1"
-      />,
-    );
+describe('Return & Delivery line transitions', () => {
+  it('keeps transitions collapsed until the operator opens them', async () => {
+    renderPanel();
+    const toggle = screen.getByRole('button', { name: /Line status transitions/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    // The collapsed section still tells the reader what is waiting there.
+    expect(await screen.findByText(/2 status changes available — open Line status transitions/)).toBeInTheDocument();
+    await openTransitions();
+    expect(screen.getByText(/Pick a target status for one line/)).toBeInTheDocument();
+  });
 
-    expect(screen.getByText('Original goods awaiting receipt')).toBeInTheDocument();
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Receive original goods' }));
-    expect(await screen.findByText(/Confirm that Canvas shoe/)).toBeInTheDocument();
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Confirm physical receipt' }));
+  it('hides the transition section when no line has a valid transition', () => {
+    renderPanel({
+      allocations: [{
+        ...exchangeAllocations[0]!,
+        exchangeReceipt: { ...exchangeReceipt, canReceive: false },
+      }],
+      canCancelExchange: false,
+    });
+    expect(screen.queryByRole('button', { name: /Line status transitions/ })).not.toBeInTheDocument();
+    expect(screen.getByText('Exchange permission and receiving-store access required')).toBeInTheDocument();
+  });
+
+  it('offers Returned and Delivered for an exchange-processing line instead of a receipt button', async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await openTransitions();
+
+    // The old one-click receipt button is gone; it is now a status choice.
+    expect(screen.queryByRole('button', { name: 'Receive original goods' })).not.toBeInTheDocument();
+    await user.click(screen.getByLabelText('Target status for CANVAS-BLK-42'));
+    expect(await screen.findByRole('option', { name: 'Returned' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Delivered' })).toBeInTheDocument();
+  });
+
+  it('shows the exchange item sold price, not the returned item', async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    // The history row carries the replacement item and its price while collapsed.
+    expect((await screen.findAllByText(/Leather boot/)).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/৳2,450\.00 each/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/Exchange item sold price/)).toBeInTheDocument();
+
+    // Opening the section adds the price beside the status choice, with the caveat.
+    await user.click(screen.getByRole('button', { name: /Line status transitions/ }));
+    expect(screen.getByText(/What the replacement item was sold for/)).toBeInTheDocument();
+  });
+
+  it('records Returned through the linked exchange receipt action', async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await openTransitions();
+
+    await user.click(screen.getByLabelText('Target status for CANVAS-BLK-42'));
+    await user.click(await screen.findByRole('option', { name: 'Returned' }));
+    await user.click(screen.getByRole('button', { name: /Change to Returned/ }));
+    expect(await screen.findByText(/Confirm change to Returned/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Confirm change' }));
 
     await waitFor(() => expect(receiveAction).toHaveBeenCalledWith(expect.objectContaining({
       exchangeLinkId: 'exchange-link-1',
@@ -75,24 +170,59 @@ describe('Return & Delivery exchange receipt', () => {
       idempotencyKey: expect.stringMatching(/^exchange-receipt-exchange-link-1-/),
     })));
     await waitFor(() => expect(refreshRouter).toHaveBeenCalled());
+    expect(cancelExchangeAction).not.toHaveBeenCalled();
     expect(changeLineAction).not.toHaveBeenCalled();
   });
 
-  it('keeps the receipt button hidden without exchange authorization', () => {
-    render(
-      <LineOutcomesPanel
-        orderId="original-order-1"
-        version={4}
-        allocations={[{ ...allocations[0]!, exchangeReceipt: { ...exchangeReceipt, canReceive: false } }]}
-        canRecordDelivery
-        canStartReturn
-        canReceiveReturn
-        stores={[{ id: 'store-1', name: 'Main store' }]}
-        defaultStoreId="store-1"
-      />,
-    );
+  it('requires a reason before an exchange line can be recorded as Delivered', async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await openTransitions();
 
-    expect(screen.getByText('Exchange permission and receiving-store access required')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Receive original goods' })).not.toBeInTheDocument();
+    await user.click(screen.getByLabelText('Target status for CANVAS-BLK-42'));
+    await user.click(await screen.findByRole('option', { name: 'Delivered' }));
+    await user.click(screen.getByRole('button', { name: /Change to Delivered/ }));
+
+    const dialog = await screen.findByRole('dialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Confirm change' });
+    expect(confirm).toBeDisabled();
+    expect(within(dialog).getByText(/at least 5 characters is required/)).toBeInTheDocument();
+
+    // A short reason still will not do.
+    await user.type(within(dialog).getByLabelText(/Reason/), 'lost');
+    expect(confirm).toBeDisabled();
+
+    await user.type(within(dialog).getByLabelText(/Reason/), 'Customer kept the shoes');
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await user.click(confirm);
+
+    await waitFor(() => expect(cancelExchangeAction).toHaveBeenCalledWith({
+      exchangeLinkId: 'exchange-link-1',
+      reason: 'lostCustomer kept the shoes',
+    }));
+    expect(receiveAction).not.toHaveBeenCalled();
+  });
+
+  it('leaves the ordinary quantity transition untouched for return-processing lines', async () => {
+    const user = userEvent.setup();
+    changeLineAction.mockResolvedValue({ ok: true, data: { orderId: 'original-order-1' } });
+    renderPanel({ allocations: returnProcessingAllocations });
+    await openTransitions();
+
+    await user.click(screen.getByLabelText('Target status for CANVAS-BLK-42'));
+    await user.click(await screen.findByRole('option', { name: 'Returned' }));
+    await user.click(screen.getByRole('button', { name: /Change to Returned/ }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Confirm change' }));
+
+    await waitFor(() => expect(changeLineAction).toHaveBeenCalledWith(expect.objectContaining({
+      orderLineId: 'returning-line-1',
+      quantity: 2,
+      targetStatus: 'RETURNED',
+      storeId: 'store-1',
+      expectedVersion: 4,
+    })));
+    expect(receiveAction).not.toHaveBeenCalled();
+    expect(cancelExchangeAction).not.toHaveBeenCalled();
   });
 });
