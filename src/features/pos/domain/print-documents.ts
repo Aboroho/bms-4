@@ -1,0 +1,158 @@
+import type {
+  CourierLabelSettings,
+  NormalInvoiceSettings,
+  PriceTagDocumentSettings,
+  ThermalInvoiceSettings,
+} from '@/features/pos/schemas/printing-settings.schema';
+
+/**
+ * Physical geometry for every printable document.
+ *
+ * All measurements are millimetres at the document level. Screen previews scale
+ * a copy of the same markup; the document itself never changes size, so the
+ * preview and the print engine see identical dimensions.
+ */
+export const MM_PER_INCH = 25.4;
+export const CSS_PX_PER_INCH = 96;
+
+export function pxToMm(px: number): number {
+  return (px * 25.4) / 96;
+}
+
+export function mmToPx(mm: number): number {
+  return (mm / MM_PER_INCH) * CSS_PX_PER_INCH;
+}
+
+export type PageSizeMm = { widthMm: number; heightMm: number | null };
+
+/** Letter is 215.9 × 279.4 mm; A4 is 210 × 297 mm. */
+export function paperSizeMm(size: NormalInvoiceSettings['paperSize']): { widthMm: number; heightMm: number } {
+  return size === 'LETTER' ? { widthMm: 215.9, heightMm: 279.4 } : { widthMm: 210, heightMm: 297 };
+}
+
+export function thermalPageSize(settings: ThermalInvoiceSettings): PageSizeMm {
+  return { widthMm: settings.paperWidthMm, heightMm: null };
+}
+
+export function normalPageSize(settings: NormalInvoiceSettings): PageSizeMm {
+  const paper = paperSizeMm(settings.paperSize);
+  return settings.orientation === 'landscape'
+    ? { widthMm: paper.heightMm, heightMm: paper.widthMm }
+    : { widthMm: paper.widthMm, heightMm: paper.heightMm };
+}
+
+export function courierPageSize(settings: CourierLabelSettings): PageSizeMm {
+  return { widthMm: settings.labelWidthMm, heightMm: settings.labelHeightMm };
+}
+
+/**
+ * The physical page for a price-tag sheet.
+ *
+ * `pageOrientation` rotates the sheet; `pageWidthMm`/`pageHeightMm` always
+ * describe the portrait sheet. `roll` mode prints one label per page, so the
+ * page *is* the label.
+ */
+export function priceTagPageSize(settings: PriceTagDocumentSettings): PageSizeMm {
+  if (settings.layoutMode === 'roll') {
+    return { widthMm: settings.labelWidthMm, heightMm: settings.labelHeightMm };
+  }
+  return settings.pageOrientation === 'landscape'
+    ? { widthMm: settings.pageHeightMm, heightMm: settings.pageWidthMm }
+    : { widthMm: settings.pageWidthMm, heightMm: settings.pageHeightMm };
+}
+
+/** How many labels fit on one price-tag sheet page. */
+export function priceTagLabelsPerPage(settings: PriceTagDocumentSettings): number {
+  if (settings.layoutMode === 'roll') return 1;
+  return Math.max(1, settings.labelsPerRow) * Math.max(1, settings.labelsPerColumn);
+}
+
+/** Splits labels into physical pages so page breaks land on sheet boundaries. */
+export function paginatePriceTags<T>(labels: readonly T[], settings: PriceTagDocumentSettings): T[][] {
+  const perPage = priceTagLabelsPerPage(settings);
+  if (labels.length === 0) return [[]];
+  const pages: T[][] = [];
+  for (let index = 0; index < labels.length; index += perPage) {
+    pages.push(labels.slice(index, index + perPage));
+  }
+  return pages;
+}
+
+/**
+ * `@page` rule for a thermal receipt.
+ *
+ * A receipt roll has no fixed length and Chromium does not honour
+ * `size: 80mm auto` — it silently falls back to the printer's default paper.
+ * The page height is therefore taken from the rendered receipt, so the printed
+ * page is exactly as wide and as long as the content.
+ */
+export function thermalPrintPageCss(settings: ThermalInvoiceSettings, contentHeightPx: number): string {
+  const contentHeightMm = contentHeightPx > 0 ? pxToMm(contentHeightPx) : 200;
+  // 1 mm of slack absorbs rounding; without it a receipt can spill onto a
+  // second, almost-empty sheet.
+  const heightMm = Math.max(40, contentHeightMm + 1);
+  return `@page { size: ${settings.paperWidthMm}mm ${heightMm.toFixed(1)}mm; margin: 0; }`;
+}
+
+/** `@page` rule for a document. Written only into print documents, never the app shell. */
+export function printPageCss(document: 'thermal-invoice' | 'normal-invoice' | 'courier-label' | 'price-tag', settings: unknown): string {
+  switch (document) {
+    case 'thermal-invoice': {
+      const s = settings as ThermalInvoiceSettings;
+      return `@page { size: ${s.paperWidthMm}mm auto; margin: 0; }`;
+    }
+    case 'normal-invoice': {
+      const s = settings as NormalInvoiceSettings;
+      const size = normalPageSize(s);
+      const pageSize = s.paperSize === 'LETTER' ? 'Letter' : 'A4';
+      return `@page { size: ${pageSize} ${s.orientation}; margin: 0; } /* ${size.widthMm}mm × ${size.heightMm}mm */`;
+    }
+    case 'courier-label': {
+      const s = settings as CourierLabelSettings;
+      return `@page { size: ${s.labelWidthMm}mm ${s.labelHeightMm}mm; margin: 0; }`;
+    }
+    case 'price-tag': {
+      const s = settings as PriceTagDocumentSettings;
+      const size = priceTagPageSize(s);
+      const height = size.heightMm === null ? 'auto' : `${size.heightMm}mm`;
+      return `@page { size: ${size.widthMm}mm ${height}; margin: 0; }`;
+    }
+  }
+}
+
+/**
+ * Page-break rules shared by every document: a document part never splits
+ * inside itself and a new part starts a new page. Using `break-before` (instead
+ * of a trailing `break-after`) guarantees the last page gets no blank sheet.
+ */
+export const PRINT_BREAK_CSS = `
+  .print-document, .print-document * { box-sizing: border-box; }
+  .print-document { margin: 0; padding: 0; }
+  .print-page { break-inside: avoid; page-break-inside: avoid; }
+  .print-page + .print-page { break-before: page; page-break-before: always; }
+  .print-document table { border-collapse: collapse; }
+  .print-repeat-header thead { display: table-header-group; }
+  .print-avoid-row-split tr { break-inside: avoid; page-break-inside: avoid; }
+  .print-document img { max-width: 100%; object-fit: contain; }
+  @media print {
+    html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+    .no-print { display: none !important; }
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+`;
+
+/** Descriptive page-size caption for the preview chrome. */
+export function pageSizeCaption(document: 'thermal-invoice' | 'normal-invoice' | 'courier-label' | 'price-tag', settings: unknown): string {
+  const size = (() => {
+    switch (document) {
+      case 'thermal-invoice': return thermalPageSize(settings as ThermalInvoiceSettings);
+      case 'normal-invoice': return normalPageSize(settings as NormalInvoiceSettings);
+      case 'courier-label': return courierPageSize(settings as CourierLabelSettings);
+      case 'price-tag': return priceTagPageSize(settings as PriceTagDocumentSettings);
+    }
+  })();
+  const width = Number(size.widthMm.toFixed(1));
+  if (size.heightMm === null) return `${width} mm wide · continuous`;
+  return `${width} × ${Number(size.heightMm.toFixed(1))} mm`;
+}

@@ -25,8 +25,7 @@ export default async function GeneralSettingsPage() {
           { href: '/settings/delivery', label: 'Delivery' },
           { href: '/settings/catalog', label: 'Catalogue' },
           { href: '/settings/courier', label: 'Courier' },
-          { href: '/settings/price-tags', label: 'Price tags' },
-          { href: '/settings/invoice', label: 'Invoice' },
+          { href: '/settings/printing', label: 'Printing' },
           { href: '/admin/users', label: 'Users' },
           { href: '/admin/roles', label: 'Roles' },
         ]}

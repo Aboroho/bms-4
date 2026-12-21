@@ -15,11 +15,13 @@
 7. [API reference](api-reference.md), [security and performance](security-performance.md), [testing report](testing-report.md), and [bug-fix report](bug-fix-report.md).
 8. [Audit report](audit-report.md) — conclusion, verified evidence, and outstanding release checks.
 9. [Refactor completion report](refactor-completion-report.md) — 2026-12-20 architecture/refactor stages, actual test results, and limitations. Database upgrades: [data-preserving-upgrades](operations/data-preserving-upgrades.md).
+10. [Printing system report](printing-system-refactor-report.md) — per-document printing settings, shared renderers, the bulk courier label fix, and the real-browser print verification.
 
-## Contents (30 files)
+## Contents (31 files)
 
 - `README.md`
 - `refactor-completion-report.md`
+- `printing-system-refactor-report.md`
 - `operations/data-preserving-upgrades.md`
 - `business-model.md`
 - `domain-database-mapping.md`

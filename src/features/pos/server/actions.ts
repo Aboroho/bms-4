@@ -2,33 +2,61 @@
 
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
-import { priceTagSettingsSchema } from '@/features/pos/schemas/price-tag-settings.schema';
-import { invoiceSettingsSchema } from '@/features/pos/schemas/invoice-settings.schema';
+import {
+  resetPrintDocumentSettingsSchema,
+  savePrintDocumentSettingsSchema,
+} from '@/features/pos/schemas/printing-settings.schema';
 import { NotFoundError } from '@/lib/errors';
 import { guardedAction } from '@/lib/action-guard';
 import { buildOrderInvoiceViewModel } from '@/features/pos/application/queries/invoice';
 import { loadCourierInvoicePrintRows, searchCourierInvoiceOrders } from '@/features/pos/application/queries/courier-invoice';
-import { getInvoiceSettings } from '@/features/pos/application/queries';
-import { savePriceTagSettings, saveInvoiceSettings } from '@/features/pos/application/commands';
+import { getPrintDocumentSettings } from '@/features/pos/application/queries';
+import { resetPrintingDocumentSettings, savePrintingDocumentSettings } from '@/features/pos/application/commands';
 import { scanBarcode } from '@/features/pos/application/queries/barcode';
 import { searchPriceTagVariants, type PriceTagVariantRow } from '@/features/pos/application/queries/price-tags';
 
-export const savePriceTagSettingsAction = guardedAction(
-  { permissions: ['pos.settings'], schema: priceTagSettingsSchema, module: 'settings', action: 'UPDATE_PRICE_TAG_SETTINGS', entityType: 'AppSetting' },
+/**
+ * Printing settings: one server action per operation for all four documents.
+ *
+ * `pos.settings` stays the only permission, the schema validates the selected
+ * document's configuration with its own constraints, and the command records an
+ * audit entry — the same architecture the two old settings pages used.
+ */
+export const savePrintSettingsAction = guardedAction(
+  {
+    permissions: ['pos.settings'],
+    schema: savePrintDocumentSettingsSchema,
+    module: 'settings',
+    action: 'UPDATE_PRINT_SETTINGS',
+    entityType: 'AppSetting',
+  },
   async ({ input, user }) => {
-    const result = await savePriceTagSettings(user, input);
+    const result = await savePrintingDocumentSettings(user, input);
+    revalidatePath('/settings/printing');
+    revalidatePath('/settings/invoice');
     revalidatePath('/settings/price-tags');
+    revalidatePath('/print/orders/[id]/invoice');
+    revalidatePath('/print/orders/[id]/courier-label');
+    revalidatePath('/orders');
     revalidatePath('/price-tags');
     return result;
   },
 );
 
-export const saveInvoiceSettingsAction = guardedAction(
-  { permissions: ['pos.settings'], schema: invoiceSettingsSchema, module: 'settings', action: 'UPDATE_INVOICE_SETTINGS', entityType: 'AppSetting' },
+export const resetPrintSettingsAction = guardedAction(
+  {
+    permissions: ['pos.settings'],
+    schema: resetPrintDocumentSettingsSchema,
+    module: 'settings',
+    action: 'RESET_PRINT_SETTINGS',
+    entityType: 'AppSetting',
+  },
   async ({ input, user }) => {
-    const result = await saveInvoiceSettings(user, input);
-    revalidatePath('/settings/invoice');
-    revalidatePath('/orders');
+    const result = await resetPrintingDocumentSettings(user, input.document);
+    revalidatePath('/settings/printing');
+    revalidatePath('/print/orders/[id]/invoice');
+    revalidatePath('/print/orders/[id]/courier-label');
+    revalidatePath('/price-tags');
     return result;
   },
 );
@@ -76,8 +104,8 @@ const courierInvoicePrintBatchSchema = z.object({
 export const loadCourierInvoicePrintBatchAction = guardedAction(
   { permissions: ['orders.view', 'invoices.print'], schema: courierInvoicePrintBatchSchema, module: 'orders', action: 'COURIER_INVOICE_BULK_PRINT', entityType: 'Order' },
   async ({ input, user }) => {
-    const settings = await getInvoiceSettings();
-    return loadCourierInvoicePrintRows(input.orderIds, user, settings.businessName);
+    const courierLabel = await getPrintDocumentSettings('courier-label');
+    return loadCourierInvoicePrintRows(input.orderIds, user, courierLabel.brandName);
   },
 );
 
@@ -90,4 +118,3 @@ export const searchPriceTagVariantsAction = guardedAction(
   { permissions: ['price_tags.print'], schema: priceTagSearchSchema, module: 'products', action: 'PRICE_TAG_SEARCH', entityType: 'StockItem' },
   async ({ input }) => searchPriceTagVariants(input),
 );
-

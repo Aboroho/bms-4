@@ -1,9 +1,9 @@
 import type { Metadata } from 'next';
 import { notFound, redirect } from 'next/navigation';
 import { getSessionUser } from '@/lib/auth/session';
-import { getInvoiceSettings } from '@/features/pos/server';
+import { getPrintDocumentSettings } from '@/features/pos/server';
 import { loadSingleCourierInvoicePrintRow } from '@/features/pos/server';
-import { CourierInvoicePrintView } from '@/features/pos/ui/components//courier-invoice-label';
+import { CourierLabelPrintView } from '@/features/pos/ui/components/courier-label-print-view';
 
 export const metadata: Metadata = { title: 'Print courier label' };
 
@@ -23,12 +23,12 @@ export default async function PrintCourierInvoiceLabelPage({
   const { id } = await params;
   const sp = await searchParams;
   const autoPrint = sp.autoprint === '1';
-  const settings = await getInvoiceSettings();
-  const order = await loadSingleCourierInvoicePrintRow(id, user, settings.businessName);
+  const settings = await getPrintDocumentSettings('courier-label');
+  const order = await loadSingleCourierInvoicePrintRow(id, user, settings.brandName);
   if (!order) notFound();
 
   return (
-    <CourierInvoicePrintView
+    <CourierLabelPrintView
       order={order}
       settings={settings}
       autoPrint={autoPrint}

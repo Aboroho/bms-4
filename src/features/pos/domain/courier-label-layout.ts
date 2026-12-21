@@ -19,6 +19,25 @@ export function formatCourierLabelItems(items: CourierLabelItem[]): string {
   return items.map(formatCourierLabelItem).join(' · ');
 }
 
+/** Geometry the layout shares with the renderer, so the two cannot drift. */
+export type CourierLabelLayoutOptions = {
+  /** Uniform safe margin inside the physical label (mm). */
+  safeMarginMm?: number;
+  /** Share of the inner height reserved for the recipient/courier block. */
+  headerRatioPercent?: number;
+  /** Height of the “ITEMS” heading plus its gaps (mm). */
+  itemsHeadingMm?: number;
+  /** Multiplier applied to the font size for the line box (mm). */
+  lineHeight?: number;
+};
+
+export const COURIER_LABEL_DEFAULT_OPTIONS: Required<CourierLabelLayoutOptions> = {
+  safeMarginMm: 2,
+  headerRatioPercent: 52,
+  itemsHeadingMm: 3.7,
+  lineHeight: COURIER_LABEL_LINE_HEIGHT,
+};
+
 /** Counts the natural wrapped lines of the label's inline, space-separated item text. */
 export function wrappedCourierTextLines(
   text: string,
@@ -70,13 +89,13 @@ export function wrappedCourierTextLines(
   return lines;
 }
 
-function pageCapacity(widthMm: number, heightMm: number, fontSizePt: number) {
-  const contentWidthMm = Math.max(1, widthMm - 4); // 2 mm inner margins on both sides
-  const contentHeightMm = Math.max(1, heightMm - 4);
-  const headerHeightMm = contentHeightMm * 0.52;
-  const itemHeadingAndGapsMm = 3.7;
-  const textHeightMm = Math.max(0, contentHeightMm - headerHeightMm - itemHeadingAndGapsMm);
-  const lineHeightMm = (fontSizePt * 25.4 / 72) * COURIER_LABEL_LINE_HEIGHT;
+function pageCapacity(widthMm: number, heightMm: number, fontSizePt: number, options: Required<CourierLabelLayoutOptions>) {
+  const inset = options.safeMarginMm * 2;
+  const contentWidthMm = Math.max(1, widthMm - inset);
+  const contentHeightMm = Math.max(1, heightMm - inset);
+  const headerHeightMm = contentHeightMm * (options.headerRatioPercent / 100);
+  const textHeightMm = Math.max(0, contentHeightMm - headerHeightMm - options.itemsHeadingMm);
+  const lineHeightMm = (fontSizePt * 25.4 / 72) * options.lineHeight;
   return {
     widthPx: contentWidthMm * 96 / 25.4,
     maxLines: Math.max(1, Math.floor(textHeightMm / lineHeightMm)),
@@ -97,14 +116,16 @@ export function layoutCourierLabelItems(
   widthMm: number,
   heightMm: number,
   measureText: (value: string, fontSizePt: number) => number,
+  options: CourierLabelLayoutOptions = {},
 ): CourierLabelLayout {
+  const resolved = { ...COURIER_LABEL_DEFAULT_OPTIONS, ...options };
   const sizes: number[] = [];
   for (let size = COURIER_LABEL_MAX_FONT_PT; size >= COURIER_LABEL_MIN_FONT_PT; size -= COURIER_LABEL_FONT_STEP_PT) {
     sizes.push(Number(size.toFixed(1)));
   }
 
   for (const fontSizePt of sizes) {
-    const capacity = pageCapacity(widthMm, heightMm, fontSizePt);
+    const capacity = pageCapacity(widthMm, heightMm, fontSizePt, resolved);
     const measure = (value: string) => measureText(value, fontSizePt);
     if (fits(items, capacity.widthPx, capacity.maxLines, measure)) {
       return { pages: [items], fontSizePt, maxLines: capacity.maxLines };
@@ -112,7 +133,7 @@ export function layoutCourierLabelItems(
   }
 
   const fontSizePt = COURIER_LABEL_MIN_FONT_PT;
-  const capacity = pageCapacity(widthMm, heightMm, fontSizePt);
+  const capacity = pageCapacity(widthMm, heightMm, fontSizePt, resolved);
   const measure = (value: string) => measureText(value, fontSizePt);
   const pages: CourierLabelItem[][] = [];
   let current: CourierLabelItem[] = [];

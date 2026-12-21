@@ -1,23 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_INVOICE_SETTINGS, invoiceSettingsSchema, parseInvoiceSettings } from '@/features/pos/shared';
+import { DEFAULT_PRINTING_SETTINGS, parsePrintDocumentSettings, printDocumentSchemas } from '@/features/pos/shared';
 import { COURIER_LABEL_MIN_FONT_PT, formatCourierLabelItem, layoutCourierLabelItems, wrappedCourierTextLines, type CourierLabelItem } from '@/features/pos/shared';
 
 const measure = (text: string, fontSizePt: number) => text.length * fontSizePt * 0.55;
 
 describe('courier label settings', () => {
   it('defaults labels to 100 by 50 mm and accepts the supported range', () => {
-    expect(DEFAULT_INVOICE_SETTINGS.courierLabelWidthMm).toBe(100);
-    expect(DEFAULT_INVOICE_SETTINGS.courierLabelHeightMm).toBe(50);
-    expect(invoiceSettingsSchema.parse({ courierLabelWidthMm: 40, courierLabelHeightMm: 300 })).toMatchObject({
-      courierLabelWidthMm: 40,
-      courierLabelHeightMm: 300,
-    });
-    expect(invoiceSettingsSchema.safeParse({ courierLabelWidthMm: 39 }).success).toBe(false);
-    expect(invoiceSettingsSchema.safeParse({ courierLabelHeightMm: 301 }).success).toBe(false);
-    expect(parseInvoiceSettings({ businessName: 'Existing brand' })).toMatchObject({
-      businessName: 'Existing brand',
-      courierLabelWidthMm: 100,
-      courierLabelHeightMm: 50,
+    expect(DEFAULT_PRINTING_SETTINGS.courierLabel.labelWidthMm).toBe(100);
+    expect(DEFAULT_PRINTING_SETTINGS.courierLabel.labelHeightMm).toBe(50);
+    expect(
+      printDocumentSchemas['courier-label'].parse({ labelWidthMm: 40, labelHeightMm: 300, barcodePosition: 'bottom' }),
+    ).toMatchObject({ labelWidthMm: 40, labelHeightMm: 300, barcodePosition: 'bottom' });
+    // A side barcode cannot fit a 40 mm label; the schema says so explicitly.
+    expect(printDocumentSchemas['courier-label'].safeParse({ labelWidthMm: 40, labelHeightMm: 300 }).success).toBe(false);
+    expect(printDocumentSchemas['courier-label'].safeParse({ labelWidthMm: 39 }).success).toBe(false);
+    expect(printDocumentSchemas['courier-label'].safeParse({ labelHeightMm: 301 }).success).toBe(false);
+    expect(parsePrintDocumentSettings('courier-label', { brandName: 'Existing brand' })).toMatchObject({
+      brandName: 'Existing brand',
+      labelWidthMm: 100,
+      labelHeightMm: 50,
     });
   });
 });

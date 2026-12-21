@@ -23,7 +23,7 @@ import { rowTargets } from '@/features/orders/ui/components//order-list-card';
 import { SendAllToCourier } from '@/features/orders/ui/components//send-all-to-courier';
 import { StatusChips } from '@/features/orders/ui/components//status-chips';
 import { courierConfigurationSummary } from '@/integrations/courier';
-import { getInvoiceSettings } from '@/features/pos/server';
+import { getPrintDocumentSettings } from '@/features/pos/server';
 import { CourierInvoiceBulkPrintDialog } from '@/features/pos/ui/components//courier-invoice-bulk-print-dialog';
 
 export const metadata: Metadata = { title: 'Orders' };
@@ -103,11 +103,11 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   // Resolve the shared filters once (pre-order availability is a database query);
   // the rows and the status chips must not repeat that work.
   const scope = await prepareOrderListScope(filters);
-  const [{ rows, total }, counts, couriers, invoiceSettings] = await Promise.all([
+  const [{ rows, total }, counts, couriers, courierLabelSettings] = await Promise.all([
     listOrders({ ...filters, page, pageSize: PAGE_SIZE, scope }),
     orderStatusCountsFor(filters, scope),
     courierConfigurationSummary().catch(() => []),
-    canPrintInvoices ? getInvoiceSettings() : Promise.resolve(null),
+    canPrintInvoices ? getPrintDocumentSettings('courier-label') : Promise.resolve(null),
   ]);
 
   const canCreate = user.isAdministrator || user.permissions.has('orders.create');
@@ -247,7 +247,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
           <p className="hidden text-xs text-muted-foreground sm:block">Order and courier statuses are tracked independently.</p>
         </div>
         <div className="hidden shrink-0 items-center gap-2 md:flex">
-          {canPrintInvoices && invoiceSettings ? <CourierInvoiceBulkPrintDialog stores={context.stores} settings={invoiceSettings} /> : null}
+          {canPrintInvoices && courierLabelSettings ? <CourierInvoiceBulkPrintDialog stores={context.stores} settings={courierLabelSettings} /> : null}
           {canCreate ? (
             <Button asChild size="sm" className="h-9 gap-1.5 px-3">
               <Link href="/orders/new">

@@ -1,8 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound, redirect } from 'next/navigation';
 import { getSessionUser } from '@/lib/auth/session';
-import { buildOrderInvoiceViewModel } from '@/features/pos/server';
-import { getInvoiceSettings } from '@/features/pos/server';
+import { buildOrderInvoiceViewModel, getPrintingSettings } from '@/features/pos/server';
 import { InvoicePrintView } from '@/features/pos/ui/components//invoice-print-view';
 
 export const metadata: Metadata = { title: 'Print invoice' };
@@ -26,8 +25,16 @@ export default async function PrintOrderInvoicePage({
   const autoPrint = sp.autoprint === '1';
   const returnTo = typeof sp.returnTo === 'string' && sp.returnTo.startsWith('/') ? sp.returnTo : null;
 
-  const [invoice, settings] = await Promise.all([buildOrderInvoiceViewModel(id), getInvoiceSettings()]);
+  const [invoice, settings] = await Promise.all([buildOrderInvoiceViewModel(id), getPrintingSettings()]);
   if (!invoice) notFound();
 
-  return <InvoicePrintView invoice={invoice} settings={settings} format={format} autoPrint={autoPrint} returnTo={returnTo} />;
+  return (
+    <InvoicePrintView
+      invoice={invoice}
+      settings={{ thermal: settings.thermalInvoice, normal: settings.normalInvoice }}
+      format={format}
+      autoPrint={autoPrint}
+      returnTo={returnTo}
+    />
+  );
 }

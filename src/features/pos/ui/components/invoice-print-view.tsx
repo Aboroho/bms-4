@@ -4,9 +4,18 @@ import * as React from 'react';
 import { Printer, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { OrderInvoiceViewModel } from '@/features/pos/application/queries/invoice';
-import type { InvoiceSettings } from '@/features/pos/schemas/invoice-settings.schema';
-import { ThermalInvoice, NormalInvoice } from '@/features/pos/ui/components//invoice-templates';
+import type { NormalInvoiceSettings, ThermalInvoiceSettings } from '@/features/pos/schemas/printing-settings.schema';
+import { printPageCss, thermalPrintPageCss } from '@/features/pos/domain/print-documents';
+import { ThermalInvoiceDocument } from '@/features/pos/ui/components/print-documents/thermal-invoice-document';
+import { NormalInvoiceDocument } from '@/features/pos/ui/components/print-documents/normal-invoice-document';
+import { printDocument } from '@/features/pos/ui/components/printing/print-document';
 
+/**
+ * Dedicated print route for a single order's invoice.
+ *
+ * The document comes from the same renderers as the customization preview, and
+ * printing waits for fonts and a paint instead of a guessed delay.
+ */
 export function InvoicePrintView({
   invoice,
   settings,
@@ -15,53 +24,105 @@ export function InvoicePrintView({
   returnTo,
 }: {
   invoice: OrderInvoiceViewModel;
-  settings: InvoiceSettings;
+  settings: { thermal: ThermalInvoiceSettings; normal: NormalInvoiceSettings };
   format: 'thermal' | 'normal';
   autoPrint: boolean;
   returnTo?: string | null;
 }) {
   const [current, setCurrent] = React.useState<'thermal' | 'normal'>(format);
+  const [ready, setReady] = React.useState(false);
+  const receiptRef = React.useRef<HTMLDivElement>(null);
+  const [printCss, setPrintCss] = React.useState(() =>
+    current === 'thermal' ? printPageCss('thermal-invoice', settings.thermal) : printPageCss('normal-invoice', settings.normal),
+  );
+
+  const documentNode = React.useMemo(
+    () =>
+      current === 'thermal'
+        ? <ThermalInvoiceDocument invoice={invoice} settings={settings.thermal} />
+        : <NormalInvoiceDocument invoice={invoice} settings={settings.normal} />,
+    [current, invoice, settings.normal, settings.thermal],
+  );
+
+  // Keep the route's own `@page` rule in sync with the rendered receipt.
+  React.useEffect(() => {
+    if (current === 'normal') {
+      setPrintCss(printPageCss('normal-invoice', settings.normal));
+      return;
+    }
+    const node = receiptRef.current;
+    if (!node) return;
+    const measure = () => setPrintCss(thermalPrintPageCss(settings.thermal, node.getBoundingClientRect().height));
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [current, settings.normal, settings.thermal, documentNode]);
 
   React.useEffect(() => {
-    if (!autoPrint) return;
-    // Give the layout/fonts a moment to settle before invoking print.
-    const t = window.setTimeout(() => {
-      window.print();
-    }, 350);
-    return () => window.clearTimeout(t);
-  }, [autoPrint]);
+    let cancelled = false;
+    const settle = async () => {
+      const fonts = (document as Document & { fonts?: { ready?: Promise<unknown> } }).fonts;
+      try {
+        await fonts?.ready;
+      } catch {
+        // Local font stacks cannot fail; continue to print either way.
+      }
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+      if (!cancelled) setReady(true);
+    };
+    void settle();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Printing always happens in a dedicated, isolated document: the print route's
+  // own chrome and the app shell are never part of the printed page.
+  const print = React.useCallback(async () => {
+    await printDocument({
+      node: documentNode,
+      title: `Invoice ${invoice.code}`,
+      pageCss:
+        current === 'thermal'
+          ? (root: HTMLElement) => thermalPrintPageCss(settings.thermal, root.getBoundingClientRect().height)
+          : printPageCss('normal-invoice', settings.normal),
+    });
+  }, [current, documentNode, invoice.code, settings.normal, settings.thermal]);
+
+  const autoPrinted = React.useRef(false);
+  React.useEffect(() => {
+    if (!autoPrint || !ready || autoPrinted.current) return;
+    autoPrinted.current = true;
+    void print();
+  }, [autoPrint, print, ready]);
 
   return (
-    <div style={{ minHeight: '100vh', background: '#f3f4f6' }}>
-      <style>{`@media print { .no-print { display: none !important; } body { background: #fff !important; } }`}</style>
-      <div
-        className="no-print"
-        style={{
-          position: 'sticky',
-          top: 0,
-          zIndex: 20,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-          padding: '10px 16px',
-          background: '#fff',
-          borderBottom: '1px solid #e5e7eb',
-          fontFamily: 'ui-sans-serif, system-ui, sans-serif',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 14, fontWeight: 600 }}>Invoice {invoice.code}</span>
-          <span style={{ fontSize: 12, color: '#6b7280' }}>{current === 'thermal' ? 'Thermal receipt' : 'Normal invoice'}</span>
+    <div style={{ minHeight: '100vh', background: '#f3f4f6' }} data-testid="invoice-print-view" data-format={current}>
+      {/* Direct browser printing of this route must not inherit shell spacing. */}
+      <style>{`@media print {
+        .no-print { display: none !important; }
+        html, body { background: #fff !important; margin: 0 !important; padding: 0 !important; }
+        main { padding: 0 !important; }
+        article { break-inside: auto !important; }
+      }`}</style>
+      {/* Directly printing this route must also use a real page height: a roll
+          has no fixed length, and the browser ignores `size: … auto`. */}
+      <style>{printCss}</style>
+      <div className="no-print sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b bg-white px-4 py-3 font-sans">
+        <div className="min-w-0">
+          <p className="font-semibold">Invoice {invoice.code}</p>
+          <p className="text-xs text-muted-foreground">{current === 'thermal' ? 'Thermal receipt' : `Normal invoice · ${settings.normal.paperSize}`}</p>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div className="flex items-center gap-2">
           <Button type="button" size="sm" variant={current === 'thermal' ? 'default' : 'outline'} onClick={() => setCurrent('thermal')}>
             Thermal
           </Button>
           <Button type="button" size="sm" variant={current === 'normal' ? 'default' : 'outline'} onClick={() => setCurrent('normal')}>
             Normal
           </Button>
-          <Button type="button" size="sm" onClick={() => window.print()}>
+          <Button type="button" size="sm" onClick={() => void print()} disabled={!ready}>
             <Printer className="size-4" /> Print
           </Button>
           <Button type="button" size="sm" variant="ghost" onClick={() => window.close()}>
@@ -70,15 +131,13 @@ export function InvoicePrintView({
         </div>
       </div>
 
-      <div style={{ padding: '16px 12px 40px' }}>
+      <div className="overflow-x-auto px-3 py-6 print:overflow-visible print:p-0">
         {returnTo ? (
-          <div className="no-print" style={{ maxWidth: 900, margin: '0 auto 10px', fontFamily: 'ui-sans-serif, system-ui, sans-serif', fontSize: 13 }}>
-            <a href={returnTo} style={{ color: '#2563eb', textDecoration: 'underline' }}>← Back to order</a>
+          <div className="no-print mx-auto mb-2 w-fit font-sans text-xs">
+            <a href={returnTo} className="text-primary underline">← Back to order</a>
           </div>
         ) : null}
-        <div style={{ margin: '0 auto', background: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,.12)', width: 'fit-content', maxWidth: '100%' }}>
-          {current === 'thermal' ? <ThermalInvoice invoice={invoice} settings={settings} /> : <NormalInvoice invoice={invoice} settings={settings} />}
-        </div>
+        <div ref={receiptRef} style={{ width: 'fit-content', maxWidth: '100%', margin: '0 auto' }}>{documentNode}</div>
       </div>
     </div>
   );

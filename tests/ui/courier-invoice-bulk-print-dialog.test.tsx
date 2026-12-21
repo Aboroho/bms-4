@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { searchCourierInvoiceOrdersAction } from '@/features/pos/server';
-import { CourierInvoiceBulkPrintDialog } from '@/features/pos/ui/components//courier-invoice-bulk-print-dialog';
-import { DEFAULT_INVOICE_SETTINGS } from '@/features/pos/shared';
+import { CourierInvoiceBulkPrintDialog } from '@/features/pos/ui/components/courier-invoice-bulk-print-dialog';
+import { DEFAULT_PRINTING_SETTINGS } from '@/features/pos/shared';
 
 vi.mock('@/features/pos/server/actions', () => ({
   searchCourierInvoiceOrdersAction: vi.fn(),
@@ -42,7 +42,7 @@ afterEach(() => cleanup());
 describe('courier bulk print selection', () => {
   it('keeps selected IDs while server-paginated results and search change', async () => {
     const user = userEvent.setup();
-    render(<CourierInvoiceBulkPrintDialog stores={[{ id: 'store-1', name: 'Main Store' }]} settings={DEFAULT_INVOICE_SETTINGS} />);
+    render(<CourierInvoiceBulkPrintDialog stores={[{ id: 'store-1', name: 'Main Store' }]} settings={DEFAULT_PRINTING_SETTINGS.courierLabel} />);
 
     const openButton = screen.getByRole('button', { name: 'Bulk print' });
     await waitFor(() => expect(openButton).toBeEnabled());

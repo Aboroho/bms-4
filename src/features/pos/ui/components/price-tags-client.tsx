@@ -10,9 +10,19 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
 import { formatMoney } from '@/lib/money';
-import { renderEan13Svg } from '@/lib/ean13-svg';
 import { searchPriceTagVariantsAction, type PriceTagVariantRow } from '@/features/pos/server/actions';
-import type { PriceTagSettings } from '@/features/pos/schemas/price-tag-settings.schema';
+import type { PriceTagDocumentSettings } from '@/features/pos/schemas/printing-settings.schema';
+import {
+  paginatePriceTags,
+  priceTagLabelsPerPage,
+  printPageCss,
+} from '@/features/pos/domain/print-documents';
+import {
+  PriceTagSheetPages,
+  expandPriceTagLabels,
+  type PriceTagLabelData,
+} from '@/features/pos/ui/components/print-documents/price-tag-document';
+import { printDocument } from '@/features/pos/ui/components/printing/print-document';
 
 type SelectedTag = {
   stockItemId: string;
@@ -24,119 +34,10 @@ type SelectedTag = {
   quantity: number;
 };
 
-function escapeHtml(value: string) {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
+/** Preview cap: the print document always contains every label. */
+const PREVIEW_LABEL_LIMIT = 24;
 
-function buildPriceTagPrintHtml(items: SelectedTag[], settings: PriceTagSettings) {
-  const labels: string[] = [];
-  for (const item of items) {
-    for (let i = 0; i < item.quantity; i += 1) {
-      const innerMm = Math.max(10, settings.labelWidthMm - settings.marginXmm * 2);
-      // Render barcode SVG at a pixel width suited to the label.
-      const pxWidth = Math.max(100, Math.floor((innerMm / 25.4) * 96));
-      const pxHeight = Math.max(18, Math.floor((settings.barcodeHeightMm / 25.4) * 96));
-      let svg = '';
-      try {
-        svg = renderEan13Svg(item.barcode, {
-          width: pxWidth,
-          totalHeight: pxHeight,
-          displayValue: true,
-          fontSize: Math.max(6, Math.round(settings.barcodeNumberFontSizePt * 1.333)),
-          marginX: 0,
-          marginY: 0,
-        });
-      } catch {
-        svg = `<div style="font-size:8pt;color:#900">Invalid barcode</div>`;
-      }
-      labels.push(`
-        <div class="label">
-          <div class="sku">${escapeHtml(item.sku)}</div>
-          <div class="price">${escapeHtml(formatMoney(item.effectivePrice))}</div>
-          <div class="barcode">${svg}</div>
-        </div>`);
-    }
-  }
-
-  const isRoll = settings.layoutMode === 'roll';
-  const perRow = isRoll ? 1 : Math.max(1, settings.labelsPerRow);
-  const pageWidth = isRoll ? settings.labelWidthMm : settings.pageWidthMm;
-  const pageHeight = isRoll ? settings.labelHeightMm : settings.pageHeightMm;
-  const pageSize = isRoll ? `${settings.labelWidthMm}mm ${settings.labelHeightMm}mm` : `${pageWidth}mm ${pageHeight}mm`;
-
-  return `<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <title>Price tags</title>
-  <style>
-    @page { size: ${pageSize}; margin: 0; }
-    html, body { margin: 0; padding: 0; background: #fff; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    * { box-sizing: border-box; }
-    body { font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif; }
-    .sheet {
-      width: ${pageWidth}mm;
-      min-height: ${isRoll ? 'auto' : `${pageHeight}mm`};
-      padding: ${isRoll ? '0' : `${settings.marginYmm}mm ${settings.marginXmm}mm`};
-      display: grid;
-      grid-template-columns: repeat(${perRow}, ${settings.labelWidthMm}mm);
-      grid-auto-rows: ${settings.labelHeightMm}mm;
-      gap: ${settings.labelGapMm}mm;
-      align-content: start;
-      justify-content: start;
-    }
-    .label {
-      width: ${settings.labelWidthMm}mm;
-      height: ${settings.labelHeightMm}mm;
-      padding: ${settings.marginYmm}mm ${settings.marginXmm}mm;
-      overflow: hidden;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: space-between;
-      text-align: center;
-      background: #fff;
-      break-inside: avoid;
-      page-break-inside: avoid;
-    }
-    .sku {
-      width: 100%;
-      font-size: ${settings.skuFontSizePt}pt;
-      line-height: 1.1;
-      font-weight: 700;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .price {
-      width: 100%;
-      font-size: ${settings.priceFontSizePt}pt;
-      line-height: 1.1;
-      font-weight: 700;
-    }
-    .barcode { width: 100%; display: flex; justify-content: center; align-items: flex-end; overflow: hidden; }
-    .barcode svg { display: block; max-width: 100%; height: auto; }
-    @media screen {
-      body { background: #f3f4f6; padding: 16px; }
-      .sheet { background: #fff; margin: 0 auto 16px; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
-      .label { outline: 1px dashed #d4d4d8; }
-    }
-  </style>
-</head>
-<body>
-  <div class="sheet">
-    ${labels.join('\n')}
-  </div>
-</body>
-</html>`;
-}
-
-export function PriceTagsClient({ settings }: { settings: PriceTagSettings }) {
+export function PriceTagsClient({ settings }: { settings: PriceTagDocumentSettings }) {
   const [q, setQ] = React.useState('');
   const [loading, setLoading] = React.useState(false);
   const [rows, setRows] = React.useState<PriceTagVariantRow[]>([]);
@@ -145,6 +46,7 @@ export function PriceTagsClient({ settings }: { settings: PriceTagSettings }) {
   const [total, setTotal] = React.useState(0);
   const [selected, setSelected] = React.useState<SelectedTag[]>([]);
   const [previewOpen, setPreviewOpen] = React.useState(false);
+  const [printing, setPrinting] = React.useState(false);
 
   const load = React.useCallback(async (query: string, nextPage: number) => {
     setLoading(true);
@@ -199,31 +101,44 @@ export function PriceTagsClient({ settings }: { settings: PriceTagSettings }) {
 
   const totalLabels = selected.reduce((sum, item) => sum + item.quantity, 0);
 
-  const openPrintWindow = () => {
-    if (selected.length === 0) {
+  // The same expanded label list feeds the preview and the print document.
+  const printLabels: PriceTagLabelData[] = React.useMemo(
+    () => expandPriceTagLabels(selected.map((item) => ({
+      id: item.stockItemId,
+      stockItemId: item.stockItemId,
+      productTitle: item.productTitle,
+      variantLabel: item.variantLabel,
+      sku: item.sku,
+      barcode: item.barcode,
+      price: item.effectivePrice,
+      quantity: item.quantity,
+    }))),
+    [selected],
+  );
+
+  const print = React.useCallback(async () => {
+    if (printLabels.length === 0) {
       toast.error('Select at least one variant to print.');
       return;
     }
-    const missing = selected.find((s) => !s.barcode);
+    const missing = printLabels.find((label) => !label.barcode);
     if (missing) {
       toast.error(`Missing barcode for ${missing.sku}.`);
       return;
     }
-    const html = buildPriceTagPrintHtml(selected, settings);
-    const win = window.open('', '_blank');
-    if (!win) {
-      toast.error('The print window was blocked. Allow popups for this site and try again.');
-      return;
+    setPrinting(true);
+    try {
+      await printDocument({
+        node: <PriceTagSheetPages labels={printLabels} settings={settings} />,
+        title: `Price tags (${printLabels.length})`,
+        pageCss: printPageCss('price-tag', settings),
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not open the print document.');
+    } finally {
+      setPrinting(false);
     }
-    win.document.open();
-    win.document.write(html);
-    win.document.close();
-    win.focus();
-    // Wait for layout/SVG before print.
-    window.setTimeout(() => {
-      try { win.print(); } catch { /* user can print manually */ }
-    }, 400);
-  };
+  }, [printLabels, settings]);
 
   return (
     <div className="space-y-5">
@@ -305,7 +220,7 @@ export function PriceTagsClient({ settings }: { settings: PriceTagSettings }) {
             </div>
             <div className="flex items-center gap-2">
               <Button type="button" variant="outline" size="sm" onClick={() => setPreviewOpen(true)} disabled={selected.length === 0}>Preview</Button>
-              <Button type="button" size="sm" onClick={openPrintWindow} disabled={selected.length === 0}><Printer className="size-4" /> Print</Button>
+              <Button type="button" size="sm" onClick={() => void print()} loading={printing} disabled={selected.length === 0}><Printer className="size-4" /> Print</Button>
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -358,54 +273,25 @@ export function PriceTagsClient({ settings }: { settings: PriceTagSettings }) {
                 <DialogTitle>Price tag preview</DialogTitle>
                 <p className="mt-1 text-xs text-muted-foreground">{totalLabels} label(s) · {settings.labelWidthMm}×{settings.labelHeightMm} mm</p>
               </div>
-              <Button type="button" size="sm" onClick={openPrintWindow}><Printer className="size-4" /> Print</Button>
+              <Button type="button" size="sm" onClick={() => void print()} loading={printing}><Printer className="size-4" /> Print</Button>
             </div>
           </DialogHeader>
           <div className="overflow-auto bg-muted/20 p-4">
-            <div
-              className="mx-auto bg-white p-2 shadow-sm"
-              style={{
-                width: settings.layoutMode === 'roll' ? `${settings.labelWidthMm}mm` : `${settings.pageWidthMm}mm`,
-                minHeight: settings.layoutMode === 'roll' ? undefined : `${settings.pageHeightMm}mm`,
-                display: 'grid',
-                gridTemplateColumns: `repeat(${settings.layoutMode === 'roll' ? 1 : Math.max(1, settings.labelsPerRow)}, ${settings.labelWidthMm}mm)`,
-                gridAutoRows: `${settings.labelHeightMm}mm`,
-                gap: `${settings.labelGapMm}mm`,
-                alignContent: 'start',
-              }}
-            >
-              {selected.flatMap((item) => Array.from({ length: item.quantity }, (_, i) => {
-                const pxWidth = Math.max(100, Math.floor(((Math.max(10, settings.labelWidthMm - settings.marginXmm * 2)) / 25.4) * 96));
-                const pxHeight = Math.max(18, Math.floor((settings.barcodeHeightMm / 25.4) * 96));
-                let svg = '';
-                try {
-                  svg = renderEan13Svg(item.barcode, { width: pxWidth, totalHeight: pxHeight, displayValue: true, fontSize: Math.max(6, Math.round(settings.barcodeNumberFontSizePt * 1.333)), marginX: 0, marginY: 0 });
-                } catch { svg = ''; }
-                return (
-                  <div
-                    key={`${item.stockItemId}-${i}`}
-                    style={{
-                      width: `${settings.labelWidthMm}mm`,
-                      height: `${settings.labelHeightMm}mm`,
-                      padding: `${settings.marginYmm}mm ${settings.marginXmm}mm`,
-                      overflow: 'hidden',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      textAlign: 'center',
-                      background: '#fff',
-                      outline: '1px dashed #d4d4d8',
-                      boxSizing: 'border-box',
-                    }}
-                  >
-                    <div style={{ width: '100%', fontSize: `${settings.skuFontSizePt}pt`, lineHeight: 1.1, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.sku}</div>
-                    <div style={{ width: '100%', fontSize: `${settings.priceFontSizePt}pt`, lineHeight: 1.1, fontWeight: 700 }}>{formatMoney(item.effectivePrice)}</div>
-                    <div style={{ width: '100%', display: 'flex', justifyContent: 'center', alignItems: 'flex-end', overflow: 'hidden' }} dangerouslySetInnerHTML={{ __html: svg }} />
-                  </div>
-                );
-              }))}
+            <div className="mx-auto w-fit origin-top scale-[0.9] sm:scale-100">
+              <PriceTagSheetPages
+                labels={printLabels.slice(0, PREVIEW_LABEL_LIMIT)}
+                settings={settings}
+                preview
+              />
             </div>
+            {printLabels.length > PREVIEW_LABEL_LIMIT ? (
+              <p className="mt-3 text-center text-xs text-muted-foreground">
+                Showing {PREVIEW_LABEL_LIMIT} of {printLabels.length} labels · all labels print on{' '}
+                {paginatePriceTags(printLabels, settings).length} page
+                {paginatePriceTags(printLabels, settings).length === 1 ? '' : 's'} of{' '}
+                {priceTagLabelsPerPage(settings)} label{priceTagLabelsPerPage(settings) === 1 ? '' : 's'} each.
+              </p>
+            ) : null}
           </div>
         </DialogContent>
       </Dialog>

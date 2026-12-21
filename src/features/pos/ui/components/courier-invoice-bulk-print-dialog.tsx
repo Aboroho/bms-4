@@ -23,19 +23,25 @@ import {
 import { loadCourierInvoicePrintBatchAction, searchCourierInvoiceOrdersAction } from '@/features/pos/server/actions';
 import { COURIER_INVOICE_SELECTION_KEY } from '@/features/pos/domain/courier-invoice-selection';
 import type { CourierInvoiceOrderSummary, CourierInvoicePrintRow } from '@/features/pos/application/queries/courier-invoice';
-import type { InvoiceSettings } from '@/features/pos/schemas/invoice-settings.schema';
+import type { CourierLabelSettings } from '@/features/pos/schemas/printing-settings.schema';
+import { printPageCss } from '@/features/pos/domain/print-documents';
 import {
-  CourierInvoiceLabelSheet,
-  CourierInvoicePrintStyleSheet,
-} from '@/features/pos/ui/components//courier-invoice-label';
+  CourierLabelSheet,
+  useCourierLabelPreparation,
+} from '@/features/pos/ui/components/print-documents/courier-label-document';
+import { printDocument } from '@/features/pos/ui/components/printing/print-document';
 
 type StoreOption = { id: string; name: string };
 type SearchResponse = Awaited<ReturnType<typeof searchCourierInvoiceOrdersAction>>;
 type SearchData = Extract<SearchResponse, { ok: true }>['data'];
 
 const BATCH_SIZE = 25;
-const LABELS_PER_RENDER_BATCH = 6;
+/** Data batches loaded at once. Results are stored by index, so order holds. */
+const LOAD_CONCURRENCY = 3;
 const MAX_SELECTED = 500;
+/** The interactive preview is capped; the print document gets every label. */
+const PREVIEW_LABEL_LIMIT = 6;
+const MAX_PREVIEW_LABEL_LIMIT = 24;
 
 function readSelection(): string[] {
   try {
@@ -63,7 +69,7 @@ export function CourierInvoiceBulkPrintDialog({
   settings,
 }: {
   stores: StoreOption[];
-  settings: InvoiceSettings;
+  settings: CourierLabelSettings;
 }) {
   const [open, setOpen] = React.useState(false);
   const [page, setPage] = React.useState(1);
@@ -78,10 +84,11 @@ export function CourierInvoiceBulkPrintDialog({
   const [selectionNotice, setSelectionNotice] = React.useState('');
   const [previewing, setPreviewing] = React.useState(false);
   const [previewRows, setPreviewRows] = React.useState<CourierInvoicePrintRow[]>([]);
-  const [renderedCount, setRenderedCount] = React.useState(0);
-  const [readyOrderIds, setReadyOrderIds] = React.useState<string[]>([]);
+  const [loadedOrders, setLoadedOrders] = React.useState(0);
   const [loadedBatches, setLoadedBatches] = React.useState(0);
   const [totalBatches, setTotalBatches] = React.useState(0);
+  const [previewLimit, setPreviewLimit] = React.useState(PREVIEW_LABEL_LIMIT);
+  const [printing, setPrinting] = React.useState(false);
   const searchRequest = React.useRef(0);
   const batchRequest = React.useRef(0);
   const selectAllRef = React.useRef<HTMLInputElement>(null);
@@ -139,8 +146,14 @@ export function CourierInvoiceBulkPrintDialog({
   const visibleRows = React.useMemo(() => result?.rows ?? [], [result]);
   const selectedVisible = visibleRows.filter((row) => selection.includes(row.id)).length;
   const allVisibleSelected = visibleRows.length > 0 && selectedVisible === visibleRows.length;
-  const readyOrderIdSet = React.useMemo(() => new Set(readyOrderIds), [readyOrderIds]);
-  const readyCount = previewRows.filter((row) => readyOrderIdSet.has(row.id)).length;
+  /*
+   * One preparation pass for the whole job: pages, item fitting, barcode
+   * artwork and overflow warnings. It is chunked so a 500-label batch stays
+   * responsive, and `ready` is derived from completed work — never a delay.
+   */
+  const preparation = useCourierLabelPreparation(previewRows, settings);
+  const allRowsLoaded = previewRows.length > 0 && previewRows.length === selection.length;
+  const canPrint = allRowsLoaded && preparation.ready && !printing;
 
   React.useEffect(() => {
     const indeterminate = selectedVisible > 0 && !allVisibleSelected;
@@ -191,19 +204,19 @@ export function CourierInvoiceBulkPrintDialog({
     setOpen(false);
     setPreviewing(false);
     setPreviewRows([]);
-    setRenderedCount(0);
-    setReadyOrderIds([]);
+    setLoadedOrders(0);
+    setPreviewLimit(PREVIEW_LABEL_LIMIT);
   }, []);
 
   const continueToPreview = React.useCallback(async () => {
     if (selection.length === 0) return;
     const requestId = ++batchRequest.current;
     setPreviewRows([]);
-    setRenderedCount(0);
-    setReadyOrderIds([]);
+    setLoadedOrders(0);
+    setLoadedBatches(0);
+    setPreviewLimit(PREVIEW_LABEL_LIMIT);
     setPreviewing(true);
     setSelectionNotice('');
-    setLoadedBatches(0);
 
     const batches: string[][] = [];
     for (let offset = 0; offset < selection.length; offset += BATCH_SIZE) {
@@ -211,56 +224,76 @@ export function CourierInvoiceBulkPrintDialog({
     }
     setTotalBatches(batches.length);
 
-    try {
-      for (let index = 0; index < batches.length; index += 1) {
-        if (batchRequest.current !== requestId) return;
-        const response = await loadCourierInvoicePrintBatchAction({ orderIds: batches[index] });
-        if (batchRequest.current !== requestId) return;
-        if (!response.ok) {
-          setPreviewRows([]);
-          setRenderedCount(0);
-          setReadyOrderIds([]);
-          setPreviewing(false);
-          setSelectionNotice(response.error || 'One or more selected orders are no longer eligible. Refresh the list and update your selection.');
-          toast.error(response.error || 'One or more selected orders could not be loaded.');
+    // Bounded concurrency: independent batches load in parallel, results are
+    // placed back by batch index so the printed order is the selected order.
+    const results: CourierInvoicePrintRow[][] = new Array(batches.length);
+    let cursor = 0;
+    let failure: string | null = null;
+
+    const worker = async () => {
+      while (failure === null) {
+        const index = cursor;
+        cursor += 1;
+        if (index >= batches.length) return;
+        try {
+          const response = await loadCourierInvoicePrintBatchAction({ orderIds: batches[index]! });
+          if (batchRequest.current !== requestId) return;
+          if (!response.ok) {
+            failure = response.error || 'One or more selected orders could not be loaded.';
+            return;
+          }
+          results[index] = response.data;
+          setLoadedBatches((current) => current + 1);
+          setLoadedOrders((current) => current + response.data.length);
+        } catch {
+          failure = 'Could not load the selected courier labels. Please try again.';
           return;
         }
-        setPreviewRows((current) => [...current, ...response.data]);
-        setLoadedBatches(index + 1);
       }
-    } catch {
-      if (batchRequest.current === requestId) {
-        setPreviewRows([]);
-        setRenderedCount(0);
-        setReadyOrderIds([]);
-        setPreviewing(false);
-        setSelectionNotice('Could not load the selected courier labels. Please try again.');
-        toast.error('Could not load selected courier labels.');
-      }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(LOAD_CONCURRENCY, batches.length) }, () => worker()),
+    );
+    if (batchRequest.current !== requestId) return;
+    if (failure !== null) {
+      // Never show or print a partial batch.
+      setPreviewRows([]);
+      setLoadedOrders(0);
+      setPreviewing(false);
+      setSelectionNotice(failure);
+      toast.error(failure);
+      return;
     }
+    setPreviewRows(results.flat());
   }, [selection]);
-
-  React.useEffect(() => {
-    if (!previewing || renderedCount >= previewRows.length) return;
-    const timer = window.setTimeout(() => {
-      setRenderedCount((current) => Math.min(current + LABELS_PER_RENDER_BATCH, previewRows.length));
-    }, renderedCount === 0 ? 0 : 80);
-    return () => window.clearTimeout(timer);
-  }, [previewRows.length, previewing, renderedCount]);
-
-  const markOrderReady = React.useCallback((orderId: string) => {
-    setReadyOrderIds((current) => current.includes(orderId) ? current : [...current, orderId]);
-  }, []);
 
   const backToSelection = React.useCallback(() => {
     batchRequest.current++;
     setPreviewing(false);
     setPreviewRows([]);
-    setRenderedCount(0);
-    setReadyOrderIds([]);
+    setLoadedOrders(0);
+    setPreviewLimit(PREVIEW_LABEL_LIMIT);
   }, []);
 
-  const print = React.useCallback(() => window.print(), []);
+  const print = React.useCallback(async () => {
+    if (!canPrint) {
+      toast.error('Wait until every label has finished preparing.');
+      return;
+    }
+    setPrinting(true);
+    try {
+      await printDocument({
+        node: <CourierLabelSheet labels={preparation.labels} settings={settings} />,
+        title: `Courier labels (${preparation.labels.length})`,
+        pageCss: printPageCss('courier-label', settings),
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not open the print document.');
+    } finally {
+      setPrinting(false);
+    }
+  }, [canPrint, preparation.labels, settings]);
 
   return (
     <>
@@ -451,36 +484,71 @@ export function CourierInvoiceBulkPrintDialog({
               <DialogHeader className="no-print">
                 <DialogTitle>Courier label preview</DialogTitle>
                 <DialogDescription>
-                  {selection.length} selected · {previewRows.length} loaded · {loadedBatches}/{totalBatches} data batches · {readyCount}/{previewRows.length} order layouts ready. Every overflow label page is included.
+                  {selection.length} selected · {loadedOrders} loaded ({loadedBatches}/
+                  {totalBatches} data batches) · {preparation.processed}/{preparation.total} labels
+                  prepared{preparation.ready ? ' · ready to print' : '…'}
                 </DialogDescription>
               </DialogHeader>
               <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 p-3">
-                <Button type="button" variant="outline" onClick={backToSelection}><ChevronLeft className="size-4" /> Back to selection</Button>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-muted-foreground">Order selection order is preserved.</span>
-                  <Button type="button" disabled={previewRows.length === 0 || readyCount < previewRows.length} onClick={print}>
-                    <Printer className="size-4" /> Print labels
+                <Button type="button" variant="outline" onClick={backToSelection}>
+                  <ChevronLeft className="size-4" /> Back to selection
+                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    Labels print in selection order, one exactly-sized page each.
+                  </span>
+                  <Button type="button" disabled={!canPrint} onClick={() => void print()} data-testid="print-bulk-labels">
+                    {printing ? <LoaderCircle className="size-4 animate-spin" /> : <Printer className="size-4" />}
+                    Print {preparation.labels.length > 0 ? `${preparation.labels.length} label` : 'labels'}
+                    {preparation.labels.length === 1 ? '' : 's'}
                   </Button>
                 </div>
               </div>
-              <div className="courier-print-sheet flex flex-wrap justify-center gap-4 overflow-auto rounded-md bg-muted/40 p-4 print:block print:overflow-visible print:bg-white print:p-0">
-                <CourierInvoicePrintStyleSheet settings={settings} />
-                {previewRows.slice(0, renderedCount).map((order) => (
-                  <CourierInvoiceLabelSheet
-                    key={order.id}
-                    order={order}
+              {preparation.errors.length > 0 ? (
+                <div className="no-print rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">
+                  <p className="font-medium">Resolve these labels before printing:</p>
+                  <ul className="mt-1 list-disc pl-5">
+                    {preparation.errors.slice(0, 5).map((error) => <li key={error}>{error}</li>)}
+                  </ul>
+                </div>
+              ) : null}
+              {preparation.warnings.length > 0 ? (
+                <div className="no-print rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-sm text-amber-700">
+                  <p className="font-medium">{preparation.warnings.length} label{preparation.warnings.length === 1 ? '' : 's'} need attention:</p>
+                  <ul className="mt-1 list-disc pl-5">
+                    {preparation.warnings.slice(0, 5).map((warning) => <li key={warning}>{warning}</li>)}
+                  </ul>
+                </div>
+              ) : null}
+              <div className="courier-print-sheet flex flex-wrap justify-center gap-4 overflow-auto rounded-md bg-muted/40 p-4">
+                {preparation.labels.length > 0 ? (
+                  <CourierLabelSheet
+                    labels={preparation.labels.slice(0, previewLimit)}
                     settings={settings}
-                    onLayoutReady={markOrderReady}
                   />
-                ))}
-                {renderedCount < previewRows.length ? (
+                ) : null}
+                {!preparation.ready ? (
                   <div className="no-print min-w-60 rounded-md border bg-background p-6 text-center text-sm text-muted-foreground">
-                    <LoaderCircle className="mx-auto mb-2 size-5 animate-spin" />Preparing order layouts {renderedCount}/{previewRows.length}…
+                    <LoaderCircle className="mx-auto mb-2 size-5 animate-spin" />
+                    {previewRows.length < selection.length || previewRows.length === 0
+                      ? `Loading selected orders ${loadedOrders}/${selection.length}…`
+                      : `Preparing labels ${preparation.processed}/${preparation.total}…`}
                   </div>
                 ) : null}
-                {previewRows.length === 0 ? (
-                  <div className="no-print rounded-md border bg-background p-6 text-sm text-muted-foreground">
-                    {loadedBatches > 0 ? 'No labels loaded.' : 'Loading selected orders…'}
+                {preparation.labels.length > previewLimit ? (
+                  <div className="no-print w-full rounded-md border bg-background p-3 text-center text-sm text-muted-foreground">
+                    Showing {previewLimit} of {preparation.labels.length} labels · all of them are included when printing.
+                    {previewLimit < Math.min(MAX_PREVIEW_LABEL_LIMIT, preparation.labels.length) ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="ml-2"
+                        onClick={() => setPreviewLimit(Math.min(previewLimit + 6, MAX_PREVIEW_LABEL_LIMIT, preparation.labels.length))}
+                      >
+                        Show more
+                      </Button>
+                    ) : null}
                   </div>
                 ) : null}
               </div>

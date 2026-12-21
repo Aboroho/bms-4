@@ -1,14 +1,14 @@
 import type { Metadata } from 'next';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
-import { getPriceTagSettings } from '@/features/pos/server';
+import { getPrintDocumentSettings } from '@/features/pos/server';
 import { PriceTagsClient } from '@/features/pos/ui/components//price-tags-client';
 
 export const metadata: Metadata = { title: 'Price tags' };
 
 export default async function PriceTagsPage() {
   await requirePermission('price_tags.print');
-  const settings = await getPriceTagSettings();
+  const settings = await getPrintDocumentSettings('price-tag');
   return (
     <div className="space-y-5">
       <PageHeader
