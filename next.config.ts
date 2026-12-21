@@ -2,6 +2,16 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  /**
+   * The Prisma client here is the WASM query compiler build. Next's file tracer
+   * copies `node_modules/.prisma/client/*.js` but drops `query_compiler_bg.wasm`,
+   * so a standalone server starts and then fails on the first query with
+   * ENOENT. Trace the whole client directory into every route instead of
+   * fixing it up by hand after each build.
+   */
+  outputFileTracingIncludes: {
+    "/**/*": ["./node_modules/.prisma/client/**/*"],
+  },
   experimental: { cpus: 1 },
   allowedDevOrigins: ["*.e2b.app", "localhost", "127.0.0.1"],
   /**

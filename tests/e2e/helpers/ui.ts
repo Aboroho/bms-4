@@ -52,9 +52,22 @@ export async function fillShippingCustomer(page: Page, input: ShippingOrderInput
 
 export async function selectStore(page: Page, storeName: string): Promise<void> {
   const trigger = page.locator('#storeId');
-  await trigger.click({ force: true });
-  await trigger.getAttribute('aria-expanded', { timeout: 5_000 });
-  await page.getByRole('option', { name: storeName, exact: true }).first().click();
+  const option = page.getByRole('option', { name: storeName, exact: true }).first();
+  // Same hydration race as the district picker: on a cold dev server the first
+  // forced click can land before React has attached Radix, so the trigger looks
+  // pressed but no listbox exists. Re-open until the option is really there.
+  await expect(trigger).toBeVisible({ timeout: 15_000 });
+  let picked = false;
+  for (let attempt = 0; attempt < 5 && !picked; attempt++) {
+    await trigger.click({ force: true });
+    if (await option.isVisible().catch(() => false)) {
+      await option.click();
+      picked = true;
+      break;
+    }
+    await page.waitForTimeout(300);
+  }
+  if (!picked) throw new Error(`store option "${storeName}" never opened`);
   await expect(trigger).toHaveAttribute('aria-expanded', 'false', { timeout: 5_000 });
 }
 

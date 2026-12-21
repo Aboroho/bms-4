@@ -63,13 +63,20 @@ const PICKER_SELECT = {
   category: { select: { name: true } },
   brand: { select: { name: true } },
   attributes: {
-    orderBy: { attribute: { position: 'asc' } },
+    // Ordered by the product's own image priority so the picker inherits photos
+    // exactly the way the product page and stock items do.
+    orderBy: [{ imagePriority: 'asc' }, { attributeId: 'asc' }],
     select: {
       attributeId: true,
+      imagePriority: true,
       // The values carry the attribute-level photos a variant inherits from.
       values: { select: { attributeValueId: true, imageUrl: true } },
       attribute: {
-        select: { name: true, values: { where: { isActive: true }, select: { id: true, value: true }, orderBy: { position: 'asc' } } },
+        select: {
+          name: true,
+          supportsImages: true,
+          values: { where: { isActive: true }, select: { id: true, value: true }, orderBy: { position: 'asc' } },
+        },
       },
     },
   },

@@ -11,7 +11,10 @@ import fs from 'node:fs';
 const protectedFiles = new Map([
   // Reviewed Ready Parcel lifecycle: Packaged remains a Booked reservation,
   // is system-assigned only, and supports dispatch plus pre-dispatch release paths.
-  ['src/features/orders/domain/policies/order-status.policy.ts', '9ff2b3b9da7bcc689ebfd6df96070289e3461528e4c7180e000de0ea5bd92cd3'],
+  // 2026-12 responsive pass: additive ORDER_ACTION_LABELS only (imperative button
+  // copy). The transition matrix, allowed-status sets and Ready Parcel rules are
+  // untouched; baseline refreshed after diff review.
+  ['src/features/orders/domain/policies/order-status.policy.ts', 'fff91271530086bf610049dc4b2e83932faa964e79939cd441124903ef463da5'],
   // Ready Parcel changes rack stock without posting a ledger movement. Dispatch
   // posts the movement once and suppresses only the duplicate pending rack-out.
   // 2026-12 restructure: moved from src/features/orders/line-service.ts; import-specifier-only change (verified), baseline refreshed.

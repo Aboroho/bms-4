@@ -3,18 +3,43 @@
 import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
 import {
+  attributeImageSupportSchema,
   attributeSchema,
   attributeValueSchema,
   brandSchema,
+  categoryParentSchema,
   categorySchema,
+  deleteTaxonomySchema,
   generalSettingsSchema,
+  renameTaxonomySchema,
   toggleActiveSchema,
 } from '@/features/settings/schemas/settings.schema';
-import { addAttributeValue, createAttribute, createBrand, createCategory, saveGeneralSettings, setAttributeActive, setAttributeValueActive, updateBrand, updateCategory } from '@/features/settings/application/commands';
+import {
+  addAttributeValueAndPropagate,
+  createAttribute,
+  createBrand,
+  createCategory,
+  deleteAttribute,
+  deleteAttributeValue,
+  deleteBrand,
+  deleteCategory,
+  renameAttribute,
+  renameBrand,
+  renameCategory,
+  restoreAttributeValue,
+  saveGeneralSettings,
+  setAttributeActive,
+  setAttributeSupportsImages,
+  setAttributeValueActive,
+  setCategoryParent,
+  updateBrand,
+  updateCategory,
+} from '@/features/settings/application/commands';
 import { requirePermission } from '@/lib/auth/session';
 
 const refreshCatalogue = () => {
   revalidatePath('/settings/catalog');
+  revalidatePath('/catalog');
   revalidatePath('/products/new');
   revalidatePath('/products');
 };
@@ -99,7 +124,10 @@ export const createAttributeAction = guardedAction(
 export const addAttributeValueAction = guardedAction(
   { permissions: ['catalog_settings.manage'], schema: attributeValueSchema, module: 'settings', action: 'VALUE', entityType: 'AttributeValue' },
   async ({ input, user }) => {
-    const result = await addAttributeValue(user, input);
+    // Adding a value also gives it to every product that already uses the
+    // attribute, inside the same transaction — that propagation is the fix for
+    // "new value never appeared on existing products".
+    const result = await addAttributeValueAndPropagate(user, input);
     refreshCatalogue();
     return result;
   },
@@ -120,6 +148,96 @@ export const toggleAttributeValueAction = guardedAction(
     await setAttributeValueActive(user, input);
     refreshCatalogue();
     return { id: input.id };
+  },
+);
+
+export const renameCategoryAction = guardedAction(
+  { permissions: ['catalog_settings.manage'], schema: renameTaxonomySchema, module: 'settings', action: 'RENAME', entityType: 'Category' },
+  async ({ input, user }) => {
+    const result = await renameCategory(user, input);
+    refreshCatalogue();
+    return result;
+  },
+);
+
+export const moveCategoryAction = guardedAction(
+  { permissions: ['catalog_settings.manage'], schema: categoryParentSchema, module: 'settings', action: 'MOVE', entityType: 'Category' },
+  async ({ input, user }) => {
+    const result = await setCategoryParent(user, input);
+    refreshCatalogue();
+    return result;
+  },
+);
+
+export const deleteCategoryAction = guardedAction(
+  { permissions: ['catalog_settings.manage'], schema: deleteTaxonomySchema, module: 'settings', action: 'DELETE', entityType: 'Category' },
+  async ({ input, user }) => {
+    const result = await deleteCategory(user, input);
+    refreshCatalogue();
+    return result;
+  },
+);
+
+export const renameBrandAction = guardedAction(
+  { permissions: ['catalog_settings.manage'], schema: renameTaxonomySchema, module: 'settings', action: 'RENAME', entityType: 'Brand' },
+  async ({ input, user }) => {
+    const result = await renameBrand(user, input);
+    refreshCatalogue();
+    return result;
+  },
+);
+
+export const deleteBrandAction = guardedAction(
+  { permissions: ['catalog_settings.manage'], schema: deleteTaxonomySchema, module: 'settings', action: 'DELETE', entityType: 'Brand' },
+  async ({ input, user }) => {
+    const result = await deleteBrand(user, input);
+    refreshCatalogue();
+    return result;
+  },
+);
+
+export const renameAttributeAction = guardedAction(
+  { permissions: ['catalog_settings.manage'], schema: renameTaxonomySchema, module: 'settings', action: 'RENAME', entityType: 'Attribute' },
+  async ({ input, user }) => {
+    const result = await renameAttribute(user, input);
+    refreshCatalogue();
+    return result;
+  },
+);
+
+export const setAttributeImageSupportAction = guardedAction(
+  { permissions: ['catalog_settings.manage'], schema: attributeImageSupportSchema, module: 'settings', action: 'TOGGLE_IMAGES', entityType: 'Attribute' },
+  async ({ input, user }) => {
+    const result = await setAttributeSupportsImages(user, input);
+    refreshCatalogue();
+    return result;
+  },
+);
+
+export const deleteAttributeAction = guardedAction(
+  { permissions: ['catalog_settings.manage'], schema: deleteTaxonomySchema, module: 'settings', action: 'DELETE', entityType: 'Attribute' },
+  async ({ input, user }) => {
+    const result = await deleteAttribute(user, input);
+    refreshCatalogue();
+    return result;
+  },
+);
+
+export const restoreAttributeValueAction = guardedAction(
+  { permissions: ['catalog_settings.manage'], schema: toggleActiveSchema.pick({ id: true }), module: 'settings', action: 'RESTORE', entityType: 'AttributeValue' },
+  async ({ input, user }) => {
+    const result = await restoreAttributeValue(user, input);
+    refreshCatalogue();
+    return result;
+  },
+);
+
+export const deleteAttributeValueAction = guardedAction(
+  { permissions: ['catalog_settings.manage'], schema: deleteTaxonomySchema, module: 'settings', action: 'DELETE', entityType: 'AttributeValue' },
+  async ({ input, user }) => {
+    const result = await deleteAttributeValue(user, input);
+    refreshCatalogue();
+    return result;
   },
 );
 

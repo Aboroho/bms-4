@@ -181,15 +181,16 @@ describe('v1 query store and financial visibility', () => {
     expect(response.status).toBe(200);
     const body = await response.json();
     const data = body.data as {
-      product: { variants: Array<{ cost: string | null }> };
+      product: { variants: Array<{ stockItem: { currentCost: string | null } | null }> };
       balances: Array<{ storeId: string; onHand: number }>;
       scopedBalances: Array<{ storeId: string }>;
       totalStock: number;
       movements: Array<{ reason: string | null }>;
     };
 
-    // Cost lives on the variant and is hidden for a caller without costs.view.
-    expect(data.product.variants.map((variant) => variant.cost)).toEqual([null]);
+    // Cost lives on the sellable stock item and is hidden from callers without
+    // costs.view — the variant projection carries the same redacted value.
+    expect(data.product.variants.map((variant) => variant.stockItem?.currentCost)).toEqual([null]);
     expect(data.balances.some((row) => row.storeId === storeA.id)).toBe(true);
     expect(data.balances.some((row) => row.storeId === storeB.id)).toBe(false);
     expect(data.scopedBalances.map((row) => row.storeId)).toEqual([storeA.id]);
@@ -400,6 +401,8 @@ describe('v1 query store and financial visibility', () => {
     expect(detail.declaredTotal).toBeUndefined();
     expect(detail.extraCharge).toBeUndefined();
     expect(detail.lines[0].unitCost).toBeUndefined();
+    // The current cost of the sellable item is redacted on the nested stock item.
+    expect(detail.lines[0].stockItem.currentCost).toBeUndefined();
     expect(detail.lines[0].stockItem.variant.cost).toBeUndefined();
     expect(detail.receipts[0].lines[0].unitCost).toBeUndefined();
     expect(detail.receipts[0].lines[0].lineTotal).toBeUndefined();

@@ -10,5 +10,5 @@ export * from './domain/policies/cost-visibility.policy';
 export * from './application/queries/product-detail';
 export * from './application/commands/create-product';
 export * from './application/commands/update-product';
-export * from './application/commands/set-variant-cost';
+export * from './application/commands/set-stock-item-cost';
 export * from './application/commands/product-lifecycle';

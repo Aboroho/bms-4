@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { MAX_SKU_LENGTH, MAX_TITLE_LENGTH, MAX_VARIANTS_PER_PRODUCT } from '@/features/catalogue/domain/constants';
-import { optionalMoney, optionalText, requiredMoney } from '@/lib/validation/primitives';
+import { idSchema, nonNegativeInt, optionalMoney, optionalText, requiredMoney } from '@/lib/validation/primitives';
 
 const skuSchema = z
   .string()
@@ -21,10 +21,21 @@ export const variantInputSchema = z.object({
   label: z.string().trim().max(200).nullish(),
   /** attributeId -> attributeValueId */
   attributeValueIds: z.record(z.string(), z.string()).default({}),
+  /** Variant selling-price override. Null inherits the product base price. */
   sellingPrice: optionalMoney,
-  /** Current unit cost of this variant (policy §6). */
+  /** Variant discount override. Null inherits unless `discountDisabled`. */
+  discountPrice: optionalMoney.optional(),
+  /** Deliberately drop an inherited product discount for this variant. */
+  discountDisabled: z.boolean().default(false).optional(),
+  /** Variant low-stock override. Null inherits the product threshold. */
+  lowStockThreshold: z.coerce.number().int().min(0).max(100000).optional().nullable(),
+  /**
+   * Initial current unit cost of this sellable item. The full create/edit form
+   * may set it; later changes go through the focused cost command. Requires
+   * `costs.edit`.
+   */
   cost: optionalMoney,
-  /** Optional variant-specific photo; the product image is the fallback. */
+  /** Optional variant-specific photo; the attribute/product image is the fallback. */
   imageUrl: z.string().trim().max(1000).nullish(),
   isActive: z.boolean().default(true),
 });
@@ -41,6 +52,35 @@ export const attributeImageInputSchema = z.object({
   imageUrl: z.string().trim().max(1000).nullable().optional(),
 });
 
+/** Product-specific ordering of image-capable attributes (lower wins). */
+export const attributePriorityInputSchema = z.object({
+  attributeId: z.string().min(1),
+  imagePriority: z.coerce.number().int().min(0).max(50),
+});
+
+export const productSpecificationInputSchema = z.object({
+  label: z.string().trim().min(1, 'Give the specification a name').max(80),
+  value: z.string().trim().min(1, 'Give the specification a value').max(400),
+});
+
+export const productTagInputSchema = z.object({
+  label: z.string().trim().min(1).max(60),
+});
+
+/** Replenishment / shipping facts. All optional: a product can be created without them. */
+const inventoryPolicyShape = {
+  unitOfMeasure: optionalText(20).optional(),
+  preferredSupplierId: z.string().trim().nullish(),
+  supplierSku: optionalText(120).optional(),
+  reorderLevel: z.coerce.number().int().min(0).max(1_000_000).optional().nullable(),
+  reorderQuantity: z.coerce.number().int().min(0).max(1_000_000).optional().nullable(),
+  leadTimeDays: z.coerce.number().int().min(0).max(3650).optional().nullable(),
+  shippingWeightGrams: z.coerce.number().int().min(0).max(1_000_000).optional().nullable(),
+  packageLengthMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
+  packageWidthMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
+  packageHeightMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
+};
+
 export const productBaseSchema = z.object({
   title: z.string().trim().min(2, 'Enter a product title').max(MAX_TITLE_LENGTH),
   /** Optional: left blank, the title is used. Kept as typed when provided. */
@@ -55,9 +95,18 @@ export const productBaseSchema = z.object({
   productType: z.enum(['REGULAR', 'VARIANT']),
   categoryId: z.string().min(1, 'Choose a category'),
   brandId: z.string().optional().nullable(),
-  description: optionalText(4000),
+  /** Short summary for cards and search results. */
+  shortDescription: optionalText(400).optional(),
+  /** Full product description. */
+  description: optionalText(10_000),
   sellingPrice: requiredMoney,
   discountPrice: optionalMoney,
+  /**
+   * Current unit cost of a regular product (its implicit single stock item).
+   * Variant products carry the cost per variant instead. Requires `costs.edit`;
+   * a caller without it sends null and the stored cost is left untouched.
+   */
+  baseCost: optionalMoney.optional(),
   lowStockThreshold: z.coerce.number().int().min(0).max(100000).optional().nullable(),
   isFeatured: z.boolean().default(false),
   primaryImage: z.string().trim().max(1000).optional().nullable(),
@@ -68,10 +117,16 @@ export const productBaseSchema = z.object({
         alt: z.string().trim().max(200).nullish(),
       }),
     )
-    .max(8)
+    .max(12)
     .default([]),
-  seoTitle: optionalText(200),
-  seoDescription: optionalText(400),
+  seoTitle: optionalText(200).optional(),
+  seoDescription: optionalText(400).optional(),
+  socialTitle: optionalText(200).optional(),
+  socialDescription: optionalText(400).optional(),
+  socialImage: z.string().trim().max(1000).optional().nullable(),
+  specifications: z.array(productSpecificationInputSchema).max(30).default([]).optional(),
+  tags: z.array(productTagInputSchema).max(20).default([]).optional(),
+  ...inventoryPolicyShape,
 });
 
 export const createProductSchema = productBaseSchema
@@ -83,6 +138,8 @@ export const createProductSchema = productBaseSchema
      * callers that only deal in axes and variants keep working unchanged.
      */
     attributeImages: z.array(attributeImageInputSchema).max(500).optional(),
+    /** Product-specific image priority for image-capable attributes. */
+    attributePriorities: z.array(attributePriorityInputSchema).max(10).optional(),
     variants: z.array(variantInputSchema).max(MAX_VARIANTS_PER_PRODUCT, `A product may not have more than ${MAX_VARIANTS_PER_PRODUCT} variants`).default([]),
     idempotencyKey: z.string().min(8).max(120).optional(),
   })
@@ -121,6 +178,7 @@ export const updateProductSchema = productBaseSchema
     variants: z.array(variantInputSchema).max(MAX_VARIANTS_PER_PRODUCT).default([]),
     attributeIds: z.array(z.string()).max(5).default([]),
     attributeImages: z.array(attributeImageInputSchema).max(500).optional(),
+    attributePriorities: z.array(attributePriorityInputSchema).max(10).optional(),
   })
   .superRefine((value, ctx) => {
     if (value.discountPrice !== null && value.discountPrice !== undefined && Number(value.discountPrice) >= Number(value.sellingPrice)) {
@@ -136,15 +194,183 @@ export const archiveProductSchema = z.object({
   reason: z.string().trim().min(5, 'Provide a reason (5+ characters)').max(500),
 });
 
+/* -------------------------------------------------------------------------- */
+/* Focused editors                                                            */
+/*                                                                            */
+/* A price change, a category change or a threshold change is a different     */
+/* operation from "save the whole product". Each has its own schema so the    */
+/* server validates only what it is about to change and nothing else can be   */
+/* clobbered by an old form payload.                                          */
+/* -------------------------------------------------------------------------- */
+
+/** Base (product-level) selling price and discount. */
+export const updateProductPricingSchema = z
+  .object({
+    productId: idSchema,
+    expectedVersion: z.coerce.number().int().min(0).optional(),
+    sellingPrice: requiredMoney,
+    discountPrice: optionalMoney,
+    reason: z.string().trim().max(500).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.discountPrice !== null && Number(value.discountPrice) >= Number(value.sellingPrice)) {
+      ctx.addIssue({ code: 'custom', path: ['discountPrice'], message: 'Discount price must be lower than the selling price.' });
+    }
+  });
+
+/** One variant's price override, or the decision to inherit again. */
+export const updateVariantPricingSchema = z
+  .object({
+    productId: idSchema,
+    variantId: idSchema,
+    /** `null` restores inheritance from the product base price. */
+    sellingPrice: optionalMoney,
+    discountPrice: optionalMoney,
+    /** True removes an inherited discount on purpose. */
+    discountDisabled: z.boolean().default(false),
+    reason: z.string().trim().max(500).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (!value.discountDisabled && value.discountPrice !== null && value.sellingPrice !== null && Number(value.discountPrice) >= Number(value.sellingPrice)) {
+      ctx.addIssue({ code: 'custom', path: ['discountPrice'], message: 'Discount price must be lower than the variant selling price.' });
+    }
+  });
+
+/** Apply the same price/discount/cost to several variants at once. */
+export const bulkVariantUpdateSchema = z
+  .object({
+    productId: idSchema,
+    variantIds: z.array(idSchema).min(1, 'Select at least one variant').max(MAX_VARIANTS_PER_PRODUCT),
+    /** Omitted keys leave that field untouched; `null` clears an override. */
+    sellingPrice: optionalMoney.optional(),
+    discountPrice: optionalMoney.optional(),
+    discountDisabled: z.boolean().optional(),
+    /** Current unit cost for the selected variants (requires `costs.edit`). */
+    cost: optionalMoney.optional(),
+    reason: z.string().trim().max(500).optional(),
+  })
+  .refine(
+    (value) =>
+      value.sellingPrice !== undefined ||
+      value.discountPrice !== undefined ||
+      value.discountDisabled !== undefined ||
+      value.cost !== undefined,
+    { message: 'Choose at least one field to update.', path: ['variantIds'] },
+  );
+
+/** Category, brand, featured flag and status-free classification. */
+export const updateProductClassificationSchema = z.object({
+  productId: idSchema,
+  categoryId: z.string().min(1, 'Choose a category').optional(),
+  brandId: z.string().nullish(),
+  isFeatured: z.boolean().optional(),
+  tags: z.array(productTagInputSchema).max(20).optional(),
+  reason: z.string().trim().max(500).optional(),
+});
+
+/** Threshold, replenishment and shipping facts. */
+export const updateProductStockPolicySchema = z.object({
+  productId: idSchema,
+  lowStockThreshold: z.coerce.number().int().min(0).max(100000).optional().nullable(),
+  /** Per-variant overrides keyed by variant id; null restores inheritance. */
+  variantThresholds: z
+    .array(z.object({ variantId: idSchema, lowStockThreshold: z.coerce.number().int().min(0).max(100000).nullable() }))
+    .max(MAX_VARIANTS_PER_PRODUCT)
+    .optional(),
+  unitOfMeasure: optionalText(20).optional(),
+  preferredSupplierId: z.string().trim().nullish(),
+  supplierSku: optionalText(120).optional(),
+  reorderLevel: nonNegativeInt.optional().nullable(),
+  reorderQuantity: nonNegativeInt.optional().nullable(),
+  leadTimeDays: nonNegativeInt.optional().nullable(),
+  shippingWeightGrams: nonNegativeInt.optional().nullable(),
+  packageLengthMm: nonNegativeInt.optional().nullable(),
+  packageWidthMm: nonNegativeInt.optional().nullable(),
+  packageHeightMm: nonNegativeInt.optional().nullable(),
+  reason: z.string().trim().max(500).optional(),
+});
+
+/** Descriptions, SEO/social and specifications. */
+export const updateProductContentSchema = z.object({
+  productId: idSchema,
+  title: z.string().trim().min(2).max(MAX_TITLE_LENGTH).optional(),
+  shortDescription: optionalText(400).optional(),
+  description: optionalText(10_000).optional(),
+  seoTitle: optionalText(200).optional(),
+  seoDescription: optionalText(400).optional(),
+  socialTitle: optionalText(200).optional(),
+  socialDescription: optionalText(400).optional(),
+  socialImage: z.string().trim().max(1000).nullish(),
+  specifications: z.array(productSpecificationInputSchema).max(30).optional(),
+  tags: z.array(productTagInputSchema).max(20).optional(),
+  reason: z.string().trim().max(500).optional(),
+});
+
+/** Primary image plus the ordered gallery. */
+export const updateProductMediaSchema = z.object({
+  productId: idSchema,
+  primaryImage: z.string().trim().max(1000).optional().nullable(),
+  images: z
+    .array(
+      z.object({
+        url: z.string().trim().min(1).max(1000),
+        alt: z.string().trim().max(200).nullish(),
+      }),
+    )
+    .max(12),
+  reason: z.string().trim().max(500).optional(),
+});
+
+/** Variant-level image and active state. */
+export const updateVariantMediaSchema = z.object({
+  productId: idSchema,
+  variantId: idSchema,
+  imageUrl: z.string().trim().max(1000).nullish(),
+  isActive: z.boolean().optional(),
+  /** Variant SKU, editable only while the stock item has no ledger history. */
+  sku: skuSchema.optional(),
+  reason: z.string().trim().max(500).optional(),
+});
+
+/** Attribute image capability and product-specific priority. */
+export const setAttributeImagePrioritySchema = z.object({
+  productId: idSchema,
+  priorities: z.array(attributePriorityInputSchema).min(1).max(10),
+  reason: z.string().trim().max(500).optional(),
+});
+
+/** Current unit cost of one sellable item. */
+export const setStockItemCostSchema = z.object({
+  productId: idSchema,
+  /** The stock item whose current unit cost changes. */
+  stockItemId: idSchema,
+  cost: optionalMoney,
+  reason: z.string().trim().min(5, 'Provide a reason (5+ characters)').max(500),
+});
+
+/** Kept for older callers that addressed the cost through a variant. */
 export const setProductCostSchema = z.object({
-  productId: z.string().min(1),
-  /** The variant whose current unit cost changes. */
+  productId: idSchema,
   variantId: z.string().min(1).optional(),
   stockItemId: z.string().optional(),
   cost: optionalMoney,
   reason: z.string().trim().min(5, 'Provide a reason (5+ characters)').max(500),
 });
 
+/** Reusable "reason" input for quick actions that change money. */
+export const quickEditReasonSchema = z.object({
+  reason: z.string().trim().max(500).optional(),
+});
+
 export type CreateProductInput = z.infer<typeof createProductSchema>;
 export type UpdateProductInput = z.infer<typeof updateProductSchema>;
 export type VariantInput = z.infer<typeof variantInputSchema>;
+export type UpdateProductPricingInput = z.infer<typeof updateProductPricingSchema>;
+export type UpdateVariantPricingInput = z.infer<typeof updateVariantPricingSchema>;
+export type BulkVariantUpdateInput = z.infer<typeof bulkVariantUpdateSchema>;
+export type UpdateProductClassificationInput = z.infer<typeof updateProductClassificationSchema>;
+export type UpdateProductStockPolicyInput = z.infer<typeof updateProductStockPolicySchema>;
+export type UpdateProductContentInput = z.infer<typeof updateProductContentSchema>;
+export type UpdateProductMediaInput = z.infer<typeof updateProductMediaSchema>;
+export type UpdateVariantMediaInput = z.infer<typeof updateVariantMediaSchema>;
+export type SetStockItemCostInput = z.infer<typeof setStockItemCostSchema>;

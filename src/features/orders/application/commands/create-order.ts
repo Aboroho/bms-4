@@ -67,8 +67,9 @@ export async function createOrder(
         discountPrice: true,
         imageUrl: true,
         productId: true,
+        currentCost: true,
         product: { select: { title: true, productType: true } },
-        variant: { select: { cost: true, attributes: { select: { attributeValue: { select: { value: true } } } } } },
+        variant: { select: { attributes: { select: { attributeValue: { select: { value: true } } } } } },
       },
     });
     if (stockItems.length !== input.lines.length) throw new ValidationError('One or more items are no longer available.');
@@ -215,7 +216,7 @@ export async function createOrder(
               lineDiscount: priced.lineDiscount,
               lineTotal: priced.lineTotal,
               status: inStore ? ('DELIVERED' as OrderLineStatus) : lineStatus,
-              productCostSnapshot: item.variant?.cost ?? null,
+              productCostSnapshot: item.currentCost ?? null,
               costSnapshotAt: new Date(),
             };
           }),

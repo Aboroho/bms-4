@@ -74,9 +74,9 @@ export async function listProducts(filters: ProductListFilters): Promise<{ rows:
         category: { select: { name: true } },
         brand: { select: { name: true } },
         _count: { select: { variants: true } },
-        variants: { select: { cost: true }, orderBy: { position: 'asc' } },
         stockItems: {
           select: {
+            currentCost: true,
             balances: {
               where: {
                 bucket: 'AVAILABLE',
@@ -106,9 +106,11 @@ export async function listProducts(filters: ProductListFilters): Promise<{ rows:
       (sum, item) => sum + item.balances.reduce((inner, balance) => inner + balance.quantity, 0),
       0,
     ),
-    cost: product.variants.reduce<Prisma.Decimal | null>((cheapest, variant) => {
-      if (!variant.cost) return cheapest;
-      return cheapest === null || variant.cost.lessThan(cheapest) ? variant.cost : cheapest;
+    // A regular product and a variant product both report their cheapest
+    // authoritative cost: the stock items are the single cost source now.
+    cost: product.stockItems.reduce<Prisma.Decimal | null>((cheapest, item) => {
+      if (!item.currentCost) return cheapest;
+      return cheapest === null || item.currentCost.lessThan(cheapest) ? item.currentCost : cheapest;
     }, null),
   }));
 

@@ -11,6 +11,7 @@ export type PermissionKey =
   | 'products.restore'
   | 'products.delete'
   | 'costs.view'
+  | 'costs.edit'
   | 'catalog_settings.manage'
   | 'inventory.view'
   | 'inventory.racks.view'
@@ -128,6 +129,7 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'products.restore', label: 'Restore archived products', group: 'Catalogue', adminOnly: false },
   { key: 'products.delete', label: 'Permanently delete products', group: 'Catalogue', adminOnly: false },
   { key: 'costs.view', label: 'View purchase costs & valuation', group: 'Catalogue', adminOnly: false },
+  { key: 'costs.edit', label: 'Set current cost & cost overrides', group: 'Catalogue', adminOnly: false },
   { key: 'price_tags.print', label: 'Print price tags', group: 'Catalogue', adminOnly: false },
   { key: 'catalog_settings.manage', label: 'Manage categories, brands & attributes', group: 'Catalogue', adminOnly: false },
 

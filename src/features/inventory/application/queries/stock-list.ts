@@ -4,6 +4,7 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { dec } from '@/lib/money';
 import { PRODUCT_ATTRIBUTE_IMAGE_SELECT, attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
+import { effectiveLowStockThreshold } from '@/features/catalogue/domain/stock-policy';
 
 /**
  * Inventory list read model (policy §5.1, §15).
@@ -189,12 +190,12 @@ export async function getInventoryOverview(params: {
             variantLabel: true,
             imageUrl: true,
             lowStockThreshold: true,
+            currentCost: true,
             variant: {
               select: {
                 id: true,
                 label: true,
                 imageUrl: true,
-                cost: true,
                 attributes: {
                   orderBy: { attributeValue: { attribute: { position: 'asc' } } },
                   select: { attributeValueId: true, attributeValue: { select: { value: true } } },
@@ -298,9 +299,9 @@ export async function getInventoryOverview(params: {
       // (policy §1).
       const inAir = sum('inAir');
       const lostInAir = sum('lostInAir');
-      const threshold = item.lowStockThreshold ?? product.lowStockThreshold ?? null;
+      const threshold = effectiveLowStockThreshold(product.lowStockThreshold, item.lowStockThreshold);
       const status = statusOf(available, threshold);
-      const unitCost = item.variant?.cost ?? null;
+      const unitCost = item.currentCost ?? null;
       const stockValue = params.includeValue && unitCost !== null
         ? dec(unitCost).times(onHand + damaged + incomingTransit + outgoingTransit).toNumber()
         : 0;

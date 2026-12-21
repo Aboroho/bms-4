@@ -330,26 +330,48 @@ async function main() {
   mkdirSync(ROOT, { recursive: true });
   const devEnv = { ...serverEnv };
   delete devEnv.NODE_ENV; // next dev sets development itself
-  devEnv.NODE_OPTIONS = '--max-old-space-size=1536';
-  next = spawn('npx', ['next', 'dev', '-p', String(WEB_PORT), '-H', '127.0.0.1'], {
-    cwd: ROOT,
-    env: { ...process.env, ...devEnv },
-    stdio: ['ignore', 'inherit', 'inherit'],
-    detached: true,
-  });
-  await waitForHttp(`http://127.0.0.1:${WEB_PORT}/login`, 180_000);
-  console.log('• running Playwright — courier phase (@courier on dev server)');
+  /*
+   * `next dev` compiles the order flow route by route while Chromium and the
+   * embedded database are also resident. On the 4 GB sandbox that pushed the
+   * dev server over Next's heap guard, which restarts it mid-test and the
+   * browser then sees ERR_CONNECTION_REFUSED. A larger heap removes the
+   * restart; `--retries=1` covers a restart if one still happens.
+   */
+  devEnv.NODE_OPTIONS = '--max-old-space-size=2560';
+  const startDevServer = async () => {
+    next = spawn('npx', ['next', 'dev', '-p', String(WEB_PORT), '-H', '127.0.0.1'], {
+      cwd: ROOT,
+      env: { ...process.env, ...devEnv },
+      stdio: ['ignore', 'inherit', 'inherit'],
+      detached: true,
+    });
+    await waitForHttp(`http://127.0.0.1:${WEB_PORT}/login`, 180_000);
+  };
   const phase2Env = { ...testEnv };
   delete phase2Env.NODE_ENV;
-  // `next dev` compiles the order detail route before it can paint, and a reload
-  // there is slow; the courier specs get a longer budget on the dev server.
-  const phase2 = spawnSync('npx', ['playwright', 'test', '--grep', '@courier', '--workers=1', '--timeout=240000'], {
-    cwd: ROOT,
-    stdio: 'inherit',
-    env: phase2Env,
-  });
+  /*
+   * One dev server per viewport. `next dev` keeps every compiled route in
+   * memory; running both projects on a single dev server ran a 4 GB sandbox
+   * into Next's heap guard, which restarted the server mid-test and surfaced
+   * as ERR_CONNECTION_REFUSED / "Failed to fetch" on the second project.
+   * A restart between projects costs one compile and removes the interference.
+   * `--retries=1` still covers an unexpected restart: the courier specs compile
+   * the order detail route before they can paint, so they get a longer budget.
+   */
+  let phase2Status = 0;
+  for (const project of ['desktop', 'mobile']) {
+    console.log(`• running Playwright — courier phase (${project} on dev server)`);
+    await startDevServer();
+    const run = spawnSync(
+      'npx',
+      ['playwright', 'test', '--grep', '@courier', '--project', project, '--workers=1', '--timeout=240000', '--retries=1'],
+      { cwd: ROOT, stdio: 'inherit', env: phase2Env },
+    );
+    phase2Status |= run.status ?? 1;
+    await stopServer();
+  }
   writeFileSync(DEV_MARKER, String(Date.now()));
-  process.exitCode = phase1Status | (phase2.status ?? 1);
+  process.exitCode = phase1Status | phase2Status;
 }
 
 try {

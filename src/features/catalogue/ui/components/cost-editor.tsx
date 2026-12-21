@@ -8,17 +8,18 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { setProductCostAction } from '@/features/catalogue/server/actions';
+import { setStockItemCostAction } from '@/features/catalogue/server/actions';
 import { formatMoney } from '@/lib/money';
 
 export function CostEditor({
   productId,
-  variantId,
+  stockItemId,
   label,
   currentCost,
 }: {
   productId: string;
-  variantId?: string;
+  /** The sellable row whose cost changes — a variant's stock item or a regular product's single one. */
+  stockItemId: string;
   label: string;
   currentCost: string | null;
 }) {
@@ -34,9 +35,9 @@ export function CostEditor({
       return;
     }
     startTransition(async () => {
-      const result = await setProductCostAction({
+      const result = await setStockItemCostAction({
         productId,
-        variantId,
+        stockItemId,
         cost: cost.trim() === '' ? null : cost.trim(),
         reason: reason.trim(),
       });
@@ -61,8 +62,9 @@ export function CostEditor({
         <DialogHeader>
           <DialogTitle>Set unit cost</DialogTitle>
           <DialogDescription>
-            {label} · current cost {currentCost ? formatMoney(currentCost) : 'not set'}. Cost lives on the variant and is snapshotted onto each order
-            line, so changing it never re-prices past sales or purchases.
+            {label} · current cost {currentCost ? formatMoney(currentCost) : 'not set'}. Cost is the one authoritative current cost of this sellable item. Orders and
+            purchases snapshot it when they are created, so changing it never re-prices
+            past documents and never writes a stock movement.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">

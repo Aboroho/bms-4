@@ -173,11 +173,11 @@ export async function getMovementContext(stockItemId: string) {
       variantLabel: true,
       imageUrl: true,
       productId: true,
+      currentCost: true,
       product: { select: { title: true, baseSku: true, primaryImage: true } },
       variant: {
         select: {
           label: true,
-          cost: true,
           attributes: { select: { attributeValue: { select: { value: true } } } },
         },
       },
@@ -194,7 +194,7 @@ export async function getMovementContext(stockItemId: string) {
     productId: item.productId,
     productTitle: item.product.title,
     baseSku: item.product.baseSku,
-    unitCost: item.variant?.cost ?? null,
+    unitCost: item.currentCost,
   };
 }
 

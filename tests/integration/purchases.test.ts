@@ -162,10 +162,10 @@ describe('purchase documents', () => {
     const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id }, select: { unitCost: true } });
     expect(line.unitCost?.toFixed(2)).toBe('500.00');
 
-    // A typed cost is recorded on the document and never rewrites the variant.
+    // A typed cost is recorded on the document and never rewrites the item's cost.
     await createPurchase(admin, { ...basePurchase(), lines: [{ stockItemId, quantity: 1, unitCost: '999.00' }] });
-    const variant = await prisma.productVariant.findFirstOrThrow({ where: { stockItem: { id: stockItemId } }, select: { cost: true } });
-    expect(variant.cost?.toFixed(2)).toBe('500.00');
+    const stockItem = await prisma.stockItem.findUniqueOrThrow({ where: { id: stockItemId }, select: { currentCost: true } });
+    expect(stockItem.currentCost?.toFixed(2)).toBe('500.00');
   });
 
   it('does not accept hidden purchase costs on create, edit, or receipt actions', async () => {
@@ -316,8 +316,8 @@ describe('receiving', () => {
     expect(receiptLine.lineTotal.toString()).toBe('5200');
     expect(receiptLine.isExtraReceived).toBe(false);
     // Catalogue cost is manual only.
-    const variant = await prisma.productVariant.findFirstOrThrow({ where: { stockItem: { id: stockItemId } }, select: { cost: true } });
-    expect(variant.cost?.toString()).toBe('500');
+    const stockItem = await prisma.stockItem.findUniqueOrThrow({ where: { id: stockItemId }, select: { currentCost: true } });
+    expect(stockItem.currentCost?.toString()).toBe('500');
 
     const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { receiptLineId: receiptLine.id, movementType: 'PURCHASE_RECEIPT' } });
     expect(movement.referenceNumber).toBe(purchase.code);

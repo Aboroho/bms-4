@@ -2,7 +2,7 @@ import 'server-only';
 import { Prisma } from '@prisma/client';
 import { type Tx } from '@/lib/db';
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
-import { resolveVariantImage } from '@/features/catalogue/domain/image-inheritance';
+import { attributeImageCandidates, resolveVariantImageDetailed } from '@/features/catalogue/domain/image-inheritance';
 import { slugifyProductTitle } from '@/features/catalogue/domain/slug';
 import { withTransaction, isUniqueConstraintError } from '@/lib/db-utils';
 import { allocateUniqueVariantBarcode, isBarcodeUniqueConflict } from '@/lib/barcode';
@@ -13,11 +13,12 @@ import { decOrNull } from '@/lib/money';
 import { DEFAULT_VARIANT_LABEL, MAX_VARIANTS_PER_PRODUCT } from '@/features/catalogue/domain/constants';
 import type { CreateProductInput } from '@/features/catalogue/schemas/catalogue.schema';
 import type { SessionUser } from '@/lib/auth/session';
-import { requiresCostVisibility } from '../../domain/policies/cost-visibility.policy';
+import { canEditCosts } from '../../domain/policies/cost-visibility.policy';
+import { resolveEffectivePricing } from '@/features/catalogue/domain/pricing';
 
 export async function createProduct(user: SessionUser, input: CreateProductInput): Promise<{ id: string }> {
-  const showCosts = requiresCostVisibility(user);
-  if (!showCosts && input.variants.some((variant) => (variant.cost ?? null) !== null)) {
+  const mayEditCosts = canEditCosts(user);
+  if (!mayEditCosts && ((input.baseCost ?? null) !== null || input.variants.some((variant) => (variant.cost ?? null) !== null))) {
     throw new DomainError('You do not have permission to set the unit cost.', 'FORBIDDEN');
   }
 
@@ -34,6 +35,10 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
       if (input.brandId) {
         const brand = await tx.brand.findUnique({ where: { id: input.brandId }, select: { id: true, isActive: true } });
         if (!brand) throw new ValidationError('Brand not found.', { brandId: ['Brand not found'] });
+      }
+      if (input.preferredSupplierId) {
+        const supplier = await tx.supplier.findUnique({ where: { id: input.preferredSupplierId }, select: { id: true } });
+        if (!supplier) throw new ValidationError('Supplier not found.', { preferredSupplierId: ['Supplier not found'] });
       }
 
       // Attribute axes and their allowed values
@@ -60,6 +65,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
           productType: input.productType,
           categoryId: input.categoryId,
           brandId: input.brandId || null,
+          shortDescription: input.shortDescription,
           description: input.description,
           sellingPrice: new Prisma.Decimal(input.sellingPrice),
           discountPrice: decOrNull(input.discountPrice),
@@ -68,6 +74,19 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
           primaryImage: input.primaryImage || input.images[0]?.url || null,
           seoTitle: input.seoTitle,
           seoDescription: input.seoDescription,
+          socialTitle: input.socialTitle,
+          socialDescription: input.socialDescription,
+          socialImage: input.socialImage || null,
+          unitOfMeasure: input.unitOfMeasure,
+          preferredSupplierId: input.preferredSupplierId || null,
+          supplierSku: input.supplierSku,
+          reorderLevel: input.reorderLevel ?? null,
+          reorderQuantity: input.reorderQuantity ?? null,
+          leadTimeDays: input.leadTimeDays ?? null,
+          shippingWeightGrams: input.shippingWeightGrams ?? null,
+          packageLengthMm: input.packageLengthMm ?? null,
+          packageWidthMm: input.packageWidthMm ?? null,
+          packageHeightMm: input.packageHeightMm ?? null,
         },
         select: { id: true, title: true, baseSku: true, productType: true },
       });
@@ -78,10 +97,34 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
         });
       }
 
+      const specifications = input.specifications ?? [];
+      if (specifications.length > 0) {
+        await tx.productSpecification.createMany({
+          data: specifications.map((specification, index) => ({
+            productId: product.id,
+            label: specification.label,
+            value: specification.value,
+            position: index,
+          })),
+        });
+      }
+      const tags = uniqueTags((input.tags ?? []).map((tag) => tag.label));
+      if (tags.length > 0) {
+        await tx.productTag.createMany({ data: tags.map((label) => ({ productId: product.id, label })) });
+      }
+
       // Attribute axes for variant products
       const productAttributeRows = new Map<string, string>();
-      for (const attribute of attributes) {
-        const row = await tx.productAttribute.create({ data: { productId: product.id, attributeId: attribute.id }, select: { id: true } });
+      const priorityByAttribute = new Map((input.attributePriorities ?? []).map((entry) => [entry.attributeId, entry.imagePriority]));
+      for (const [axisIndex, attribute] of attributes.entries()) {
+        const row = await tx.productAttribute.create({
+          data: {
+            productId: product.id,
+            attributeId: attribute.id,
+            imagePriority: priorityByAttribute.get(attribute.id) ?? axisIndex,
+          },
+          select: { id: true },
+        });
         productAttributeRows.set(attribute.id, row.id);
         /*
          * The axis' allowed values become rows on the product attribute. They
@@ -111,6 +154,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
             discountPrice: decOrNull(input.discountPrice),
             imageUrl: input.primaryImage || input.images[0]?.url || null,
             lowStockThreshold: input.lowStockThreshold ?? null,
+            currentCost: mayEditCosts ? decOrNull(input.baseCost ?? input.variants[0]?.cost) : null,
           },
         });
       } else {
@@ -118,7 +162,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
         // A variant product with no attribute axes always owns one Default variant.
         const variantInputs = input.variants.length > 0
           ? input.variants
-          : [{ id: undefined, sku: input.baseSku, label: DEFAULT_VARIANT_LABEL, attributeValueIds: {}, sellingPrice: input.sellingPrice, cost: null, isActive: true }];
+          : [{ id: undefined, sku: input.baseSku, label: DEFAULT_VARIANT_LABEL, attributeValueIds: {}, sellingPrice: null, discountPrice: null, discountDisabled: false, lowStockThreshold: null, cost: null, isActive: true }];
         const seen = new Set<string>();
         for (const [index, variantInput] of variantInputs.entries()) {
           const valueIds = Object.values(variantInput.attributeValueIds ?? {});
@@ -135,9 +179,12 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
               sku: variantInput.sku,
               barcode,
               label,
+              // Null means "inherit the product price"; the product's own base
+              // price is written to the stock item below, never into the variant.
               sellingPrice: decOrNull(variantInput.sellingPrice),
-              discountPrice: decOrNull(input.discountPrice),
-              cost: showCosts ? decOrNull(variantInput.cost) : null,
+              discountPrice: variantInput.discountDisabled ? null : decOrNull(variantInput.discountPrice ?? null),
+              discountDisabled: variantInput.discountDisabled ?? false,
+              lowStockThreshold: variantInput.lowStockThreshold ?? null,
               imageUrl: variantInput.imageUrl || null,
               isActive: variantInput.isActive,
               position: index,
@@ -162,6 +209,10 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
             input.primaryImage || input.images[0]?.url || null,
             variantInput.imageUrl,
           );
+          const pricing = resolveEffectivePricing(
+            { sellingPrice: input.sellingPrice, discountPrice: input.discountPrice },
+            { sellingPrice: variantInput.sellingPrice, discountPrice: variantInput.discountPrice, discountDisabled: variantInput.discountDisabled },
+          );
           await tx.stockItem.create({
             data: {
               sku: variantInput.sku,
@@ -170,13 +221,14 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
               variantId: variant.id,
               title: input.title,
               variantLabel: label === DEFAULT_VARIANT_LABEL ? null : label,
-              listPrice: new Prisma.Decimal(input.sellingPrice),
-              sellingPrice: new Prisma.Decimal(variantInput.sellingPrice ?? String(input.sellingPrice)),
-              discountPrice: decOrNull(input.discountPrice),
+              listPrice: pricing.listPrice,
+              sellingPrice: pricing.sellingPrice,
+              discountPrice: pricing.discountPrice,
               // The stock item carries the picture a document would print, so it
               // follows the same variant -> attribute -> product order as the UI.
               imageUrl: inheritedImage,
-              lowStockThreshold: input.lowStockThreshold ?? null,
+              lowStockThreshold: variantInput.lowStockThreshold ?? input.lowStockThreshold ?? null,
+              currentCost: mayEditCosts ? decOrNull(variantInput.cost) : null,
             },
           });
         }
@@ -256,15 +308,36 @@ async function inheritedVariantImage(
   productImage: string | null,
   variantImage?: string | null,
 ): Promise<string | null> {
-  const attributeImages =
-    attributeValueIds.length > 0
-      ? await tx.productAttributeValue.findMany({
-          where: { productAttribute: { productId }, attributeValueId: { in: [...attributeValueIds] } },
-          select: { attributeValueId: true, imageUrl: true },
-        })
-      : [];
-  const lookup = new Map(attributeImages.map((row) => [row.attributeValueId, row.imageUrl]));
-  return resolveVariantImage({ variantImage, attributeValueIds, attributeImages: lookup, productImage });
+  const attributes = await tx.productAttribute.findMany({
+    where: { productId },
+    orderBy: [{ imagePriority: 'asc' }, { attributeId: 'asc' }],
+    select: {
+      imagePriority: true,
+      attribute: { select: { name: true, supportsImages: true } },
+      values: { select: { attributeValueId: true, imageUrl: true, attributeValue: { select: { value: true } } } },
+    },
+  });
+  return resolveVariantImageDetailed({
+    variantImage,
+    attributeValueIds,
+    candidates: attributeImageCandidates(attributes),
+    productImage,
+  }).url;
+}
+
+/** De-duplicates and trims merchandising labels, preserving order. */
+export function uniqueTags(labels: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const label of labels) {
+    const clean = label.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+  }
+  return result;
 }
 
 async function resolveVariantValues(

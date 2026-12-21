@@ -1,5 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
 import { signIn } from './helpers';
+import { seededIdentity } from './helpers/auth';
+import { ensureRegularProduct, grantOpeningStock } from './helpers/fixtures';
+import { seedStoresDb } from './helpers/db';
+import { createShippingOrder } from './helpers/ui';
 
 /**
  * Geometry rather than pixels.
@@ -32,7 +36,13 @@ const ROUTES: Array<[path: string, heading: RegExp]> = [
   ['/search', /search/i],
 ];
 
-const ORDER_ID = 'perford_00000061';
+/*
+ * The dev seed creates no orders, so the order-detail cases create their own
+ * through the real form (the same helper the orders specs use). A hardcoded id
+ * only worked on a database that happened to hold perf-seed rows, which made
+ * these two cases fail on every fresh E2E database.
+ */
+let orderId: string;
 
 async function isPhone(page: Page) {
   const width = page.viewportSize()?.width ?? 1280;
@@ -49,6 +59,25 @@ async function openRoute(page: Page, path: string, heading: RegExp) {
 const SCROLL_CONTAINER_SELECTOR = '.scrollbar-table, .overflow-x-auto, [role="tablist"], pre';
 
 test.describe('@responsive layout geometry', () => {
+  test.beforeAll(async ({ browser }) => {
+    test.setTimeout(180_000);
+    const page = await browser.newPage();
+    await signIn(page, await seededIdentity('admin'));
+    const stores = await seedStoresDb();
+    const main = stores.find((store) => store.code === 'MAIN')!;
+    const product = await ensureRegularProduct({ price: 900 });
+    await grantOpeningStock({ stockItemId: product.stockItemId, storeId: main.id, quantity: 5, unitCost: 400, title: product.title, sku: product.sku });
+    orderId = await createShippingOrder(page, {
+      storeName: main.name,
+      sku: product.sku,
+      productTitle: product.title,
+      quantity: 1,
+      phone: `018${Date.now().toString().slice(-8)}`.slice(0, 11),
+      customerName: 'E2E Layout Buyer',
+    });
+    await page.close();
+  });
+
   test.beforeEach(async ({ page }) => {
     await signIn(page);
   });
@@ -66,7 +95,7 @@ test.describe('@responsive layout geometry', () => {
   }
 
   test('order detail never scrolls sideways', async ({ page }) => {
-    await page.goto(`/orders/${ORDER_ID}`);
+    await page.goto(`/orders/${orderId}`);
     await expect(page.locator('main').getByRole('heading', { level: 1 })).toBeVisible();
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflow).toBeLessThanOrEqual(1);
@@ -156,7 +185,7 @@ test.describe('@responsive layout geometry', () => {
 
   test('order detail exposes a section picker on phones and tabs on wide screens', async ({ page }) => {
     const phone = await isPhone(page);
-    await page.goto(`/orders/${ORDER_ID}`);
+    await page.goto(`/orders/${orderId}`);
     const picker = page.getByLabel(/choose an order section/i);
     const tabs = page.getByRole('tablist');
     if (phone) {

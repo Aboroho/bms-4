@@ -1,0 +1,52 @@
+import 'server-only';
+
+import { withTransaction } from '@/lib/db-utils';
+import { recordActivity } from '@/lib/activity';
+import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
+import type { SessionUser } from '@/lib/auth/session';
+import type { UpdateProductContentInput } from '@/features/catalogue/schemas/catalogue.schema';
+import { replaceSpecifications, replaceTags } from './update-product';
+import { bumpProductVersion, loadProductForQuickEdit } from './quick-edit';
+
+/** Descriptions, SEO/social metadata and the structured specification table. */
+export async function updateProductContent(user: SessionUser, input: UpdateProductContentInput): Promise<{ id: string }> {
+  await withTransaction(async (tx) => {
+    const product = await loadProductForQuickEdit(tx, input.productId);
+
+    await tx.product.update({
+      where: { id: product.id },
+      data: {
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.shortDescription !== undefined ? { shortDescription: input.shortDescription } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.seoTitle !== undefined ? { seoTitle: input.seoTitle } : {}),
+        ...(input.seoDescription !== undefined ? { seoDescription: input.seoDescription } : {}),
+        ...(input.socialTitle !== undefined ? { socialTitle: input.socialTitle } : {}),
+        ...(input.socialDescription !== undefined ? { socialDescription: input.socialDescription } : {}),
+        ...(input.socialImage !== undefined ? { socialImage: input.socialImage || null } : {}),
+      },
+    });
+    if (input.specifications !== undefined) await replaceSpecifications(tx, product.id, input.specifications);
+    if (input.tags !== undefined) await replaceTags(tx, product.id, input.tags.map((tag) => tag.label));
+
+    // A renamed product renames its stock items' display title too; the SKU and
+    // the barcode are identity and never change here.
+    if (input.title !== undefined && input.title !== product.title) {
+      await tx.stockItem.updateMany({ where: { productId: product.id }, data: { title: input.title } });
+    }
+
+    await bumpProductVersion(tx, product.id);
+    await recordActivity(tx, user, {
+      module: 'products',
+      action: 'CONTENT_UPDATED',
+      entityType: 'Product',
+      entityId: product.id,
+      entityRef: product.baseSku,
+      afterData: { fields: Object.keys(input).filter((key) => key !== 'productId' && key !== 'reason') },
+      reason: input.reason,
+    });
+  });
+
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
+  return { id: input.productId };
+}

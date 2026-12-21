@@ -30,6 +30,26 @@ Use `read`, `write` and/or `customer` scopes as appropriate. Temporary test cred
 | GET | `/inventory/availability?stockItemId=…` or `?sku=…` | Supply exactly one identifier; returns aggregated Available stock, not per-store balances. |
 | POST | `/inventory/availability/bulk` | Supply one unique list of `stockItemIds` or `skus`, up to 100. |
 
+### Published product shape
+
+`/catalog/products`, `/catalog/products/{id}` and `/catalog/.../related` return the same object. All amounts are decimal strings; availability is live and never cached. A product's fields come from BMS and are edited in the Catalogue module:
+
+| Field | Meaning |
+|---|---|
+| `id`, `title`, `slug` | Stable product identity. `slug` is unique and URL-safe. |
+| `shortDescription`, `description`, `longDescription` | `shortDescription` is the summary for cards/search; `description` and `longDescription` are the same long text (both kept for compatibility). |
+| `imageUrl`, `images[]` | Primary image and the ordered gallery (`url`, `alt`, `position`). |
+| `category`, `categorySlug`, `brand`, `brandSlug` | Classification. `brand` may be null. |
+| `featured` | Merchandising flag set in BMS. |
+| `seo`, `social` | `{ title, description }` and `{ title, description, image }`; each value may be null when the product inherits nothing. |
+| `specifications[]` | `{ label, value }` structured facts (material, warranty…), ordered. |
+| `tags[]` | Free-form merchandising labels, unique per product. |
+| `variants[]` | One entry per sellable stock item, described below. |
+
+Each variant carries `id` (stock item id, what carts and orders use), `sku`, `title`, `variant` (label such as “Red / 42”, null for a default variant), `price` (the effective pay price), `listPrice`, `sellingPrice`, `discountPrice` (null when no discount applies) and `onSale`. `imageUrl` is the *resolved* variant image — the variant's own photo, else its image-capable attribute value's photo, else the product image — so a storefront never re-implements inheritance. `attributes[]` gives `{ attributeId, attribute, attributeSlug, valueId, value }` for the option chips.
+
+`available` and `inStock` are added per variant on every request from the site's associated stores. Costs, suppliers, internal store names, per-store balances, certificates and internal users are never part of this contract.
+
 ## Carts, checkout and customers
 
 | Method | Route | Notes |
@@ -76,7 +96,7 @@ Payment errors that cannot be reconciled are left for review rather than treated
 | POST | `/tracking/heartbeat` | Public tracking key and matching storefront `Origin`; hashes random visitor/session IDs before storage. |
 | POST | `/tracking/events` | Site API key or public tracking key. Public events require matching storefront `Origin`, cannot claim `Purchase`, and cannot include customer/order IDs. |
 | POST | `/tracking/events/batch` | Same rules as single event, with a maximum batch size of 100. |
-| GET | `/feeds/meta` | Dedicated feed token in query or header; returns CSV. |
+| GET | `/feeds/meta` | Dedicated feed token in query or header; returns CSV. Uses the short description (falling back to the long one), the effective variant image, and the first gallery image as `additional_image_link`. |
 
 For browser events, HTTPS page URLs must use the configured storefront origin. The browser client/server strip query strings and fragments from explicit page/referrer fields; `search_string` is removed before server-side provider delivery. Third-party browser SDKs may still inspect the document location, so do not put personal or secret values in storefront URLs. The public key does not permit arbitrary API access.
 

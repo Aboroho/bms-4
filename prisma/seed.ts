@@ -214,7 +214,13 @@ async function main() {
   for (const name of brands) {
     await prisma.brand.upsert({ where: { slug: name.toLowerCase() }, create: { name, slug: name.toLowerCase() }, update: {} });
   }
-  const color = await prisma.attribute.upsert({ where: { slug: 'color' }, create: { name: 'Color', slug: 'color', position: 1 }, update: {} });
+  // Colour values are photographed (so they can supply variant images); size is
+  // not — the flag, not the attribute's position, decides that.
+  const color = await prisma.attribute.upsert({
+    where: { slug: 'color' },
+    create: { name: 'Color', slug: 'color', position: 1, supportsImages: true },
+    update: { supportsImages: true },
+  });
   const size = await prisma.attribute.upsert({ where: { slug: 'size' }, create: { name: 'Size', slug: 'size', position: 2 }, update: {} });
   for (const [i, value] of ['Black', 'White', 'Navy', 'Tan'].entries()) {
     await prisma.attributeValue.upsert({ where: { attributeId_value: { attributeId: color.id, value } }, create: { attributeId: color.id, value, slug: value.toLowerCase(), position: i }, update: {} });
@@ -253,7 +259,8 @@ async function main() {
       title: 'Speedline Running Shoe', slug: 'speedline-running-shoe', baseSku: 'VAR-RUN-01', productType: 'VARIANT',
       categoryId: sneakers!.id, brandId: lotto!.id, sellingPrice: DEC('2500.00'), discountPrice: DEC('2299.00'),
       status: 'ACTIVE', description: 'Lightweight running shoe with breathable mesh.',
-      attributes: { create: [{ attributeId: color.id }, { attributeId: size.id }] },
+      shortDescription: 'Lightweight running shoe with breathable mesh.',
+      attributes: { create: [{ attributeId: color.id, imagePriority: 0 }, { attributeId: size.id, imagePriority: 1 }] },
     },
     update: {},
   });
@@ -282,15 +289,15 @@ async function main() {
       const variant = await prisma.productVariant.upsert({
         where: { sku },
         create: {
-          // Cost lives on the variant and is the only cost field (policy §6).
-          productId: runner.id, sku, label: `${c.value} / ${s.value}`, cost: DEC(1500 + variantIndex * 10), isActive: true, position: variantIndex,
+          productId: runner.id, sku, label: `${c.value} / ${s.value}`, isActive: true, position: variantIndex,
           attributes: { create: [{ attributeId: color.id, attributeValueId: c.id }, { attributeId: size.id, attributeValueId: s.id }] },
         },
         update: {},
       });
       await prisma.stockItem.upsert({
         where: { sku },
-        create: { sku, productId: runner.id, variantId: variant.id, title: runner.title, variantLabel: variant.label, listPrice: runner.sellingPrice, sellingPrice: runner.discountPrice ?? runner.sellingPrice, discountPrice: runner.discountPrice, isActive: true },
+        // The stock item is the one authoritative place a current cost lives.
+        create: { sku, productId: runner.id, variantId: variant.id, title: runner.title, variantLabel: variant.label, listPrice: runner.sellingPrice, sellingPrice: runner.discountPrice ?? runner.sellingPrice, discountPrice: runner.discountPrice, currentCost: DEC(1500 + variantIndex * 10), isActive: true },
         update: {},
       });
     }
@@ -320,7 +327,7 @@ async function main() {
    */
   console.log('• stock');
   const allItems = await prisma.stockItem.findMany({
-    select: { id: true, sku: true, title: true, variant: { select: { cost: true } } },
+    select: { id: true, sku: true, title: true, currentCost: true },
   });
   for (const store of stores) {
     const qty = store.id === mainStore.id ? 25 : store.id === outletStore.id ? 10 : 40;
@@ -356,7 +363,7 @@ async function main() {
 
       await prisma.$transaction(async (tx) => {
         const now = new Date();
-        const unitCost = item.variant?.cost ?? new Prisma.Decimal(0);
+        const unitCost = item.currentCost ?? new Prisma.Decimal(0);
         const purchase = await tx.purchase.create({
           data: {
             code: purchaseCode,

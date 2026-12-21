@@ -105,10 +105,10 @@ export async function listPurchasePickerProducts(params: {
             sku: true,
             variantLabel: true,
             imageUrl: true,
+            currentCost: true,
             variant: {
               select: {
                 label: true,
-                cost: true,
                 imageUrl: true,
                 attributes: {
                   orderBy: { attributeValue: { attribute: { position: 'asc' } } },
@@ -145,7 +145,7 @@ export async function listPurchasePickerProducts(params: {
           label: item.variant?.label ?? item.variantLabel ?? 'Default',
           chips: item.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
           imageUrl: effectiveImageForStockItem(item, product.primaryImage, attributeImages),
-          defaultUnitCost: item.variant?.cost?.toString() ?? null,
+          defaultUnitCost: item.currentCost?.toString() ?? null,
         })),
       };
     }),
@@ -178,10 +178,10 @@ export async function purchasePickerProduct(productId: string): Promise<Purchase
           sku: true,
           variantLabel: true,
           imageUrl: true,
+          currentCost: true,
           variant: {
             select: {
               label: true,
-              cost: true,
               imageUrl: true,
               attributes: {
                 orderBy: { attributeValue: { attribute: { position: 'asc' } } },
@@ -211,7 +211,7 @@ export async function purchasePickerProduct(productId: string): Promise<Purchase
       label: item.variant?.label ?? item.variantLabel ?? 'Default',
       chips: item.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
       imageUrl: effectiveImageForStockItem(item, product.primaryImage, attributeImages),
-      defaultUnitCost: item.variant?.cost?.toString() ?? null,
+      defaultUnitCost: item.currentCost?.toString() ?? null,
     })),
   };
 }

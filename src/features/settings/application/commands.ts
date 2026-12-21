@@ -198,3 +198,365 @@ function firstUnique(values: string[]): string[] {
     return true;
   });
 }
+
+/* -------------------------------------------------------------------------- */
+/* Rename, re-parent, hide/restore and safe permanent delete                  */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Renames a category and refreshes its slug.
+ *
+ * The slug is what the storefront URLs use, but BMS never rewrites product URLs,
+ * so a rename is safe: products point at the category id, not the slug.
+ */
+export async function renameCategory(user: SessionUser, input: { id: string; name: string }) {
+  const slug = slugify(input.name);
+  if (!slug) throw new ValidationError('That name cannot be used as a category.', { name: ['Use letters or numbers'] });
+  return prisma.$transaction(async (tx) => {
+    const current = await tx.category.findUnique({ where: { id: input.id }, select: { id: true, name: true, slug: true } });
+    if (!current) throw new NotFoundError('Category');
+    const clash = await tx.category.findFirst({ where: { slug, NOT: { id: current.id } }, select: { id: true } });
+    if (clash) throw new ConflictError('A category with that name already exists.', { name: 'Duplicate' });
+    const updated = await tx.category.update({ where: { id: current.id }, data: { name: input.name, slug }, select: { id: true, name: true, slug: true } });
+    await recordActivity(tx, user, {
+      module: 'settings',
+      action: 'CATEGORY_RENAMED',
+      entityType: 'Category',
+      entityId: current.id,
+      entityRef: updated.name,
+      beforeData: { name: current.name, slug: current.slug },
+      afterData: { name: updated.name, slug: updated.slug },
+    });
+    return updated;
+  }).then(async (result) => {
+    await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
+    return result;
+  });
+}
+
+/**
+ * Moves a category under a different parent.
+ *
+ * The walk up from the *proposed* parent rejects the move when it reaches the
+ * category itself, so a cycle can never be created — even if the client sends a
+ * stale tree.
+ */
+export async function setCategoryParent(user: SessionUser, input: { id: string; parentId: string | null }) {
+  const result = await prisma.$transaction(async (tx) => {
+    const current = await tx.category.findUnique({ where: { id: input.id }, select: { id: true, name: true, parentId: true } });
+    if (!current) throw new NotFoundError('Category');
+    if (input.parentId) {
+      if (input.parentId === current.id) throw new ValidationError('A category cannot be its own parent.', { parentId: ['Choose another parent'] });
+      let cursor: string | null = input.parentId;
+      for (let depth = 0; cursor && depth < 50; depth += 1) {
+        const node: { id: string; parentId: string | null } | null = await tx.category.findUnique({ where: { id: cursor }, select: { id: true, parentId: true } });
+        if (!node) throw new ValidationError('The parent category no longer exists.', { parentId: ['Choose another parent'] });
+        if (node.id === current.id) throw new ValidationError('That move would create a loop in the category tree.', { parentId: ['Choose another parent'] });
+        cursor = node.parentId;
+      }
+    }
+    const updated = await tx.category.update({ where: { id: current.id }, data: { parentId: input.parentId }, select: { id: true, name: true } });
+    await recordActivity(tx, user, {
+      module: 'settings',
+      action: 'CATEGORY_MOVED',
+      entityType: 'Category',
+      entityId: current.id,
+      entityRef: updated.name,
+      beforeData: { parentId: current.parentId },
+      afterData: { parentId: input.parentId },
+    });
+    return updated;
+  });
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
+  return result;
+}
+
+/**
+ * Permanently deletes a category that is truly unused.
+ *
+ * The reference counts are re-checked *inside* the transaction immediately before
+ * the delete. A count read by the page a minute ago proves nothing; the row could
+ * have been attached to a product since. Anything still referenced is refused,
+ * never cascaded away.
+ */
+export async function deleteCategory(user: SessionUser, input: { id: string; confirmName: string }) {
+  const result = await prisma.$transaction(async (tx) => {
+    const current = await tx.category.findUnique({
+      where: { id: input.id },
+      select: { id: true, name: true, _count: { select: { products: true, children: true } } },
+    });
+    if (!current) throw new NotFoundError('Category');
+    if (current.name !== input.confirmName) {
+      throw new ValidationError('The name does not match. Nothing was deleted.', { confirmName: ['Type the category name exactly'] });
+    }
+    if (current._count.products > 0) {
+      throw new ConflictError(`${current._count.products} product(s) still use this category. Move them first, or hide it instead.`);
+    }
+    if (current._count.children > 0) {
+      throw new ConflictError(`${current._count.children} child categor(ies) still sit under this one. Move them first.`);
+    }
+    await tx.category.delete({ where: { id: current.id } });
+    await recordActivity(tx, user, {
+      module: 'settings',
+      action: 'CATEGORY_DELETED',
+      entityType: 'Category',
+      entityId: current.id,
+      entityRef: current.name,
+      beforeData: { name: current.name },
+    });
+    return current;
+  });
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
+  return { id: result.id };
+}
+
+export async function renameBrand(user: SessionUser, input: { id: string; name: string }) {
+  const slug = slugify(input.name);
+  if (!slug) throw new ValidationError('That name cannot be used as a brand.', { name: ['Use letters or numbers'] });
+  const result = await prisma.$transaction(async (tx) => {
+    const current = await tx.brand.findUnique({ where: { id: input.id }, select: { id: true, name: true, slug: true } });
+    if (!current) throw new NotFoundError('Brand');
+    const clash = await tx.brand.findFirst({ where: { OR: [{ slug }, { name: input.name }], NOT: { id: current.id } }, select: { id: true } });
+    if (clash) throw new ConflictError('A brand with that name already exists.', { name: 'Duplicate' });
+    const updated = await tx.brand.update({ where: { id: current.id }, data: { name: input.name, slug }, select: { id: true, name: true, slug: true } });
+    await recordActivity(tx, user, {
+      module: 'settings',
+      action: 'BRAND_RENAMED',
+      entityType: 'Brand',
+      entityId: current.id,
+      entityRef: updated.name,
+      beforeData: { name: current.name },
+      afterData: { name: updated.name },
+    });
+    return updated;
+  });
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
+  return result;
+}
+
+/** Deletes an unused brand; a brand with products must be hidden instead. */
+export async function deleteBrand(user: SessionUser, input: { id: string; confirmName: string }) {
+  const result = await prisma.$transaction(async (tx) => {
+    const current = await tx.brand.findUnique({ where: { id: input.id }, select: { id: true, name: true, _count: { select: { products: true } } } });
+    if (!current) throw new NotFoundError('Brand');
+    if (current.name !== input.confirmName) {
+      throw new ValidationError('The name does not match. Nothing was deleted.', { confirmName: ['Type the brand name exactly'] });
+    }
+    if (current._count.products > 0) {
+      throw new ConflictError(`${current._count.products} product(s) still use this brand. Move them first, or hide it instead.`);
+    }
+    await tx.brand.delete({ where: { id: current.id } });
+    await recordActivity(tx, user, {
+      module: 'settings',
+      action: 'BRAND_DELETED',
+      entityType: 'Brand',
+      entityId: current.id,
+      entityRef: current.name,
+    });
+    return current;
+  });
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
+  return { id: result.id };
+}
+
+/**
+ * Adds a value to an attribute **and** gives it to every product that uses that
+ * attribute, in the same transaction.
+ *
+ * This is the propagation fix: before, a product copied the attribute's values
+ * when it was created, so a value added later never reached existing products and
+ * the variant matrix silently lacked it. `skipDuplicates` keeps the operation
+ * safe when two admins add values at the same time.
+ */
+export async function addAttributeValueAndPropagate(user: SessionUser, input: { attributeId: string; value: string }) {
+  const created = await prisma.$transaction(async (tx) => {
+    const attribute = await tx.attribute.findUnique({ where: { id: input.attributeId }, select: { id: true, name: true } });
+    if (!attribute) throw new NotFoundError('Attribute');
+    const exists = await tx.attributeValue.findFirst({ where: { attributeId: attribute.id, value: input.value } });
+    if (exists) throw new ConflictError('That value already exists on this attribute.', { value: 'Duplicate' });
+    const count = await tx.attributeValue.count({ where: { attributeId: attribute.id } });
+    const value = await tx.attributeValue.create({
+      data: { attributeId: attribute.id, value: input.value, slug: slugify(input.value) || `value-${count}`, position: count },
+      select: { id: true, value: true },
+    });
+    const products = await tx.productAttribute.findMany({
+      where: { attributeId: attribute.id },
+      select: { id: true, values: { select: { attributeValueId: true } } },
+    });
+    const missing = products.filter((product) => !product.values.some((row) => row.attributeValueId === value.id));
+    if (missing.length > 0) {
+      await tx.productAttributeValue.createMany({
+        data: missing.map((product) => ({ productAttributeId: product.id, attributeValueId: value.id })),
+        skipDuplicates: true,
+      });
+    }
+    await recordActivity(tx, user, {
+      module: 'settings',
+      action: 'ATTRIBUTE_VALUE_ADDED',
+      entityType: 'Attribute',
+      entityId: attribute.id,
+      entityRef: attribute.name,
+      afterData: { value: value.value, propagatedTo: missing.length },
+    });
+    return { value, propagatedTo: missing.length };
+  });
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
+  return created;
+}
+
+/** Re-activating a value makes it available again, and pushes it to products. */
+export async function restoreAttributeValue(user: SessionUser, input: { id: string }) {
+  const result = await prisma.$transaction(async (tx) => {
+    const current = await tx.attributeValue.findUnique({
+      where: { id: input.id },
+      select: { id: true, value: true, attributeId: true, isActive: true },
+    });
+    if (!current) throw new NotFoundError('Attribute value');
+    await tx.attributeValue.update({ where: { id: current.id }, data: { isActive: true } });
+    const products = await tx.productAttribute.findMany({
+      where: { attributeId: current.attributeId },
+      select: { id: true, values: { select: { attributeValueId: true } } },
+    });
+    const missing = products.filter((product) => !product.values.some((row) => row.attributeValueId === current.id));
+    if (missing.length > 0) {
+      await tx.productAttributeValue.createMany({
+        data: missing.map((product) => ({ productAttributeId: product.id, attributeValueId: current.id })),
+        skipDuplicates: true,
+      });
+    }
+    await recordActivity(tx, user, {
+      module: 'settings',
+      action: 'ATTRIBUTE_VALUE_ACTIVATED',
+      entityType: 'AttributeValue',
+      entityId: current.id,
+      entityRef: current.value,
+      beforeData: { isActive: current.isActive },
+      afterData: { isActive: true, propagatedTo: missing.length },
+    });
+    return { id: current.id, propagatedTo: missing.length };
+  });
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
+  return result;
+}
+
+/** Renames an attribute; its product-level image priority is untouched. */
+export async function renameAttribute(user: SessionUser, input: { id: string; name: string }) {
+  const slug = slugify(input.name);
+  if (!slug) throw new ValidationError('That name cannot be used as an attribute.', { name: ['Use letters or numbers'] });
+  const result = await prisma.$transaction(async (tx) => {
+    const current = await tx.attribute.findUnique({ where: { id: input.id }, select: { id: true, name: true, slug: true } });
+    if (!current) throw new NotFoundError('Attribute');
+    const clash = await tx.attribute.findFirst({ where: { slug, NOT: { id: current.id } }, select: { id: true } });
+    if (clash) throw new ConflictError('An attribute with that name already exists.', { name: 'Duplicate' });
+    const updated = await tx.attribute.update({ where: { id: current.id }, data: { name: input.name, slug }, select: { id: true, name: true, slug: true } });
+    await recordActivity(tx, user, {
+      module: 'settings',
+      action: 'ATTRIBUTE_RENAMED',
+      entityType: 'Attribute',
+      entityId: current.id,
+      entityRef: updated.name,
+      beforeData: { name: current.name },
+      afterData: { name: updated.name },
+    });
+    return updated;
+  });
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
+  return result;
+}
+
+/**
+ * Flags whether an attribute can supply variant photos.
+ *
+ * Only these attributes appear in a product's image-priority list, and only they
+ * contribute images during inheritance. Turning the flag off does not delete any
+ * stored photo — it just stops it being used — so it can be turned back on.
+ */
+export async function setAttributeSupportsImages(user: SessionUser, input: { id: string; supportsImages: boolean }) {
+  const result = await prisma.$transaction(async (tx) => {
+    const current = await tx.attribute.findUnique({ where: { id: input.id }, select: { id: true, name: true, supportsImages: true } });
+    if (!current) throw new NotFoundError('Attribute');
+    await tx.attribute.update({ where: { id: current.id }, data: { supportsImages: input.supportsImages } });
+    await recordActivity(tx, user, {
+      module: 'settings',
+      action: 'ATTRIBUTE_IMAGE_SUPPORT_CHANGED',
+      entityType: 'Attribute',
+      entityId: current.id,
+      entityRef: current.name,
+      beforeData: { supportsImages: current.supportsImages },
+      afterData: { supportsImages: input.supportsImages },
+    });
+    return { id: current.id };
+  });
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
+  return result;
+}
+
+/**
+ * Deletes an attribute that no product uses and that has no variant values.
+ * Deactivating is the safe route for anything historical; this is only for a
+ * mistake that was made a moment ago.
+ */
+export async function deleteAttribute(user: SessionUser, input: { id: string; confirmName: string }) {
+  const result = await prisma.$transaction(async (tx) => {
+    const current = await tx.attribute.findUnique({
+      where: { id: input.id },
+      select: {
+        id: true,
+        name: true,
+        values: { select: { id: true, _count: { select: { variants: true, productAttributeValues: true } } } },
+        _count: { select: { productAttributes: true } },
+      },
+    });
+    if (!current) throw new NotFoundError('Attribute');
+    if (current.name !== input.confirmName) {
+      throw new ValidationError('The name does not match. Nothing was deleted.', { confirmName: ['Type the attribute name exactly'] });
+    }
+    if (current._count.productAttributes > 0) {
+      throw new ConflictError(`${current._count.productAttributes} product(s) vary by this attribute. Remove it from them first, or hide it instead.`);
+    }
+    const usedValues = current.values.filter((value) => value._count.variants > 0 || value._count.productAttributeValues > 0);
+    if (usedValues.length > 0) {
+      throw new ConflictError('Some values of this attribute are still used by variants. Hide the attribute instead.');
+    }
+    await tx.attributeValue.deleteMany({ where: { attributeId: current.id } });
+    await tx.attribute.delete({ where: { id: current.id } });
+    await recordActivity(tx, user, {
+      module: 'settings',
+      action: 'ATTRIBUTE_DELETED',
+      entityType: 'Attribute',
+      entityId: current.id,
+      entityRef: current.name,
+    });
+    return current;
+  });
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
+  return { id: result.id };
+}
+
+/** Deletes one unused attribute value; values in use are hidden, not removed. */
+export async function deleteAttributeValue(user: SessionUser, input: { id: string; confirmName: string }) {
+  const result = await prisma.$transaction(async (tx) => {
+    const current = await tx.attributeValue.findUnique({
+      where: { id: input.id },
+      select: { id: true, value: true, _count: { select: { variants: true, productAttributeValues: true } } },
+    });
+    if (!current) throw new NotFoundError('Attribute value');
+    if (current.value !== input.confirmName) {
+      throw new ValidationError('The value does not match. Nothing was deleted.', { confirmName: ['Type the value exactly'] });
+    }
+    if (current._count.variants > 0 || current._count.productAttributeValues > 0) {
+      throw new ConflictError('Variants or products still use this value. Hide it instead.');
+    }
+    await tx.attributeValue.delete({ where: { id: current.id } });
+    await recordActivity(tx, user, {
+      module: 'settings',
+      action: 'ATTRIBUTE_VALUE_DELETED',
+      entityType: 'AttributeValue',
+      entityId: current.id,
+      entityRef: current.value,
+    });
+    return current;
+  });
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
+  return { id: result.id };
+}

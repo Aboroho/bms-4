@@ -110,7 +110,9 @@ export function redactPurchaseCosts(purchase: unknown): unknown {
       const stockItem = lineRecord.stockItem;
       if (stockItem && typeof stockItem === 'object') {
         const stockRecord = stockItem as Record<string, unknown>;
-        const cleanStock = { ...stockRecord };
+        // Current cost lives on the stock item now, so the redaction has to
+        // reach that field as well as the legacy cost columns.
+        const cleanStock = stripFields(stockRecord, ['currentCost']);
         if (stockRecord.variant && typeof stockRecord.variant === 'object') {
           cleanStock.variant = stripFields(stockRecord.variant as Record<string, unknown>, ['cost', 'purchaseCost']);
         }
@@ -145,6 +147,7 @@ export function redactPurchaseCosts(purchase: unknown): unknown {
 
 export const COST_AUDIT_FIELDS = new Set([
   'cost',
+  'currentcost',
   'purchasecost',
   'previouscost',
   'newcost',

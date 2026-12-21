@@ -16,7 +16,14 @@ export type VariantRow = {
   barcode?: string | null;
   label: string;
   attributeValueIds: Record<string, string>;
+  /** Empty means "inherit the product price" — not "zero". */
   sellingPrice: string;
+  /** Empty means "inherit the product discount" unless `discountDisabled`. */
+  discountPrice: string;
+  discountDisabled: boolean;
+  /** Empty means "inherit the product threshold". */
+  lowStockThreshold: string;
+  /** Current unit cost. Only written when the caller may edit costs. */
   cost: string;
   isActive: boolean;
   /** Variant-specific photo; falls back to the product image when empty. */
@@ -189,7 +196,12 @@ axes: AttributeOption[];
         barcode: existing?.barcode ?? null,
         label,
         attributeValueIds: combination,
-        sellingPrice: existing?.sellingPrice ?? defaultPrice,
+        // New rows inherit: an explicit copy of the product price would make
+        // every variant look manually priced and freeze it on the next change.
+        sellingPrice: existing?.sellingPrice ?? "",
+        discountPrice: existing?.discountPrice ?? "",
+        discountDisabled: existing?.discountDisabled ?? false,
+        lowStockThreshold: existing?.lowStockThreshold ?? "",
         cost: existing?.cost ?? "",
         isActive: existing?.isActive ?? true,
         imageUrl: existing?.imageUrl,
@@ -262,6 +274,8 @@ axes: AttributeOption[];
   const activeCount = rows.filter((row) => row.isActive).length;
 
   return {
+    /** Shown inside an empty price box: blank means inherit, not zero. */
+    pricePlaceholder: defaultPrice ? `Inherit ${defaultPrice}` : 'Inherit product price',
     activeAxes,
     activeCount,
     allSelected,

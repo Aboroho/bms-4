@@ -52,13 +52,13 @@ export async function getPurchaseDetail(id: string, user?: SessionUser) {
             select: {
               productId: true,
               imageUrl: true,
+              currentCost: true,
               variant: {
                 select: {
                   attributes: {
                     orderBy: { attributeValue: { attribute: { position: 'asc' } } },
                     select: { attributeValueId: true, attributeValue: { select: { value: true } } },
                   },
-                  cost: true,
                   imageUrl: true,
                 },
               },

@@ -62,14 +62,34 @@ export async function listPublicEcommerceProducts(context: EcommerceApiContext, 
   }
   const priceSort = params.sort === 'price_asc' || params.sort === 'price_desc';
 
+  /*
+   * The public product contract.
+   *
+   * Everything here is safe to publish and nothing else may be added without
+   * checking that rule: no cost, no supplier, no certificate or other internal
+   * balance, no stock counts per store. Prices are the *effective* ones the
+   * stock-item projections already carry, and a variant's image is the resolved
+   * variant -> attribute -> product image, so a storefront never has to
+   * re-implement the inheritance rules.
+   */
   const productSelect = {
     id: true,
     title: true,
     slug: true,
+    shortDescription: true,
     description: true,
     primaryImage: true,
-    category: { select: { name: true } },
-    brand: { select: { name: true } },
+    isFeatured: true,
+    seoTitle: true,
+    seoDescription: true,
+    socialTitle: true,
+    socialDescription: true,
+    socialImage: true,
+    images: { orderBy: { position: 'asc' as const }, select: { url: true, alt: true, position: true } },
+    specifications: { orderBy: { position: 'asc' as const }, select: { label: true, value: true } },
+    tags: { select: { label: true } },
+    category: { select: { name: true, slug: true } },
+    brand: { select: { name: true, slug: true } },
     stockItems: {
       where: { isActive: true },
       orderBy: { title: 'asc' as const },
@@ -82,6 +102,26 @@ export async function listPublicEcommerceProducts(context: EcommerceApiContext, 
         sellingPrice: true,
         discountPrice: true,
         imageUrl: true,
+        variant: {
+          select: {
+            id: true,
+            label: true,
+            imageUrl: true,
+            attributes: {
+              orderBy: [
+                { attributeValue: { attribute: { position: 'asc' as const } } },
+                { attributeId: 'asc' as const },
+              ],
+              select: {
+                attributeId: true,
+                attributeValueId: true,
+                attributeValue: {
+                  select: { value: true, attribute: { select: { name: true, slug: true } } },
+                },
+              },
+            },
+          },
+        },
       },
     },
   } satisfies Prisma.ProductSelect;
@@ -99,19 +139,50 @@ export async function listPublicEcommerceProducts(context: EcommerceApiContext, 
     id: product.id,
     title: product.title,
     slug: product.slug,
+    // `description` stays the long text for existing callers; `shortDescription`
+    // is the new summary and `longDescription` makes the pair explicit.
+    shortDescription: product.shortDescription ?? null,
     description: product.description,
+    longDescription: product.description ?? null,
     imageUrl: product.primaryImage,
+    images: (product.images ?? []).map((image) => ({ url: image.url, alt: image.alt ?? null, position: image.position })),
     category: product.category.name,
+    categorySlug: product.category.slug ?? null,
     brand: product.brand?.name ?? null,
-    variants: product.stockItems.map((item) => ({
-      id: item.id,
-      sku: item.sku,
-      title: item.title,
-      variant: item.variantLabel,
-      price: String(item.discountPrice ?? item.sellingPrice),
-      listPrice: String(item.listPrice),
-      imageUrl: item.imageUrl ?? product.primaryImage,
-    })),
+    brandSlug: product.brand?.slug ?? null,
+    featured: product.isFeatured ?? false,
+    seo: { title: product.seoTitle ?? null, description: product.seoDescription ?? null },
+    social: {
+      title: product.socialTitle ?? null,
+      description: product.socialDescription ?? null,
+      image: product.socialImage ?? null,
+    },
+    specifications: (product.specifications ?? []).map((specification) => ({ label: specification.label, value: specification.value })),
+    tags: (product.tags ?? []).map((tag) => tag.label),
+    variants: product.stockItems.map((item) => {
+      const payPrice = String(item.discountPrice ?? item.sellingPrice);
+      return {
+        id: item.id,
+        sku: item.sku,
+        title: item.title,
+        variant: item.variantLabel,
+        // `price` is what the customer pays; the other three let a storefront
+        // show "was / now" without recomputing inheritance.
+        price: payPrice,
+        listPrice: String(item.listPrice),
+        sellingPrice: String(item.sellingPrice),
+        discountPrice: item.discountPrice === null ? null : String(item.discountPrice),
+        onSale: item.discountPrice !== null && Number(item.discountPrice) < Number(item.sellingPrice),
+        imageUrl: item.imageUrl ?? product.primaryImage,
+        attributes: (item.variant?.attributes ?? []).map((attribute) => ({
+          attributeId: attribute.attributeId,
+          attribute: attribute.attributeValue.attribute.name,
+          attributeSlug: attribute.attributeValue.attribute.slug,
+          valueId: attribute.attributeValueId,
+          value: attribute.attributeValue.value,
+        })),
+      };
+    }),
   });
 
   const loadPriceSortedPage = async () => {
@@ -358,15 +429,33 @@ export type ProductListFilters = {
   maxPrice?: string;
 };
 
+/**
+ * Cache payload shape for the public product list.
+ *
+ * It is `.strict()` on purpose: anything a command adds to `toCatalogueItem` must
+ * be declared here, or the cache write fails loudly instead of silently storing
+ * a payload the storefront cannot rely on. Only publishable fields exist in this
+ * schema — a cost or supplier field can never leak through the cache.
+ */
 const publicProductListCacheSchema = z.object({
   items: z.array(z.object({
     id: z.string(),
     title: z.string(),
     slug: z.string(),
+    shortDescription: z.string().nullable(),
     description: z.string().nullable(),
+    longDescription: z.string().nullable(),
     imageUrl: z.string().nullable(),
+    images: z.array(z.object({ url: z.string(), alt: z.string().nullable(), position: z.number().int() }).strict()),
     category: z.string(),
+    categorySlug: z.string().nullable(),
     brand: z.string().nullable(),
+    brandSlug: z.string().nullable(),
+    featured: z.boolean(),
+    seo: z.object({ title: z.string().nullable(), description: z.string().nullable() }).strict(),
+    social: z.object({ title: z.string().nullable(), description: z.string().nullable(), image: z.string().nullable() }).strict(),
+    specifications: z.array(z.object({ label: z.string(), value: z.string() }).strict()),
+    tags: z.array(z.string()),
     variants: z.array(z.object({
       id: z.string(),
       sku: z.string(),
@@ -374,7 +463,17 @@ const publicProductListCacheSchema = z.object({
       variant: z.string().nullable(),
       price: z.string(),
       listPrice: z.string(),
+      sellingPrice: z.string(),
+      discountPrice: z.string().nullable(),
+      onSale: z.boolean(),
       imageUrl: z.string().nullable(),
+      attributes: z.array(z.object({
+        attributeId: z.string(),
+        attribute: z.string(),
+        attributeSlug: z.string(),
+        valueId: z.string(),
+        value: z.string(),
+      }).strict()),
     }).strict()),
   }).strict()),
   total: z.number().int().nonnegative(),

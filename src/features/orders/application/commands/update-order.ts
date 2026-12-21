@@ -116,9 +116,9 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
       where: { id: { in: requestedIds } },
       select: {
         id: true, sku: true, title: true, variantLabel: true, listPrice: true, sellingPrice: true,
-        discountPrice: true, imageUrl: true, productId: true,
+        discountPrice: true, imageUrl: true, productId: true, currentCost: true,
         product: { select: { title: true, productType: true } },
-        variant: { select: { cost: true, attributes: { select: { attributeValue: { select: { value: true } } } } } },
+        variant: { select: { attributes: { select: { attributeValue: { select: { value: true } } } } } },
       },
     });
     if (items.length !== requestedIds.length) throw new ValidationError('One or more items are no longer available.');
@@ -193,7 +193,7 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
         productType: item.product.productType,
         listPrice: item.listPrice,
         attributesSnapshot: item.variant ? item.variant.attributes.map((attribute) => attribute.attributeValue.value) : [],
-        productCostSnapshot: item.variant?.cost ?? null,
+        productCostSnapshot: item.currentCost ?? null,
         costSnapshotAt: new Date(),
       };
       if (existing) {
@@ -342,7 +342,7 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
         isPriceOverridden: input.lines.some((line) => line.discountType === 'FIXED' && dec(line.discountValue ?? 0).greaterThan(0)),
         hasIncompleteCost: input.lines.some((line) => {
           const item = items.find((candidate) => candidate.id === line.stockItemId);
-          return !item?.variant?.cost;
+          return item?.currentCost == null;
         }),
         version: { increment: 1 },
       },

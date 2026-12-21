@@ -51,7 +51,7 @@ function groupLinesByProduct(lines: PurchaseLine[], showCosts: boolean): Purchas
         attributeImages: attributeImageMap(product.attributes),
         productImage: product.primaryImage,
       }),
-      defaultUnitCost: showCosts ? line.stockItem.variant?.cost?.toString() ?? null : null,
+      defaultUnitCost: showCosts ? line.stockItem.currentCost?.toString() ?? null : null,
       quantity: String(line.orderedQuantity),
       unitCost: showCosts && line.unitCost !== null ? inputAmount(line.unitCost) : '',
     });

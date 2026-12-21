@@ -4,14 +4,50 @@ import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
 import { archiveProduct, restoreProduct } from '@/features/catalogue/application/commands/product-lifecycle';
 import { createProduct } from '@/features/catalogue/application/commands/create-product';
-import { setVariantCost } from '@/features/catalogue/application/commands/set-variant-cost';
+import { setStockItemCost } from '@/features/catalogue/application/commands/set-stock-item-cost';
+import { setAttributeImagePriority } from '@/features/catalogue/application/commands/set-attribute-image-priority';
 import { updateProduct } from '@/features/catalogue/application/commands/update-product';
+import { updateProductClassification } from '@/features/catalogue/application/commands/update-product-classification';
+import { updateProductContent } from '@/features/catalogue/application/commands/update-product-content';
+import { updateProductMedia } from '@/features/catalogue/application/commands/update-product-media';
+import { updateProductPricing } from '@/features/catalogue/application/commands/update-product-pricing';
+import { updateProductStockPolicy } from '@/features/catalogue/application/commands/update-product-stock-policy';
+import { updateVariantBulk } from '@/features/catalogue/application/commands/update-variant-bulk';
+import { updateVariantMedia } from '@/features/catalogue/application/commands/update-variant-media';
+import { updateVariantPricing } from '@/features/catalogue/application/commands/update-variant-pricing';
 import {
   archiveProductSchema,
+  bulkVariantUpdateSchema,
   createProductSchema,
+  setAttributeImagePrioritySchema,
   setProductCostSchema,
+  setStockItemCostSchema,
+  updateProductClassificationSchema,
+  updateProductContentSchema,
+  updateProductMediaSchema,
+  updateProductPricingSchema,
   updateProductSchema,
+  updateProductStockPolicySchema,
+  updateVariantMediaSchema,
+  updateVariantPricingSchema,
 } from '@/features/catalogue/schemas/catalogue.schema';
+
+/**
+ * Server actions for the catalogue.
+ *
+ * Two shapes live here on purpose:
+ *   • the whole-form actions (`create`/`update`), version-checked; and
+ *   • the focused quick actions, each validated by its own schema so a price or a
+ *     threshold can change without posting (and re-validating) the entire form.
+ *
+ * Every action revalidates the list, the detail page and inventory, because a
+ * product change is visible in all three.
+ */
+function revalidateProduct(productId: string) {
+  revalidatePath('/products');
+  revalidatePath(`/products/${productId}`);
+  revalidatePath('/inventory');
+}
 
 export const createProductAction = guardedAction(
   { permissions: ['products.create'], schema: createProductSchema, module: 'products', action: 'CREATE', entityType: 'Product' },
@@ -27,9 +63,7 @@ export const updateProductAction = guardedAction(
   { permissions: ['products.edit'], schema: updateProductSchema, module: 'products', action: 'UPDATE', entityType: 'Product' },
   async ({ input, user }) => {
     const result = await updateProduct(user, input);
-    revalidatePath('/products');
-    revalidatePath(`/products/${input.productId}`);
-    revalidatePath('/inventory');
+    revalidateProduct(input.productId);
     return result;
   },
 );
@@ -38,8 +72,7 @@ export const archiveProductAction = guardedAction(
   { permissions: ['products.archive'], schema: archiveProductSchema, module: 'products', action: 'ARCHIVE', entityType: 'Product' },
   async ({ input, user }) => {
     await archiveProduct(user, input.productId, input.reason);
-    revalidatePath('/products');
-    revalidatePath(`/products/${input.productId}`);
+    revalidateProduct(input.productId);
     return { id: input.productId };
   },
 );
@@ -48,17 +81,112 @@ export const restoreProductAction = guardedAction(
   { permissions: ['products.restore'], schema: archiveProductSchema.pick({ productId: true }), module: 'products', action: 'RESTORE', entityType: 'Product' },
   async ({ input, user }) => {
     await restoreProduct(user, input.productId);
-    revalidatePath('/products');
-    revalidatePath(`/products/${input.productId}`);
+    revalidateProduct(input.productId);
     return { id: input.productId };
   },
 );
 
-export const setProductCostAction = guardedAction(
-  { permissions: ['costs.view'], schema: setProductCostSchema, module: 'products', action: 'SET_COST', entityType: 'Product' },
+/**
+ * The current unit cost of one sellable item (regular product or one variant).
+ * `costs.edit` is required — and enforced here as well as in the command, not
+ * only by hiding the field.
+ */
+export const setStockItemCostAction = guardedAction(
+  { permissions: ['costs.edit'], schema: setStockItemCostSchema, module: 'products', action: 'SET_COST', entityType: 'StockItem' },
   async ({ input, user }) => {
-    await setVariantCost(user, input);
-    revalidatePath(`/products/${input.productId}`);
-    return { id: input.productId };
+    const result = await setStockItemCost(user, input);
+    revalidateProduct(input.productId);
+    return result;
+  },
+);
+
+/** Legacy entry point that addressed the cost through a variant id. */
+export const setProductCostAction = guardedAction(
+  { permissions: ['costs.edit'], schema: setProductCostSchema, module: 'products', action: 'SET_COST', entityType: 'StockItem' },
+  async ({ input, user }) => {
+    const result = await setStockItemCost(user, input);
+    revalidateProduct(input.productId);
+    return result;
+  },
+);
+
+export const updateProductPricingAction = guardedAction(
+  { permissions: ['products.edit'], schema: updateProductPricingSchema, module: 'products', action: 'PRICING_UPDATED', entityType: 'Product' },
+  async ({ input, user }) => {
+    const result = await updateProductPricing(user, input);
+    revalidateProduct(input.productId);
+    return result;
+  },
+);
+
+export const updateVariantPricingAction = guardedAction(
+  { permissions: ['products.edit'], schema: updateVariantPricingSchema, module: 'products', action: 'VARIANT_PRICING_UPDATED', entityType: 'ProductVariant' },
+  async ({ input, user }) => {
+    const result = await updateVariantPricing(user, input);
+    revalidateProduct(input.productId);
+    return result;
+  },
+);
+
+export const updateVariantBulkAction = guardedAction(
+  { permissions: ['products.edit'], schema: bulkVariantUpdateSchema, module: 'products', action: 'VARIANT_BULK_UPDATED', entityType: 'Product' },
+  async ({ input, user }) => {
+    const result = await updateVariantBulk(user, input);
+    revalidateProduct(input.productId);
+    return result;
+  },
+);
+
+export const updateProductClassificationAction = guardedAction(
+  { permissions: ['products.edit'], schema: updateProductClassificationSchema, module: 'products', action: 'CLASSIFICATION_UPDATED', entityType: 'Product' },
+  async ({ input, user }) => {
+    const result = await updateProductClassification(user, input);
+    revalidateProduct(input.productId);
+    return result;
+  },
+);
+
+export const updateProductStockPolicyAction = guardedAction(
+  { permissions: ['products.edit'], schema: updateProductStockPolicySchema, module: 'products', action: 'STOCK_POLICY_UPDATED', entityType: 'Product' },
+  async ({ input, user }) => {
+    const result = await updateProductStockPolicy(user, input);
+    revalidateProduct(input.productId);
+    return result;
+  },
+);
+
+export const updateProductContentAction = guardedAction(
+  { permissions: ['products.edit'], schema: updateProductContentSchema, module: 'products', action: 'CONTENT_UPDATED', entityType: 'Product' },
+  async ({ input, user }) => {
+    const result = await updateProductContent(user, input);
+    revalidateProduct(input.productId);
+    return result;
+  },
+);
+
+export const updateProductMediaAction = guardedAction(
+  { permissions: ['products.edit'], schema: updateProductMediaSchema, module: 'products', action: 'MEDIA_UPDATED', entityType: 'Product' },
+  async ({ input, user }) => {
+    const result = await updateProductMedia(user, input);
+    revalidateProduct(input.productId);
+    return result;
+  },
+);
+
+export const updateVariantMediaAction = guardedAction(
+  { permissions: ['products.edit'], schema: updateVariantMediaSchema, module: 'products', action: 'VARIANT_MEDIA_UPDATED', entityType: 'ProductVariant' },
+  async ({ input, user }) => {
+    const result = await updateVariantMedia(user, input);
+    revalidateProduct(input.productId);
+    return result;
+  },
+);
+
+export const setAttributeImagePriorityAction = guardedAction(
+  { permissions: ['products.edit'], schema: setAttributeImagePrioritySchema, module: 'products', action: 'ATTRIBUTE_IMAGE_PRIORITY_UPDATED', entityType: 'Product' },
+  async ({ input, user }) => {
+    const result = await setAttributeImagePriority(user, input);
+    revalidateProduct(input.productId);
+    return result;
   },
 );

@@ -4,6 +4,7 @@ import { prisma } from '@/lib/db';
 import { dec } from '@/lib/money';
 import { businessDayRange } from '@/lib/dates';
 import { reportBySlug } from '@/features/reports/domain/report-catalogue';
+import { effectiveLowStockThreshold } from '@/features/catalogue/domain/stock-policy';
 import type { ReportFilters, ReportRange, ReportResult } from '../../report-engine';
 import { toStr } from './sales';
 
@@ -28,7 +29,8 @@ export async function currentStock(filters: ReportFilters): Promise<ReportResult
           variantLabel: true,
           imageUrl: true,
           lowStockThreshold: true,
-          product: { select: { category: { select: { name: true } } } },
+          currentCost: true,
+          product: { select: { category: { select: { name: true } }, lowStockThreshold: true } },
         },
       },
     },
@@ -52,7 +54,7 @@ export async function currentStock(filters: ReportFilters): Promise<ReportResult
         damaged: 0,
         complete: 0,
         lost: 0,
-        threshold: item.lowStockThreshold,
+        threshold: effectiveLowStockThreshold(item.product.lowStockThreshold, item.lowStockThreshold),
       };
     if (balance.bucket === 'AVAILABLE') entry.available += balance.quantity;
     if (balance.bucket === 'BOOKED') entry.booked += balance.quantity;
@@ -363,7 +365,7 @@ export async function inventoryValuation(filters: ReportFilters, showCosts: bool
           title: true,
           variantLabel: true,
           sellingPrice: true,
-          variant: { select: { cost: true } },
+          currentCost: true,
         },
       },
     },
@@ -372,7 +374,7 @@ export async function inventoryValuation(filters: ReportFilters, showCosts: bool
   for (const balance of balances) {
     // Cost lives on the variant (§6); receipts keep their own historical cost and
     // there is no weighted-average column any more.
-    const costPerUnit = dec(balance.stockItem.variant?.cost ?? 0);
+    const costPerUnit = dec(balance.stockItem.currentCost ?? 0);
     const key = balance.stockItem.sku;
     const entry = map.get(key) ?? { sku: key, product: balance.stockItem.title, variant: balance.stockItem.variantLabel, units: 0, cost: dec(0), retail: dec(0) };
     // Available + Booked make up on hand; in-transit units are stock the business owns.

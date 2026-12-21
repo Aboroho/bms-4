@@ -3,13 +3,15 @@ import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { ProductForm } from '@/features/catalogue/ui/components//product-form';
 import { getCatalogueOptions } from '@/features/catalogue/server';
+import { activeSupplierOptions } from '@/features/suppliers/server';
+import { canEditCosts } from '@/features/catalogue/shared';
 
 export const metadata: Metadata = { title: 'New product' };
 
 export default async function NewProductPage({ searchParams }: { searchParams: Promise<{ category?: string }> }) {
   const user = await requirePermission('products.create');
   const context = await getStoreContext();
-  const { categories, brands, attributes } = await getCatalogueOptions();
+  const [{ categories, brands, attributes }, suppliers] = await Promise.all([getCatalogueOptions(), activeSupplierOptions()]);
   const params = await searchParams;
   return (
     <div className="space-y-5">
@@ -25,6 +27,7 @@ export default async function NewProductPage({ searchParams }: { searchParams: P
           productType: 'REGULAR',
           categoryId: params.category && categories.some((c) => c.id === params.category) ? params.category : '',
           brandId: '',
+          shortDescription: '',
           description: '',
           sellingPrice: '',
           discountPrice: '',
@@ -35,12 +38,14 @@ export default async function NewProductPage({ searchParams }: { searchParams: P
           attributeIds: [],
           variants: [],
           images: [],
-          canEditCost: user.isAdministrator || user.permissions.has('costs.view'),
+          // Editing a cost needs `costs.edit`; seeing it is a separate permission.
+          canEditCost: canEditCosts(user),
           canCreate: user.isAdministrator || user.permissions.has('products.create'),
         }}
         categories={categories}
         brands={brands}
         attributes={attributes.map((attribute) => ({ id: attribute.id, name: attribute.name, values: attribute.values }))}
+        suppliers={suppliers.map((supplier) => ({ id: supplier.id, name: supplier.name }))}
       />
     </div>
   );

@@ -17,8 +17,10 @@ export async function buildMetaCommerceFeed(context: EcommerceApiContext): Promi
       id: true,
       title: true,
       slug: true,
+      shortDescription: true,
       description: true,
       primaryImage: true,
+      images: { orderBy: { position: 'asc' }, select: { url: true } },
       brand: { select: { name: true } },
       stockItems: {
         where: { isActive: true },
@@ -36,22 +38,28 @@ export async function buildMetaCommerceFeed(context: EcommerceApiContext): Promi
       },
     },
   });
-  const fields = ['id', 'title', 'description', 'availability', 'condition', 'price', 'link', 'image_link', 'brand'];
+  // `additional_image_link` carries the first gallery image beyond the primary;
+  // Meta uses it for the carousel and it is part of the ordered gallery, not a
+  // separate source of truth.
+  const fields = ['id', 'title', 'description', 'availability', 'condition', 'price', 'link', 'image_link', 'additional_image_link', 'brand'];
   const rows = [fields.map(csvField).join(',')];
   for (const product of products) {
     for (const item of product.stockItems) {
       const available = item.balances.reduce((total, balance) => total + balance.quantity, 0);
       const price = String(item.discountPrice ?? item.sellingPrice);
       const link = new URL(`/products/${encodeURIComponent(product.slug)}?sku=${encodeURIComponent(item.sku)}`, `${context.site.publicBaseUrl.replace(/\/$/, '')}/`).toString();
+      const gallery = (product.images ?? []).map((image) => image.url);
+      const secondary = gallery.find((url) => url !== (item.imageUrl ?? product.primaryImage)) ?? null;
       rows.push([
         item.sku,
         item.variantLabel ? `${product.title} - ${item.variantLabel}` : product.title,
-        product.description ?? '',
+        product.shortDescription ?? product.description ?? '',
         available > 0 ? 'in stock' : 'out of stock',
         'new',
         `${price} ${config.currency}`,
         link,
         absolutePublicUrl(context.site.publicBaseUrl, item.imageUrl ?? product.primaryImage),
+        absolutePublicUrl(context.site.publicBaseUrl, secondary),
         product.brand?.name ?? '',
       ].map(csvField).join(','));
     }

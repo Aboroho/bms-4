@@ -223,14 +223,14 @@ async function editPurchaseLinesTx(tx: Tx, user: SessionUser, input: PurchaseEdi
       } else {
         const item = await tx.stockItem.findUniqueOrThrow({
           where: { id: line.stockItemId },
-          select: { id: true, sku: true, variantLabel: true, product: { select: { title: true } }, variant: { select: { cost: true } } },
+          select: { id: true, sku: true, variantLabel: true, currentCost: true, product: { select: { title: true } } },
         });
         const created = await tx.purchaseLine.create({
           data: {
             purchaseId: purchase.id,
             stockItemId: item.id,
             orderedQuantity: line.quantity,
-            unitCost: showCosts && line.unitCost ? dec(line.unitCost) : (item.variant?.cost ?? null),
+            unitCost: showCosts && line.unitCost ? dec(line.unitCost) : item.currentCost,
             snapshotTitle: item.product.title,
             snapshotSku: item.sku,
             snapshotVariantLabel: item.variantLabel,

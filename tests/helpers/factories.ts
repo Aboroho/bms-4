@@ -103,8 +103,17 @@ export async function createCategory(prisma: PrismaClient, name = unique('Catego
   return prisma.category.create({ data: { name, slug: unique('cat') } });
 }
 
-export async function createAttribute(prisma: PrismaClient, name: string, values: string[]) {
-  const attribute = await prisma.attribute.create({ data: { name: unique(name), slug: unique('attr') } });
+export async function createAttribute(
+  prisma: PrismaClient,
+  name: string,
+  values: string[],
+  options: { supportsImages?: boolean } = {},
+) {
+  // Attribute values may only supply variant photos when the attribute says so
+  // (`supportsImages`). Tests that exercise attribute images opt in explicitly.
+  const attribute = await prisma.attribute.create({
+    data: { name: unique(name), slug: unique('attr'), supportsImages: options.supportsImages ?? false },
+  });
   const createdValues = [];
   for (const [index, value] of values.entries()) {
     createdValues.push(

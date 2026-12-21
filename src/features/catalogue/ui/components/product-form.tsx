@@ -14,6 +14,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { FormSection } from '@/features/catalogue/ui/components//form-section';
 import { Switch } from '@/components/ui/switch';
 import { FormField } from '@/components/shared/form-field';
 import { FORM_ACTION_BAR_SPACE, MobileFormActions } from '@/components/shared/mobile-form-actions';
@@ -41,6 +42,20 @@ const formSchema = z.object({
   isFeatured: z.boolean(),
   seoTitle: z.string(),
   seoDescription: z.string(),
+  shortDescription: z.string(),
+  socialTitle: z.string(),
+  socialDescription: z.string(),
+  socialImage: z.string(),
+  baseCost: z.string(),
+  unitOfMeasure: z.string(),
+  supplierSku: z.string(),
+  reorderLevel: z.string(),
+  reorderQuantity: z.string(),
+  leadTimeDays: z.string(),
+  shippingWeightGrams: z.string(),
+  packageLengthMm: z.string(),
+  packageWidthMm: z.string(),
+  packageHeightMm: z.string(),
 });
 type FormValues = z.infer<typeof formSchema>;
 
@@ -61,8 +76,27 @@ export type ProductFormInitial = {
   seoTitle: string;
   seoDescription: string;
   attributeIds: string[];
+  /** Product-specific image priority per attribute (lower wins). */
+  attributePriorities?: Record<string, number>;
   /** attributeValueId -> photo, restored when editing an existing product. */
   attributeImages?: Record<string, string>;
+  shortDescription?: string;
+  socialTitle?: string;
+  socialDescription?: string;
+  socialImage?: string;
+  baseCost?: string;
+  unitOfMeasure?: string;
+  preferredSupplierId?: string;
+  supplierSku?: string;
+  reorderLevel?: string;
+  reorderQuantity?: string;
+  leadTimeDays?: string;
+  shippingWeightGrams?: string;
+  packageLengthMm?: string;
+  packageWidthMm?: string;
+  packageHeightMm?: string;
+  specifications?: Array<{ label: string; value: string }>;
+  tags?: string[];
   variants: VariantRow[];
   images: Array<{ url: string; alt?: string }>;
   canEditCost: boolean;
@@ -74,11 +108,14 @@ export function ProductForm({
   categories,
   brands,
   attributes,
+  suppliers = [],
 }: {
   initial: ProductFormInitial;
   categories: Array<{ id: string; name: string; parentId: string | null }>;
   brands: Array<{ id: string; name: string }>;
   attributes: AttributeOption[];
+  /** Active suppliers, for the preferred-supplier choice. */
+  suppliers?: Array<{ id: string; name: string }>;
 }) {
   const router = useRouter();
   const isEdit = Boolean(initial.id);
@@ -101,6 +138,12 @@ export function ProductForm({
   const [variants, setVariants] = React.useState<VariantRow[]>(initial.variants);
   const [images, setImages] = React.useState(initial.images);
   const [variantError, setVariantError] = React.useState<string | undefined>();
+  /* Product-specific attribute image priority, keyed by attribute id. */
+  const [attributePriorities, setAttributePriorities] = React.useState<Record<string, number>>(initial.attributePriorities ?? {});
+  const [specifications, setSpecifications] = React.useState<Array<{ label: string; value: string }>>(initial.specifications ?? []);
+  const [tags, setTags] = React.useState(initial.tags ?? []);
+  const [tagDraft, setTagDraft] = React.useState('');
+  const [preferredSupplierId, setPreferredSupplierId] = React.useState(initial.preferredSupplierId ?? '');
   const [idempotencyKey] = React.useState(() => initial.id ?? generateIdempotencyKey());
 
   const form = useForm<FormValues>({
@@ -119,6 +162,20 @@ export function ProductForm({
       isFeatured: initial.isFeatured,
       seoTitle: initial.seoTitle,
       seoDescription: initial.seoDescription,
+      shortDescription: initial.shortDescription ?? '',
+      socialTitle: initial.socialTitle ?? '',
+      socialDescription: initial.socialDescription ?? '',
+      socialImage: initial.socialImage ?? '',
+      baseCost: initial.baseCost ?? '',
+      unitOfMeasure: initial.unitOfMeasure ?? '',
+      supplierSku: initial.supplierSku ?? '',
+      reorderLevel: initial.reorderLevel ?? '',
+      reorderQuantity: initial.reorderQuantity ?? '',
+      leadTimeDays: initial.leadTimeDays ?? '',
+      shippingWeightGrams: initial.shippingWeightGrams ?? '',
+      packageLengthMm: initial.packageLengthMm ?? '',
+      packageWidthMm: initial.packageWidthMm ?? '',
+      packageHeightMm: initial.packageHeightMm ?? '',
     },
   });
 
@@ -169,8 +226,16 @@ export function ProductForm({
               sku: row.sku,
               label: row.label,
               attributeValueIds: row.attributeValueIds,
-              sellingPrice: row.sellingPrice || values.sellingPrice,
-              cost: initial.canEditCost ? row.cost || null : null,
+              /*
+               * Empty means inherit, so null is sent — never a copy of the
+               * product price, which would silently become an override and stop
+               * following the product afterwards.
+               */
+              sellingPrice: row.sellingPrice.trim() || null,
+              discountPrice: row.discountDisabled ? null : row.discountPrice.trim() || null,
+              discountDisabled: row.discountDisabled,
+              lowStockThreshold: row.lowStockThreshold.trim() === '' ? null : Number(row.lowStockThreshold),
+              cost: initial.canEditCost ? row.cost.trim() || null : null,
               imageUrl: row.imageUrl || null,
               isActive: row.isActive,
             }))
@@ -179,7 +244,10 @@ export function ProductForm({
                 sku: values.baseSku,
                 label: DEFAULT_VARIANT_LABEL,
                 attributeValueIds: {},
-                sellingPrice: values.sellingPrice,
+                sellingPrice: null,
+                discountPrice: null,
+                discountDisabled: false,
+                lowStockThreshold: null,
                 cost: null,
                 imageUrl: null,
                 isActive: true,
@@ -204,6 +272,27 @@ export function ProductForm({
       images: images.map((image) => ({ url: image.url, alt: image.alt })),
       seoTitle: values.seoTitle || null,
       seoDescription: values.seoDescription || null,
+      shortDescription: values.shortDescription || null,
+      socialTitle: values.socialTitle || null,
+      socialDescription: values.socialDescription || null,
+      socialImage: values.socialImage.trim() || null,
+      /* Only sent when the caller may edit costs; the server enforces it too. */
+      ...(initial.canEditCost ? { baseCost: values.baseCost.trim() || null } : {}),
+      unitOfMeasure: values.unitOfMeasure.trim() || null,
+      preferredSupplierId: preferredSupplierId || null,
+      supplierSku: values.supplierSku.trim() || null,
+      reorderLevel: values.reorderLevel.trim() === '' ? null : Number(values.reorderLevel),
+      reorderQuantity: values.reorderQuantity.trim() === '' ? null : Number(values.reorderQuantity),
+      leadTimeDays: values.leadTimeDays.trim() === '' ? null : Number(values.leadTimeDays),
+      shippingWeightGrams: values.shippingWeightGrams.trim() === '' ? null : Number(values.shippingWeightGrams),
+      packageLengthMm: values.packageLengthMm.trim() === '' ? null : Number(values.packageLengthMm),
+      packageWidthMm: values.packageWidthMm.trim() === '' ? null : Number(values.packageWidthMm),
+      packageHeightMm: values.packageHeightMm.trim() === '' ? null : Number(values.packageHeightMm),
+      specifications,
+      tags: tags.map((label) => ({ label })),
+      attributePriorities: attributeIds
+        .filter((attributeId) => attributePriorities[attributeId] !== undefined)
+        .map((attributeId) => ({ attributeId, imagePriority: attributePriorities[attributeId] })),
       attributeIds,
       /*
        * A flat list, including values whose photo was cleared (sent as null) so
@@ -251,6 +340,8 @@ export function ProductForm({
     title: 'Title', slug: 'Slug', baseSku: 'Base SKU', categoryId: 'Category', sellingPrice: 'Selling price',
     discountPrice: 'Discount price', lowStockThreshold: 'Low stock threshold',
     description: 'Description', seoTitle: 'SEO title', seoDescription: 'SEO description',
+    shortDescription: 'Short description', baseCost: 'Current cost', unitOfMeasure: 'Unit of measure',
+    socialTitle: 'Social title', socialDescription: 'Social description', socialImage: 'Social image',
   };
 
   return (
@@ -346,8 +437,16 @@ export function ProductForm({
                   </SelectContent>
                 </Select>
               </FormField>
+              <FormField
+                id="shortDescription"
+                label="Short description"
+                hint="One or two lines for cards, search results and the storefront listing."
+                className="sm:col-span-2"
+              >
+                <Textarea id="shortDescription" rows={2} maxLength={400} {...form.register('shortDescription')} />
+              </FormField>
               <FormField id="description" label="Description" className="sm:col-span-2">
-                <Textarea id="description" rows={4} {...form.register('description')} />
+                <Textarea id="description" rows={5} {...form.register('description')} />
               </FormField>
               <div className="space-y-3 border-t pt-4 sm:col-span-2">
                 <div className="flex items-center justify-between gap-3">
@@ -482,6 +581,151 @@ export function ProductForm({
             </Card>
           ) : null}
 
+          <FormSection
+            title="Specifications & tags"
+            description="Structured facts for this product (material, warranty, care). These belong to the product, not to a variant."
+          >
+            <div className="space-y-2">
+              {specifications.length === 0 ? <p className="text-xs text-muted-foreground">No specifications yet.</p> : null}
+              {specifications.map((specification, index) => (
+                <div key={index} className="flex flex-col gap-2 sm:flex-row">
+                  <Input
+                    value={specification.label}
+                    onChange={(event) =>
+                      setSpecifications((current) => current.map((row, rowIndex) => (rowIndex === index ? { ...row, label: event.target.value } : row)))
+                    }
+                    placeholder="Label (e.g. Material)"
+                    aria-label={`Specification ${index + 1} label`}
+                    maxLength={80}
+                  />
+                  <Input
+                    value={specification.value}
+                    onChange={(event) =>
+                      setSpecifications((current) => current.map((row, rowIndex) => (rowIndex === index ? { ...row, value: event.target.value } : row)))
+                    }
+                    placeholder="Value (e.g. Full-grain leather)"
+                    aria-label={`Specification ${index + 1} value`}
+                    maxLength={400}
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Remove specification ${index + 1}`}
+                    onClick={() => setSpecifications((current) => current.filter((_, rowIndex) => rowIndex !== index))}
+                  >
+                    <Trash2 className="size-4" />
+                  </Button>
+                </div>
+              ))}
+              {specifications.length < 30 ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setSpecifications((current) => [...current, { label: '', value: '' }])}
+                >
+                  Add specification
+                </Button>
+              ) : null}
+            </div>
+            <div className="space-y-2 border-t pt-3">
+              <p className="text-sm font-medium">Tags</p>
+              <div className="flex flex-wrap gap-1.5">
+                {tags.map((tag) => (
+                  <Badge key={tag} variant="outline" className="gap-1">
+                    {tag}
+                    <button type="button" aria-label={`Remove tag ${tag}`} onClick={() => setTags((current) => current.filter((entry) => entry !== tag))}>
+                      <Trash2 className="size-3" />
+                    </button>
+                  </Badge>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <Input
+                  value={tagDraft}
+                  onChange={(event) => setTagDraft(event.target.value)}
+                  placeholder="e.g. new-arrival"
+                  aria-label="New tag"
+                  maxLength={60}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Enter') return;
+                    event.preventDefault();
+                    const label = tagDraft.trim();
+                    if (!label) return;
+                    setTags((current) => (current.includes(label) ? current : [...current, label]));
+                    setTagDraft('');
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!tagDraft.trim() || tags.length >= 20}
+                  onClick={() => {
+                    const label = tagDraft.trim();
+                    if (!label) return;
+                    setTags((current) => (current.includes(label) ? current : [...current, label]));
+                    setTagDraft('');
+                  }}
+                >
+                  Add tag
+                </Button>
+              </div>
+            </div>
+          </FormSection>
+
+          <FormSection
+            title="Replenishment & shipping"
+            description="Used by purchasing suggestions, price tags and the shipping weight the storefront shows."
+          >
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField id="unitOfMeasure" label="Unit of measure" hint="pcs, pair, kg…">
+                <Input id="unitOfMeasure" maxLength={20} {...form.register('unitOfMeasure')} />
+              </FormField>
+              <FormField id="preferredSupplierId" label="Preferred supplier">
+                <Select value={preferredSupplierId || 'none'} onValueChange={(value) => setPreferredSupplierId(value === 'none' ? '' : value)}>
+                  <SelectTrigger id="preferredSupplierId">
+                    <SelectValue placeholder="No preferred supplier" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">No preferred supplier</SelectItem>
+                    {suppliers.map((supplier) => (
+                      <SelectItem key={supplier.id} value={supplier.id}>
+                        {supplier.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FormField>
+              <FormField id="supplierSku" label="Supplier SKU">
+                <Input id="supplierSku" className="font-mono" maxLength={120} {...form.register('supplierSku')} />
+              </FormField>
+              <FormField id="leadTimeDays" label="Lead time (days)">
+                <Input id="leadTimeDays" inputMode="numeric" className="text-right tabular-nums" {...form.register('leadTimeDays')} />
+              </FormField>
+              <FormField id="reorderLevel" label="Reorder level">
+                <Input id="reorderLevel" inputMode="numeric" className="text-right tabular-nums" {...form.register('reorderLevel')} />
+              </FormField>
+              <FormField id="reorderQuantity" label="Reorder quantity">
+                <Input id="reorderQuantity" inputMode="numeric" className="text-right tabular-nums" {...form.register('reorderQuantity')} />
+              </FormField>
+              <FormField id="shippingWeightGrams" label="Shipping weight (g)">
+                <Input id="shippingWeightGrams" inputMode="numeric" className="text-right tabular-nums" {...form.register('shippingWeightGrams')} />
+              </FormField>
+              <div className="grid grid-cols-3 gap-2 sm:col-span-2">
+                <FormField id="packageLengthMm" label="Length (mm)">
+                  <Input id="packageLengthMm" inputMode="numeric" className="text-right tabular-nums" {...form.register('packageLengthMm')} />
+                </FormField>
+                <FormField id="packageWidthMm" label="Width (mm)">
+                  <Input id="packageWidthMm" inputMode="numeric" className="text-right tabular-nums" {...form.register('packageWidthMm')} />
+                </FormField>
+                <FormField id="packageHeightMm" label="Height (mm)">
+                  <Input id="packageHeightMm" inputMode="numeric" className="text-right tabular-nums" {...form.register('packageHeightMm')} />
+                </FormField>
+              </div>
+            </div>
+          </FormSection>
         </div>
 
         <div className="space-y-5">
@@ -502,9 +746,22 @@ export function ProductForm({
                 <Input id="discountPrice" inputMode="decimal" className="text-right tabular-nums" {...form.register('discountPrice')} />
               </FormField>
               {initial.canEditCost ? (
-                <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground sm:col-span-2">
-                  Cost is set per variant: use the variant grid below, or the Edit cost button on the product page. Purchases record their own receipt cost and never change it.
-                </p>
+                <>
+                  <FormField
+                    id="baseCost"
+                    label={productType === 'REGULAR' ? 'Current cost (৳)' : 'Default cost (৳)'}
+                    hint={
+                      productType === 'REGULAR'
+                        ? 'The one authoritative cost of this product. Receipts and orders keep their own snapshots.'
+                        : 'Optional starting cost for the Default variant. Variant costs are set in the variant grid.'
+                    }
+                  >
+                    <Input id="baseCost" inputMode="decimal" className="text-right tabular-nums" {...form.register('baseCost')} />
+                  </FormField>
+                  <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground sm:col-span-2">
+                    Changing a cost writes no stock movement and never re-prices past orders or purchase receipts.
+                  </p>
+                </>
               ) : (
                 <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground">Cost fields are hidden for your role.</p>
               )}
@@ -536,6 +793,18 @@ export function ProductForm({
               </FormField>
             </CardContent>
           </Card>
+
+          <FormSection title="Social sharing" description="What a link preview shows. Empty fields fall back to the SEO values on most storefronts.">
+            <FormField id="socialTitle" label="Social title">
+              <Input id="socialTitle" maxLength={200} {...form.register('socialTitle')} />
+            </FormField>
+            <FormField id="socialDescription" label="Social description">
+              <Textarea id="socialDescription" rows={3} maxLength={400} {...form.register('socialDescription')} />
+            </FormField>
+            <FormField id="socialImage" label="Social image URL">
+              <Input id="socialImage" className="font-mono text-xs" {...form.register('socialImage')} />
+            </FormField>
+          </FormSection>
 
           <div className="hidden flex-col gap-2 lg:flex">
             <Button type="submit" loading={pending} disabled={!canSubmit}>

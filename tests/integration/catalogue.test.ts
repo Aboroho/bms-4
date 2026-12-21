@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createAttribute, createCategory, createPurchaseMovementReference, createUserContext, resetDatabase, unique } from '../helpers/factories';
-import { createProduct, getProductDetail, updateProduct } from '@/features/catalogue/server';
+import { createProduct, getProductDetail, setStockItemCost, updateProduct, updateProductPricing, updateVariantPricing } from '@/features/catalogue/server';
 import { withTransaction } from '@/lib/db-utils';
 import { applyMovements } from '@/features/inventory/server';
 import { orderPickerProduct } from '@/features/orders/server';
@@ -104,9 +104,9 @@ describe('regular products', () => {
     }));
 
     const hidden = await getProductDetail(id, noCost);
-    expect(hidden.variants.map((variant) => variant.cost)).toEqual([null]);
+    expect(hidden.variants.map((variant) => variant.stockItem?.currentCost ?? null)).toEqual([null]);
     const visible = await getProductDetail(id, user);
-    expect(visible.variants[0]?.cost?.toFixed(2)).toBe('600.00');
+    expect(visible.variants[0]?.stockItem?.currentCost?.toFixed(2)).toBe('600.00');
 
     // A caller without cost visibility cannot write one either.
     await expect(updateProduct(noCost, {
@@ -156,7 +156,9 @@ describe('variant products', () => {
   describe('attribute and variant images', () => {
     const build = async () => {
       const category = await createCategory(prisma);
-      const colour = await createAttribute(prisma, 'Colour', ['Black', 'Navy']);
+      // Only an image-capable attribute may supply a variant photo, so Colour
+      // opts in here; Size stays a plain text attribute.
+      const colour = await createAttribute(prisma, 'Colour', ['Black', 'Navy'], { supportsImages: true });
       const size = await createAttribute(prisma, 'Size', ['40', '41']);
       const variants = [
         { sku: `${unique('V')}-B40`, attributeValueIds: { [colour.id]: colour.values[0]!.id, [size.id]: size.values[0]!.id }, sellingPrice: '1200.00', cost: null, isActive: true },
@@ -190,11 +192,13 @@ describe('variant products', () => {
       expect(product.variants.every((variant) => variant.imageUrl === null)).toBe(true);
     });
 
-    it('uses product attribute order when several attribute values have photos', async () => {
+    it('uses the product image priority when several attribute values have photos', async () => {
       const category = await createCategory(prisma);
-      const colour = await createAttribute(prisma, 'Colour priority', ['Black']);
-      const size = await createAttribute(prisma, 'Size priority', ['Large']);
-      await prisma.attribute.update({ where: { id: colour.id }, data: { position: 2 } });
+      const colour = await createAttribute(prisma, 'Colour priority', ['Black'], { supportsImages: true });
+      const size = await createAttribute(prisma, 'Size priority', ['Large'], { supportsImages: true });
+      // Global attribute order is deliberately the opposite of the product's
+      // own image priority: the product must win, not the catalogue.
+      await prisma.attribute.update({ where: { id: colour.id }, data: { position: 0 } });
       await prisma.attribute.update({ where: { id: size.id }, data: { position: 1 } });
       const sizeImage = 'https://cdn/size-first.jpg';
       const { id } = await createProduct(
@@ -204,6 +208,10 @@ describe('variant products', () => {
           productType: 'VARIANT',
           primaryImage: 'https://cdn/product.jpg',
           attributeIds: [colour.id, size.id],
+          attributePriorities: [
+            { attributeId: size.id, imagePriority: 0 },
+            { attributeId: colour.id, imagePriority: 1 },
+          ],
           attributeImages: [
             { attributeId: colour.id, attributeValueId: colour.values[0]!.id, imageUrl: 'https://cdn/colour-second.jpg' },
             { attributeId: size.id, attributeValueId: size.values[0]!.id, imageUrl: sizeImage },
@@ -588,8 +596,25 @@ describe('variant products', () => {
   });
 });
 
-describe('variant cost', () => {
-  it('is stored on the variant, editable, and never creates inventory movements', async () => {
+describe('current cost', () => {
+  /*
+   * Cost has one home: the sellable stock item. A regular product owns exactly
+   * one; a variant product owns one per variant. It is edited in place, without
+   * a movement and without touching any historical document.
+   */
+  it('lives on the stock item, is editable for a regular product, and writes no movement', async () => {
+    const category = await createCategory(prisma);
+    const { id } = await createProduct(user, baseInput({ categoryId: category.id, baseCost: '600.00' }));
+    const item = await prisma.stockItem.findFirstOrThrow({ where: { productId: id } });
+    expect(item.currentCost?.toString()).toBe('600');
+
+    await setStockItemCost(user, { productId: id, stockItemId: item.id, cost: '650.50', reason: 'Supplier raised the price' });
+    const after = await prisma.stockItem.findUniqueOrThrow({ where: { id: item.id }, select: { currentCost: true } });
+    expect(after.currentCost?.toString()).toBe('650.5');
+    expect(await prisma.inventoryMovement.count()).toBe(0);
+  });
+
+  it('is editable per variant and requires costs.edit', async () => {
     const category = await createCategory(prisma);
     const colour = await createAttribute(prisma, 'Colour', ['Black']);
     const { id } = await createProduct(user, baseInput({
@@ -598,19 +623,17 @@ describe('variant cost', () => {
       attributeIds: [colour.id],
       variants: [{ sku: unique('VC').toUpperCase(), label: null, attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '1000.00', cost: '600.00', isActive: true }],
     }));
-    const created = await prisma.productVariant.findFirstOrThrow({ where: { productId: id } });
-    expect(created.cost?.toString()).toBe('600');
+    const created = await prisma.stockItem.findFirstOrThrow({ where: { productId: id } });
+    expect(created.currentCost?.toString()).toBe('600');
 
-    await updateProduct(user, {
-      ...baseInput({ categoryId: category.id }),
-      productId: id,
-      expectedVersion: 0,
-      productType: 'VARIANT',
-      attributeIds: [colour.id],
-      variants: [{ id: created.id, sku: created.sku, label: null, attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '1000.00', cost: '650.50', isActive: true }],
-    });
-    const after = await prisma.productVariant.findUniqueOrThrow({ where: { id: created.id }, select: { cost: true } });
-    expect(after.cost?.toString()).toBe('650.5');
+    await setStockItemCost(user, { productId: id, stockItemId: created.id, cost: '650.50', reason: 'New landed cost' });
+    const after = await prisma.stockItem.findUniqueOrThrow({ where: { id: created.id }, select: { currentCost: true } });
+    expect(after.currentCost?.toString()).toBe('650.5');
+
+    const editor = await createUserContext(prisma, { permissions: ['products.view', 'products.edit'] });
+    await expect(
+      setStockItemCost(editor, { productId: id, stockItemId: created.id, cost: '1.00', reason: 'Trying without permission' }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     // A cost edit is paperwork, not stock.
     expect(await prisma.inventoryMovement.count()).toBe(0);
   });

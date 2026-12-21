@@ -136,7 +136,9 @@ export async function loadProductDetailPage(id: string): Promise<ProductDetailPa
 
   // Latest variant cost × on-hand units, per stock item (estimate only, §6).
   const costByStockItem = new Map(
-    product.variants.flatMap((variant) => (variant.stockItem ? [[variant.stockItem.id, variant.cost] as const] : [])),
+    product.variants.flatMap((variant) =>
+      variant.stockItem ? [[variant.stockItem.id, variant.stockItem.currentCost] as const] : [],
+    ),
   );
   const estimatedValue = scopedBalances.reduce((sum, balance) => {
     const cost = costByStockItem.get(balance.stockItemId);

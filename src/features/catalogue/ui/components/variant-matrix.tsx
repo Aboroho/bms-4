@@ -61,6 +61,7 @@ axes: AttributeOption[];
     customSkus,
     generate,
     inheritedImageFor,
+    pricePlaceholder,
     removeRow,
     rows,
     selected,
@@ -187,7 +188,7 @@ axes: AttributeOption[];
                     inputMode="decimal"
                     placeholder="optional"
                     className="h-7 w-20 text-right tabular-nums"
-                    aria-label="Set all purchase costs"
+                    aria-label="Set the current cost for all"
                   />
                 </label>
                 <Button
@@ -334,18 +335,19 @@ axes: AttributeOption[];
                       onChange={(event) => updateRow(row.key, { sellingPrice: event.target.value })}
                       inputMode="decimal"
                       className="h-9 text-right tabular-nums"
+                      placeholder={pricePlaceholder}
                       aria-label={`Selling price for ${row.label}`}
                     />
                   </label>
                   {showCosts ? (
                     <label className="block space-y-1">
-                      <span className="text-xs uppercase tracking-wide text-muted-foreground">Purchase cost</span>
+                      <span className="text-xs uppercase tracking-wide text-muted-foreground">Unit cost</span>
                       <Input
                         value={row.cost}
                         onChange={(event) => updateRow(row.key, { cost: event.target.value })}
                         inputMode="decimal"
                         className="h-9 text-right tabular-nums"
-                        aria-label={`Purchase cost for ${row.label}`}
+                        aria-label={`Unit cost for ${row.label}`}
                       />
                     </label>
                   ) : null}
@@ -380,7 +382,7 @@ axes: AttributeOption[];
                   <th className="px-3 py-2">Barcode</th>
                   <th className="px-3 py-2">Selling price</th>
                   {showCosts ? (
-                    <th className="px-3 py-2">Purchase cost</th>
+                    <th className="px-3 py-2">Unit cost</th>
                   ) : null}
                   <th className="px-3 py-2">Active</th>
                   <th className="w-10 px-3 py-2">
@@ -472,6 +474,7 @@ axes: AttributeOption[];
                         }
                         inputMode="decimal"
                         className="h-8 w-24 text-right tabular-nums"
+                        placeholder={pricePlaceholder}
                         aria-label={`Selling price for ${row.label}`}
                       />
                     </td>
@@ -486,7 +489,7 @@ axes: AttributeOption[];
                           }
                           inputMode="decimal"
                           className="h-8 w-24 text-right tabular-nums"
-                          aria-label={`Purchase cost for ${row.label}`}
+                          aria-label={`Unit cost for ${row.label}`}
                         />
                       </td>
                     ) : null}

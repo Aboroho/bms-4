@@ -33,13 +33,13 @@ export async function createPurchase(user: SessionUser, input: PurchaseInput): P
         sku: true,
         variantLabel: true,
         product: { select: { title: true } },
-        variant: { select: { cost: true } },
+        currentCost: true,
       },
     });
     if (stockItems.length !== requestedLines.length) throw new ValidationError('One or more items no longer exist.');
 
-    // The cost field defaults to the variant's current cost, for convenience only.
-    const fallbackCost = (item: (typeof stockItems)[number]) => item.variant?.cost ?? null;
+    // The cost field defaults to the item's current cost, for convenience only.
+    const fallbackCost = (item: (typeof stockItems)[number]) => item.currentCost;
 
     const code = await nextDocumentNumber(tx, 'PURCHASE');
     const purchase = await tx.purchase.create({

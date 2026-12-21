@@ -1,7 +1,7 @@
 import 'server-only';
 import { Prisma } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
-import { PRODUCT_ATTRIBUTE_IMAGE_SELECT } from '@/features/catalogue/domain/image-inheritance';
+import { PRODUCT_ATTRIBUTE_IMAGE_ORDER, PRODUCT_ATTRIBUTE_IMAGE_SELECT } from '@/features/catalogue/domain/image-inheritance';
 import { NotFoundError } from '@/lib/errors';
 import { DEFAULT_VARIANT_LABEL } from '@/features/catalogue/domain/constants';
 import type { SessionUser } from '@/lib/auth/session';
@@ -48,9 +48,25 @@ const productSelect = {
   primaryImage: true,
   lowStockThreshold: true,
   isFeatured: true,
+  shortDescription: true,
   description: true,
   seoTitle: true,
   seoDescription: true,
+  socialTitle: true,
+  socialDescription: true,
+  socialImage: true,
+  unitOfMeasure: true,
+  supplierSku: true,
+  reorderLevel: true,
+  reorderQuantity: true,
+  leadTimeDays: true,
+  shippingWeightGrams: true,
+  packageLengthMm: true,
+  packageWidthMm: true,
+  packageHeightMm: true,
+  preferredSupplier: { select: { id: true, name: true } },
+  specifications: { select: { id: true, label: true, value: true, position: true }, orderBy: { position: 'asc' } },
+  tags: { select: { id: true, label: true } },
   archivedAt: true,
   version: true,
   createdAt: true,
@@ -58,7 +74,7 @@ const productSelect = {
   category: { select: { id: true, name: true } },
   brand: { select: { id: true, name: true } },
   attributes: {
-    orderBy: { attribute: { position: 'asc' } },
+    orderBy: PRODUCT_ATTRIBUTE_IMAGE_ORDER,
     select: PRODUCT_ATTRIBUTE_IMAGE_SELECT,
   },
   images: { select: { id: true, url: true, alt: true, position: true }, orderBy: { position: 'asc' } },
@@ -70,11 +86,12 @@ const productSelect = {
       label: true,
       sellingPrice: true,
       discountPrice: true,
-      cost: true,
+      discountDisabled: true,
+      lowStockThreshold: true,
       imageUrl: true,
       isActive: true,
       position: true,
-      stockItem: { select: { id: true, sku: true } },
+      stockItem: { select: { id: true, sku: true, currentCost: true } },
       attributes: {
         orderBy: { attributeValue: { attribute: { position: 'asc' } } },
         select: { attributeId: true, attributeValueId: true },
@@ -82,7 +99,21 @@ const productSelect = {
     },
     orderBy: { position: 'asc' },
   },
-  stockItems: { select: { id: true, sku: true, barcode: true, variantId: true, isActive: true, listPrice: true, sellingPrice: true, discountPrice: true, imageUrl: true } },
+  stockItems: {
+    select: {
+      id: true,
+      sku: true,
+      barcode: true,
+      variantId: true,
+      isActive: true,
+      listPrice: true,
+      sellingPrice: true,
+      discountPrice: true,
+      currentCost: true,
+      lowStockThreshold: true,
+      imageUrl: true,
+    },
+  },
 } satisfies Prisma.ProductSelect;
 
 export type Actor = Pick<SessionUser, 'id' | 'name' | 'isAdministrator'> & { permissions?: PermissionSet };
@@ -91,12 +122,20 @@ export type Actor = Pick<SessionUser, 'id' | 'name' | 'isAdministrator'> & { per
 export async function getProductAttributeAssignments(productId: string) {
   return prisma.productAttribute.findMany({
     where: { productId },
-    orderBy: { attribute: { position: 'asc' } },
+    orderBy: PRODUCT_ATTRIBUTE_IMAGE_ORDER,
     select: {
       attributeId: true,
       // The per-value photo is part of what the edit form restores.
+      imagePriority: true,
       values: { select: { attributeValueId: true, imageUrl: true } },
-      attribute: { select: { id: true, name: true, values: { where: { isActive: true }, select: { id: true, value: true } } } },
+      attribute: {
+        select: {
+          id: true,
+          name: true,
+          supportsImages: true,
+          values: { where: { isActive: true }, select: { id: true, value: true }, orderBy: [{ position: 'asc' }, { value: 'asc' }] },
+        },
+      },
     },
   });
 }

@@ -57,4 +57,33 @@ export const toggleActiveSchema = z.object({
   isActive: z.boolean(),
 });
 
+/** Rename a category, brand or attribute in place (the slug is regenerated). */
+export const renameTaxonomySchema = z.object({
+  id: z.string().min(1),
+  name: z.string().trim().min(1, 'Enter a name').max(150),
+});
+
+/** Move a category under another parent (or to the top level). Cycles rejected. */
+export const categoryParentSchema = z.object({
+  id: z.string().min(1),
+  parentId: z
+    .string()
+    .trim()
+    .max(40)
+    .nullish()
+    .transform((value) => (value ? value : null)),
+});
+
+/** Permanent delete. Only allowed when nothing refers to the record. */
+export const deleteTaxonomySchema = z.object({
+  id: z.string().min(1),
+  /** Typed confirmation of what is being deleted, so it cannot be a stray click. */
+  confirmName: z.string().trim().min(1, 'Type the name to confirm'),
+});
+
+export const attributeImageSupportSchema = z.object({
+  id: z.string().min(1),
+  supportsImages: z.boolean(),
+});
+
 export { slugify };
