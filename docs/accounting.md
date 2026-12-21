@@ -60,7 +60,7 @@ Excluding an order from a courier payment (`setPaymentOrderIncluded(false)`) cha
 
 ## Product cost and purchase cost
 
-`ProductVariant.cost` is the current manually maintained unit cost. Purchase/receipt rows keep their historical purchase-time unit cost and never rewrite the catalogue cost. Each order line snapshots a per-unit cost at sale time, which stays stable when the product cost changes later. Reports use that snapshot; inventory valuation reports use the current variant cost — these are different questions and can legitimately differ after a cost edit.
+`StockItem.currentCost` is the current manually maintained unit cost — the stock item is the sellable unit, so a regular product's single item and each of a variant product's items carry their own. Only `set-stock-item-cost.ts` writes it, and it needs `costs.edit`; reading it needs `costs.view`. Purchase/receipt rows keep their historical purchase-time unit cost and never rewrite the catalogue cost. Each order line snapshots a per-unit cost at sale time, which stays stable when the product cost changes later. Reports use that snapshot; inventory valuation reports use the item's current cost — these are different questions and can legitimately differ after a cost edit.
 
 ## Payment batches
 

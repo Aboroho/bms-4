@@ -403,7 +403,9 @@ describe('v1 query store and financial visibility', () => {
     expect(detail.lines[0].unitCost).toBeUndefined();
     // The current cost of the sellable item is redacted on the nested stock item.
     expect(detail.lines[0].stockItem.currentCost).toBeUndefined();
-    expect(detail.lines[0].stockItem.variant.cost).toBeUndefined();
+    // The variant row has no cost column any more; the item's cost is the one to
+    // hide, and it must not reappear under any other name.
+    expect(Object.keys(detail.lines[0].stockItem.variant)).not.toContain('cost');
     expect(detail.receipts[0].lines[0].unitCost).toBeUndefined();
     expect(detail.receipts[0].lines[0].lineTotal).toBeUndefined();
   });

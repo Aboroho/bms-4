@@ -15,7 +15,7 @@
 
 | Area | Permission keys (implementation meaning) |
 |---|---|
-| Catalogue | `products.view`, `products.create`, `products.edit`, `products.archive`, `products.restore`, `products.delete`, `costs.view`, `catalog_settings.manage`, `price_tags.print` |
+| Catalogue | `products.view`, `products.create`, `products.edit`, `products.archive`, `products.restore`, `products.delete`, `costs.view`, `costs.edit`, `catalog_settings.manage`, `price_tags.print` |
 | Inventory & locations | `inventory.view`, `inventory.racks.view`, `inventory.racks.manage`, `inventory.racks.in`, `inventory.racks.out`, `inventory.racks.transfer`, `inventory.ready_parcel.view`, `inventory.ready_parcel.start`, `inventory.ready_parcel.update`, `inventory.ready_parcel.confirm`, `inventory.ready_parcel.discard`, `inventory.adjust`, `inventory.adjust.approve`, `inventory.adjust.reverse`, `inventory.override` **(A)**, `inventory.movements.view`, `inventory.cost.view`, `inventory.reconcile`, `transfers.view`, `transfers.create`, `transfers.reverse` **(A)** |
 | Purchasing & suppliers | `purchases.view`, `purchases.create`, `purchases.edit`, `purchases.cancel`, `purchases.receive`, `purchases.complete`, `purchases.extra_received`, `suppliers.view`, `suppliers.manage` |
 | Customers | `customers.view`, `customers.create`, `customers.edit`, `customers.archive`, `customers.restore`, `customers.delete` |
@@ -34,7 +34,8 @@
 | Operation | Required permission(s) / extra gate |
 |---|---|
 | Create product / edit catalogue | `products.create` / `products.edit`; store scope for stock operations as applicable. |
-| See purchase costs / valuation | `costs.view`; purchase cost fields are redacted from reads without it. |
+| See purchase costs / valuation | `costs.view`; purchase cost fields, the product detail's `currentCost` (on the stock item and on its variant projection) and purchase cost flows are redacted from reads without it. |
+| Change a catalogue unit cost | `costs.edit`, separately granted from `costs.view`; writes `StockItem.currentCost` with a mandatory reason and posts no inventory movement. |
 | Create or post stock correction | `inventory.adjust`; approval uses `inventory.adjust.approve`; reverse uses `inventory.adjust.reverse`. Non-admin creator cannot approve/post their own adjustment. Workflow-owned bucket corrections require `inventory.override` (admin-only) and reason kind `OTHER`. |
 | Create/reverse store transfer | `transfers.create` / `transfers.reverse` plus access to both source and destination stores; reversal needs source coverage at destination. |
 | Start/view Ready Parcel batches | `inventory.ready_parcel.start` / `inventory.ready_parcel.view`; selected-store scope is enforced independently. |

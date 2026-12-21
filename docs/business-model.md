@@ -36,7 +36,7 @@ The system distinguishes **sellable Available stock** from **Booked**, **in-tran
 
 Supported order channels are Facebook, in-store, other, and website. Amounts use BDT and PostgreSQL `DECIMAL(14,2)` values with decimal arithmetic and half-up money rounding. The customer-facing collectable is based on item prices, line discounts, order discount, and customer delivery charge. That delivery charge is distinct from the delivery/COD/return deductions a courier later retains from a payout.
 
-An order line snapshots its product-cost input at sale time, so a later change to the variant's current cost does not retroactively rewrite historic order cost. Purchase receipt cost is also historical and does not update catalogue cost automatically. Collected money, courier charges and refunds are separate records with their own audit trails; outstanding amount and settlement status are derived from them, and payment/accounting batches snapshot the derived figures rather than the live ones.
+An order line snapshots its product-cost input at sale time, so a later change to the sellable item's current cost (`StockItem.currentCost`) does not retroactively rewrite historic order cost. Purchase receipt cost is also historical and does not update catalogue cost automatically. Collected money, courier charges and refunds are separate records with their own audit trails; outstanding amount and settlement status are derived from them, and payment/accounting batches snapshot the derived figures rather than the live ones.
 
 ## Optional storefronts
 

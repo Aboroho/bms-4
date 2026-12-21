@@ -20,6 +20,55 @@ afterAll(() => {
   else process.env.DATABASE_URL = previousDatabaseUrl;
 });
 
+/**
+ * One row in the shape the public catalogue selects.
+ *
+ * The select is the contract: if a field is added there without being published
+ * here, the assertions below stop covering it. Keys the storefront must never
+ * see (cost, supplier, per-store counts) are deliberately absent.
+ */
+function catalogueRow(options: { withVariant?: boolean } = {}) {
+  return {
+    id: 'product-1',
+    title: 'Classic Shoe',
+    slug: 'classic-shoe',
+    shortDescription: 'Everyday leather shoe',
+    description: 'Long marketing copy.',
+    primaryImage: 'https://cdn/product.jpg',
+    isFeatured: true,
+    seoTitle: 'Classic Shoe',
+    seoDescription: 'A shoe',
+    socialTitle: null,
+    socialDescription: null,
+    socialImage: null,
+    images: [{ url: 'https://cdn/1.jpg', alt: 'front', position: 0 }],
+    specifications: [{ label: 'Material', value: 'Leather' }],
+    tags: [{ label: 'new' }],
+    category: { name: 'Shoes', slug: 'shoes' },
+    brand: { name: 'Example', slug: 'example' },
+    stockItems: options.withVariant === false ? [] : [{
+      id: 'stock-1',
+      sku: 'SHOE-1',
+      title: 'Classic Shoe',
+      variantLabel: 'Black / 40',
+      listPrice: '40.00',
+      sellingPrice: '35.00',
+      discountPrice: '30.00',
+      imageUrl: 'https://cdn/black.jpg',
+      variant: {
+        id: 'variant-1',
+        label: 'Black / 40',
+        imageUrl: null,
+        attributes: [{
+          attributeId: 'attr-colour',
+          attributeValueId: 'val-black',
+          attributeValue: { value: 'Black', attribute: { name: 'Colour', slug: 'colour' } },
+        }],
+      },
+    }],
+  };
+}
+
 describe('public Ecommerce product catalogue cache policy', () => {
   it('keeps phone-like and credential-shaped lookups plus free-form searches out of Redis', async () => {
     const previousCacheEnabled = process.env.CACHE_ENABLED;
@@ -47,10 +96,7 @@ describe('public Ecommerce product catalogue cache policy', () => {
       .mockResolvedValueOnce({ id: 'product-1' } as never);
     vi.spyOn(ecommercePrisma.product, 'findMany')
       .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{
-        id: 'product-1', title: 'Classic Shoe', slug: 'classic-shoe', description: null, primaryImage: null,
-        category: { name: 'Shoes' }, brand: null, stockItems: [],
-      }] as never);
+      .mockResolvedValueOnce([catalogueRow({ withVariant: false })] as never);
     vi.spyOn(ecommercePrisma.product, 'count').mockResolvedValueOnce(0).mockResolvedValueOnce(1);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
@@ -93,14 +139,7 @@ describe('public Ecommerce product catalogue cache policy', () => {
         }],
       },
     } as never;
-    const productFind = vi.spyOn(ecommercePrisma.product, 'findMany').mockResolvedValue([{
-      id: 'product-1', title: 'Classic Shoe', slug: 'classic-shoe', description: null, primaryImage: null,
-      category: { name: 'Shoes' }, brand: { name: 'Example' },
-      stockItems: [{
-        id: 'stock-1', sku: 'SHOE-1', title: 'Classic Shoe', variantLabel: null,
-        listPrice: '40.00', sellingPrice: '35.00', discountPrice: null, imageUrl: null,
-      }],
-    }] as never);
+    const productFind = vi.spyOn(ecommercePrisma.product, 'findMany').mockResolvedValue([catalogueRow()] as never);
     vi.spyOn(ecommercePrisma.product, 'count').mockResolvedValue(1);
     const balanceFind = vi.spyOn(ecommercePrisma.inventoryBalance, 'findMany').mockResolvedValue([{
       id: 'balance-1', stockItemId: 'stock-1', storeId: 'store-1', bucket: 'AVAILABLE', quantity: 3,
@@ -111,10 +150,52 @@ describe('public Ecommerce product catalogue cache policy', () => {
     expect(result.items[0]).toMatchObject({
       id: 'product-1',
       title: 'Classic Shoe',
+      slug: 'classic-shoe',
+      // A storefront gets both texts and both slug forms explicitly, so it never
+      // has to guess which description or which identifier to render.
+      shortDescription: 'Everyday leather shoe',
+      description: 'Long marketing copy.',
+      longDescription: 'Long marketing copy.',
+      imageUrl: 'https://cdn/product.jpg',
+      images: [{ url: 'https://cdn/1.jpg', alt: 'front', position: 0 }],
       category: 'Shoes',
+      categorySlug: 'shoes',
       brand: 'Example',
-      variants: [{ id: 'stock-1', price: '35.00', available: 3, inStock: true }],
+      brandSlug: 'example',
+      featured: true,
+      seo: { title: 'Classic Shoe', description: 'A shoe' },
+      social: { title: null, description: null, image: null },
+      specifications: [{ label: 'Material', value: 'Leather' }],
+      tags: ['new'],
+      variants: [{
+        id: 'stock-1',
+        sku: 'SHOE-1',
+        title: 'Classic Shoe',
+        variant: 'Black / 40',
+        // The discounted price is what the customer pays; the rest is the
+        // was/now pair the storefront renders, already resolved.
+        price: '30.00',
+        listPrice: '40.00',
+        sellingPrice: '35.00',
+        discountPrice: '30.00',
+        onSale: true,
+        imageUrl: 'https://cdn/black.jpg',
+        available: 3,
+        inStock: true,
+        attributes: [{
+          attributeId: 'attr-colour',
+          attribute: 'Colour',
+          attributeSlug: 'colour',
+          valueId: 'val-black',
+          value: 'Black',
+        }],
+      }],
     });
+    // Nothing internal may travel with a public product.
+    const published = JSON.stringify(result);
+    for (const forbidden of ['currentCost', 'cost', 'supplier', 'lowStockThreshold', 'reorderLevel']) {
+      expect(published).not.toContain(forbidden);
+    }
     expect(productFind).toHaveBeenCalledOnce();
     expect(balanceFind).toHaveBeenCalledWith(expect.objectContaining({ where: {
       stockItemId: { in: ['stock-1'] }, bucket: 'AVAILABLE', storeId: { in: ['store-1'] },

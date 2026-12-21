@@ -185,6 +185,6 @@ then roll out changes incrementally.
 - Delivery charge is the only extra customer charge; no order/product expenses.
 - Purchase `extraCharge` stays at purchase-header level and never affects
   product costs or order profit.
-- The current unit cost lives on the variant (`ProductVariant.cost`) and is
-  edited by hand with a reason; receiving records the receipt's own unit cost and
-  never rewrites the variant cost.
+- The current unit cost lives on the sellable stock item (`StockItem.currentCost`)
+  and is edited by hand with a reason; receiving records the receipt's own unit
+  cost and never rewrites the catalogue cost.
