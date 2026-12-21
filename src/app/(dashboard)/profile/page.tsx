@@ -62,7 +62,7 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
         <CardContent className="flex flex-wrap gap-1.5">
           {permissions.length === 0 ? <p className="text-sm text-muted-foreground">No explicit permissions.</p> : null}
           {permissions.map((permission) => (
-            <Badge key={permission} variant="outline" className="text-[11px]" title={permission}>
+            <Badge key={permission} variant="outline" className="text-xs" title={permission}>
               {permissionLabel(permission)}
             </Badge>
           ))}

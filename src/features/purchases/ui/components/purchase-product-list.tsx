@@ -394,7 +394,7 @@ export function PurchaseProductList({
                                     <Badge
                                       key={chip}
                                       variant="secondary"
-                                      className="text-[10px]"
+                                      className="text-xs"
                                     >
                                       {chip}
                                     </Badge>
@@ -402,7 +402,7 @@ export function PurchaseProductList({
                                 ) : variant.label !== "Default" ? (
                                   <Badge
                                     variant="secondary"
-                                    className="text-[10px]"
+                                    className="text-xs"
                                   >
                                     {variant.label}
                                   </Badge>
@@ -432,7 +432,7 @@ export function PurchaseProductList({
                                 disabled={readOnly}
                               />
                               {(variant.minQuantity ?? 0) > 0 ? (
-                                <p className="mt-1 text-[10px] text-muted-foreground">
+                                <p className="mt-1 text-xs text-muted-foreground">
                                   min {variant.minQuantity} received/lost
                                 </p>
                               ) : null}
@@ -548,7 +548,7 @@ export function PurchaseProductList({
                   </div>
                 ) : null}
                 {showCosts ? (
-                  <p className="border-t px-3 py-1.5 text-[11px] text-muted-foreground">
+                  <p className="border-t px-3 py-1.5 text-xs text-muted-foreground">
                     Base cost fills every variant whose cost you have not typed
                     yourself. A blank cost falls back to the variant’s own
                     purchase cost, then to the product’s — nothing here is

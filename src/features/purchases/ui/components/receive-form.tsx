@@ -408,19 +408,19 @@ export function ReceiveForm({
                                 <Badge
                                   key={chip}
                                   variant="secondary"
-                                  className="text-[10px]"
+                                  className="text-xs"
                                 >
                                   {chip}
                                 </Badge>
                               ))}
                             </p>
-                            <p className="font-mono text-[11px] text-muted-foreground">
+                            <p className="font-mono text-xs text-muted-foreground">
                               {line.snapshotSku} · ordered {line.quantity} ·
                               already {line.receivedQuantity}
                             </p>
                           </div>
                           <div className="flex flex-wrap items-end gap-2">
-                            <label className="space-y-1 text-[11px] font-medium text-muted-foreground">
+                            <label className="space-y-1 text-xs font-medium text-muted-foreground">
                               Now
                               <Input
                                 id={`qty-${line.id}`}
@@ -439,7 +439,7 @@ export function ReceiveForm({
                               />
                             </label>
                             {showCosts ? (
-                              <label className="space-y-1 text-[11px] font-medium text-muted-foreground">
+                              <label className="space-y-1 text-xs font-medium text-muted-foreground">
                                 Unit cost
                                 <Input
                                   id={`cost-${line.id}`}
@@ -469,12 +469,12 @@ export function ReceiveForm({
                                 <Badge variant="warning">{row.over} over</Badge>
                               ) : null}
                               {row.costError ? (
-                                <span className="text-[11px] text-destructive">
+                                <span className="text-xs text-destructive">
                                   Like 1234.50
                                 </span>
                               ) : null}
                               {showCosts && row.requested > 0 ? (
-                                <span className="text-[11px] text-muted-foreground tabular-nums">
+                                <span className="text-xs text-muted-foreground tabular-nums">
                                   {formatMoney(
                                     lineAmount(row.requested, row.cost || "0"),
                                   )}

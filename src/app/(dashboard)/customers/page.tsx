@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Plus, Users } from 'lucide-react';
+import { Phone, Plus, Users } from 'lucide-react';
 import { requirePermission } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
@@ -10,6 +10,7 @@ import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-f
 import { filterInputClass } from '@/components/shared/filters-bar';
 import { Button } from '@/components/ui/button';
 import { StatusBadge } from '@/components/shared/status-badge';
+import { CopyButton } from '@/components/shared/copy-button';
 import { listCustomers } from '@/features/customers/server';
 import { CustomerBulkBar } from '@/features/customers/ui/components//customer-bulk-bar';
 import { formatPhone } from '@/lib/validation/phone';
@@ -68,7 +69,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
           <div className="flex flex-wrap items-center gap-1">
             <p className="font-mono text-xs text-muted-foreground">{row.code}</p>
             {row.sharedPhoneCount > 0 ? (
-              <Badge variant="warning" className="text-[10px]">
+              <Badge variant="warning" className="text-xs">
                 Shares phone with {row.sharedPhoneCount} {row.sharedPhoneCount === 1 ? 'other' : 'others'}
               </Badge>
             ) : null}
@@ -128,7 +129,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
     <div className="space-y-4">
       <PageHeader
         title="Customers"
-        description="Matched by phone — records are never merged automatically, so staff always pick the right profile."
+        description="Search by name or phone. Two people who share a number stay as separate profiles, so orders are never mixed up."
         breadcrumbs={[{ label: 'Customers' }]}
         actions={
           user.permissions.has('customers.create') || user.isAdministrator ? (
@@ -156,7 +157,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
             {status !== 'ALL' ? <input type="hidden" name="status" value={status} /> : null}
             <div className="relative min-w-0 flex-1">
               <label htmlFor="q" className="sr-only">Search customers</label>
-              <input id="q" name="q" defaultValue={q} placeholder="Search name, phone, or code…" className={`${filterInputClass()} w-full`} />
+              <input id="q" name="q" defaultValue={q} placeholder="Name or phone" className={`${filterInputClass()} w-full`} />
             </div>
             <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
           </form>
@@ -207,19 +208,28 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
           <div className="space-y-1.5">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <Link href={`/customers/${row.id}`} className="block truncate text-sm font-medium underline-offset-4 hover:underline">
+                <Link href={`/customers/${row.id}`} data-touch-target="true" className="block break-words text-[15px] font-medium leading-snug underline-offset-4 hover:underline">
                   {row.name}
                 </Link>
-                <p className="font-mono text-[11px] text-muted-foreground">{row.code}</p>
+                <p className="font-mono text-xs text-muted-foreground">{row.code}</p>
               </div>
-              <StatusBadge status={row.status} />
+              <StatusBadge status={row.status} className="shrink-0 text-xs" />
             </div>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-              <span className="tabular-nums">{formatPhone(row.primaryPhone)}</span>
-              <span>{row._count.orders} order{row._count.orders === 1 ? '' : 's'}</span>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+              {/* The phone is the reason this screen is opened: call it directly. */}
+              <a
+                href={`tel:${row.primaryPhone}`}
+                className="inline-flex min-h-11 items-center gap-1.5 tabular-nums underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                aria-label={`Call ${row.name} on ${formatPhone(row.primaryPhone)}`}
+              >
+                <Phone className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                {formatPhone(row.primaryPhone)}
+              </a>
+              <CopyButton value={row.primaryPhone} label="Phone number" compact />
+              <span className="text-xs text-muted-foreground">{row._count.orders} order{row._count.orders === 1 ? '' : 's'}</span>
             </div>
             {row.sharedPhoneCount > 0 ? (
-              <Badge variant="warning" className="text-[10px]">
+              <Badge variant="warning" className="text-xs">
                 Shares phone with {row.sharedPhoneCount} {row.sharedPhoneCount === 1 ? 'other' : 'others'}
               </Badge>
             ) : null}

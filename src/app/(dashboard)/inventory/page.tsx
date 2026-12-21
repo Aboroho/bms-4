@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Boxes, Package } from 'lucide-react';
+import { Boxes, ChevronDown, Package } from 'lucide-react';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
 import { PageHeader } from '@/components/shared/page-header';
 import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
@@ -110,11 +110,25 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
     });
   }
 
+  const renderSummaryCard = (card: { label: string; value: number | string; hint?: string }, keyPrefix: string) => (
+    <div key={`${keyPrefix}-${card.label}`} className="min-w-0 rounded-xl border bg-card p-3" title={card.hint}>
+      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{card.label}</p>
+      {/*
+        Eight summary cards share one row from lg up, so a long money value
+        (৳1,234,567.00) is wider than its own card. It used to push the whole
+        document sideways instead of wrapping inside the card.
+      */}
+      <p className="mt-1 break-words text-lg font-semibold tabular-nums sm:text-xl">
+        {card.label === 'Inventory value' ? formatMoney(card.value) : card.value}
+      </p>
+    </div>
+  );
+
   return (
     <div className="space-y-4">
       <PageHeader
         title="Inventory"
-        description={`${storeName}${scopedStoreId ? '' : ' · consolidated'} · Available is the stored sellable balance; on-hand = Available + Booked. Damaged, in-transit and in-air stock are held separately from sellable stock.`}
+        description={`${scopedStoreId ? storeName : 'All stores'} — Available is what you can sell. On hand also counts units already reserved for orders; damaged and in-transit stock is never sellable.`}
         breadcrumbs={[{ label: 'Catalog' }, { label: 'Inventory' }]}
         actions={
           <>
@@ -135,23 +149,22 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
         }
       />
 
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
-        {summaryCards.map((card) => (
-          <div key={card.label} className="min-w-0 rounded-xl border bg-card p-3" title={card.hint}>
-            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{card.label}</p>
-            {/*
-              Eight summary cards share one row from lg up, so a long money value
-              (৳1,234,567.00) is wider than its own card. It used to push the whole
-              document sideways instead of wrapping inside the card, which showed
-              up as a page-wide horizontal scrollbar at 1280px.
-            */}
-            <p className="mt-1 break-words text-lg font-semibold tabular-nums sm:text-xl">
-              {card.label === 'Inventory value' ? formatMoney(card.value) : card.value}
-            </p>
-          </div>
-        ))}
+      {/* Four figures answer "what can I sell?"; the rest are one tap away on a phone. */}
+      <div className="grid grid-cols-2 gap-2 sm:hidden">
+        {summaryCards.slice(0, 4).map((card) => renderSummaryCard(card, 'mobile'))}
       </div>
-
+      <details className="rounded-xl border bg-card sm:hidden">
+        <summary className="flex min-h-11 cursor-pointer items-center justify-between px-3 py-2 text-sm font-medium">
+          More stock figures
+          <ChevronDown className="size-4 text-muted-foreground" aria-hidden />
+        </summary>
+        <div className="grid grid-cols-2 gap-2 border-t p-2">
+          {summaryCards.slice(4).map((card) => renderSummaryCard(card, 'mobile-extra'))}
+        </div>
+      </details>
+      <div className="hidden gap-2 sm:grid sm:grid-cols-4 lg:grid-cols-8">
+        {summaryCards.map((card) => renderSummaryCard(card, 'desktop'))}
+      </div>
       <div className="scrollbar-thin -mx-1 hidden gap-1 overflow-x-auto px-1 pb-1 md:flex">
         {QUICK_FILTERS.map((filter) => {
           const active = tab === filter.value;
@@ -183,7 +196,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
             {filterStatus && filterStatus !== 'ALL' ? <input type="hidden" name="stockStatus" value={filterStatus} /> : null}
             <div className="relative min-w-0 flex-1">
               <label htmlFor="q" className="sr-only">Search inventory</label>
-              <input id="q" name="q" defaultValue={q} placeholder="Search product or SKU…" className={`${filterInputClass()} w-full`} />
+              <input id="q" name="q" defaultValue={q} placeholder="Product or SKU" className={`${filterInputClass()} w-full`} />
             </div>
             <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
           </form>

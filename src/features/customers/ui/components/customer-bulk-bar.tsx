@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { bulkCustomerStatusAction } from '@/features/customers/server/actions';
+import { cn } from '@/lib/utils';
 
 type BulkStatus = 'ACTIVE' | 'INACTIVE' | 'ARCHIVED';
 
@@ -38,6 +39,7 @@ export function CustomerBulkBar({ selectableIds, canEdit }: { selectableIds: str
   const [pending, setPending] = React.useState<BulkStatus | null>(null);
   const [confirm, setConfirm] = React.useState<BulkStatus | null>(null);
   const [reason, setReason] = React.useState('');
+  const [selectionMode, setSelectionMode] = React.useState(false);
 
   const idSignature = selectableIds.join('|');
   React.useEffect(() => {
@@ -94,7 +96,24 @@ export function CustomerBulkBar({ selectableIds, canEdit }: { selectableIds: str
   const count = selected.length;
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="space-y-2">
+      {/*
+       * A permanent "select all / mark inactive / archive" toolbar above the list
+       * pushed the first customer below the fold on every phone visit, for a task
+       * most visits never use. Phones now open it from one button.
+       */}
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="w-full justify-start gap-2 md:hidden"
+        aria-expanded={selectionMode}
+        onClick={() => setSelectionMode((value) => !value)}
+      >
+        <Check className="size-4" aria-hidden />
+        {selectionMode ? 'Hide selection tools' : 'Select customers to update'}
+      </Button>
+      <div className={cn('flex-wrap items-center justify-between gap-2', selectionMode ? 'flex' : 'hidden md:flex')}>
       <div className="flex items-center gap-2 text-sm">
         <input
           type="checkbox"
@@ -118,6 +137,11 @@ export function CustomerBulkBar({ selectableIds, canEdit }: { selectableIds: str
         <Button type="button" size="sm" variant="outline" disabled={count === 0 || pending !== null} onClick={() => choose('ARCHIVED')}>
           <Archive className="size-4" /> Archive
         </Button>
+      </div>
+
+      <span className="sr-only">{Object.values(LABELS).join(', ')}</span>
+      {/* Remount hint for assistive tech when the selection resets. */}
+      <input type="hidden" name="bulk-status-values" value={Object.keys(LABELS).join(',')} readOnly />
       </div>
 
       <Dialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
@@ -153,10 +177,6 @@ export function CustomerBulkBar({ selectableIds, canEdit }: { selectableIds: str
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      <span className="sr-only">{Object.values(LABELS).join(', ')}</span>
-      {/* Remount hint for assistive tech when the selection resets. */}
-      <input type="hidden" name="bulk-status-values" value={Object.keys(LABELS).join(',')} readOnly />
     </div>
   );
 }

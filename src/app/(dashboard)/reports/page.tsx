@@ -175,7 +175,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           ) : (
             <>
               {result.headline.length > 0 ? (
-                <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+                <div className="grid grid-cols-2 gap-3 2xl:grid-cols-4">
                   {result.headline.map((item) => (
                     <StatCard key={item.label} label={item.label} value={formatMoneyIfNumeric(item.label, item.value)} hint={item.hint} tone={item.tone} />
                   ))}
@@ -186,7 +186,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
 
               <ReportTable result={result} />
 
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-xs text-muted-foreground">
                 Showing {range.from} → {range.to} · {storeFilterValue ? visibleStores.find((store) => store.id === storeFilterValue)?.name : 'all my stores'} · business days in Asia/Dhaka.
                 {requested.drilldown ? (
                   <>

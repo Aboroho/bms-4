@@ -218,12 +218,12 @@ export function PurchaseProductPicker({
                     </span>
                     <span className="flex shrink-0 items-center gap-1.5">
                       {product.variants.length > 1 ? (
-                        <Badge variant="secondary" className="text-[10px]">
+                        <Badge variant="secondary" className="text-xs">
                           {product.variants.length} variants
                         </Badge>
                       ) : null}
                       {alreadyOn ? (
-                        <Badge variant="outline" className="text-[10px]">
+                        <Badge variant="outline" className="text-xs">
                           On purchase
                         </Badge>
                       ) : null}

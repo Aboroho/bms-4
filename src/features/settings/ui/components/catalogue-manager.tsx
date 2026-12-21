@@ -161,7 +161,7 @@ export function CatalogueManager({
               <li key={category.id} className="flex items-center justify-between gap-2 py-2">
                 <div className="min-w-0">
                   <p className={`break-words text-sm ${category.isActive ? '' : 'text-muted-foreground line-through'}`}>{category.name}</p>
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">
                     {category._count.products} product(s)
                     {category._count.children > 0 ? ` · ${category._count.children} sub-categor${category._count.children === 1 ? 'y' : 'ies'}` : ''}
                   </p>
@@ -204,7 +204,7 @@ export function CatalogueManager({
               <li key={brand.id} className="flex items-center justify-between gap-2 py-2">
                 <div>
                   <p className={`text-sm ${brand.isActive ? '' : 'text-muted-foreground line-through'}`}>{brand.name}</p>
-                  <p className="text-[11px] text-muted-foreground">{brand._count.products} product(s)</p>
+                  <p className="text-xs text-muted-foreground">{brand._count.products} product(s)</p>
                 </div>
                 {canManage ? (
                   <Button
@@ -291,7 +291,7 @@ export function CatalogueManager({
                           else toast.error(result.error);
                         })
                       }
-                      className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${value.isActive ? 'bg-card hover:bg-accent' : 'bg-muted text-muted-foreground line-through'} disabled:cursor-default`}
+                      className={`rounded-full border px-2 py-0.5 text-xs transition-colors ${value.isActive ? 'bg-card hover:bg-accent' : 'bg-muted text-muted-foreground line-through'} disabled:cursor-default`}
                     >
                       {value.value}
                     </button>

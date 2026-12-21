@@ -112,13 +112,15 @@ describe('responsive layout', () => {
     const shell = read('src/components/layout/app-shell.tsx');
     const styles = read('src/app/globals.css');
     const actions = read('src/components/shared/mobile-form-actions.tsx');
-    expect(styles).toContain('--mobile-bottom-nav-height: calc(3.3125rem + env(safe-area-inset-bottom, 0px))');
+    expect(styles).toContain('--mobile-bottom-nav-height: calc(3.75rem + env(safe-area-inset-bottom, 0px))');
+    // Content also clears the floating create button, not only the nav.
+    expect(styles).toContain('--mobile-fab-clearance');
     expect(styles).toContain('.mobile-bottom-nav');
     expect(styles).toContain('padding-bottom: env(safe-area-inset-bottom, 0px)');
     expect(shell).toContain('mobile-bottom-nav fixed inset-x-0 bottom-0');
-    expect(shell).toContain('pb-[calc(var(--mobile-bottom-nav-height)_+_1rem)]');
+    expect(shell).toContain('pb-[calc(var(--mobile-bottom-nav-height)_+_var(--mobile-fab-clearance))]');
     expect(actions).toContain('bottom-[var(--mobile-bottom-nav-height)]');
-    expect(actions).toContain("'pb-[4.5rem]");
+    expect(actions).toContain("'pb-[6.5rem]");
   });
 
   it('coordinates mobile drawer and backdrop transitions without ignoring reduced-motion preferences', () => {
@@ -214,18 +216,26 @@ describe('responsive layout', () => {
 
   it('keeps the ROMS order-detail tabs exact and separates their workflows', () => {
     const page = readOrderDetailPage();
-    const tabList = page.match(/<TabsList[\s\S]*?<\/TabsList>/)?.[0] ?? '';
-    const tabs = [...tabList.matchAll(/<TabsTrigger value="([^"]+)"[^>]*>([^<]+)<\/TabsTrigger>/g)]
+    const tabSource = read('src/features/orders/ui/components/order-detail-tabs.tsx');
+    const tabShell = read('src/features/orders/ui/components/order-detail-tabs-shell.tsx');
+    // The section list is data now, so the phone picker and the tablet strip
+    // cannot drift apart.
+    const tabs = [...tabSource.matchAll(/\{ value: '([^']+)', label: '([^']+)' \}/g)]
       .map((match) => [match[1], match[2]]);
     expect(tabs).toEqual([
-      ['line-items', 'Line Items'],
-      ['customer-courier', 'Customer &amp; Courier'],
-      ['return-delivery', 'Return &amp; Delivery'],
+      ['line-items', 'Line items'],
+      ['customer-courier', 'Customer & courier'],
+      ['return-delivery', 'Return & delivery'],
       ['exchange', 'Exchange'],
-      ['financial-summary', 'Financial Summary'],
-      ['related-activity', 'Related Activity'],
-      ['exchange-history', 'Exchange History'],
+      ['financial-summary', 'Financial summary'],
+      ['related-activity', 'Related activity'],
+      ['exchange-history', 'Exchange history'],
     ]);
+    // Phones get a labelled picker; the tab strip stays from `sm` up.
+    expect(tabShell).toContain('<Select');
+    expect(tabShell).toContain('sm:hidden');
+    expect(tabShell).toContain('<TabsTrigger');
+    expect(tabShell).not.toContain('overflow-x-auto');
     expect(page.match(/<RefundsPanel\b/g)).toHaveLength(1);
     expect(page).not.toContain('ExchangeChainTimeline');
     expect(page).not.toContain('getExchangeChainTimeline');
@@ -260,7 +270,7 @@ describe('responsive layout', () => {
     expect(page).toContain('!EDITABLE_STATUSES.includes(order.status)');
     expect(page).toContain('!order.isExchange || (isCancelledExchange && user.isAdministrator)');
     expect(page).toContain("canDelete={order.isExchange ? user.isAdministrator : can('orders.delete')}");
-    expect(page).toMatch(/\{!isCancelledExchange \? \(\s*<OrderStatusActions/);
+    expect(page).toMatch(/\{!isCancelledExchange \? \(\s*<div className="col-span-2 min-w-0 sm:col-span-1">\s*<OrderStatusActions/);
     expect(page).toContain('canStartExchange={!isCancelledExchange');
 
     const list = read('src/app/(dashboard)/orders/page.tsx');
@@ -293,7 +303,7 @@ describe('responsive layout', () => {
     expect(desktopUi).toContain('aria-expanded={expanded}');
     expect(mobileUi).not.toContain('Expanded order details');
     expect(desktopUi).not.toContain('Expanded order details');
-    expect(mobileUi).toContain('border-t-2 border-dashed');
+    expect(mobileUi).toContain('border-dashed border-primary/25');
     expect(desktopUi).toContain('border-t-2 border-dashed');
     expect(expanded).toContain('Line items');
     expect(expanded).toContain('Store and Channel');
@@ -320,13 +330,17 @@ describe('responsive layout', () => {
     const expanded = read('src/features/orders/ui/components//order-expanded-row.tsx');
     const ui = `${mobileUi}\n${desktopUi}\n${expanded}`;
     expect(grid).toContain('w-full min-w-0 space-y-3');
-    expect(grid).toContain("'(min-width: 1280px)'");
+    expect(grid).toContain("'(min-width: 768px)'");
     expect(page).toContain('<OrderCardGrid label={`Orders, ${rows.length} displayed`} items={orderCards} />');
     expect(page).toContain('buildOrderListCardData(row, canSelectOrders, targetsForRow(row))');
     expect(mobileUi).toContain('data-order-list-card-ui="mobile"');
     expect(desktopUi).toContain('data-order-list-card-ui="desktop"');
-    expect(mobileUi).toContain('grid-cols-2');
-    expect(desktopUi).toContain('grid-cols-4');
+    // The phone summary is one readable column; the wide card earns four
+    // columns only at `xl` and uses two from `lg` up.
+    expect(mobileUi).toContain('divide-y');
+    expect(mobileUi).not.toContain('grid-cols-2');
+    expect(desktopUi).toContain('grid-cols-2');
+    expect(desktopUi).toContain('xl:grid-cols-4');
     expect(expanded).toContain('xl:grid-cols-2');
     expect(ui).not.toMatch(/grid-cols-(?:3|5|6)/);
     expect(ui).not.toContain('overflow-x-auto');
@@ -365,7 +379,8 @@ describe('responsive layout', () => {
     expect(cardData).toContain('row.collections');
     expect(cardData).not.toContain('row.settlementStatus');
     expect(cardUi).not.toContain('data.quantityOutcomes');
-    expect(cardUi).not.toContain('data.trackingCode');
+    // A tracking code is only used when no consignment id exists.
+    expect(mobileUi).toContain('data.consignmentId ?? data.trackingCode');
     expect(cardUi).not.toContain('Tracking');
     expect(cardUi).not.toContain('Courier status');
     expect(list).toContain('Operational quantity counts formerly shown in the order table');

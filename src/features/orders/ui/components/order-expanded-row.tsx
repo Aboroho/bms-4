@@ -69,11 +69,11 @@ export function OrderExpandedRow({ order }: { order: OrderListRow }) {
                     {line.variantLabel ? <span className="font-normal text-muted-foreground"> · {line.variantLabel}</span> : null}
                   </p>
                   <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
-                    <span className="min-w-0 break-all font-mono text-[10px] leading-snug text-muted-foreground">{line.sku}</span>
+                    <span className="min-w-0 break-all font-mono text-xs leading-snug text-muted-foreground">{line.sku}</span>
                     <Badge
                       variant="outline"
                       className={cn(
-                        'max-w-full whitespace-normal break-words px-1.5 py-0.5 text-[10px] leading-tight',
+                        'max-w-full whitespace-normal break-words px-1.5 py-0.5 text-xs leading-tight',
                         STATUS_TONE_CLASSES[LINE_STATUS_TONES[line.status]],
                       )}
                     >
@@ -82,7 +82,7 @@ export function OrderExpandedRow({ order }: { order: OrderListRow }) {
                   </div>
                 </div>
 
-                <div className="shrink-0 text-right text-[10px] leading-snug tabular-nums sm:text-xs">
+                <div className="shrink-0 text-right text-xs leading-snug tabular-nums sm:text-xs">
                   <p className="text-muted-foreground">
                     {line.quantity} × {formatMoney(line.unitPrice)}
                   </p>
@@ -100,7 +100,7 @@ export function OrderExpandedRow({ order }: { order: OrderListRow }) {
 function SnapshotField({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="min-w-0 space-y-0.5">
-      <dt className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</dt>
+      <dt className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{label}</dt>
       <dd className="min-w-0 break-words text-sm leading-snug text-foreground">{children}</dd>
     </div>
   );

@@ -39,7 +39,12 @@ export function Pagination({
         Showing <span className="font-medium text-foreground">{from}</span>–<span className="font-medium text-foreground">{to}</span> of{' '}
         <span className="font-medium text-foreground">{total}</span>
       </p>
-      <nav aria-label="Pagination" className="flex items-center gap-1">
+      {/*
+        On a phone the numbered buttons plus the jump box were 434 px wide and
+        pushed the whole page sideways. Phones get previous / "Page 2 of 4" /
+        next, with jump-to-page below; wider screens keep the full strip.
+      */}
+      <nav aria-label="Pagination" className="flex w-full flex-wrap items-center justify-center gap-1 sm:w-auto sm:flex-nowrap">
         <Button variant="outline" size="icon-sm" asChild={current > 1} disabled={current <= 1} aria-disabled={current <= 1}>
           {current > 1 ? (
             <Link href={makeHref(current - 1)} rel="prev" aria-label="Previous page">
@@ -52,6 +57,11 @@ export function Pagination({
           )}
         </Button>
 
+        <span className="px-1 text-xs font-medium tabular-nums text-muted-foreground sm:hidden">
+          Page {current} of {pages}
+        </span>
+
+        <div className="hidden items-center gap-1 sm:flex">
         {numbers.map((entry, index) =>
           entry === 'gap' ? (
             <span key={`gap-${index}`} className="flex size-8 items-center justify-center text-muted-foreground" aria-hidden>
@@ -69,6 +79,7 @@ export function Pagination({
             </Button>
           ),
         )}
+        </div>
 
         <Button variant="outline" size="icon-sm" asChild={current < pages} disabled={current >= pages} aria-disabled={current >= pages}>
           {current < pages ? (
@@ -84,7 +95,7 @@ export function Pagination({
 
         {/* Direct jump: 20 rows a page through 60 pages of orders is not a
             realistic way to reach a specific week even with numbers. */}
-        <form method="get" action={jumpPath || undefined} className="ml-1 flex items-center gap-1">
+        <form method="get" action={jumpPath || undefined} className="mt-1 flex w-full items-center justify-center gap-1 sm:mt-0 sm:ml-1 sm:w-auto">
           {preserved.map(([key, value]) => (
             <input key={`${key}:${value}`} type="hidden" name={key} value={value} />
           ))}
@@ -102,7 +113,7 @@ export function Pagination({
             className="h-8 w-14 rounded-md border bg-transparent px-2 text-center text-xs tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
             aria-label={`Jump to page, 1 to ${pages}`}
           />
-          <Button type="submit" variant="secondary" size="sm" className="h-8 px-2 text-xs">
+          <Button type="submit" variant="secondary" size="sm" className="min-h-11 px-3 text-xs sm:h-8 sm:min-h-0 sm:px-2">
             Go
           </Button>
         </form>

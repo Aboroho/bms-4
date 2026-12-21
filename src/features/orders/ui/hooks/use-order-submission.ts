@@ -16,6 +16,7 @@ import { generateIdempotencyKey } from '@/lib/utils';
 import type { CustomerDraft } from './use-order-customer';
 import type { OrderDraftLine } from '@/features/orders/ui/components//order-line-table';
 import type { FormValues, OrderFormInitial, ExchangeContext } from '@/features/orders/ui/forms/order-form-schema';
+import { userFacingError } from '@/lib/user-facing-error';
 
 type Totals = ReturnType<typeof priceOrder>;
 
@@ -277,9 +278,9 @@ export function useOrderSubmission({
        * say what happened.
        */
       setPending(false);
-      const message = error instanceof Error && error.message ? error.message : 'Something went wrong while saving.';
+      const message = userFacingError(error, 'The order was not saved. Please try again.');
       setServerError(
-        /unexpected response|failed to fetch|network/i.test(message)
+        /unexpected response|failed to fetch|network|connection/i.test(message)
           ? 'The connection dropped before the order was saved. Check the order list before trying again — it may have gone through.'
           : message,
       );

@@ -54,7 +54,7 @@ export function ExchangeHistoryTab({
           ) : createdOrders.map((order) => <RelatedOrderCard key={order.id} order={order} direction="replacement" />)}
         </CardContent>
       </Card>
-      {hasHistory ? <p className="text-[11px] text-muted-foreground">Only this order and its directly linked previous/created orders are listed. Open a linked order to see its own direct history.</p> : null}
+      {hasHistory ? <p className="text-xs text-muted-foreground">Only this order and its directly linked previous/created orders are listed. Open a linked order to see its own direct history.</p> : null}
     </div>
   );
 }

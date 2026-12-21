@@ -48,7 +48,7 @@ function cardData(id: string, code: string): OrderListCardData {
 
 function mockDesktopBreakpoint(matches: boolean) {
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
-    matches: matches && query === '(min-width: 1280px)',
+    matches: matches && query === '(min-width: 768px)',
     media: query,
     onchange: null,
     addEventListener: vi.fn(),
@@ -60,7 +60,7 @@ function mockDesktopBreakpoint(matches: boolean) {
 }
 
 describe('order card grid', () => {
-  it('keeps the mobile summary compact, wrap-safe, and complete before the disclosure', async () => {
+  it('keeps the phone summary readable, wrap-safe, and complete before the disclosure', async () => {
     mockDesktopBreakpoint(false);
     const user = userEvent.setup();
     render(
@@ -82,68 +82,55 @@ describe('order card grid', () => {
     const toggle = screen.getByRole('button', { name: 'Show details for ORD-001' });
     expect(article).toHaveClass('w-full', 'min-w-0');
     expect(article).not.toHaveClass('overflow-x-auto');
-    expect(main).toHaveClass('grid-cols-2');
+    // One readable column: order facts, customer, money/courier, actions.
+    expect(main).toHaveClass('divide-y');
     expect(main.children).toHaveLength(4);
     expect(Array.from(main.children).map((child) => child.getAttribute('data-order-card-section')))
-      .toEqual(['order', 'courier-payment', 'customer', 'actions']);
+      .toEqual(['order', 'customer', 'payment', 'actions']);
 
     const identity = main.querySelector('[data-order-card-order-identity]')!;
     const identityCopy = screen.getByRole('button', { name: 'Copy order code' });
     expect(identity).toHaveClass('flex-nowrap');
     expect(identity.children[1]).toBe(identityCopy);
-    expect(identityCopy).toHaveClass('size-4', 'min-w-0', 'p-0');
-    expect(screen.getByText('Regular')).toBeVisible();
 
+    // A phone can be dialled straight from the card, and copied beside it.
     const phoneGroup = main.querySelector('[data-order-card-copy-group="customer-phone"]')!;
-    expect(phoneGroup).toHaveClass('inline-flex', 'gap-0');
-    expect(phoneGroup.children[1]).toHaveClass('size-4');
+    expect(phoneGroup.querySelector('a')).toHaveAttribute('href', 'tel:01700000000');
+    expect(phoneGroup.children[1]).toHaveAttribute('aria-label', 'Copy phone number');
 
     const consignmentGroup = main.querySelector('[data-order-card-copy-group="consignment"]')!;
-    const consignmentCopy = screen.getByRole('button', { name: 'Copy consignment id' });
-    expect(consignmentGroup).toHaveClass('flex', 'gap-0');
-    expect(consignmentGroup).toHaveTextContent('Steadfast - CONSIGNMENT-IDENTIFIER-THAT-IS-VERY-LONG-001');
-    expect(screen.getByText('CONSIGNMENT-IDENTIFIER-THAT-IS-VERY-LONG-001').nextElementSibling).toBe(consignmentCopy);
-    expect(consignmentCopy).toHaveClass('size-4', 'min-w-0', 'p-0');
+    expect(consignmentGroup).toHaveTextContent('CONSIGNMENT-IDENTIFIER-THAT-IS-VERY-LONG-001');
     expect(screen.queryByText('TRACKING-CODE-THAT-IS-ALSO-VERY-LONG-001')).not.toBeInTheDocument();
-    expect(screen.queryByText('Tracking')).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('Line-item quantity outcomes')).not.toBeInTheDocument();
 
-    const paymentSummary = main.querySelector('[data-payment-summary]')!;
-    expect(paymentSummary).toHaveClass('grid-cols-2');
-    expect(paymentSummary.children).toHaveLength(2);
-    expect(screen.getByText('COD')).toBeVisible();
+    const payment = main.querySelector('[data-payment-summary]')!;
+    expect(screen.getByText('Collect (COD)')).toBeVisible();
     expect(screen.getByText('Collected')).toBeVisible();
     expect(screen.getByText('৳12,500')).toBeVisible();
     expect(screen.getByText('৳1,200')).toBeVisible();
-    expect(screen.queryByText('Courier status')).not.toBeInTheDocument();
-    expect(main.textContent).not.toMatch(/৳[\d,]+\.\d{2}/);
+    expect(payment).toHaveTextContent('৳12,500');
+    expect(screen.getByText('NOT Booked')).toBeVisible();
 
+    // Secondary data is disclosed, never dropped.
+    expect(screen.queryByText('Order creator')).not.toBeInTheDocument();
     expect(article.children[1]).toBe(toggle);
     expect(article.lastElementChild).toBe(toggle);
-    expect(toggle).toHaveClass('w-full');
     expect(screen.getByText('13 Dec 2026, 06:00 PM')).toBeVisible();
-    expect(screen.getByText('CONSIGNMENT-IDENTIFIER-THAT-IS-VERY-LONG-001')).toHaveClass('break-all');
-    expect(screen.getByText('An exceptionally long delivery location that wraps rather than overflows')).toHaveClass('break-words');
     expect(screen.getByText(/Hold until/)).toBeVisible();
     expect(screen.getByText(/30 Dec 2099/)).toBeVisible();
-    expect(screen.getByText('Handle with care: extra-long label that should wrap on narrow screens')).toHaveClass('whitespace-normal', 'break-words');
-    expect(screen.queryByText(/Dispatched /)).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'View' })).toBeVisible();
-    expect(screen.getByRole('link', { name: 'View' })).toHaveClass('max-w-full', 'whitespace-normal');
+    expect(screen.getByText('Courier conflict needs attention')).toBeVisible();
 
     toggle.focus();
     await user.keyboard('{Enter}');
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
     const details = screen.getByRole('region', { name: 'Hide details for ORD-001' });
     expect(details).toHaveTextContent('Complete order line and delivery snapshot');
-    expect(details).not.toHaveTextContent('Expanded order details');
-    expect(details).toHaveClass('border-t-2', 'border-dashed');
-    expect(article.children[1]).toBe(toggle);
-    expect(article.children[2]).toBe(details);
+    expect(details).toHaveTextContent('Order creator');
+    expect(details).toHaveTextContent('Handle with care: extra-long label that should wrap on narrow screens');
     expect(article.lastElementChild).toBe(details);
   });
 
-  it('uses four aligned desktop columns at wide widths', async () => {
+  it('uses two columns on a tablet and four aligned columns when wide', async () => {
     mockDesktopBreakpoint(true);
     render(
       <OrderCardGrid
@@ -159,13 +146,16 @@ describe('order card grid', () => {
     const main = article.querySelector('[data-order-card-main]')!;
     expect(article).toHaveAttribute('data-order-list-card-ui', 'desktop');
     expect(article).toHaveClass('w-full', 'min-w-0');
-    expect(main).toHaveClass('grid-cols-4');
+    // Four columns are only earned at `xl`; a 768–1023 px tablet would have to
+    // shrink this data to unreadable text to fit them.
+    expect(main).toHaveClass('grid-cols-2', 'xl:grid-cols-4');
     expect(main.children).toHaveLength(4);
     expect(Array.from(main.children).map((child) => child.getAttribute('data-order-card-section')))
       .toEqual(['order', 'customer', 'courier-payment', 'actions']);
     expect(article.children[1]).toBe(screen.getByRole('button', { name: 'Show details for ORD-002' }));
     expect(article).not.toHaveClass('overflow-x-auto');
-    expect(screen.getByText('Regular')).toBeVisible();
+    // A regular order carries no type badge; only exchanges are marked.
+    expect(screen.queryByText('Regular')).not.toBeInTheDocument();
     expect(screen.getByText(/Dispatched 13 Dec 2026/)).toBeVisible();
     expect(screen.queryByText(/Hold until/)).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Order labels')).not.toBeInTheDocument();
@@ -188,7 +178,8 @@ describe('order card grid', () => {
       />,
     );
 
-    expect(container.querySelector('[aria-label="Consignment ID for ORD-003"]')).toHaveTextContent('-');
+    // No courier reference on the card means no empty placeholder line.
+    expect(container.querySelector('[data-order-card-copy-group="consignment"]')).toBeNull();
     expect(screen.queryByText(/Dispatched /)).not.toBeInTheDocument();
   });
 

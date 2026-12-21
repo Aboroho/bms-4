@@ -10,7 +10,9 @@
 :root {
   color-scheme: light;
   --radius: 0.8rem;
-  --mobile-bottom-nav-height: calc(3.3125rem + env(safe-area-inset-bottom, 0px));
+  --mobile-bottom-nav-height: calc(3.75rem + env(safe-area-inset-bottom, 0px));
+  /* Space under page content so the fixed create button never hides the last row. */
+  --mobile-fab-clearance: 4.75rem;
 
   /* A quiet, warm canvas keeps dense inventory and finance data comfortable. */
   --background: oklch(0.982 0.006 28);
@@ -354,5 +356,65 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+
+/* ---------------------------------------------------------------------------
+   Printing.
+
+   Reports, order summaries and invoices are printed from a browser that also
+   renders the app shell. Printing the shell wastes paper on navigation and, on
+   a phone, pushes the actual content onto a second sheet. Everything that is
+   chrome is removed; the invoice view keeps its own `.no-print` toolbar.
+--------------------------------------------------------------------------- */
+@media print {
+  @page {
+    margin: 12mm;
+  }
+
+  header.sticky,
+  aside,
+  nav[aria-label='Quick navigation'],
+  [data-mobile-navigation-drawer],
+  [data-print='hide'],
+  [data-sonner-toaster],
+  .no-print {
+    display: none !important;
+  }
+
+  html,
+  body {
+    background: #fff !important;
+  }
+
+  main {
+    padding: 0 !important;
+  }
+
+  /* A clipped scroll container would cut a long report off mid-table. */
+  .scrollbar-table,
+  .scrollbar-thin {
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  table {
+    width: 100% !important;
+    border-collapse: collapse;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tr,
+  article {
+    break-inside: avoid;
+  }
+
+  a[href] {
+    text-decoration: none !important;
+    color: inherit !important;
   }
 }

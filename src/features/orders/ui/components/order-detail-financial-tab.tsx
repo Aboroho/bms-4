@@ -42,7 +42,7 @@ export function OrderDetailFinancialTab({
           <CardContent className="space-y-2 text-sm">
             <Row label="Total line-item price" value={formatMoney(order.grossAmount)} />
             <div className="rounded-md border bg-muted/20 p-3">
-              <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Discounts</p>
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Discounts</p>
               <div className="space-y-1.5">
                 <Row label="Line-level discounts" value={`−${formatMoney(order.lineDiscountTotal)}`} />
                 <Row
@@ -52,7 +52,7 @@ export function OrderDetailFinancialTab({
                     : `−${formatMoney(order.orderDiscountAmount)}`}
                 />
               </div>
-              <p className="mt-2 text-[11px] text-muted-foreground">Order-level discount is kept separate and not distributed across product lines.</p>
+              <p className="mt-2 text-xs text-muted-foreground">Order-level discount is kept separate and not distributed across product lines.</p>
             </div>
             <Row label="Delivery charge" value={`+${formatMoney(order.deliveryCharge)}`} />
             <Separator />
@@ -64,7 +64,7 @@ export function OrderDetailFinancialTab({
                 </span>
                 <span className="text-base font-semibold tabular-nums">{formatMoney(financials.outstanding)}</span>
               </div>
-              <p className="mt-1 text-[11px] text-muted-foreground">
+              <p className="mt-1 text-xs text-muted-foreground">
                 Collectable amount minus everything already received. In-store sales collect in full at the counter and never carry a delivery charge.
               </p>
             </div>
@@ -94,11 +94,11 @@ export function OrderDetailFinancialTab({
             <Row label="Total refunded" value={`−${formatMoney(financials.totalRefunds)}`} />
 
             <div className="space-y-1.5 border-t pt-2">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Collection records</p>
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Collection records</p>
               {order.collections.length === 0 ? (
-                <p className="text-[11px] text-muted-foreground">No money has been recorded against this order yet.</p>
+                <p className="text-xs text-muted-foreground">No money has been recorded against this order yet.</p>
               ) : order.collections.map((collection) => (
-                <p key={collection.id} className="flex items-center justify-between gap-2 text-[11px]">
+                <p key={collection.id} className="flex items-center justify-between gap-2 text-xs">
                   <span>
                     {collection.source === 'COURIER' ? 'Courier' : collection.source === 'ONLINE' ? 'Online' : 'Manual'} · {collection.paymentMethod.replace('_', ' ').toLowerCase()}
                     {collection.recordedByName ? ` · ${collection.recordedByName}` : ''}
@@ -110,9 +110,9 @@ export function OrderDetailFinancialTab({
 
             {order.paymentAssociations.length > 0 ? (
               <div className="space-y-1.5 border-t pt-2">
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Courier payment matches</p>
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Courier payment matches</p>
                 {order.paymentAssociations.map((association) => (
-                  <p key={association.id} className="flex items-center justify-between gap-2 text-[11px]">
+                  <p key={association.id} className="flex items-center justify-between gap-2 text-xs">
                     <span>
                       {association.courierPayment ? (
                         <Link href={`/courier-payment/${association.courierPayment.id}`} className="font-mono underline-offset-2 hover:underline">
@@ -125,7 +125,7 @@ export function OrderDetailFinancialTab({
                 ))}
               </div>
             ) : order.settlementStatus !== 'NOT_APPLICABLE' ? (
-              <p className="border-t pt-2 text-[11px] text-muted-foreground">Not yet matched to a courier payment. Settlement stays unsettled until it is.</p>
+              <p className="border-t pt-2 text-xs text-muted-foreground">Not yet matched to a courier payment. Settlement stays unsettled until it is.</p>
             ) : null}
           </CardContent>
         </Card>
@@ -142,7 +142,7 @@ export function OrderDetailFinancialTab({
             {financials.originalExchangedCost.greaterThan(0) ? (
               <Row label="Original exchanged item cost (captured at exchange creation)" value={`+${formatMoney(financials.originalExchangedCost)}`} />
             ) : null}
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               Uses the historical cost snapshot of Delivered, Exchanged, and Exchange Processing quantities only; returned, cancelled, damaged, and lost quantities are excluded.
             </p>
           </CardContent>
@@ -157,7 +157,7 @@ export function OrderDetailFinancialTab({
               <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Calculated profit / loss</p>
               <p className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(financials.profitLoss)}</p>
               {!financials.resolved ? (
-                <p className="mt-1 text-[11px] text-muted-foreground">
+                <p className="mt-1 text-xs text-muted-foreground">
                   Unresolved: {financials.unresolvedReasons.join(' ')} This order cannot be submitted to a payment batch until it resolves.
                 </p>
               ) : null}

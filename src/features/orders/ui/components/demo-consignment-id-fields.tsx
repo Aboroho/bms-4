@@ -26,11 +26,11 @@ export function DemoConsignmentIdFields({
           return (
             <div key={order.id} className="grid min-w-0 gap-2 rounded-md bg-muted/30 p-2 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] sm:items-end">
               <div className="min-w-0">
-                <p className="text-[11px] font-medium text-muted-foreground">Order ID</p>
+                <p className="text-xs font-medium text-muted-foreground">Order ID</p>
                 <p className="truncate font-mono text-sm font-medium" title={order.code}>{order.code}</p>
               </div>
               <div className="min-w-0 space-y-1">
-                <Label htmlFor={inputId} className="text-[11px]">Courier consignment ID</Label>
+                <Label htmlFor={inputId} className="text-xs">Courier consignment ID</Label>
                 <Input
                   id={inputId}
                   aria-label={`Courier consignment ID for ${order.code}`}

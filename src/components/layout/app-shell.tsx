@@ -3,7 +3,7 @@
 import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
-import { Menu, Package2, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
+import { Menu, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -121,7 +121,7 @@ export function AppShell({
           user={{ name: user.name, roleName: user.roleName }}
           storeSwitcher={
             <div className="space-y-1">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Store</p>
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Store</p>
               <StoreSelect
                 stores={stores}
                 activeStoreId={activeStoreId}
@@ -154,15 +154,14 @@ export function AppShell({
                 >
                   {mobileOpen ? <X className="size-5" aria-hidden /> : <Menu className="size-5" aria-hidden />}
                 </Button>
-                <div className="flex min-w-0 items-center gap-2 md:hidden">
-                  <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-                    <Package2 className="size-4" aria-hidden />
-                  </span>
+                <div className="flex min-w-0 flex-1 items-center gap-2 md:hidden">
+                  {/* The mark lives in the drawer header on phones; repeating it
+                      here squeezed the business name into "Shoes & Bag…". */}
                   <span className="min-w-0">
-                    <span className="block max-w-[120px] truncate text-sm font-semibold leading-tight tracking-tight">
+                    <span className="block truncate text-sm font-semibold leading-tight tracking-tight">
                       {businessName}
                     </span>
-                    <span className="block max-w-[120px] truncate text-[10px] leading-tight text-muted-foreground">
+                    <span className="mt-0.5 block truncate text-xs leading-tight text-muted-foreground">
                       {activeStoreId === "all"
                         ? "All stores"
                         : stores.find((store) => store.id === activeStoreId)?.name ?? "Select store"}
@@ -187,7 +186,7 @@ export function AppShell({
           />
           <main
             id="main-content"
-            className="min-w-0 flex-1 px-4 pb-[calc(var(--mobile-bottom-nav-height)_+_1rem)] pt-5 sm:px-6 sm:pt-7 md:pb-8"
+            className="min-w-0 flex-1 px-4 pb-[calc(var(--mobile-bottom-nav-height)_+_var(--mobile-fab-clearance))] pt-4 sm:px-6 sm:pt-7 md:pb-8"
           >
             <div className="mx-auto w-full max-w-[1400px]">{children}</div>
           </main>
@@ -246,11 +245,11 @@ function MobileBottomNav({
               href={item.href}
               aria-current={active ? 'page' : undefined}
               className={cn(
-                'flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl px-1 py-1 text-[10px] font-semibold transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none',
+                'flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl px-1 py-1 text-xs font-semibold transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none',
                 active ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground',
               )}
             >
-              <NavIcon name={item.icon} className="size-[18px]" />
+              <NavIcon name={item.icon} className="size-5" />
               <span className="max-w-full truncate">{item.label}</span>
             </Link>
           );
@@ -261,11 +260,11 @@ function MobileBottomNav({
           aria-label={menuOpen ? 'Close menu' : 'Open menu'}
           aria-expanded={menuOpen}
           className={cn(
-            'flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl px-1 py-1 text-[10px] font-semibold transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none',
+            'flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl px-1 py-1 text-xs font-semibold transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none',
             menuOpen ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground',
           )}
         >
-          {menuOpen ? <X className="size-[18px]" aria-hidden /> : <Menu className="size-[18px]" aria-hidden />}
+          {menuOpen ? <X className="size-5" aria-hidden /> : <Menu className="size-5" aria-hidden />}
           <span>Menu</span>
         </button>
       </div>

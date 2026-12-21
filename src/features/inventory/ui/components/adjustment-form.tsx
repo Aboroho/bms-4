@@ -243,7 +243,7 @@ export function AdjustmentForm({
                         {/* Policy §1: Null is a black hole with no balance, so it
                             can never run short. Every other bucket holds real
                             units and must cover what leaves it. */}
-                        <p className="text-[11px] text-muted-foreground">
+                        <p className="text-xs text-muted-foreground">
                           The source must already hold the units — except Null (no balance), which has nothing to run short of.
                         </p>
                         <Select value={line.sourceBucket} onValueChange={(value) => updateLine(line.key, { sourceBucket: value as InventoryBucket })}>

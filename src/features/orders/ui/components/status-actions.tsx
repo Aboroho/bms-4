@@ -191,7 +191,7 @@ export function OrderStatusActions({
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button size="sm" variant="outline">
+          <Button size="sm" variant="default" className="w-full gap-2 sm:w-auto">
             Change status <ChevronDown className="size-3.5" />
           </Button>
         </DropdownMenuTrigger>
@@ -331,7 +331,7 @@ export function OrderStatusActions({
                     <tr key={entry.sku}>
                       <td className="pr-2">
                         <span className="block break-words">{entry.productTitle}</span>
-                        <span className="block break-all font-mono text-[10px] text-muted-foreground">{entry.sku}</span>
+                        <span className="block break-all font-mono text-xs text-muted-foreground">{entry.sku}</span>
                       </td>
                       <td className="text-right tabular-nums">{entry.quantity}</td>
                       <td className="pl-2">
@@ -381,7 +381,7 @@ export function OrderStatusActions({
                     <tr key={entry.lineId}>
                       <td className="pr-2">
                         {entry.productTitle}
-                        <span className="block font-mono text-[10px] text-muted-foreground">{entry.sku}</span>
+                        <span className="block font-mono text-xs text-muted-foreground">{entry.sku}</span>
                       </td>
                       <td className="text-right tabular-nums">{entry.required}</td>
                       <td className="text-right tabular-nums">{entry.available}</td>
@@ -390,7 +390,7 @@ export function OrderStatusActions({
                   ))}
                 </tbody>
               </table>
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-xs text-muted-foreground">
                 {currentStatus === 'PRE_ORDER'
                   ? 'Every listed line must be fully covered before this pre-order can advance. Stock arrival does not change status automatically.'
                   : 'Confirmation needs the units booked on the shelf. Receive or transfer stock to this store, or hold the order as a Pre-order until it arrives. Overriding the status cannot create the units.'}

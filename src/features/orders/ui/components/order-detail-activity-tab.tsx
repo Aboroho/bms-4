@@ -36,7 +36,7 @@ export function OrderDetailActivityTab({
                       <div key={entry.label} className="flex min-w-0 items-start gap-1.5">
                         <Icon className={isLatest ? 'mt-0.5 size-3.5 shrink-0 text-primary' : 'mt-0.5 size-3.5 shrink-0 text-muted-foreground'} aria-hidden />
                         <div className="min-w-0">
-                          <dt className={isLatest ? 'text-[11px] font-semibold uppercase tracking-wide text-primary' : 'text-[11px] uppercase tracking-wide text-muted-foreground'}>
+                          <dt className={isLatest ? 'text-xs font-semibold uppercase tracking-wide text-primary' : 'text-xs uppercase tracking-wide text-muted-foreground'}>
                             {entry.label}
                           </dt>
                           <dd className={isLatest ? 'break-words font-semibold text-foreground' : 'break-words text-foreground/80'}>
@@ -65,7 +65,7 @@ export function OrderDetailActivityTab({
                       <p className="font-medium text-foreground">{event.title}</p>
                       <p className="mt-0.5 text-xs text-muted-foreground">{event.actorName ?? 'System'} · {formatDateTime(event.createdAt)}</p>
                     </div>
-                    <Badge variant="outline" className="shrink-0 text-[10px]">{event.source}{event.isSystem ? ' · System' : ''}</Badge>
+                    <Badge variant="outline" className="shrink-0 text-xs">{event.source}{event.isSystem ? ' · System' : ''}</Badge>
                   </div>
                   {event.reference ? <p className="mt-2 text-xs text-muted-foreground"><span className="font-medium text-foreground/80">Reference:</span> {event.reference}</p> : null}
                   {event.detail ? <p className="mt-2 break-words text-xs text-muted-foreground">{event.detail}</p> : null}

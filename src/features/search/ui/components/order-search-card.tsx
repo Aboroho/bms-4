@@ -35,14 +35,14 @@ export function OrderSearchCard({ row }: { row: OrderListRow }) {
               <CopyButton value={row.code} label="Order code" />
               {row.isExchange ? (
                 row.originalOrderId ? (
-                  <Link href={`/orders/${row.originalOrderId}`} className="inline-flex rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 text-[10px] font-semibold text-info hover:underline">
+                  <Link href={`/orders/${row.originalOrderId}`} className="inline-flex rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 text-xs font-semibold text-info hover:underline">
                     Exchange
                   </Link>
                 ) : (
-                  <span className="inline-flex rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 text-[10px] font-semibold text-info">Exchange</span>
+                  <span className="inline-flex rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 text-xs font-semibold text-info">Exchange</span>
                 )
               ) : (
-                <span className="inline-flex rounded-full border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">Regular</span>
+                <span className="inline-flex rounded-full border border-border bg-muted/40 px-1.5 py-0.5 text-xs font-semibold text-muted-foreground">Regular</span>
               )}
               <StatusBadge
                 status={row.status}
@@ -72,7 +72,7 @@ export function OrderSearchCard({ row }: { row: OrderListRow }) {
             {lineStatuses.length > 0 ? (
               <div className="flex flex-wrap gap-1">
                 {lineStatuses.map((entry) => (
-                  <span key={entry.status} className="inline-flex items-center rounded-full border bg-muted/30 px-1.5 py-0.5 text-[10px] font-medium text-foreground">
+                  <span key={entry.status} className="inline-flex items-center rounded-full border bg-muted/30 px-1.5 py-0.5 text-xs font-medium text-foreground">
                     <span className="text-muted-foreground">{entry.label}</span>
                     <span className="ml-1 tabular-nums">{entry.quantity}</span>
                   </span>
@@ -96,7 +96,7 @@ export function OrderSearchCard({ row }: { row: OrderListRow }) {
                 </span>
                 {row.consignment?.provider ? <span className="text-muted-foreground">{row.consignment.provider}</span> : null}
                 {row.consignment?.trackingCode ? (
-                  <span className="inline-flex items-center gap-1 font-mono text-[11px] text-foreground">
+                  <span className="inline-flex items-center gap-1 font-mono text-xs text-foreground">
                     {row.consignment.trackingCode}
                     <CopyButton value={row.consignment.trackingCode} label="Tracking code" />
                   </span>
@@ -129,7 +129,7 @@ export function OrderSearchCard({ row }: { row: OrderListRow }) {
 
           <div className="flex flex-col items-start gap-2 xl:items-end">
             <div className="xl:text-right">
-              <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">COD</p>
+              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">COD</p>
               <p className="text-lg font-semibold tabular-nums text-foreground">{formatMoney(row.collectable?.amount ?? 0)}</p>
             </div>
             <OrderRowActions
@@ -169,7 +169,7 @@ export function OrderSearchCard({ row }: { row: OrderListRow }) {
           </dl>
 
           <div className="space-y-1.5">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Line items</p>
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Line items</p>
             {row.lines.length === 0 ? (
               <p className="text-sm text-muted-foreground">No line items.</p>
             ) : (
@@ -214,7 +214,7 @@ function Detail({
 }) {
   return (
     <div className={cn('min-w-0', className)}>
-      <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">{label}</dt>
+      <dt className="text-xs uppercase tracking-wide text-muted-foreground">{label}</dt>
       <dd className={cn('flex items-center gap-1 break-words text-foreground', mono && 'font-mono text-xs')}>
         <span className="min-w-0 break-words">{value}</span>
         {copyable && value !== '—' ? <CopyButton value={value} label={label} /> : null}

@@ -48,8 +48,6 @@ export function ErrorState({
           <p className="rounded-lg bg-muted px-3 py-2 font-mono text-xs text-muted-foreground">
             Reference: {error.digest}
           </p>
-        ) : error.message ? (
-          <p className="break-words rounded-lg bg-muted px-3 py-2 font-mono text-xs text-muted-foreground">{error.message}</p>
         ) : null}
 
         <div className="flex flex-wrap gap-2">

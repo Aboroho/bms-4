@@ -55,7 +55,7 @@ export default async function SearchPage({
     <div className="space-y-5">
       <PageHeader
         title="Search"
-        description="Find orders and products by exact phone number, order ID, or SKU."
+        description="Find an order from the customer's phone number or the order number, and a product from its SKU. Only exact matches are searched — part of a name will not find anything."
       />
 
       <div className="rounded-xl border bg-card p-3 sm:p-4">
@@ -71,7 +71,7 @@ export default async function SearchPage({
                 name="q"
                 type="search"
                 defaultValue={q}
-                placeholder="Phone (01…), order ID (ORD…), or product SKU"
+                placeholder="Phone, order number or SKU"
                 autoFocus
                 autoCapitalize="off"
                 autoCorrect="off"
@@ -84,7 +84,7 @@ export default async function SearchPage({
             </Button>
           </div>
           <p className="text-xs text-muted-foreground">
-            Exact matches only. Phone numbers are checked first, then order IDs, then product SKUs.
+            Phone numbers are matched first, then order numbers, then product SKUs.
           </p>
         </form>
       </div>
@@ -92,8 +92,8 @@ export default async function SearchPage({
       {!q ? (
         <EmptyState
           icon={Search}
-          title="Start with an exact identifier"
-          description="Enter a customer phone number, an order ID (ORD...), or a product SKU. Partial matches are not used."
+          title="Nothing searched yet"
+          description="Enter a complete phone number, order number or SKU."
         />
       ) : !canReadOrders && !canReadProducts ? (
         <EmptyState

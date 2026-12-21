@@ -42,7 +42,9 @@ export function FormField({
             *
           </span>
         ) : optionalLabel ? (
-          <span className="font-normal text-muted-foreground">{optionalLabel}</span>
+          <span className="font-normal text-muted-foreground">
+            {typeof optionalLabel === 'string' && !optionalLabel.startsWith('(') ? `(${optionalLabel})` : optionalLabel}
+          </span>
         ) : null}
       </Label>
       <div

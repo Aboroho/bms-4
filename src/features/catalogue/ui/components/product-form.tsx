@@ -382,7 +382,7 @@ export function ProductForm({
                           <Trash2 className="size-3" />
                         </Button>
                         {index === 0 ? (
-                          <Badge variant="secondary" className="absolute bottom-0.5 left-0.5 px-1 py-0 text-[9px]">
+                          <Badge variant="secondary" className="absolute bottom-0.5 left-0.5 px-1 py-0 text-xs">
                             Primary
                           </Badge>
                         ) : null}
@@ -392,7 +392,7 @@ export function ProductForm({
                 ) : (
                   <p className="text-xs text-muted-foreground">No product images selected.</p>
                 )}
-                <p className="text-[11px] text-muted-foreground">JPEG, PNG, WEBP, GIF or AVIF up to 5 MB. Upload a file or paste an image URL.</p>
+                <p className="text-xs text-muted-foreground">JPEG, PNG, WEBP, GIF or AVIF up to 5 MB. Upload a file or paste an image URL.</p>
               </div>
             </CardContent>
           </Card>

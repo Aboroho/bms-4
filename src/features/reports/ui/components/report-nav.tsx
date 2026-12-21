@@ -43,12 +43,12 @@ export function ReportNav() {
           <div className="max-h-80 overflow-y-auto border-t p-1">
             {groups.map((group) => (
               <div key={group.category} className="py-1">
-                <p className="px-2 py-1 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">{group.category}</p>
+                <p className="px-2 py-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase">{group.category}</p>
                 {group.reports.map((report) => (
                   <Link
                     key={report.slug}
                     href={hrefFor(report.slug)}
-                    className={cn('block rounded px-2 py-1.5 text-sm', report.slug === active ? 'bg-primary/10 font-medium text-primary' : 'hover:bg-muted')}
+                    className={cn('flex min-h-11 items-center rounded px-2 py-1.5 text-sm sm:min-h-0', report.slug === active ? 'bg-primary/10 font-medium text-primary' : 'hover:bg-muted')}
                   >
                     {report.title}
                   </Link>
@@ -63,7 +63,7 @@ export function ReportNav() {
         <div className="space-y-4">
           {groups.map((group) => (
             <div key={group.category}>
-              <p className="mb-1 px-2 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">{group.category}</p>
+              <p className="mb-1 px-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">{group.category}</p>
               <ul className="space-y-0.5">
                 {group.reports.map((report) => {
                   const isActive = report.slug === active;

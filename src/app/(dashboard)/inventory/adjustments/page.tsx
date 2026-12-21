@@ -257,7 +257,7 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
                   <span className="text-xs text-muted-foreground">· {units} unit(s)</span>
                 </div>
                 {row.reason ? <p className="line-clamp-2 text-xs text-muted-foreground">{row.reason}</p> : null}
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   By {row.postedByName ?? row.createdByName ?? row.store.name}
                   {row.approvedByName ? ` · approved by ${row.approvedByName}` : ''}
                 </p>

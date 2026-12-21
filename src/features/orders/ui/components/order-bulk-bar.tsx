@@ -274,7 +274,7 @@ export function OrderBulkBar({
             <label htmlFor="orders-select-all" className="block cursor-pointer select-none text-sm font-medium text-foreground">
               {selected.length === 0 ? 'Select orders on this page' : `${selected.length} selected`}
             </label>
-            <p className="mt-0.5 text-[11px] text-muted-foreground">Status filter: {activeStatusLabel}</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">Status filter: {activeStatusLabel}</p>
           </div>
         </div>
 
@@ -319,7 +319,7 @@ export function OrderBulkBar({
         )}
       </div>
       {selected.length > bookableSelected && bookableSelected > 0 ? (
-        <p className="mt-2 text-[11px] text-muted-foreground">
+        <p className="mt-2 text-xs text-muted-foreground">
           Courier booking will include only the {bookableSelected} selected Confirmed {bookableSelected === 1 ? 'order' : 'orders'}; other selected statuses stay unchanged.
         </p>
       ) : null}
@@ -473,7 +473,7 @@ export function OrderBulkBar({
                   ) : null}
                 </>
               ) : null}
-              <div className="rounded-md bg-muted/40 p-2 text-[11px] text-muted-foreground">
+              <div className="rounded-md bg-muted/40 p-2 text-xs text-muted-foreground">
                 {preview.unitsToReserve > 0 ? `${preview.unitsToReserve} units will be reserved. ` : ''}
                 {preview.unitsToRelease > 0 ? `${preview.unitsToRelease} units will be released. ` : ''}
                 {preview.unitsToDispatch > 0 ? `${preview.unitsToDispatch} units will move to Outgoing transit (dispatch). ` : ''}

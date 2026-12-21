@@ -408,7 +408,7 @@ function bucketLabel(bucket: string | null): string {
 function StockBalanceFigure({ label, value }: { label: string; value: number }) {
   return (
     <div className="min-w-0">
-      <dt className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</dt>
+      <dt className="text-xs uppercase tracking-wide text-muted-foreground">{label}</dt>
       <dd className="mt-0.5 font-medium tabular-nums">{value}</dd>
     </div>
   );

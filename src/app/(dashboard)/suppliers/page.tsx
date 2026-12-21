@@ -155,7 +155,7 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="truncate text-sm font-medium">{row.name}</p>
-                <p className="font-mono text-[11px] text-muted-foreground">{row.code}</p>
+                <p className="font-mono text-xs text-muted-foreground">{row.code}</p>
               </div>
               <Badge variant={row.isActive ? 'success' : 'muted'} className="shrink-0">{row.isActive ? 'Active' : 'Archived'}</Badge>
             </div>

@@ -45,7 +45,7 @@ export function LoginForm() {
   return (
     <div className="space-y-6 rounded-2xl border border-border/80 bg-card p-6 shadow-lg shadow-foreground/[0.04] sm:p-8">
       <div className="space-y-2">
-        <span className="inline-flex rounded-full bg-primary/10 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.14em] text-primary">Business management</span>
+        <span className="inline-flex rounded-full bg-primary/10 px-2.5 py-1 text-xs font-bold uppercase tracking-[0.14em] text-primary">Business management</span>
         <h1 className="text-3xl font-bold tracking-tight">Welcome back</h1>
         <p className="text-sm leading-relaxed text-muted-foreground">Sign in with your staff email or username to continue.</p>
       </div>

@@ -76,9 +76,15 @@ export function CopyButton({
       onClick={copy}
       aria-label={srLabel ?? `Copy ${label.toLowerCase()}`}
       title={`Copy ${label.toLowerCase()}`}
+      /*
+       * The compact variant used to be a 16 px icon, which is a 16 px tap target
+       * on a phone. It keeps the small icon but reserves a 32 px (and 44 px on
+       * touch) box around it, pulled back with negative margins so dense rows do
+       * not grow.
+       */
       className={cn(
-        'inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-        compact && 'size-4 min-h-0 min-w-0 p-0',
+        'inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        compact && '-m-1.5 size-8 p-0 pointer-coarse:size-11',
         className,
       )}
     >

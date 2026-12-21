@@ -179,7 +179,7 @@ export function OrderLifecycleActions({
               maxLength={500}
             />
           </label>
-          <p className="text-[11px] text-muted-foreground">Recorded in the activity log against your name.</p>
+          <p className="text-xs text-muted-foreground">Recorded in the activity log against your name.</p>
         </div>
       </ResponsiveDialog>
     </div>

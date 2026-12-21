@@ -142,7 +142,7 @@ export function ExpensesWorkspace({
       ) : (
         <>
           <div className="hidden overflow-hidden rounded-xl border bg-card md:block">
-            <div className="grid grid-cols-[1.05fr_0.9fr_1.2fr_1fr_1.4fr_1fr_1fr_auto] gap-3 border-b bg-muted/40 px-4 py-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            <div className="grid grid-cols-[1.05fr_0.9fr_1.2fr_1fr_1.4fr_1fr_1fr_auto] gap-3 border-b bg-muted/40 px-4 py-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               <span>Type</span><span>Store</span><span>Amount</span><span>Salary user</span><span>Notes</span><span>Accounting</span><span>Created</span><span className="text-right">Actions</span>
             </div>
             {expenses.map((expense) => (
@@ -154,7 +154,7 @@ export function ExpensesWorkspace({
                 <span className="truncate text-muted-foreground" title={expense.notes ?? undefined}>{expense.notes ?? '—'}</span>
                 <span>
                   <StatusBadge status={expense.accountingStatus} label={expense.accountingStatus === 'ACCOUNTED' ? 'Accounted' : 'Not Accounted'} />
-                  {expense.accountingBatch ? <span className="mt-1 block text-[10px] text-muted-foreground">{expense.accountingBatch.reference}</span> : null}
+                  {expense.accountingBatch ? <span className="mt-1 block text-xs text-muted-foreground">{expense.accountingBatch.reference}</span> : null}
                 </span>
                 <span className="text-xs text-muted-foreground">{formatDateTime(expense.createdAt)}</span>
                 <ExpenseActions expense={expense} canEdit={canEdit} canDelete={canDelete} onEdit={openEdit} onDelete={setDeleteTarget} />

@@ -161,7 +161,7 @@ export function BatchWorkspace({
                           : packageConflicts.length > 0 ? 'Resolve frozen-allocation conflicts before confirming.'
                             : 'All parcel decisions are saved.'}
                   </p>
-                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  <p className="mt-0.5 text-xs text-muted-foreground">
                     {isActive
                       ? 'Confirming changes physical rack quantities only; ledger stock stays Booked until courier dispatch.'
                       : isReadOnly ? 'Courier dispatch remains a separate action.' : 'Resume the batch to continue; no rack-out has been applied yet.'}

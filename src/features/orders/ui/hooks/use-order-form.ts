@@ -177,7 +177,12 @@ export function useOrderForm({
     }
   }, [inStore, form, setInitialStatus, setInStoreConfirmed]);
 
-  const hasLineError = Boolean(errors.lines) || lines.length === 0;
+  /*
+   * An empty item list is not an error on a form nobody has submitted yet — it
+   * is simply the next thing to do. Marking it red from the first paint made a
+   * fresh order look broken.
+   */
+  const hasLineError = Boolean(errors.lines);
   const hasCustomerError = Boolean(errors.customerName || errors.customerPhone || errors.deliveryAddress || errors.deliveryDistrict);
   const amountPaidValue = form.watch('amountPaid');
   const advance = amountPaidValue ? dec(amountPaidValue || '0') : dec(0);
@@ -209,7 +214,7 @@ export function useOrderForm({
       id: 'stage-payment',
       label: 'Payment',
       hint: formatMoney(totals.customerCollectable),
-      done: !hasPaymentError,
+      done: lines.length > 0 && !hasPaymentError,
       error: hasPaymentError,
     },
   ];

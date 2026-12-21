@@ -1,6 +1,6 @@
 'use client';
 
-import { AlertTriangle, PackagePlus, Printer, ScanBarcode, ShoppingBag } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, PackagePlus, Printer, ScanBarcode, ShoppingBag } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { FORM_ACTION_BAR_SPACE, MobileFormActions } from '@/components/shared/mobile-form-actions';
 import { Input } from '@/components/ui/input';
@@ -163,7 +163,7 @@ export function OrderForm(props: OrderFormProps) {
               <FormField
                 id="holdUntil"
                 label="Hold until"
-                optionalLabel="Optional"
+                optionalLabel="optional"
                 description="Requested product receiving or delivery date. A date starts the order On hold unless you explicitly choose Pre-order. Leave blank for no requested date."
                 error={errors.holdUntil}
               >
@@ -526,8 +526,18 @@ export function OrderForm(props: OrderFormProps) {
        * and carries the same submit intent so nothing about the flow changes.
        */}
       <MobileFormActions>
-        <Button type="button" variant="outline" onClick={() => router.back()} className="shrink-0">
-          Cancel
+        {/* Three labelled buttons do not fit across a 320 px phone; cancel keeps its
+            meaning as an icon with an accessible name. */}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          onClick={() => router.back()}
+          aria-label="Cancel and go back"
+          title="Cancel and go back"
+          className="shrink-0"
+        >
+          <ArrowLeft className="size-5" aria-hidden />
         </Button>
         {!isEdit ? (
           <Button

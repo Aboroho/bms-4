@@ -166,7 +166,7 @@ export default async function ReturnsPage({ searchParams }: { searchParams: Prom
               <span>{REASON_LABELS[row.reasonKind] ?? row.reasonKind}</span>
               <span>{row.orderLine.status.replaceAll('_', ' ').toLowerCase()}</span>
             </div>
-            <p className="text-[11px] text-muted-foreground">{formatDateTime(row.createdAt)}</p>
+            <p className="text-xs text-muted-foreground">{formatDateTime(row.createdAt)}</p>
           </div>
         )}
         emptyTitle={Boolean(q || (status && status !== 'ALL')) ? 'No returns match this view' : 'No returns yet'}

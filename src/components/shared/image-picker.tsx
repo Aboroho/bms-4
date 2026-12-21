@@ -142,7 +142,7 @@ export function ImagePicker({
       >
         <ImagePlus className="size-4" />
       </Button>
-      {hint ? <p className="text-[11px] text-muted-foreground">{hint}</p> : null}
+      {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
 
       <ResponsiveDialog mobileDefaultHeight={0.72}
         open={open}

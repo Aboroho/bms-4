@@ -174,7 +174,7 @@ export function PaymentBatchesWorkspace({
         </div>
       ) : (
         <div className="overflow-hidden rounded-xl border bg-card">
-          <div className="hidden grid-cols-[1fr_1.1fr_0.8fr_0.6fr_0.9fr_1fr_1.1fr_auto] gap-3 border-b bg-muted/40 px-4 py-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground lg:grid">
+          <div className="hidden grid-cols-[1fr_1.1fr_0.8fr_0.6fr_0.9fr_1fr_1.1fr_auto] gap-3 border-b bg-muted/40 px-4 py-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground lg:grid">
             <span>Reference</span><span>Store</span><span>Orders</span><span>Collected</span><span>P/L</span><span>Accounting</span><span>Snapshot</span><span />
           </div>
           {batches.map((batch) => (

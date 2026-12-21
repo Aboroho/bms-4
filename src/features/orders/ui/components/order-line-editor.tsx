@@ -228,9 +228,9 @@ export function OrderLineEditor({
                       {line.variantLabel ? <span className="text-muted-foreground"> · {line.variantLabel}</span> : null}
                     </p>
                     <p className="flex flex-wrap items-center gap-1">
-                      <span className="font-mono text-[11px] text-muted-foreground">{line.sku}</span>
+                      <span className="font-mono text-xs text-muted-foreground">{line.sku}</span>
                       {line.chips.map((chip) => (
-                        <Badge key={chip} variant="secondary" className="text-[10px]">
+                        <Badge key={chip} variant="secondary" className="text-xs">
                           {chip}
                         </Badge>
                       ))}
@@ -297,7 +297,7 @@ export function OrderLineEditor({
             {!inStore ? (
               <label className="space-y-1 text-xs">
                 <span className="font-medium">Delivery charge (৳)</span>
-                <span className="block text-[10px] text-muted-foreground">Billed to the customer; courier charges are recorded separately.</span>
+                <span className="block text-xs text-muted-foreground">Billed to the customer; courier charges are recorded separately.</span>
                 <Input
                   value={delivery}
                   inputMode="decimal"
@@ -358,7 +358,7 @@ export function OrderLineEditor({
           </div>
 
           {!inStore ? (
-            <p className="flex items-start gap-1.5 text-[11px] text-muted-foreground">
+            <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
               Lines added beyond available stock make the order a pre-order: nothing is booked until the units arrive, and it cannot advance to dispatch while a line is short.
             </p>

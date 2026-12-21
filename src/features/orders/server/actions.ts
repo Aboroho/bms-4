@@ -33,6 +33,7 @@ import { permissionForTransition } from '@/features/orders/domain/status';
 import { hasOrderStatusOverride } from '@/lib/permissions';
 import { reasonField } from '@/lib/validation/primitives';
 import { z } from 'zod';
+import { userFacingError } from '@/lib/user-facing-error';
 
 export const createOrderAction = guardedAction(
   { permissions: ['orders.create'], schema: createOrderSchema, module: 'orders', action: 'CREATE', entityType: 'Order' },
@@ -417,6 +418,6 @@ export async function refreshOrderVersionAction(rawInput: unknown) {
       },
     )(rawInput);
   } catch (error) {
-    return { ok: false as const, error: error instanceof Error ? error.message : 'Failed' };
+    return { ok: false as const, error: userFacingError(error, 'Could not check for a newer version of this order.') };
   }
 }

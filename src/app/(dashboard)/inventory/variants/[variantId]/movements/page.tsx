@@ -159,16 +159,16 @@ export default async function VariantMovementsPage({
     {
       key: 'type',
       header: 'Type',
-      cell: (row) => <Badge variant="outline" className="whitespace-nowrap text-[10px]">{MOVEMENT_LABELS[row.movementType]}</Badge>,
+      cell: (row) => <Badge variant="outline" className="whitespace-nowrap text-xs">{MOVEMENT_LABELS[row.movementType]}</Badge>,
     },
     {
       key: 'movement',
       header: 'Movement',
       cell: (row) => (
         <div className="flex flex-wrap items-center gap-1">
-          <Badge variant="muted" className="text-[10px]">{BUCKET_LABELS[row.sourceBucket]}</Badge>
+          <Badge variant="muted" className="text-xs">{BUCKET_LABELS[row.sourceBucket]}</Badge>
           <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          <Badge variant="muted" className="text-[10px]">{BUCKET_LABELS[row.destinationBucket]}</Badge>
+          <Badge variant="muted" className="text-xs">{BUCKET_LABELS[row.destinationBucket]}</Badge>
         </div>
       ),
     },
@@ -179,7 +179,7 @@ export default async function VariantMovementsPage({
       cell: (row) => (
         <span className="whitespace-nowrap font-medium tabular-nums">
           {row.quantity}
-          {row.reversesMovementId ? <span className="ml-1 text-[10px] font-normal text-muted-foreground">reversal</span> : null}
+          {row.reversesMovementId ? <span className="ml-1 text-xs font-normal text-muted-foreground">reversal</span> : null}
         </span>
       ),
     },
@@ -217,7 +217,7 @@ export default async function VariantMovementsPage({
             <span className="font-mono">{context.sku}</span>
             {context.variantLabel ? <span className="text-muted-foreground">· {context.variantLabel}</span> : null}
             {context.attributes.map((attribute) => (
-              <Badge key={attribute} variant="outline" className="text-[10px]">
+              <Badge key={attribute} variant="outline" className="text-xs">
                 {attribute}
               </Badge>
             ))}
@@ -317,15 +317,15 @@ export default async function VariantMovementsPage({
                 <p className="text-xs tabular-nums text-muted-foreground">{formatDateTime(row.createdAt)}</p>
               </div>
               <p className="shrink-0 text-right text-sm font-semibold tabular-nums">
-                <span className="mr-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Qty</span>
+                <span className="mr-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Qty</span>
                 {row.quantity}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1">
-              <Badge variant="muted" className="text-[10px]">{BUCKET_LABELS[row.sourceBucket]}</Badge>
+              <Badge variant="muted" className="text-xs">{BUCKET_LABELS[row.sourceBucket]}</Badge>
               <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-              <Badge variant="muted" className="text-[10px]">{BUCKET_LABELS[row.destinationBucket]}</Badge>
-              {row.reversesMovementId ? <Badge variant="outline" className="text-[10px]">Reversal</Badge> : null}
+              <Badge variant="muted" className="text-xs">{BUCKET_LABELS[row.destinationBucket]}</Badge>
+              {row.reversesMovementId ? <Badge variant="outline" className="text-xs">Reversal</Badge> : null}
             </div>
             <div className="flex min-w-0 items-start justify-between gap-3 border-t border-border/70 pt-2 text-xs">
               <span className="min-w-0 truncate">

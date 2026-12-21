@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { OrderLabelBadge, type OrderLabelDisplay } from '@/features/orders/ui/components//order-label-badges';
 import { addOrderLabelAction, removeOrderLabelAction } from '@/features/orders/server/actions';
+import { cn } from '@/lib/utils';
 import type { OrderLabelType } from '@/features/orders/application/queries/order-labels';
 
 const LABEL_TYPE_OPTIONS: Array<{ value: OrderLabelType; label: string }> = [
@@ -34,6 +35,14 @@ export function OrderLabelManager({
   const [type, setType] = React.useState<OrderLabelType>('general');
   const [pending, setPending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [adding, setAdding] = React.useState(false);
+  const inputRef = React.useRef<HTMLInputElement>(null);
+
+  const startAdding = () => {
+    setAdding(true);
+    // The input only exists once the form is open, so focus the next frame.
+    window.setTimeout(() => inputRef.current?.focus(), 0);
+  };
 
   const add = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -74,6 +83,18 @@ export function OrderLabelManager({
         <Tags className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <h2 className="text-sm font-semibold">Order labels</h2>
         {labels.length > 0 ? <span className="text-xs text-muted-foreground">{labels.length}</span> : null}
+        {canManage ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="ml-auto sm:hidden"
+            onClick={startAdding}
+            aria-expanded={adding}
+          >
+            <Plus className="size-4" /> Add
+          </Button>
+        ) : null}
       </div>
       {labels.length > 0 ? (
         <div className="flex min-w-0 flex-wrap gap-2">
@@ -103,8 +124,9 @@ export function OrderLabelManager({
       )}
       {error ? <p className="text-xs font-medium text-destructive" role="alert">{error}</p> : null}
       {canManage ? (
-        <form onSubmit={(event) => void add(event)} className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_160px_auto]">
+        <form onSubmit={(event) => void add(event)} className={cn('gap-2 sm:grid sm:grid-cols-[minmax(0,1fr)_160px_auto]', adding ? 'grid' : 'hidden')}>
           <Input
+            ref={inputRef}
             value={text}
             onChange={(event) => setText(event.target.value)}
             maxLength={100}
@@ -121,6 +143,7 @@ export function OrderLabelManager({
           <Button type="submit" disabled={pending || !text.trim()} loading={pending}>
             <Plus className="size-4" /> Add label
           </Button>
+          <Button type="button" variant="ghost" className="sm:hidden" onClick={() => setAdding(false)}>Done</Button>
         </form>
       ) : null}
     </section>

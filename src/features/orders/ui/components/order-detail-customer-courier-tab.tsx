@@ -63,7 +63,7 @@ export function OrderDetailCustomerCourierTab({
             <CardContent className="grid gap-5 md:grid-cols-2">
               <div className="space-y-4 text-sm">
                 <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Customer</p>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Customer</p>
                   <p className="mt-1 font-medium text-foreground">{order.customerName || 'Walk-in customer'}</p>
                   <p className="mt-1 flex items-center gap-1.5 text-muted-foreground">
                     <Phone className="size-3.5 shrink-0" aria-hidden />
@@ -76,13 +76,13 @@ export function OrderDetailCustomerCourierTab({
                   {order.customerId ? <Link href={`/customers/${order.customerId}`} className="mt-2 inline-block text-xs underline underline-offset-4">Open customer record</Link> : null}
                 </div>
                 <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Sales channel</p>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Sales channel</p>
                   <p className="mt-1 text-foreground">{order.channel.replaceAll('_', ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase())}</p>
                 </div>
               </div>
               <div className="space-y-4 text-sm">
                 <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Delivery address</p>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Delivery address</p>
                   <p className="mt-1 flex items-start gap-1.5 text-foreground">
                     <MapPin className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                     <span className="min-w-0 break-words">
@@ -99,13 +99,13 @@ export function OrderDetailCustomerCourierTab({
                 </div>
                 {order.deliveryNote ? (
                   <div>
-                    <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Delivery note</p>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Delivery note</p>
                     <p className="mt-1 break-words text-foreground">{order.deliveryNote}</p>
                   </div>
                 ) : null}
                 {order.courierNote ? (
                   <div>
-                    <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Courier note</p>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Courier note</p>
                     <p className="mt-1 break-words text-foreground">{order.courierNote}</p>
                   </div>
                 ) : null}

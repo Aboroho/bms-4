@@ -127,7 +127,7 @@ export default async function OverviewPage() {
                   <StatusBadge status={order.status} />
                   <StatusBadge status={order.courierStatus} />
                 </div>
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   {order.store.name} · {formatDateTime(order.createdAt)}
                 </p>
               </Link>

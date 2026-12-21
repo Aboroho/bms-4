@@ -119,7 +119,7 @@ export default async function UsersPage() {
                   {row.id === viewer.id ? <Badge variant="outline" className="ml-1.5">You</Badge> : null}
                 </p>
                 <p className="truncate text-xs text-muted-foreground">{row.email}</p>
-                <p className="font-mono text-[11px] text-muted-foreground">{row.username}</p>
+                <p className="font-mono text-xs text-muted-foreground">{row.username}</p>
               </div>
               <div className="flex shrink-0 flex-wrap gap-1">
                 <Badge variant={row.isActive ? 'success' : 'muted'}>{row.isActive ? 'Active' : 'Disabled'}</Badge>

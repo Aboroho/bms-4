@@ -122,7 +122,7 @@ export function SelectExchangeDialog({
                         {line.productTitle}
                         {line.variantLabel ? <span className="text-muted-foreground"> · {line.variantLabel}</span> : null}
                       </p>
-                      <p className="text-[11px] text-muted-foreground">
+                      <p className="text-xs text-muted-foreground">
                         <span className="break-all font-mono">{line.sku}</span> · {line.eligible} still eligible
                       </p>
                     </div>
@@ -145,7 +145,7 @@ export function SelectExchangeDialog({
               );
             })
           )}
-          <p className="text-[11px] text-muted-foreground">{units} unit(s) selected. The new order is created on the next screen.</p>
+          <p className="text-xs text-muted-foreground">{units} unit(s) selected. The new order is created on the next screen.</p>
         </form>
       </ResponsiveDialog>
     </>

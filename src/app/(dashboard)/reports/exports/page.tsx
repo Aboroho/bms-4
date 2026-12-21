@@ -72,7 +72,7 @@ export default async function ReportExportsPage() {
                       <Badge variant={job.status === 'READY' ? 'success' : job.status === 'FAILED' ? 'destructive' : 'outline'}>
                         {job.status.toLowerCase()}
                       </Badge>
-                      {job.error ? <p className="mt-1 max-w-[220px] text-[11px] text-destructive">{job.error}</p> : null}
+                      {job.error ? <p className="mt-1 max-w-[220px] text-xs text-destructive">{job.error}</p> : null}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">{job.rowCount ?? '—'}</TableCell>
                     <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{formatDateTime(job.createdAt)}</TableCell>

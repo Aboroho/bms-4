@@ -34,7 +34,7 @@ export function StockIndicator({
   return (
     <Badge
       variant={STATUS_VARIANT[status]}
-      className={cn(compact && "px-1.5 py-0 text-[10px]")}
+      className={cn(compact && "px-1.5 py-0 text-xs")}
     >
       {status === "NEGATIVE" ? <TriangleAlert className="size-3" /> : null}
       {STATUS_LABEL[status]}
@@ -92,7 +92,7 @@ export function BucketFigure({
 }) {
   return (
     <div className="flex min-w-0 flex-col" title={hint}>
-      <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">
+      <dt className="text-xs uppercase tracking-wide text-muted-foreground">
         {label}
       </dt>
       <dd className={cn("tabular-nums", highlight ?? "text-foreground")}>
@@ -155,12 +155,12 @@ export function StoreBucketFigures({
         hint={`${scopeLabel} · Damaged movements`}
       />
       <div className="flex min-w-0 flex-col">
-        <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">
+        <dt className="text-xs uppercase tracking-wide text-muted-foreground">
           In transit
         </dt>
         <dd className="tabular-nums">
           {transit}
-          <span className="block text-[10px] font-normal text-muted-foreground">
+          <span className="block text-xs font-normal text-muted-foreground">
             {canViewMovements ? (
               <Link
                 href={movementHref(stockItemId, storeId, "INCOMING_TRANSIT")}
@@ -248,13 +248,13 @@ export function StockByStore({ variant, canViewMovements }: { variant: VariantSt
   return (
     <div className="mt-2 space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+        <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           Stock by store
         </p>
         {canViewMovements ? (
           <Link
             href={movementHref(variant.stockItemId)}
-            className="shrink-0 text-[11px] font-medium text-primary underline-offset-4 hover:underline"
+            className="shrink-0 text-xs font-medium text-primary underline-offset-4 hover:underline"
           >
             All movements
           </Link>
@@ -273,7 +273,7 @@ export function StockByStore({ variant, canViewMovements }: { variant: VariantSt
               {canViewMovements ? (
                 <Link
                   href={movementHref(variant.stockItemId, store.storeId)}
-                  className="shrink-0 text-[11px] font-medium text-primary underline-offset-4 hover:underline"
+                  className="shrink-0 text-xs font-medium text-primary underline-offset-4 hover:underline"
                   title={`${store.storeName} movements for ${variant.sku}`}
                 >
                   Movements
@@ -311,7 +311,7 @@ export function StockByStore({ variant, canViewMovements }: { variant: VariantSt
 export function StockFigure({ label, value, highlight }: { label: string; value: number; highlight?: string }) {
   return (
     <div className="flex min-w-0 flex-col">
-      <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">{label}</dt>
+      <dt className="text-xs uppercase tracking-wide text-muted-foreground">{label}</dt>
       <dd className={cn('tabular-nums', highlight ?? 'text-foreground')}>{value}</dd>
     </div>
   );
@@ -343,7 +343,7 @@ export function StockValueChip({
       title={`${formatMoney(value)} inventory value at Average Cost`}
       className={cn(
         "inline-flex items-center rounded-full border font-medium tabular-nums",
-        compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-xs",
+        compact ? "px-2 py-0.5 text-xs" : "px-2.5 py-1 text-xs",
         tone,
       )}
     >

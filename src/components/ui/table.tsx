@@ -36,7 +36,7 @@ function TableHead({ className, ...props }: React.ComponentProps<'th'>) {
        * reads as a label rather than as another value.
        */
       className={cn(
-        'h-11 px-4 text-left align-middle text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground whitespace-nowrap',
+        'h-11 px-4 text-left align-middle text-xs font-bold uppercase tracking-[0.12em] text-muted-foreground whitespace-nowrap',
         className,
       )}
       {...props}

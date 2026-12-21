@@ -130,14 +130,14 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
                       <div className="grid gap-3 sm:grid-cols-2">
                         {row.beforeData ? (
                           <div className="min-w-0 space-y-1">
-                            <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground">Before</p>
-                            <pre className="max-h-48 overflow-auto rounded-xl border bg-muted/40 p-3 text-[11px] leading-relaxed">{JSON.stringify(row.beforeData, null, 1)}</pre>
+                            <p className="text-xs font-bold uppercase tracking-[0.12em] text-muted-foreground">Before</p>
+                            <pre className="max-h-48 overflow-auto rounded-xl border bg-muted/40 p-3 text-xs leading-relaxed">{JSON.stringify(row.beforeData, null, 1)}</pre>
                           </div>
                         ) : null}
                         {row.afterData ? (
                           <div className="min-w-0 space-y-1">
-                            <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground">After</p>
-                            <pre className="max-h-48 overflow-auto rounded-xl border bg-muted/40 p-3 text-[11px] leading-relaxed">{JSON.stringify(row.afterData, null, 1)}</pre>
+                            <p className="text-xs font-bold uppercase tracking-[0.12em] text-muted-foreground">After</p>
+                            <pre className="max-h-48 overflow-auto rounded-xl border bg-muted/40 p-3 text-xs leading-relaxed">{JSON.stringify(row.afterData, null, 1)}</pre>
                           </div>
                         ) : null}
                       </div>

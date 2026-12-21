@@ -65,7 +65,7 @@ export function SidebarNav({
         {!collapsed ? (
           <span className="min-w-0">
             <span className="block break-words text-[13px] font-bold leading-tight tracking-tight">{businessName}</span>
-            <span className="mt-0.5 block text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">Store operations</span>
+            <span className="mt-0.5 block text-xs font-medium uppercase tracking-[0.14em] text-muted-foreground">Store operations</span>
           </span>
         ) : null}
       </div>
@@ -73,7 +73,7 @@ export function SidebarNav({
         {storeSwitcher && !collapsed ? <div className="px-1">{storeSwitcher}</div> : null}
         {groups.map((group) => (
           <div key={group.label}>
-            {!collapsed ? <p className="px-2.5 pb-1.5 text-[10px] font-bold uppercase tracking-[0.15em] text-muted-foreground/80">{group.label}</p> : null}
+            {!collapsed ? <p className="px-2.5 pb-1.5 text-xs font-bold uppercase tracking-[0.15em] text-muted-foreground/80">{group.label}</p> : null}
             <ul className="space-y-1">
               {group.items.map((item) => {
                 const active = isActive(item.href);
@@ -136,12 +136,12 @@ export function SidebarNav({
             )}
           >
             <Avatar className="size-7 shrink-0">
-              <AvatarFallback className="bg-primary/15 text-[11px] font-semibold text-primary">{initials(user.name)}</AvatarFallback>
+              <AvatarFallback className="bg-primary/15 text-xs font-semibold text-primary">{initials(user.name)}</AvatarFallback>
             </Avatar>
             {!collapsed ? (
               <span className="min-w-0 flex-1">
                 <span className="block break-words text-xs font-medium leading-tight">{user.name}</span>
-                <span className="block break-words text-[10px] leading-tight text-muted-foreground">{user.roleName}</span>
+                <span className="block break-words text-xs leading-tight text-muted-foreground">{user.roleName}</span>
               </span>
             ) : null}
             {!collapsed ? <UserRound className="size-3.5 shrink-0 text-muted-foreground" aria-hidden /> : null}

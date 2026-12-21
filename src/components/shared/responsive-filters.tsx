@@ -64,7 +64,7 @@ export function ResponsiveFilters({
       <SlidersHorizontal className="size-4" aria-hidden="true" />
       <span className="sr-only md:not-sr-only">{triggerLabel}</span>
       {hasActive ? (
-        <Badge variant="secondary" className="ml-0.5 hidden min-w-5 justify-center px-1.5 py-0 text-[10px] md:inline-flex">
+        <Badge variant="secondary" className="ml-0.5 hidden min-w-5 justify-center px-1.5 py-0 text-xs md:inline-flex">
           {activeCount}
         </Badge>
       ) : null}

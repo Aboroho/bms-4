@@ -101,7 +101,7 @@ export function ExportMenu({ slug, query, canExport }: { slug: string; query: st
               <entry.icon className="size-4" />
               <div className="flex flex-col">
                 <span>{entry.label}</span>
-                <span className="text-[11px] text-muted-foreground">{entry.hint}</span>
+                <span className="text-xs text-muted-foreground">{entry.hint}</span>
               </div>
             </DropdownMenuItem>
           ))}

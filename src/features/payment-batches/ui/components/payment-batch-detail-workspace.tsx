@@ -204,7 +204,7 @@ export function PaymentBatchDetailWorkspace({
       <div className="hidden overflow-x-auto rounded-xl border bg-card xl:block">
         <table className="w-full text-sm">
           <thead>
-            <tr className="border-b bg-muted/40 text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            <tr className="border-b bg-muted/40 text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               <th className="px-3 py-3">Order</th>
               {COURIER_COLUMNS.map((column) => <th key={column.key} className="px-3 py-3 text-right">{column.label}</th>)}
               <th className="px-3 py-3 text-right">Net received</th>

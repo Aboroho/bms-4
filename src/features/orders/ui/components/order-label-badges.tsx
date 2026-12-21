@@ -21,7 +21,7 @@ export function OrderLabelBadge({ text, type, className }: { text: string; type:
     <Badge
       variant="outline"
       title={`${type[0]!.toUpperCase()}${type.slice(1)} label`}
-      className={cn('max-w-full whitespace-normal break-words px-2 py-1 text-[11px] leading-tight', LABEL_STYLES[type], className)}
+      className={cn('max-w-full whitespace-normal break-words px-2 py-1 text-xs leading-tight', LABEL_STYLES[type], className)}
     >
       {text}
     </Badge>

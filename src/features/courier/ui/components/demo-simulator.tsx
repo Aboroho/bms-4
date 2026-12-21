@@ -73,7 +73,7 @@ export function DemoSimulator({ parcels }: { parcels: DemoParcel[] }) {
                   </Link>
                   <Badge variant="outline">{parcel.courierStatus}</Badge>
                 </p>
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   <span className="font-mono">{parcel.trackingCode}</span> · booked {formatDateTime(parcel.submittedAt)}
                 </p>
               </div>

@@ -77,6 +77,37 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   MIXED: 'Mixed',
 };
 
+/**
+ * Imperative copy for status buttons.
+ *
+ * A button labelled "Confirmed" reads like a statement of the current state, not
+ * an action — staff should not have to work out that it means "confirm this".
+ * These labels say what pressing the button will do; the status chip still uses
+ * the noun form above.
+ */
+export const ORDER_ACTION_LABELS: Record<OrderStatus, string> = {
+  PENDING: 'Move to pending',
+  CONFIRMED: 'Confirm order',
+  PRE_ORDER: 'Make pre-order',
+  ON_HOLD: 'Put on hold',
+  READY_TO_DISPATCH: 'Mark ready',
+  PACKAGED: 'Mark packaged',
+  DISPATCHED: 'Dispatch',
+  DELIVERED: 'Mark delivered',
+  RETURN_PROCESSING: 'Start return',
+  EXCHANGE_PROCESSING: 'Start exchange',
+  RETURNED: 'Mark returned',
+  EXCHANGED: 'Mark exchanged',
+  DAMAGED: 'Mark damaged',
+  LOST: 'Mark lost',
+  CANCELLED: 'Cancel order',
+  PD_PROCESSING: 'Update to PD',
+  PX_PROCESSING: 'Update to PX',
+  PARTIALLY_DELIVERED: 'Mark partial delivery',
+  PARTIALLY_EXCHANGED: 'Mark partial exchange',
+  MIXED: 'Mark mixed outcome',
+};
+
 /** Retained export name used across the existing screens. */
 export const INTERNAL_STATUS_LABELS = ORDER_STATUS_LABELS;
 

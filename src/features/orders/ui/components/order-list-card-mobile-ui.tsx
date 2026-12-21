@@ -2,10 +2,11 @@
 
 import type { ReactNode } from 'react';
 import Link from 'next/link';
-import { AlertTriangle, CalendarDays, ChevronDown, MapPin, Phone, Truck, UserRound } from 'lucide-react';
+import { AlertTriangle, ChevronDown, MapPin, Phone, Truck } from 'lucide-react';
 import { CopyButton } from '@/components/shared/copy-button';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
+import { cn } from '@/lib/utils';
 import { OrderRowActions } from '@/features/orders/ui/components//order-row-actions';
 import { OrderLabelBadges } from '@/features/orders/ui/components//order-label-badges';
 import type { OrderListCardData } from '@/features/orders/ui/view-models/order-list-card-data';
@@ -17,92 +18,80 @@ type OrderListCardMobileUIProps = {
   onToggle: () => void;
 };
 
-/** Two-column, two-row order card for narrow screens. */
+/**
+ * Phone order card.
+ *
+ * The previous card squeezed four bordered quadrants into a 390 px screen, so
+ * every value was 9–10 px and the eye had no entry point. This version reads top
+ * to bottom the way staff think about an order:
+ *
+ *   1. which order is this, and what state is it in
+ *   2. who is it for, and how do I reach them
+ *   3. what money is at stake, and where is the parcel
+ *   4. what can I do next
+ *
+ * Courier identifiers, creator, labels and warnings remain available, but the
+ * ones that are not needed to recognise the order sit below the disclosure so
+ * the summary stays scannable. Secondary data is disclosed, never dropped.
+ */
 export function OrderListCardMobileUI({ data, details, expanded, onToggle }: OrderListCardMobileUIProps) {
   const detailsId = `order-details-${data.id}`;
   const toggleId = `order-details-toggle-${data.id}`;
+  const courierReference = data.consignmentId ?? data.trackingCode;
 
   return (
-    <article data-order-list-card-ui="mobile" className="w-full min-w-0 rounded-xl border bg-card shadow-sm shadow-foreground/[0.025]">
-      <div data-order-card-main className="grid min-w-0 grid-cols-2 gap-x-0 gap-y-0 p-3">
-        <section
-          data-order-card-section="order"
-          aria-label={`Order information for ${data.code}`}
-          className="min-w-0 space-y-1.5 border-r border-border/70 pb-3 pr-2.5"
-        >
-          <p aria-label={`Created ${data.createdAtLabel}`} className="flex min-w-0 items-center gap-1 text-[10px] leading-snug text-muted-foreground">
-            <CalendarDays className="size-3 shrink-0" aria-hidden="true" />
-            <span className="min-w-0 break-words tabular-nums">{data.createdAtLabel}</span>
+    <article
+      data-order-list-card-ui="mobile"
+      className="w-full min-w-0 overflow-hidden rounded-2xl border bg-card shadow-sm shadow-foreground/[0.03]"
+    >
+      <div data-order-card-main className="min-w-0 divide-y divide-border/60">
+        <section data-order-card-section="order" aria-label={`Order information for ${data.code}`} className="min-w-0 space-y-1.5 p-3 pb-2.5">
+          <div className="flex min-w-0 items-start justify-between gap-2">
+            <div data-order-card-order-identity className="flex min-w-0 flex-nowrap items-center gap-1">
+              <Link
+                href={data.orderHref}
+                data-touch-target="true"
+                className="inline-flex min-w-0 items-center break-all font-mono text-[15px] font-semibold leading-snug text-foreground underline-offset-4 hover:underline focus-visible:underline pointer-coarse:-my-2"
+              >
+                {data.code}
+              </Link>
+              <CopyButton value={data.code} label="Order code" compact />
+              <OrderKindBadge data={data} />
+            </div>
+            <StatusBadge
+              status={data.status}
+              label={data.statusLabel}
+              className="shrink-0 px-2 py-1 text-xs"
+            />
+          </div>
+
+          <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-snug text-muted-foreground">
+            <span className="tabular-nums">{data.createdAtLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span className="min-w-0 break-words">{data.storeName}</span>
+            {data.holdUntil ? <span className="text-warning-foreground">· Hold until {data.holdUntil}</span> : null}
           </p>
 
-          <div data-order-card-order-identity className="flex min-w-0 flex-nowrap items-center gap-0.5">
-            <Link
-              href={data.orderHref}
-              className="min-w-0 break-all font-mono text-xs font-bold leading-snug text-foreground underline-offset-4 hover:underline focus-visible:underline"
-            >
-              {data.code}
-            </Link>
-            <CopyButton value={data.code} label="Order code" compact />
-            <OrderKindBadge data={data} />
-          </div>
-
-          <StatusBadge status={data.status} label={data.statusLabel} className="max-w-full whitespace-normal break-words px-1.5 py-1 text-[10px]" />
-
-          <p className="flex min-w-0 items-start gap-1 text-[10px] leading-snug">
-            <UserRound className="mt-0.5 size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span className="min-w-0 break-words">
-              <span className="font-semibold text-muted-foreground">Creator: </span>
-              <span className="text-foreground">{data.creatorName}</span>
-            </span>
+          {/* Courier state belongs with the order facts: it is not money, and on
+              the right-hand edge it sat underneath the create button. */}
+          <p className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-snug text-muted-foreground">
+            <Truck className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="font-medium text-foreground">Courier</span>
+            <StatusBadge status={data.courierStatus} className="px-2 py-0.5 text-xs" />
+            {courierReference ? (
+              <span data-order-card-copy-group="consignment" className="inline-flex min-w-0 items-center gap-0">
+                <span className="min-w-0 break-all font-mono text-foreground">{courierReference}</span>
+                <CopyButton value={courierReference} label="Consignment ID" compact />
+              </span>
+            ) : null}
+            {data.dispatchedAtLabel ? <span className="tabular-nums">· Dispatched {data.dispatchedAtLabel}</span> : null}
           </p>
-
-          {data.holdUntil ? <p className="break-words text-[10px] leading-snug text-muted-foreground">Hold until {data.holdUntil}</p> : null}
-
-          <OrderLabelBadges labels={data.labels} className="gap-1" />
-        </section>
-
-        <section
-          data-order-card-section="courier-payment"
-          aria-label={`Courier and payment for ${data.code}`}
-          className="min-w-0 space-y-1.5 pb-3 pl-2.5"
-        >
-          <div data-payment-summary className="grid min-w-0 grid-cols-2 gap-1">
-            <div className="min-w-0 space-y-0.5">
-              <p className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">COD</p>
-              <p className="whitespace-nowrap text-sm font-bold leading-tight tabular-nums text-foreground">{data.collectableLabel}</p>
-            </div>
-            <div className="min-w-0 space-y-0.5">
-              <p className="text-[9px] font-semibold tracking-wide text-muted-foreground">Collected</p>
-              <p className="whitespace-nowrap text-xs font-semibold leading-tight tabular-nums text-foreground">{data.collectedLabel}</p>
-            </div>
-          </div>
-
-          <div data-order-card-copy-group="consignment" aria-label={`Consignment ID for ${data.code}`} className="flex min-w-0 items-start gap-0 text-[9px] leading-tight">
-            {data.consignmentId ? (
-              <>
-                {data.courierProvider ? <span className="shrink-0 text-muted-foreground">{data.courierProvider}</span> : null}
-                {data.courierProvider ? <span className="shrink-0 whitespace-pre text-muted-foreground"> - </span> : null}
-                <span className="min-w-0 break-all font-mono text-foreground">{data.consignmentId}</span>
-                <CopyButton value={data.consignmentId} label="Consignment ID" compact />
-              </>
-            ) : (
-              <span className="text-muted-foreground">-</span>
-            )}
-          </div>
-
-          <StatusBadge status={data.courierStatus} className="max-w-full whitespace-normal break-words px-1.5 py-1 text-[9px]" />
-          {data.dispatchedAtLabel ? (
-            <p className="flex min-w-0 items-start gap-1 text-[10px] leading-snug text-muted-foreground">
-              <Truck className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 break-words tabular-nums">Dispatched {data.dispatchedAtLabel}</span>
-            </p>
-          ) : null}
 
           {data.warnings.length > 0 ? (
-            <ul className="space-y-1 border-t border-dashed border-border/70 pt-1.5 text-[10px] leading-snug text-warning-foreground">
+            <ul className="space-y-1 rounded-lg bg-warning/10 px-2 py-1.5 text-xs leading-snug text-warning-foreground">
               {data.warnings.map((warning) => (
-                <li key={warning} className="flex min-w-0 items-start gap-1">
-                  <AlertTriangle className="mt-0.5 size-3 shrink-0 text-warning" aria-hidden="true" />
+                <li key={warning} className="flex min-w-0 items-start gap-1.5">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden="true" />
                   <span className="min-w-0 break-words">{warning}</span>
                 </li>
               ))}
@@ -110,48 +99,70 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle }: Ord
           ) : null}
         </section>
 
-        <section
-          data-order-card-section="customer"
-          aria-label={`Customer for ${data.code}`}
-          className="min-w-0 space-y-1.5 border-r border-t border-border/70 pt-3 pr-2.5"
-        >
-          <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Customer</p>
-          <p className="flex min-w-0 items-start gap-1 text-xs font-semibold leading-snug text-foreground">
-            <UserRound className="mt-0.5 size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span className="min-w-0 break-words">{data.customerName}</span>
-          </p>
-          <p className="flex min-w-0 items-start gap-1 text-[10px] leading-snug text-foreground">
-            <Phone className="mt-0.5 size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span data-order-card-copy-group="customer-phone" className="inline-flex min-w-0 flex-1 items-start gap-0">
-              <span className="min-w-0 break-all tabular-nums">{data.customerPhoneLabel}</span>
+        <section data-order-card-section="customer" aria-label={`Customer for ${data.code}`} className="min-w-0 space-y-1 px-3 py-2.5">
+          <p className="min-w-0 break-words text-[15px] font-medium leading-snug text-foreground">{data.customerName}</p>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5">
+            <span data-order-card-copy-group="customer-phone" className="inline-flex min-w-0 items-center gap-0">
+              {data.customerPhone ? (
+                <a
+                  href={`tel:${data.customerPhone}`}
+                  className="inline-flex min-h-11 min-w-0 items-center gap-1.5 rounded text-sm tabular-nums text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  aria-label={`Call ${data.customerName} on ${data.customerPhoneLabel}`}
+                >
+                  <Phone className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="min-w-0 break-all">{data.customerPhoneLabel}</span>
+                </a>
+              ) : (
+                <span className="inline-flex min-h-11 items-center gap-1.5 text-sm text-muted-foreground">
+                  <Phone className="size-3.5 shrink-0" aria-hidden="true" />
+                  No phone number
+                </span>
+              )}
               {data.customerPhone ? <CopyButton value={data.customerPhone} label="Phone number" compact /> : null}
             </span>
-          </p>
-          {data.location ? (
-            <p className="flex min-w-0 items-start gap-1 text-[10px] leading-snug text-muted-foreground">
-              <MapPin className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 break-words">{data.location}</span>
-            </p>
-          ) : null}
+            {data.location ? (
+              <span className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+                <MapPin className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 break-words">{data.location}</span>
+              </span>
+            ) : null}
+          </div>
         </section>
 
         <section
-          data-order-card-section="actions"
-          aria-label={`Actions for ${data.code}`}
-          className="min-w-0 space-y-2 border-t border-border/70 pl-2.5 pt-3"
+          data-order-card-section="payment"
+          aria-label={`Payment for ${data.code}`}
+          className="flex min-w-0 flex-wrap items-end gap-x-4 gap-y-1 px-3 py-2.5"
         >
-          {data.canSelect ? (
-            <div className="flex justify-end">
-              <label className="hidden size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border bg-background transition-colors hover:bg-accent focus-within:ring-2 focus-within:ring-ring md:flex" title={`Select ${data.code}`}>
-                <input
-                  type="checkbox"
-                  data-bulk-form="orders-bulk"
-                  value={data.id}
-                  aria-label={`Select ${data.code}`}
-                  className="size-4 rounded border-input accent-primary"
-                />
-              </label>
+          <div data-payment-summary className="flex min-w-0 flex-wrap items-end gap-x-4 gap-y-1">
+            <div className="min-w-0">
+              <p className="text-xs font-medium leading-tight text-muted-foreground">Collect (COD)</p>
+              <p className="whitespace-nowrap text-lg font-bold leading-tight tabular-nums text-foreground">{data.collectableLabel}</p>
             </div>
+            <div className="min-w-0">
+              <p className="text-xs font-medium leading-tight text-muted-foreground">Collected</p>
+              <p className="whitespace-nowrap text-sm font-semibold leading-tight tabular-nums text-foreground">{data.collectedLabel}</p>
+            </div>
+          </div>
+
+        </section>
+
+        <section data-order-card-section="actions" aria-label={`Actions for ${data.code}`} className="min-w-0 px-2.5 py-2">
+          {/*
+            Bulk selection is only rendered where bulk actions are: the bar is
+            desktop-only, so a phone checkbox selected rows with nothing to act on.
+          */}
+          {data.canSelect ? (
+            <label className="mb-2 hidden min-h-11 cursor-pointer items-center gap-2 text-sm md:flex" title={`Select ${data.code}`}>
+              <input
+                type="checkbox"
+                data-bulk-form="orders-bulk"
+                value={data.id}
+                aria-label={`Select ${data.code}`}
+                className="size-4 rounded border-input accent-primary"
+              />
+              <span className="text-muted-foreground">Select this order</span>
+            </label>
           ) : null}
           <OrderRowActions
             orderId={data.id}
@@ -161,6 +172,7 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle }: Ord
             targets={data.targets}
             warnings={data.warnings}
             compact
+            align="between"
           />
         </section>
       </div>
@@ -173,14 +185,37 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle }: Ord
         aria-expanded={expanded}
         aria-controls={expanded ? detailsId : undefined}
         aria-label={`${expanded ? 'Hide' : 'Show'} details for ${data.code}`}
-        className={`flex min-h-11 w-full items-center justify-between gap-3 border-t border-border/70 bg-muted/20 px-3 py-2 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-primary/[0.05] hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${expanded ? '' : 'rounded-b-xl'}`}
+        className={cn(
+          'flex min-h-11 w-full items-center justify-between gap-3 border-t border-border/60 bg-muted/30 px-3 py-2 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-primary/[0.05] hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none',
+          expanded ? '' : 'rounded-b-2xl',
+        )}
       >
         <span>{expanded ? 'Hide order details' : 'Show order details'}</span>
-        <ChevronDown className={`size-4 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} aria-hidden="true" />
+        <ChevronDown className={cn('size-4 shrink-0 transition-transform', expanded && 'rotate-180')} aria-hidden="true" />
       </button>
 
       {expanded ? (
-        <div id={detailsId} role="region" aria-labelledby={toggleId} className="min-w-0 rounded-b-xl border-t-2 border-dashed border-primary/25 bg-primary/[0.025] p-3">
+        <div id={detailsId} role="region" aria-labelledby={toggleId} className="min-w-0 rounded-b-2xl border-t border-dashed border-primary/25 bg-primary/[0.025] p-3">
+          <dl className="mb-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 border-b border-border/60 pb-3 text-xs">
+            <dt className="text-muted-foreground">Created by</dt>
+            <dd className="min-w-0 break-words text-foreground">{data.creatorName}</dd>
+            <dt className="text-muted-foreground">Order type</dt>
+            <dd className="min-w-0 text-foreground">{[data.isExchange ? 'Exchange' : 'Regular order', data.storeName].filter(Boolean).join(' · ')}</dd>
+            {courierReference ? (
+              <>
+                <dt className="text-muted-foreground">Courier reference</dt>
+                <dd className="min-w-0 break-all font-mono text-foreground">
+                  {[data.courierProvider, courierReference].filter(Boolean).join(' · ')}
+                </dd>
+              </>
+            ) : null}
+            {data.labels.length > 0 ? (
+              <>
+                <dt className="text-muted-foreground">Labels</dt>
+                <dd className="min-w-0"><OrderLabelBadges labels={data.labels} className="gap-1" /></dd>
+              </>
+            ) : null}
+          </dl>
           {details}
         </div>
       ) : null}
@@ -188,13 +223,19 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle }: Ord
   );
 }
 
+/** Only exceptional order types are badged; a regular order needs no chip. */
 function OrderKindBadge({ data }: { data: OrderListCardData }) {
-  if (!data.isExchange) {
-    return <Badge variant="outline" className="shrink-0 px-1 py-0.5 text-[9px]">Regular</Badge>;
-  }
+  if (!data.isExchange) return null;
   return data.originalOrderHref ? (
-    <Link href={data.originalOrderHref} className="inline-flex shrink-0 items-center rounded-full border border-info/30 bg-info/10 px-1 py-0.5 text-[9px] font-semibold text-info hover:underline">
+    <Link
+      href={data.originalOrderHref}
+      className="inline-flex shrink-0 items-center rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 text-xs font-semibold text-info hover:underline"
+    >
       Exchange
     </Link>
-  ) : <Badge variant="info" className="shrink-0 px-1 py-0.5 text-[9px]">Exchange</Badge>;
+  ) : (
+    <Badge variant="info" className="shrink-0 px-1.5 py-0.5 text-xs">
+      Exchange
+    </Badge>
+  );
 }

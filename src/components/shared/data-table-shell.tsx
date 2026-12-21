@@ -257,7 +257,7 @@ export function DataTable<T>({
                     <dl key="compact-fields" className="grid gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
                       {compactColumns.map((column) => (
                         <div key={column.key} className="min-w-0 space-y-1">
-                          <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+                          <dt className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
                             {column.mobileLabel ?? column.header}
                           </dt>
                           <dd className={cn('min-w-0 break-words text-sm text-foreground', column.align === 'right' && 'tabular-nums')}>
@@ -312,7 +312,7 @@ export function DataTable<T>({
             <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
               {hiddenColumns.map((column) => (
                 <div key={column.key} className="flex min-w-0 flex-col gap-0.5">
-                  <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">{column.mobileLabel ?? column.header}</dt>
+                  <dt className="text-xs uppercase tracking-wide text-muted-foreground">{column.mobileLabel ?? column.header}</dt>
                   <dd className={cn('min-w-0 break-words text-sm', column.align === 'right' && 'tabular-nums')}>{column.cell(row)}</dd>
                 </div>
               ))}
@@ -497,7 +497,7 @@ function MobileColumns<T>({ row, columns, compact, hideSelection }: { row: T; co
         <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-1">
           {rest.map((column) => (
             <div key={column.key} className="flex min-w-0 flex-col gap-0.5">
-              <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">{column.mobileLabel ?? column.header}</dt>
+              <dt className="text-xs uppercase tracking-wide text-muted-foreground">{column.mobileLabel ?? column.header}</dt>
               <dd className={cn('min-w-0 break-words text-sm', column.align === 'right' && 'tabular-nums')}>{column.cell(row)}</dd>
             </div>
           ))}

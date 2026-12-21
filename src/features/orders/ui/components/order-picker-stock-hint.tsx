@@ -15,7 +15,7 @@ export function StockHint({
   requested?: number;
   className?: string;
 }) {
-  const badgeClassName = cn('ml-2 text-[10px]', className);
+  const badgeClassName = cn('ml-2 text-xs', className);
   if (available === undefined) {
     return (
       <Badge variant="muted" className={badgeClassName}>

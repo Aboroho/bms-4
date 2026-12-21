@@ -104,7 +104,7 @@ export function DistrictSelect({
                         <span className="break-words">{district.en}</span>
                         <span className="break-words text-xs text-muted-foreground">{district.bn}</span>
                       </span>
-                      <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{district.upazilas.length}</span>
+                      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{district.upazilas.length}</span>
                     </CommandItem>
                   ))}
               </CommandGroup>
@@ -177,7 +177,7 @@ export function UpazilaSelect({
             <span className="min-w-0 break-words">{value || 'Choose upazila / thana (optional)'}</span>
             {knownValue ? <span className="shrink-0 text-xs text-muted-foreground">{knownValue.bn}</span> : null}
             {legacyValue ? (
-              <span className="shrink-0 rounded bg-warning/15 px-1 text-[10px] font-medium text-warning-foreground" title="Not one of this district's official upazilas">
+              <span className="shrink-0 rounded bg-warning/15 px-1 text-xs font-medium text-warning-foreground" title="Not one of this district's official upazilas">
                 check
               </span>
             ) : null}
@@ -224,7 +224,7 @@ export function UpazilaSelect({
             >
               <Check className="size-4 shrink-0 opacity-100" />
               <span className="min-w-0 flex-1 break-words">{value}</span>
-              <span className="shrink-0 text-[11px] text-warning-foreground">saved — not an official upazila</span>
+              <span className="shrink-0 text-xs text-warning-foreground">saved — not an official upazila</span>
             </button>
           ) : null}
           {sadarSuggestion && !query ? (
@@ -238,7 +238,7 @@ export function UpazilaSelect({
             >
               <Check className="size-4 shrink-0 opacity-0" />
               <span className="min-w-0 flex-1 break-words">Use {sadarSuggestion.en}</span>
-              <span className="shrink-0 text-[11px]">official name</span>
+              <span className="shrink-0 text-xs">official name</span>
             </button>
           ) : null}
           {matches.length === 0 ? (

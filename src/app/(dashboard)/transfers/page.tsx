@@ -94,7 +94,7 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
       cell: (row) => (
         <div className="flex flex-wrap items-center gap-1.5">
           <StatusBadge status={row.status} />
-          {row.status === 'REVERSED' ? <span className="text-[11px] text-muted-foreground">{row.reversedAt ? formatDateTime(row.reversedAt) : ''}</span> : null}
+          {row.status === 'REVERSED' ? <span className="text-xs text-muted-foreground">{row.reversedAt ? formatDateTime(row.reversedAt) : ''}</span> : null}
         </div>
       ),
     },
@@ -132,7 +132,7 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
               )}
             >
               {stage.label}
-              <span className={cn('rounded-full px-1.5 text-[10px] tabular-nums', status === stage.key ? 'bg-primary-foreground/20' : 'bg-muted text-muted-foreground')}>{count}</span>
+              <span className={cn('rounded-full px-1.5 text-xs tabular-nums', status === stage.key ? 'bg-primary-foreground/20' : 'bg-muted text-muted-foreground')}>{count}</span>
             </Link>
           );
         })}

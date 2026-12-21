@@ -91,7 +91,7 @@ export default async function OrderProfitPage({ params }: { params: Promise<{ id
           <Line label="− Refunds" value={formatMoney(totals.refunds)} />
           {totals.customerDeliveryCharge.greaterThan(0) ? <Line label="Customer-billed delivery charge (not deducted)" value={formatMoney(totals.customerDeliveryCharge)} /> : null}
           {!totals.resolved ? (
-            <p className="text-[11px] text-destructive">{totals.unresolvedReasons.join(' ')}</p>
+            <p className="text-xs text-destructive">{totals.unresolvedReasons.join(' ')}</p>
           ) : null}
           <div className="mt-2 flex items-center justify-between border-t pt-2 font-semibold">
             <span>{isProfit ? 'Profit' : 'Loss'}</span>
@@ -140,7 +140,7 @@ export default async function OrderProfitPage({ params }: { params: Promise<{ id
               ))}
             </TableBody>
           </Table>
-          <p className="flex items-start gap-1.5 border-t p-3 text-[11px] text-muted-foreground">
+          <p className="flex items-start gap-1.5 border-t p-3 text-xs text-muted-foreground">
             <Info className="mt-0.5 size-3.5 shrink-0" />
             Restocked returns give their cost back, so they read as zero revenue and zero cost. Damaged or never-delivered units keep their cost, which is why
             they show as a loss instead of vanishing.

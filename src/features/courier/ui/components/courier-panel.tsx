@@ -348,7 +348,7 @@ export function CourierPanel({
           ) : null}
         </div>
 
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           The courier status is its own dimension. Booking a parcel does not dispatch the order, and a courier “delivered” event never
           settles payment.
           {status === 'PACKAGED'
@@ -438,7 +438,7 @@ export function CourierPanel({
               printed on it. Any advance already taken is excluded.
             */}
             <Input id="cod" value={codAmount} readOnly disabled className="tabular-nums" />
-            <p className="text-[11px] text-muted-foreground">Calculated from the order, less any advance already paid.</p>
+            <p className="text-xs text-muted-foreground">Calculated from the order, less any advance already paid.</p>
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="courier-note">Courier note (optional)</Label>

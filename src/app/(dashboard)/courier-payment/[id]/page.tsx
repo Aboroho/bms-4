@@ -143,7 +143,7 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
               <p key={label} className="flex justify-between gap-2">
                 <span className="text-muted-foreground">
                   {label}
-                  <span className="block text-[10px]">{note}</span>
+                  <span className="block text-xs">{note}</span>
                 </span>
                 <span className="tabular-nums">
                   {value.total === null ? 'Not reported' : `${value.complete ? '' : '≥ '}${formatMoney(value.total)}`}
@@ -153,7 +153,7 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
             <p className="flex justify-between border-t pt-1 font-medium">
               <span>Total</span><span className="tabular-nums">{formatMoney(chargeTotal)}</span>
             </p>
-            <p className="text-[10px] text-muted-foreground">Only this payment&apos;s consignment charges are shown; a missing value is never treated as zero.</p>
+            <p className="text-xs text-muted-foreground">Only this payment&apos;s consignment charges are shown; a missing value is never treated as zero.</p>
           </CardContent>
         </Card>
         <Card>
@@ -163,7 +163,7 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
             <CountRow label="Matched and included" value={matchedCount} />
             <CountRow label="Removed" value={removedCount} />
             <CountRow label="Unmatched" value={unmatchedCount} />
-            <p className="pt-1 text-[10px] text-muted-foreground">
+            <p className="pt-1 text-xs text-muted-foreground">
               Only exact consignment matches count. The courier payment reconciles the courier statement; the payment batch owns the order-level snapshot and P/L.
             </p>
           </CardContent>
@@ -260,7 +260,7 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
                           <TableCell className="font-mono">{record.consignmentId ?? 'Not reported'}</TableCell>
                           <TableCell>
                             <p>{record.customerName ?? 'Name not reported'}</p>
-                            <p className="text-[11px] text-muted-foreground">{record.customerPhone ?? 'Phone not reported'}</p>
+                            <p className="text-xs text-muted-foreground">{record.customerPhone ?? 'Phone not reported'}</p>
                           </TableCell>
                           <TableCell className="text-right tabular-nums">{record.codAmount === null ? 'Not reported' : formatMoney(record.codAmount)}</TableCell>
                           <TableCell className="text-right tabular-nums">{record.collectedAmount === null ? 'Not reported' : formatMoney(record.collectedAmount)}</TableCell>
@@ -280,7 +280,7 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
         </TabsContent>
       </Tabs>
 
-      <p className="text-[11px] text-muted-foreground">
+      <p className="text-xs text-muted-foreground">
         Courier payment figures come from this provider&apos;s own consignment records. Order collections, pre-collected money, other providers&apos; payments and payment-batch totals are never mixed into this page.
       </p>
     </div>
@@ -323,14 +323,14 @@ function PaymentOrdersTable({
                   <Link href={`/orders/${association.order.id}`} className="font-mono text-sm underline-offset-2 hover:underline">
                     {association.order.code}
                   </Link>
-                  <p className="break-all text-[11px] text-muted-foreground">
+                  <p className="break-all text-xs text-muted-foreground">
                     Consignment {association.order.consignment?.consignmentId ?? 'ID unavailable'}
                   </p>
                 </TableCell>
                 <TableCell className="text-sm">
                   <p>{association.order.customerName}</p>
-                  <p className="text-[11px] text-muted-foreground">{association.order.customerPhone ?? 'Phone not recorded'}</p>
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">{association.order.customerPhone ?? 'Phone not recorded'}</p>
+                  <p className="text-xs text-muted-foreground">
                     {association.order.deliveryDistrict ? `District: ${association.order.deliveryDistrict}` : 'District not recorded'}
                   </p>
                 </TableCell>
@@ -339,7 +339,7 @@ function PaymentOrdersTable({
                 </TableCell>
                 <TableCell>
                   <StatusBadge status={association.order.status} />
-                  <p className="mt-1 text-[11px] text-muted-foreground">
+                  <p className="mt-1 text-xs text-muted-foreground">
                     Courier: {association.order.courierStatus.toLowerCase().replaceAll('_', ' ')}
                   </p>
                 </TableCell>
@@ -349,7 +349,7 @@ function PaymentOrdersTable({
                   ) : (
                     formatMoney(display.collected)
                   )}
-                  <p className="text-[10px] text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">
                     {display.cancelled ? 'Cancelled · 0' : display.collected === null ? 'COD amount not reported' : 'API COD amount'}
                   </p>
                 </TableCell>
@@ -364,7 +364,7 @@ function PaymentOrdersTable({
                       <AddDeliveryChargeButton paymentId={paymentId} associationId={association.id} orderCode={association.order.code} />
                     </div>
                   ) : (
-                    <p className="text-[10px] text-muted-foreground">
+                    <p className="text-xs text-muted-foreground">
                       {display.deliverySource === 'MANUAL' ? 'Manual · provisional' : display.deliverySource === 'COURIER_API' ? 'Courier API' : 'Provider omitted'}
                     </p>
                   )}
@@ -375,7 +375,7 @@ function PaymentOrdersTable({
                   ) : (
                     formatMoney(display.codCharge)
                   )}
-                  <p className="text-[10px] text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">
                     {display.codCharge === null ? 'Needs collected and delivery' : 'ROUND_HALF_UP 1%'}
                   </p>
                 </TableCell>
@@ -385,7 +385,7 @@ function PaymentOrdersTable({
                   ) : (
                     formatMoney(display.netReceived)
                   )}
-                  <p className="text-[10px] font-normal text-muted-foreground">Collected − delivery − COD</p>
+                  <p className="text-xs font-normal text-muted-foreground">Collected − delivery − COD</p>
                 </TableCell>
                 {canMatch ? (
                   <TableCell className="pr-6 text-right">
@@ -397,7 +397,7 @@ function PaymentOrdersTable({
           })}
         </TableBody>
       </Table>
-      <p className="px-6 py-2 text-[11px] text-muted-foreground">
+      <p className="px-6 py-2 text-xs text-muted-foreground">
         Collected is the courier&apos;s own COD amount for the consignment; a cancelled consignment stores zero. Delivery and COD are blank when the courier has not reported them, and a manual delivery charge is replaced by the courier&apos;s own value on the next sync.
       </p>
     </div>
@@ -425,13 +425,13 @@ function RemovedOrdersTable({ associations }: { associations: PaymentAssociation
                 <Link href={`/orders/${association.order.id}`} className="font-mono text-sm underline-offset-2 hover:underline">
                   {association.order.code}
                 </Link>
-                <p className="break-all text-[11px] text-muted-foreground">
+                <p className="break-all text-xs text-muted-foreground">
                   Consignment {association.order.consignment?.consignmentId ?? 'ID unavailable'}
                 </p>
               </TableCell>
               <TableCell className="text-sm">
                 <p>{association.order.customerName}</p>
-                <p className="text-[11px] text-muted-foreground">{association.order.customerPhone ?? 'Phone not recorded'}</p>
+                <p className="text-xs text-muted-foreground">{association.order.customerPhone ?? 'Phone not recorded'}</p>
               </TableCell>
               <TableCell className="text-xs text-muted-foreground">
                 {association.actorName ?? 'System'}
@@ -495,7 +495,7 @@ function ReconciliationCard({
           <span className="text-muted-foreground">{courierLabel}</span>
           <span className="text-right font-semibold tabular-nums">{courierValue === null ? 'Not reported' : formatMoney(courierValue)}</span>
         </div>
-        <p className="-mt-2 text-right text-[10px] text-muted-foreground">{courierSource}</p>
+        <p className="-mt-2 text-right text-xs text-muted-foreground">{courierSource}</p>
         <div className="flex items-start justify-between gap-2">
           <span className="text-muted-foreground">{ordersLabel}</span>
           <span className="text-right font-semibold tabular-nums">{formatMoney(ordersValue)}</span>
@@ -504,7 +504,7 @@ function ReconciliationCard({
           <span className="text-muted-foreground">Difference · courier − orders</span>
           <span className={`text-right font-semibold tabular-nums ${differenceTone}`}>{differenceText}</span>
         </div>
-        <p className={`text-right text-[10px] ${differenceTone}`}>{differenceLabel}</p>
+        <p className={`text-right text-xs ${differenceTone}`}>{differenceLabel}</p>
       </CardContent>
     </Card>
   );

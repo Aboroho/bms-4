@@ -272,7 +272,7 @@ axes: AttributeOption[];
                       <span className="relative" title="Inherited from the attribute or product image">
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img src={inheritedImageFor(row)!} alt="" className="size-9 rounded border object-cover opacity-40" />
-                        <span className="absolute inset-0 flex items-center justify-center text-[9px] font-medium uppercase tracking-wide text-foreground/70">
+                        <span className="absolute inset-0 flex items-center justify-center text-xs font-medium uppercase tracking-wide text-foreground/70">
                           auto
                         </span>
                       </span>
@@ -304,7 +304,7 @@ axes: AttributeOption[];
                   </Button>
                 </div>
                 <label className="block space-y-1">
-                  <span className="text-[11px] uppercase tracking-wide text-muted-foreground">SKU</span>
+                  <span className="text-xs uppercase tracking-wide text-muted-foreground">SKU</span>
                   <Input
                     value={row.sku}
                     onChange={(event) => {
@@ -317,18 +317,18 @@ axes: AttributeOption[];
                 </label>
                 {row.barcode ? (
                   <div className="space-y-1">
-                    <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Barcode (EAN-13)</span>
+                    <span className="text-xs uppercase tracking-wide text-muted-foreground">Barcode (EAN-13)</span>
                     <p className="rounded-md border bg-muted/30 px-2.5 py-2 font-mono text-xs tabular-nums text-foreground">{row.barcode}</p>
                   </div>
                 ) : row.id ? (
                   <div className="space-y-1">
-                    <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Barcode (EAN-13)</span>
+                    <span className="text-xs uppercase tracking-wide text-muted-foreground">Barcode (EAN-13)</span>
                     <p className="text-xs text-muted-foreground">Not assigned yet (run barcode backfill).</p>
                   </div>
                 ) : null}
                 <div className="grid grid-cols-2 gap-2">
                   <label className="block space-y-1">
-                    <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Selling price</span>
+                    <span className="text-xs uppercase tracking-wide text-muted-foreground">Selling price</span>
                     <Input
                       value={row.sellingPrice}
                       onChange={(event) => updateRow(row.key, { sellingPrice: event.target.value })}
@@ -339,7 +339,7 @@ axes: AttributeOption[];
                   </label>
                   {showCosts ? (
                     <label className="block space-y-1">
-                      <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Purchase cost</span>
+                      <span className="text-xs uppercase tracking-wide text-muted-foreground">Purchase cost</span>
                       <Input
                         value={row.cost}
                         onChange={(event) => updateRow(row.key, { cost: event.target.value })}
@@ -351,7 +351,7 @@ axes: AttributeOption[];
                   ) : null}
                 </div>
                 {row.id || customSkus.has(row.key) ? null : (
-                  <p className="text-[10px] text-muted-foreground">SKU follows the base SKU</p>
+                  <p className="text-xs text-muted-foreground">SKU follows the base SKU</p>
                 )}
               </div>
             ))}
@@ -425,7 +425,7 @@ axes: AttributeOption[];
                               alt=""
                               className="size-9 rounded border object-cover opacity-40"
                             />
-                            <span className="absolute inset-0 flex items-center justify-center text-[9px] font-medium uppercase tracking-wide text-foreground/70">
+                            <span className="absolute inset-0 flex items-center justify-center text-xs font-medium uppercase tracking-wide text-foreground/70">
                               auto
                             </span>
                           </span>
@@ -450,7 +450,7 @@ axes: AttributeOption[];
                         aria-label={`SKU for ${row.label}`}
                       />
                       {row.id ? null : customSkus.has(row.key) ? null : (
-                        <p className="mt-0.5 text-[10px] text-muted-foreground">
+                        <p className="mt-0.5 text-xs text-muted-foreground">
                           follows the base SKU
                         </p>
                       )}

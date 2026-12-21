@@ -11,7 +11,7 @@ import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { changeOrderStatusAction } from '@/features/orders/server/actions';
-import { ORDER_STATUS_LABELS, STATUS_TONE_CLASSES, statusTone, type StatusTone } from '@/features/orders/domain/policies/order-status.policy';
+import { ORDER_ACTION_LABELS, ORDER_STATUS_LABELS, STATUS_TONE_CLASSES, statusTone, type StatusTone } from '@/features/orders/domain/policies/order-status.policy';
 import { formatMoney } from '@/lib/money';
 import { cn } from '@/lib/utils';
 import type { OrderStatus } from '@prisma/client';
@@ -42,6 +42,7 @@ export function OrderRowActions({
   targets,
   warnings,
   compact = false,
+  align = 'end',
 }: {
   orderId: string;
   code: string;
@@ -53,6 +54,8 @@ export function OrderRowActions({
   warnings: string[];
   /** Allow labels to wrap when actions live in a narrow order-card column. */
   compact?: boolean;
+  /** `between` spreads the primary action and View across a card footer. */
+  align?: 'end' | 'between';
 }) {
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
@@ -104,39 +107,41 @@ export function OrderRowActions({
   };
 
   return (
-    <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
+    <div className={cn('flex min-w-0 flex-wrap items-center gap-1', align === 'between' ? 'justify-between' : 'justify-end')}>
+      <div className="flex min-w-0 flex-wrap items-center gap-1">
       {targets.length > 0 ? (
         <Button
           type="button"
           size="sm"
           variant="success"
-          className={cn('h-8 min-h-9 gap-1 px-2 text-[11px] leading-none sm:h-8 sm:min-h-0 sm:px-2.5 sm:text-xs', compact && 'max-w-full whitespace-normal break-words')}
+          className={cn('min-h-11 gap-1 px-2.5 text-xs leading-none sm:h-8 sm:min-h-0 sm:px-2.5', compact && 'max-w-full whitespace-normal break-words')}
           onClick={() => openFor(targets[0]!.status)}
         >
-          <Check className="size-3 sm:size-3.5" /> {ORDER_STATUS_LABELS[targets[0]!.status]}
+          <Check className="size-3 sm:size-3.5" /> {ORDER_ACTION_LABELS[targets[0]!.status]}
         </Button>
       ) : null}
       {targets.length > 1 ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" size="sm" variant="outline" className="h-8 min-h-9 px-1.5 sm:h-8 sm:min-h-0" aria-label={`More actions for ${code}`}>
+            <Button type="button" size="sm" variant="outline" className="min-h-11 px-2 sm:h-8 sm:min-h-0 sm:px-1.5" aria-label={`More actions for ${code}`}>
               <ChevronDown className="size-3 sm:size-3.5" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             {targets.slice(1).map((entry) => (
               <DropdownMenuItem key={entry.status} onSelect={() => openFor(entry.status)}>
-                {ORDER_STATUS_LABELS[entry.status]}
+                {ORDER_ACTION_LABELS[entry.status]}
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
+      </div>
       <Button
         asChild
         size="sm"
         variant="outline"
-        className={cn('h-8 min-h-9 gap-1 px-2 text-[11px] leading-none sm:h-8 sm:min-h-0 sm:px-2.5 sm:text-xs', compact && 'max-w-full whitespace-normal break-words')}
+        className={cn('min-h-11 gap-1 px-2.5 text-xs leading-none sm:h-8 sm:min-h-0 sm:px-2.5', compact && 'max-w-full whitespace-normal break-words')}
       >
         <Link href={`/orders/${orderId}`}>
           <ExternalLink className="size-3 sm:size-3.5" /> View
@@ -164,7 +169,7 @@ export function OrderRowActions({
               loading={pending}
               disabled={pending || (target === 'DISPATCHED' && status === 'READY_TO_DISPATCH' && !rackOutConfirmed)}
             >
-              {chosen ? `Yes, ${ORDER_STATUS_LABELS[chosen.status].toLowerCase()}` : 'Confirm'}
+              {chosen ? `Yes, ${ORDER_ACTION_LABELS[chosen.status].toLowerCase()}` : 'Confirm'}
             </Button>
           </>
         }
@@ -216,7 +221,7 @@ export function OrderRowActions({
             <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
               <span className="font-medium text-foreground">Open issues on this order:</span>
               {warnings.map((warning) => (
-                <Badge key={warning} variant="warning" className="text-[10px]">
+                <Badge key={warning} variant="warning" className="text-xs">
                   {warning}
                 </Badge>
               ))}
@@ -235,7 +240,7 @@ export function OrderRowActions({
             />
           </label>
 
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             Confirm on its own only moves the order — it does not book a courier or take payment.
           </p>
         </div>

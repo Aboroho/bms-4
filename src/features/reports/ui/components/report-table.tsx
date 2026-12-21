@@ -19,9 +19,70 @@ function display(value: string | number | null | undefined, money: boolean, perc
 export function ReportTable({ result }: { result: ReportResult }) {
   const { columns, rows, totals, showTotals, note } = result.table;
 
+  const firstColumn = columns[0];
+  const restColumns = columns.slice(1);
+
   return (
     <div className="space-y-2">
-      <div className="overflow-x-auto rounded-xl border bg-card">
+      {/*
+        A seven-column money report cannot be read on a 390 px screen; shrinking
+        it into a sideways-scrolling table left the heading pinned over data the
+        reader could not see. Phones get one card per record instead, with the
+        row label as the title and the figures as labelled pairs. The table stays
+        for tablets and desktops, where the columns do fit.
+      */}
+      <div className="space-y-2 md:hidden">
+        {rows.length === 0 ? (
+          <p className="rounded-xl border bg-card px-4 py-8 text-center text-sm text-muted-foreground">Nothing to show for these filters.</p>
+        ) : (
+          rows.map((row, index) => {
+            const title = display(row[firstColumn?.key ?? ''], Boolean(firstColumn?.money), Boolean(firstColumn?.percent));
+            const id = firstColumn?.href ? row[firstColumn.href.idKey] : null;
+            return (
+              <article key={index} className="min-w-0 rounded-xl border bg-card p-3">
+                <p className="min-w-0 break-words text-sm font-semibold leading-snug">
+                  {firstColumn?.href && id ? (
+                    <Link href={`${firstColumn.href.prefix}${String(id)}`} className="underline underline-offset-2 hover:text-primary">
+                      {title}
+                    </Link>
+                  ) : (
+                    title
+                  )}
+                </p>
+                {restColumns.length > 0 ? (
+                  <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5">
+                    {restColumns.map((column) => (
+                      <div key={column.key} className="min-w-0">
+                        <dt className="text-xs text-muted-foreground">{column.label}</dt>
+                        <dd className={cn('min-w-0 break-words text-sm', column.numeric && 'tabular-nums')}>
+                          {display(row[column.key], Boolean(column.money), Boolean(column.percent))}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                ) : null}
+              </article>
+            );
+          })
+        )}
+        {totals && showTotals !== false && rows.length > 0 ? (
+          <article className="min-w-0 rounded-xl border-2 border-primary/25 bg-primary/[0.04] p-3">
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Total</p>
+            <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5">
+              {columns.map((column) => (
+                <div key={column.key} className="min-w-0">
+                  <dt className="text-xs text-muted-foreground">{column.label}</dt>
+                  <dd className={cn('min-w-0 break-words text-sm font-semibold', column.numeric && 'tabular-nums')}>
+                    {display(totals[column.key], Boolean(column.money), Boolean(column.percent))}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </article>
+        ) : null}
+      </div>
+
+      <div className="scrollbar-table hidden rounded-xl border bg-card md:block">
         <Table>
           <TableHeader>
             <TableRow className="bg-muted/40 hover:bg-muted/40">
@@ -100,7 +161,7 @@ export function ReportTable({ result }: { result: ReportResult }) {
           ) : null}
         </Table>
       </div>
-      {note ? <p className="text-[11px] text-muted-foreground">{note}</p> : null}
+      {note ? <p className="text-xs text-muted-foreground">{note}</p> : null}
     </div>
   );
 }
@@ -109,27 +170,57 @@ export function ReportTable({ result }: { result: ReportResult }) {
 export function ReportChart({ chart }: { chart: NonNullable<ReportResult['chart']> }) {
   if (chart.points.length === 0) return null;
   const peak = Math.max(1, ...chart.points.map((point) => Math.abs(point.value)));
-  const hasNegative = chart.points.some((point) => point.value < 0);
+  const peakValue = Math.max(...chart.points.map((point) => point.value));
+  /*
+   * Thirty business days of bars fit in 358 px; thirty date labels do not — they
+   * held the row open at 1476 px and widened the whole page. Bars and labels are
+   * two rows of equal `flex-1` cells so they line up, and only about eight dates
+   * are labelled (the full date stays in each bar's title).
+   */
+  // A label per bar only works while the bars are wide enough to carry one;
+  // past that the axis becomes a truncated smear ("1…"), so the range is
+  // printed once under the plot instead.
+  const dense = chart.points.length > 12;
+  const shortLabel = (label: string) => (/^\d{4}-\d{2}-\d{2}$/.test(label) ? label.slice(5) : label);
+
   return (
     <div className="rounded-xl border bg-card p-4">
-      <div className="mb-3 flex items-center justify-between">
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <p className="text-sm font-medium">{chart.label}</p>
-        <span className="text-xs text-muted-foreground">peak {formatMoney(Math.max(...chart.points.map((point) => point.value)))}</span>
+        <span className="text-xs text-muted-foreground">peak {formatMoney(peakValue)}</span>
       </div>
-      <div className="flex h-36 items-end gap-1">
+      {/* Percentage heights need a definite height: `h-28` on the plot row. */}
+      <div className="flex h-28 items-end gap-1 overflow-hidden">
         {chart.points.map((point, index) => (
-          <div key={`${point.label}-${index}`} className="group flex flex-1 flex-col items-center justify-end gap-1" title={`${point.label}: ${formatMoney(point.value)}`}>
+          <div
+            key={`${point.label}-${index}`}
+            className="group flex h-full min-w-0 flex-1 items-end"
+            title={`${point.label}: ${formatMoney(point.value)}`}
+          >
             <div
               className={`w-full rounded-t transition-colors ${point.value < 0 ? 'bg-destructive/70 group-hover:bg-destructive' : 'bg-primary/70 group-hover:bg-primary'}`}
-              style={{
-                height: `${Math.max(4, (Math.abs(point.value) / peak) * 100)}%`,
-                ...(hasNegative && point.value < 0 ? { alignSelf: 'flex-end' } : {}),
-              }}
+              style={{ height: `${Math.max(4, (Math.abs(point.value) / peak) * 100)}%` }}
             />
-            <span className="max-w-full truncate text-[9px] text-muted-foreground">{point.label.length > 10 ? `${point.label.slice(0, 9)}…` : point.label}</span>
           </div>
         ))}
       </div>
+      {dense ? (
+        <div className="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground" aria-hidden>
+          <span>{shortLabel(chart.points[0].label)}</span>
+          <span className="truncate">{shortLabel(chart.points[chart.points.length - 1].label)}</span>
+        </div>
+      ) : (
+        <div className="mt-1 flex gap-1 overflow-hidden" aria-hidden>
+          {chart.points.map((point, index) => (
+            <span
+              key={`${point.label}-label-${index}`}
+              className="min-w-0 flex-1 truncate text-center text-xs text-muted-foreground"
+            >
+              {shortLabel(point.label)}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

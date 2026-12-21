@@ -237,5 +237,5 @@ function EmptySource() {
 
 function OrderLinks({ orders }: { orders: string[] }) {
   if (orders.length === 0) return <span className="text-xs text-muted-foreground">No orders</span>;
-  return <div className="flex flex-wrap gap-1.5">{orders.map((code) => <span key={code} className="rounded-md bg-muted px-2 py-1 font-mono text-[11px]">{code}</span>)}</div>;
+  return <div className="flex flex-wrap gap-1.5">{orders.map((code) => <span key={code} className="rounded-md bg-muted px-2 py-1 font-mono text-xs">{code}</span>)}</div>;
 }

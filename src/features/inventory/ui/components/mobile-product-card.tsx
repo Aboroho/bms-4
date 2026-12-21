@@ -3,7 +3,6 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { ChevronDown, Package } from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import type { ProductStockRow } from '@/features/inventory/application/queries/stock-list';
@@ -45,23 +44,24 @@ export function MobileProductCard({
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <p className="break-words text-sm font-medium">{row.title}</p>
+              <p className="break-words text-[15px] font-semibold leading-snug">{row.title}</p>
               <p className="break-all font-mono text-xs text-muted-foreground">{row.baseSku}</p>
             </div>
             {showCatalogueLink ? (
               <Link
                 href={`/products/${row.productId}`}
-                className="shrink-0 text-xs font-medium text-primary underline-offset-4 hover:underline"
+                data-touch-target="true"
+                className="inline-flex shrink-0 items-center text-xs font-medium text-primary underline-offset-4 hover:underline"
               >
                 View product
               </Link>
             ) : null}
           </div>
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          <div className="mt-1.5 flex flex-wrap items-baseline gap-1.5">
             <StockIndicator status={row.status} compact />
-            <span className={cn('text-xs font-medium tabular-nums', availableClass(row.available))}>
-              {row.available} available
-            </span>
+            {/* One emphasised figure: how many units can actually be sold. */}
+            <span className={cn('text-xl font-bold leading-none tabular-nums', availableClass(row.available))}>{row.available}</span>
+            <span className="text-xs text-muted-foreground">available</span>
           </div>
         </div>
         {showCosts ? <StockValueChip value={row.stockValue} available={row.available} compact /> : null}
@@ -89,26 +89,20 @@ export function MobileProductCard({
 
           {row.variants.length > 0 ? (
             <div className="space-y-1.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Variants</p>
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Variants</p>
               {row.variants.map((variant) => (
                 <div key={variant.stockItemId} className="rounded-lg border bg-card p-2">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="break-all font-mono text-xs">{variant.sku}</p>
                       {variant.attributes.length > 0 ? (
-                        <p className="mt-0.5 flex flex-wrap gap-1">
-                          {variant.attributes.map((attribute) => (
-                            <Badge key={attribute} variant="outline" className="text-[10px]">
-                              {attribute}
-                            </Badge>
-                          ))}
-                        </p>
+                        <p className="break-words text-sm font-medium leading-snug">{variant.attributes.join(' · ')}</p>
                       ) : null}
+                      <p className="break-all font-mono text-xs text-muted-foreground">{variant.sku}</p>
                     </div>
                     <div className="flex shrink-0 flex-col items-end gap-1">
                       <StockIndicator status={variant.status} compact />
-                      <span className={cn('text-xs font-medium tabular-nums', availableClass(variant.available))}>
-                        {variant.available} available
+                      <span className={cn('text-base font-bold leading-none tabular-nums', availableClass(variant.available))}>
+                        {variant.available} <span className="text-xs font-normal text-muted-foreground">available</span>
                       </span>
                     </div>
                   </div>
@@ -123,13 +117,13 @@ export function MobileProductCard({
                     <StockFigure label="Damaged" value={variant.damaged} />
                     {showInTransit ? (
                       <div className="flex min-w-0 flex-col">
-                        <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                        <dt className="text-xs uppercase tracking-wide text-muted-foreground">
                           In transit
                         </dt>
                         <dd className="tabular-nums">
                           {variant.incomingTransit + variant.outgoingTransit}
                           {variant.incomingTransit + variant.outgoingTransit > 0 ? (
-                            <span className="block text-[10px] text-muted-foreground">
+                            <span className="block text-xs text-muted-foreground">
                               {variant.incomingTransit} in ·{" "}
                               {variant.outgoingTransit} out
                             </span>

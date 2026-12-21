@@ -219,7 +219,7 @@ export function TransferItemPicker({
                             <p className="break-words text-sm">
                               {variant.variantLabel ?? "Default"}
                             </p>
-                            <p className="font-mono text-[11px] text-muted-foreground">
+                            <p className="font-mono text-xs text-muted-foreground">
                               {variant.sku}
                             </p>
                           </div>

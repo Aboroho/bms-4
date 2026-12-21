@@ -227,7 +227,7 @@ export function CustomerPanel({
           {/* ---------- Their saved addresses ----------------------------- */}
           {addressChoices.length > 0 ? (
             <div className="space-y-1.5 border-t border-success/30 px-3 py-2">
-              <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                 {addressChoices.length === 1 ? 'Saved address' : `${addressChoices.length} saved addresses`} — pick one or type a new one
               </p>
               <ul className="space-y-1">
@@ -324,11 +324,22 @@ export function CustomerPanel({
             </div>
           ) : (
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={() => setNameSearchOpen(true)}>
-                <UserRound className="size-3.5" /> Customer has no phone? Search by name
+              {/*
+                A 320 px phone cannot hold this label on one line, and
+                `whitespace-nowrap` (the Button default) turned the min-content
+                width into a 64 px page overflow. It wraps instead.
+              */}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-auto min-h-11 items-start gap-1.5 whitespace-normal py-2 text-left"
+                onClick={() => setNameSearchOpen(true)}
+              >
+                <UserRound className="mt-0.5 size-3.5 shrink-0" /> Customer has no phone? Search by name
               </Button>
               {foundViaPhone.length > 1 ? (
-                <Badge variant="warning" className="text-[10px]">
+                <Badge variant="warning" className="text-xs">
                   {foundViaPhone.length} profiles share this number
                 </Badge>
               ) : null}

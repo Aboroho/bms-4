@@ -63,11 +63,11 @@ export function RoleEditor({ roles, permissions, canManage }: { roles: RoleRecor
                 {role.isAdministrator ? <Badge variant="warning">All permissions</Badge> : <Badge variant="info">{role.permissions.length} permissions</Badge>}
               </div>
               {role.permissions.filter((key) => permissions.find((permission) => permission.key === key)?.adminOnly).length > 0 && !role.isAdministrator ? (
-                <p className="text-[11px] text-warning-foreground dark:text-warning">Includes override permissions.</p>
+                <p className="text-xs text-warning-foreground dark:text-warning">Includes override permissions.</p>
               ) : null}
               <div className="mt-auto">
                 {role.isAdministrator ? (
-                  <p className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                  <p className="flex items-center gap-1 text-xs text-muted-foreground">
                     <Lock className="size-3" /> The administrator role is fixed.
                   </p>
                 ) : (
@@ -228,14 +228,14 @@ function PermissionPicker({ groups, selected, onToggle }: { groups: Array<[strin
                 <Checkbox checked={selected.includes(permission.key)} disabled={permission.adminOnly} onCheckedChange={() => onToggle(permission.key)} className="mt-0.5" />
                 <span>
                   {permission.label}
-                  {permission.adminOnly ? <span className="ml-1 text-[10px] uppercase text-muted-foreground">admin only</span> : null}
+                  {permission.adminOnly ? <span className="ml-1 text-xs uppercase text-muted-foreground">admin only</span> : null}
                 </span>
               </label>
             ))}
           </div>
         </div>
       ))}
-      <p className="text-[11px] text-muted-foreground">Administrator-only permissions are not granted through roles. Internal order status override can be assigned to a role and always requires an audit reason.</p>
+      <p className="text-xs text-muted-foreground">Administrator-only permissions are not granted through roles. Internal order status override can be assigned to a role and always requires an audit reason.</p>
     </div>
   );
 }

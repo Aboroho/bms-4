@@ -180,11 +180,11 @@ export function UserDialog({
                   <label key={store.id} className="flex items-center gap-2 text-sm">
                     <Checkbox checked={storeIds.includes(store.id)} onCheckedChange={() => toggleStore(store.id)} />
                     {store.name}
-                    {storeIds[0] === store.id ? <span className="text-[11px] text-muted-foreground">(default)</span> : null}
+                    {storeIds[0] === store.id ? <span className="text-xs text-muted-foreground">(default)</span> : null}
                   </label>
                 ))}
               </div>
-              <p className="text-[11px] text-muted-foreground">Leave all unchecked for administrators who only use the all-stores view.</p>
+              <p className="text-xs text-muted-foreground">Leave all unchecked for administrators who only use the all-stores view.</p>
             </div>
             {mode === 'create' ? (
               <>
@@ -260,7 +260,7 @@ export function ResetPasswordDialog({ userId, name }: { userId: string; name: st
           <div className="space-y-1.5">
             <Label htmlFor="new-password">New password</Label>
             <Input id="new-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} required />
-            <p className="text-[11px] text-muted-foreground">At least 8 characters, mixing letters and numbers.</p>
+            <p className="text-xs text-muted-foreground">At least 8 characters, mixing letters and numbers.</p>
           </div>
           <label className="flex items-center gap-2 text-xs">
             <Checkbox checked={mustChange} onCheckedChange={(checked) => setMustChange(checked === true)} />

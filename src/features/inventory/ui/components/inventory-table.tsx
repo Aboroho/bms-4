@@ -219,7 +219,7 @@ export function InventoryTable({
                                     <Badge
                                       key={attribute}
                                       variant="outline"
-                                      className="text-[10px]"
+                                      className="text-xs"
                                     >
                                       {attribute}
                                     </Badge>
@@ -255,7 +255,7 @@ export function InventoryTable({
                               {variant.incomingTransit + variant.outgoingTransit}
                             </span>
                             {variant.incomingTransit + variant.outgoingTransit > 0 ? (
-                              <span className="block text-[10px] font-normal text-muted-foreground">
+                              <span className="block text-xs font-normal text-muted-foreground">
                                 {variant.incomingTransit} in ·{" "}
                                 {variant.outgoingTransit} out
                               </span>

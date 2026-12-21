@@ -15,7 +15,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { ThemeToggle } from '@/components/theme-toggle';
+import { ThemeOptions, ThemeToggle } from '@/components/theme-toggle';
 import { cn, initials } from '@/lib/utils';
 import type { ShellStore, ShellUser } from '@/components/layout/app-shell';
 import { signOutAction } from '@/features/auth/server/actions';
@@ -90,7 +90,7 @@ export function Topbar({
               isAdministrator={user.isAdministrator}
               pending={storePending}
               onValueChange={onStoreChange}
-              className="w-[170px]"
+              className="w-[132px] lg:w-[170px]"
             />
           </div>
           <Button variant="ghost" size="icon" className="text-muted-foreground" asChild>
@@ -102,24 +102,26 @@ export function Topbar({
             <Link href="/notifications" aria-label={`Notifications${notificationsUnread ? `, ${notificationsUnread} unread` : ''}`}>
               <Bell className="size-4" />
               {notificationsUnread > 0 ? (
-                <span className="absolute right-1.5 top-1.5 flex min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-semibold leading-4 text-destructive-foreground">
+                <span className="absolute right-1.5 top-1.5 flex min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-xs font-semibold leading-4 text-destructive-foreground">
                   {notificationsUnread > 99 ? '99+' : notificationsUnread}
                 </span>
               ) : null}
             </Link>
           </Button>
-        <ThemeToggle />
+        <div className="hidden sm:block">
+          <ThemeToggle />
+        </div>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" className="gap-2 px-1.5" aria-label="Open user menu">
               <Avatar className="size-7">
                 <AvatarFallback className="bg-primary/15 text-xs font-semibold text-primary">{initials(user.name)}</AvatarFallback>
               </Avatar>
-              <span className="hidden text-left sm:block">
+              <span className="hidden text-left lg:block">
                 <span className="block max-w-[120px] break-words whitespace-normal text-xs font-medium leading-tight">{user.name}</span>
-                <span className="block text-[10px] leading-tight text-muted-foreground">{user.roleName}</span>
+                <span className="block text-xs leading-tight text-muted-foreground">{user.roleName}</span>
               </span>
-              <ChevronDown className="hidden size-3.5 text-muted-foreground sm:block" />
+              <ChevronDown className="hidden size-3.5 text-muted-foreground lg:block" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56">
@@ -128,6 +130,11 @@ export function Topbar({
               <span className="block break-all text-xs font-normal text-muted-foreground">{user.email}</span>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
+            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground sm:hidden">Appearance</DropdownMenuLabel>
+            <div className="sm:hidden">
+              <ThemeOptions />
+            </div>
+            <DropdownMenuSeparator className="sm:hidden" />
             <DropdownMenuItem asChild>
               <Link href="/profile">
                 <User className="size-4" /> My profile

@@ -6,6 +6,46 @@ import { Check, Monitor, Moon, Sun } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 
+/**
+ * The three appearance choices as plain menu items.
+ *
+ * Below `sm` the top bar has no room for its own icon button once the brand,
+ * search, notifications and account are in place, so the phone header drops the
+ * icon and the account menu keeps the same choices one tap away.
+ */
+export function ThemeOptions({ onSelect }: { onSelect?: () => void }) {
+  const { theme, setTheme } = useTheme();
+  const [mounted, setMounted] = React.useState(false);
+  React.useEffect(() => setMounted(true), []);
+
+  const options = [
+    { value: 'light', label: 'Light', icon: Sun },
+    { value: 'dark', label: 'Dark', icon: Moon },
+    { value: 'system', label: 'System', icon: Monitor },
+  ];
+
+  return (
+    <>
+      {options.map((option) => (
+        <DropdownMenuItem
+          key={option.value}
+          onSelect={() => {
+            setTheme(option.value);
+            onSelect?.();
+          }}
+          className="justify-between"
+        >
+          <span className="flex items-center gap-2">
+            <option.icon className="size-4" />
+            {option.label}
+          </span>
+          {mounted && theme === option.value ? <Check className="size-4" /> : null}
+        </DropdownMenuItem>
+      ))}
+    </>
+  );
+}
+
 export function ThemeToggle({ compact = false }: { compact?: boolean }) {
   const { theme, setTheme } = useTheme();
   const [mounted, setMounted] = React.useState(false);

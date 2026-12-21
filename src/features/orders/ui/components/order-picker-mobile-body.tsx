@@ -59,7 +59,7 @@ import type { OrderProductPickerApi } from '@/features/orders/ui/hooks/use-order
           </div>
 
           <div className="min-w-0 border-y py-2">
-            <p className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">Price</p>
+            <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Price</p>
             <p className="break-words text-base font-bold tabular-nums">
               {resolved ? formatMoney(resolved.unitPrice) : priceText}
               {resolved?.discountPrice ? (
@@ -79,12 +79,12 @@ import type { OrderProductPickerApi } from '@/features/orders/ui/hooks/use-order
                 const values = selectableAxis?.values ?? attribute.values;
                 return (
                   <div key={attribute.attributeId} className="min-w-0">
-                    <p className="mb-1 break-words text-[11px] font-semibold text-muted-foreground">{attribute.name}</p>
+                    <p className="mb-1 break-words text-xs font-semibold text-muted-foreground">{attribute.name}</p>
                     <div className="flex flex-wrap gap-1.5">
                       {values.map((value) => {
                         if (!isSelectable) {
                           return (
-                            <span key={value.id} className="max-w-full rounded-full border bg-muted/40 px-2 py-1 text-[11px] leading-tight break-words">
+                            <span key={value.id} className="max-w-full rounded-full border bg-muted/40 px-2 py-1 text-xs leading-tight break-words">
                               {value.value}
                             </span>
                           );
@@ -109,7 +109,7 @@ import type { OrderProductPickerApi } from '@/features/orders/ui/hooks/use-order
                               }));
                             }}
                             className={cn(
-                              'inline-flex min-h-9 max-w-full items-center gap-1 rounded-full border px-2 py-1 text-[11px] leading-tight font-medium break-words transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                              'inline-flex min-h-9 max-w-full items-center gap-1 rounded-full border px-2 py-1 text-xs leading-tight font-medium break-words transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                               isPicked ? 'border-primary bg-primary text-primary-foreground' : 'bg-background hover:border-primary/35 hover:bg-primary/[0.04]',
                               !reachable && 'cursor-not-allowed opacity-40',
                             )}
@@ -131,7 +131,7 @@ import type { OrderProductPickerApi } from '@/features/orders/ui/hooks/use-order
 
           <div className="mt-auto space-y-2 border-t pt-2">
             {resolved ? (
-              <div className="flex min-w-0 flex-wrap items-center justify-between gap-1 text-[11px]">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-1 text-xs">
                 <span className="max-w-full break-all font-mono text-muted-foreground">SKU {resolved.sku}</span>
                 <StockHint
                   inStore={inStore}
@@ -141,7 +141,7 @@ import type { OrderProductPickerApi } from '@/features/orders/ui/hooks/use-order
                 />
               </div>
             ) : (
-              <p className="min-h-8 text-[11px] leading-snug text-muted-foreground">
+              <p className="min-h-8 text-xs leading-snug text-muted-foreground">
                 {Object.keys(picked).length === 0 ? 'Choose each attribute to select a variant.' : 'Choose a valid combination.'}
               </p>
             )}
@@ -225,10 +225,10 @@ export function OrderPickerMobileBody({ api }: { api: OrderProductPickerApi }) {
                     <div className="min-w-0 flex-1">
                       <p className="break-words text-xs font-medium">{line.productTitle}</p>
                       <p className="flex flex-wrap items-center gap-1">
-                        <span className="break-all font-mono text-[10px] text-muted-foreground">{line.sku}</span>
-                        {line.chips.map((chip) => <Badge key={chip} variant="secondary" className="max-w-full whitespace-normal break-words text-[10px]">{chip}</Badge>)}
+                        <span className="break-all font-mono text-xs text-muted-foreground">{line.sku}</span>
+                        {line.chips.map((chip) => <Badge key={chip} variant="secondary" className="max-w-full whitespace-normal break-words text-xs">{chip}</Badge>)}
                         {available[line.stockItemId] !== undefined && available[line.stockItemId] < line.quantity ? (
-                          <Badge variant="info" className="text-[10px]">
+                          <Badge variant="info" className="text-xs">
                             Pre-order, short by {line.quantity - Math.max(available[line.stockItemId] ?? 0, 0)}
                           </Badge>
                         ) : null}

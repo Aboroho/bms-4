@@ -177,7 +177,7 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
                 </div>
               </div>
               <div className="space-y-1">
-                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
                   <span>Received</span>
                   <span className="tabular-nums">{received}/{ordered} units · {percent}%</span>
                 </div>

@@ -3,13 +3,14 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Filter, Loader2, Search, SlidersHorizontal, X } from 'lucide-react';
+import { ArrowRight, Filter, Loader2, Search, SlidersHorizontal, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { DateRangeFilter } from '@/components/shared/date-range-filter';
 import { FilterField } from '@/components/shared/responsive-filters';
+import { cn } from '@/lib/utils';
 import { DraggableBottomSheet } from '@/components/shared/draggable-bottom-sheet';
 import { useIsMobile } from '@/components/shared/responsive-dialog';
 import { filterInputClass } from '@/components/shared/filters-bar';
@@ -235,7 +236,7 @@ export function OrderFilters({
       <SlidersHorizontal className="size-4" aria-hidden="true" />
       <span className="sr-only md:not-sr-only">Filters</span>
       {activeCount > 0 ? (
-        <Badge variant="secondary" className="ml-0.5 hidden min-w-5 justify-center px-1.5 py-0 text-[10px] md:inline-flex">
+        <Badge variant="secondary" className="ml-0.5 hidden min-w-5 justify-center px-1.5 py-0 text-xs md:inline-flex">
           {activeCount}
         </Badge>
       ) : null}
@@ -264,7 +265,7 @@ export function OrderFilters({
           name="q"
           value={term}
           onChange={(event) => setTerm(event.target.value)}
-          placeholder="Order no, phone, name, or consignment"
+          placeholder="Order no, phone or name"
           className="h-10 min-w-0 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0"
           aria-label="Search orders"
         />
@@ -290,10 +291,10 @@ export function OrderFilters({
           variant="secondary"
           aria-label={searching ? 'Searching orders' : 'Run order search'}
           disabled={searching || (term.trim() === q.trim() && Boolean(q))}
-          className="h-9 shrink-0 rounded-lg px-3 text-xs"
+          className="size-9 shrink-0 rounded-lg px-0 sm:w-auto sm:px-3 sm:text-xs"
         >
-          {searching ? <Loader2 className="mr-1.5 size-3.5 animate-spin" aria-hidden="true" /> : null}
-          {searching ? 'Searching…' : 'Search'}
+          {searching ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <ArrowRight className="size-4 sm:hidden" aria-hidden="true" />}
+          <span className={cn('text-xs', searching ? 'sm:ml-1.5' : 'sr-only sm:not-sr-only')}>{searching ? 'Searching…' : 'Search'}</span>
         </Button>
       </form>
 

@@ -34,12 +34,17 @@ export function StatCard({
     info: 'bg-info/10 text-info',
   }[tone];
   const content = (
-    <div className={cn('rounded-2xl border border-border/80 bg-card p-4 shadow-sm shadow-foreground/[0.025] transition-[border-color,box-shadow,transform]', href && 'hover:-translate-y-0.5 hover:border-primary/35 hover:shadow-md', className)}>
+    <div className={cn('min-w-0 rounded-2xl border border-border/80 bg-card p-3.5 shadow-sm shadow-foreground/[0.025] transition-[border-color,box-shadow,transform] sm:p-4', href && 'hover:-translate-y-0.5 hover:border-primary/35 hover:shadow-md', className)}>
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">{label}</p>
+        <p className="min-w-0 text-xs font-bold uppercase tracking-[0.1em] text-muted-foreground">{label}</p>
         {Icon ? <span className={cn('flex size-9 items-center justify-center rounded-xl', iconToneClass)}><Icon className="size-[18px]" aria-hidden /></span> : null}
       </div>
-      <p className={cn('mt-2.5 text-[1.75rem] font-bold leading-none tracking-tight tabular', toneClass)}>{value}</p>
+      {/*
+        A ৳116,316.00 total is wider than half of a 390 px screen at 28 px, and it
+        used to spill past the card and widen the whole page. The figure steps
+        down on phones and can break rather than overflow at any size.
+      */}
+      <p className={cn('mt-2.5 min-w-0 text-xl font-bold leading-tight tracking-tight tabular [overflow-wrap:anywhere] sm:text-[1.75rem]', toneClass)}>{value}</p>
       {hint ? <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{hint}</p> : null}
     </div>
   );

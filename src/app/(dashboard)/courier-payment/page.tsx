@@ -118,7 +118,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
         return (
           <div className="text-right tabular-nums">
             <span className="font-medium">{value === null ? '—' : formatMoney(value)}</span>
-            <span className="block text-[10px] text-muted-foreground">{source}</span>
+            <span className="block text-xs text-muted-foreground">{source}</span>
           </div>
         );
       },
@@ -132,7 +132,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
         return (
           <div className="text-right tabular-nums">
             <span className="font-medium">{formatMoney(row.apiTotalReceived ?? row.amount)}</span>
-            <span className="block text-[10px] text-muted-foreground">{source}</span>
+            <span className="block text-xs text-muted-foreground">{source}</span>
           </div>
         );
       },
@@ -157,7 +157,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
       cell: (row) => (
         <div className="space-y-1">
           <StatusBadge status={row.apiStatus} label={row.apiStatusLabel ?? row.apiStatus ?? 'Not reported'} />
-          <p className="text-[10px] text-muted-foreground">Record: {row.status.toLowerCase().replaceAll('_', ' ')}</p>
+          <p className="text-xs text-muted-foreground">Record: {row.status.toLowerCase().replaceAll('_', ' ')}</p>
         </div>
       ),
     },
@@ -171,8 +171,8 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
       cell: (row) => (
         <div className="text-right tabular-nums">
           <span>{row.matchedOrderCount ?? row._count.associations} / {row.totalOrderCount ?? row._count.associations}</span>
-          {(row.removedOrderCount ?? 0) > 0 ? <span className="block text-[10px] text-muted-foreground">{row.removedOrderCount} removed</span> : null}
-          {(row.unmatchedOrderCount ?? 0) > 0 ? <span className="block text-[10px] text-warning">{row.unmatchedOrderCount} unmatched</span> : null}
+          {(row.removedOrderCount ?? 0) > 0 ? <span className="block text-xs text-muted-foreground">{row.removedOrderCount} removed</span> : null}
+          {(row.unmatchedOrderCount ?? 0) > 0 ? <span className="block text-xs text-warning">{row.unmatchedOrderCount} unmatched</span> : null}
         </div>
       ),
     },
@@ -225,7 +225,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
               )}
             >
               {entry.label}
-              <span className={cn('rounded-full px-1.5 text-[10px] tabular-nums', active ? 'bg-primary-foreground/20' : 'bg-muted text-muted-foreground')}>{count}</span>
+              <span className={cn('rounded-full px-1.5 text-xs tabular-nums', active ? 'bg-primary-foreground/20' : 'bg-muted text-muted-foreground')}>{count}</span>
             </Link>
           );
         })}
@@ -355,12 +355,12 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
                 </div>
                 <div className="shrink-0 text-right">
                   <p className="text-sm font-semibold tabular-nums">Received {formatMoney(row.apiTotalReceived ?? row.amount)}</p>
-                  <p className="text-[10px] text-muted-foreground">{receivedSource}</p>
+                  <p className="text-xs text-muted-foreground">{receivedSource}</p>
                   <p className="mt-1 text-xs tabular-nums text-muted-foreground">Collected {totalCollected === null ? '—' : formatMoney(totalCollected)}</p>
-                  <p className="text-[10px] text-muted-foreground">{collectedSource}</p>
+                  <p className="text-xs text-muted-foreground">{collectedSource}</p>
                   <div className="mt-1 space-y-1">
                     <StatusBadge status={row.apiStatus} label={row.apiStatusLabel ?? row.apiStatus ?? 'Not reported'} />
-                    <p className="text-[10px] text-muted-foreground">Record: {row.status.toLowerCase().replaceAll('_', ' ')}</p>
+                    <p className="text-xs text-muted-foreground">Record: {row.status.toLowerCase().replaceAll('_', ' ')}</p>
                   </div>
                 </div>
               </div>
@@ -400,7 +400,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
       />
 
       {quick === 'WARNINGS' ? (
-        <Badge variant="warning" className="text-[11px]">
+        <Badge variant="warning" className="text-xs">
           Payments needing attention — unmatched courier rows, unverified imports, or orders whose settlement does not agree with the batch.
         </Badge>
       ) : null}

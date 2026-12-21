@@ -57,9 +57,67 @@ export function FormStages({ stages, className }: { stages: FormStage[]; classNa
 
   const activeIndex = Math.max(0, stages.findIndex((stage) => stage.id === active));
 
+  const activeStage = stages[activeIndex];
+
   return (
     <nav aria-label="Form sections" className={cn('sticky top-16 z-20 -mx-1 px-1', className)}>
-      <ol className="scrollbar-thin flex items-center gap-1 overflow-x-auto rounded-xl border bg-card/95 p-1.5 shadow-sm backdrop-blur supports-[backdrop-filter]:bg-card/80">
+      {/*
+        Phones get a progress rail, not a scroller. Five labels cannot share a
+        390 px row without breaking words in half ("Custo / mer"), and a
+        horizontally scrolling strip hides the later sections with nothing on
+        screen to say they exist. Each segment is still a jump target.
+      */}
+      {/*
+        The full step list needs about 560 px of min-content width. A 768 px
+        tablet has a 260 px sidebar, which leaves 460 px for the form — enough
+        to push the whole page 79 px sideways. The compact rail therefore
+        covers everything below `lg`, the same breakpoint at which the fixed
+        form-action bar disappears and the wide form layout starts.
+      */}
+      <div className="rounded-xl border bg-card/95 px-2 py-1.5 shadow-sm backdrop-blur supports-[backdrop-filter]:bg-card/80 lg:hidden">
+        <div className="flex items-stretch gap-1">
+          {stages.map((stage, index) => {
+            const state = stage.error ? 'error' : stage.done ? 'done' : stage.id === active ? 'current' : 'todo';
+            return (
+              <button
+                key={stage.id}
+                type="button"
+                onClick={() => jump(stage.id)}
+                aria-current={stage.id === active ? 'step' : undefined}
+                aria-label={`${index + 1} of ${stages.length}: ${stage.label}${stage.error ? ', needs attention' : stage.done ? ', done' : ''}`}
+                className="group flex min-h-11 min-w-0 flex-1 items-center"
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    'h-1.5 w-full rounded-full transition-colors',
+                    state === 'error'
+                      ? 'bg-destructive'
+                      : state === 'done'
+                        ? 'bg-success'
+                        : state === 'current'
+                          ? 'bg-primary'
+                          : 'bg-border',
+                  )}
+                />
+              </button>
+            );
+          })}
+        </div>
+        <p className="mt-1 flex min-w-0 items-baseline gap-1.5 px-0.5 text-xs">
+          <span className="font-semibold tabular-nums text-foreground">
+            Step {activeIndex + 1} of {stages.length}
+          </span>
+          <span className="min-w-0 truncate text-muted-foreground">{activeStage?.label}</span>
+          {activeStage?.error ? (
+            <span className="ml-auto flex shrink-0 items-center gap-1 font-medium text-destructive">
+              <AlertCircle className="size-3.5" aria-hidden /> Fix
+            </span>
+          ) : null}
+        </p>
+      </div>
+
+      <ol className="scrollbar-thin hidden flex-wrap items-center gap-1 rounded-xl border bg-card/95 p-1.5 shadow-sm backdrop-blur supports-[backdrop-filter]:bg-card/80 lg:flex">
         {stages.map((stage, index) => {
           const isActive = stage.id === active;
           const state = stage.error ? 'error' : stage.done ? 'done' : isActive || index < activeIndex ? 'current' : 'todo';
@@ -77,7 +135,7 @@ export function FormStages({ stages, className }: { stages: FormStage[]; classNa
                 <span
                   aria-hidden
                   className={cn(
-                    'flex size-6 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold tabular-nums transition-colors',
+                    'flex size-6 shrink-0 items-center justify-center rounded-full border text-xs font-semibold tabular-nums transition-colors',
                     state === 'error'
                       ? 'border-destructive bg-destructive/10 text-destructive'
                       : state === 'done'
@@ -98,7 +156,7 @@ export function FormStages({ stages, className }: { stages: FormStage[]; classNa
                   >
                     {stage.label}
                   </span>
-                  {stage.hint ? <span className="hidden truncate text-[11px] text-muted-foreground sm:block">{stage.hint}</span> : null}
+                  {stage.hint ? <span className="hidden truncate text-xs text-muted-foreground sm:block">{stage.hint}</span> : null}
                 </span>
               </button>
               {index < stages.length - 1 ? <span aria-hidden className="hidden h-px w-4 shrink-0 bg-border sm:block" /> : null}

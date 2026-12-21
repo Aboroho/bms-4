@@ -75,23 +75,23 @@ export function OrderDetailLineItemsTab({
 
                         <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
                           <div>
-                            <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">Unit price (after line discount)</dt>
+                            <dt className="text-xs uppercase tracking-wide text-muted-foreground">Unit price (after line discount)</dt>
                             <dd className="mt-0.5 font-medium tabular-nums text-foreground">{formatMoney(effectiveUnit)}</dd>
                           </div>
                           <div>
-                            <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">Quantity</dt>
+                            <dt className="text-xs uppercase tracking-wide text-muted-foreground">Quantity</dt>
                             <dd className="mt-0.5 font-medium tabular-nums text-foreground">{line.quantity}</dd>
                           </div>
                           <div>
-                            <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">Total (after line discount)</dt>
+                            <dt className="text-xs uppercase tracking-wide text-muted-foreground">Total (after line discount)</dt>
                             <dd className="mt-0.5 font-medium tabular-nums text-foreground">{formatMoney(line.lineTotal)}</dd>
                           </div>
                           <div>
-                            <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">Line status</dt>
+                            <dt className="text-xs uppercase tracking-wide text-muted-foreground">Line status</dt>
                             <dd className="mt-1"><StatusBadge status={line.status} /></dd>
                           </div>
                         </dl>
-                        {line.splitFromPosition ? <p className="mt-2 text-[11px] text-muted-foreground">Split from line {line.splitFromPosition}</p> : null}
+                        {line.splitFromPosition ? <p className="mt-2 text-xs text-muted-foreground">Split from line {line.splitFromPosition}</p> : null}
                       </div>
                     </div>
                   </div>
@@ -113,7 +113,7 @@ export function OrderDetailLineItemsTab({
                       <div className="min-w-0 rounded-lg border bg-card p-3">
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{block.left.roleLabel}</p>
+                            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{block.left.roleLabel}</p>
                             <div className="mt-1 flex flex-wrap items-center gap-2">
                               <Link href={block.left.href} className="font-mono text-sm font-semibold underline-offset-4 hover:underline">{block.left.code}</Link>
                               {block.left.isCurrent ? <Badge variant="info">Current order</Badge> : null}
@@ -122,7 +122,7 @@ export function OrderDetailLineItemsTab({
                           <StatusBadge status={block.left.status} />
                         </div>
                         <div className="mt-3">
-                          <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{block.left.itemLabel}</p>
+                          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{block.left.itemLabel}</p>
                           {block.left.items.length === 0 ? (
                             <p className="mt-1.5 text-xs text-muted-foreground">No line items.</p>
                           ) : (
@@ -148,7 +148,7 @@ export function OrderDetailLineItemsTab({
                       <div className="min-w-0 rounded-lg border bg-card p-3">
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{block.right.roleLabel}</p>
+                            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{block.right.roleLabel}</p>
                             <div className="mt-1 flex flex-wrap items-center gap-2">
                               <Link href={block.right.href} className="font-mono text-sm font-semibold underline-offset-4 hover:underline">{block.right.code}</Link>
                               {block.right.isCurrent ? <Badge variant="info">Current order</Badge> : null}
@@ -157,7 +157,7 @@ export function OrderDetailLineItemsTab({
                           <StatusBadge status={block.right.status} />
                         </div>
                         <div className="mt-3">
-                          <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{block.right.itemLabel}</p>
+                          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{block.right.itemLabel}</p>
                           {block.right.items.length === 0 ? (
                             <p className="mt-1.5 text-xs text-muted-foreground">No line items.</p>
                           ) : (

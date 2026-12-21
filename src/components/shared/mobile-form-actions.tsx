@@ -30,7 +30,7 @@ export function MobileFormActions({ children, className }: { children: React.Rea
        * its own actions.
        */
       className={cn(
-        'fixed inset-x-0 z-40 flex items-center gap-2 border-t border-border/80 bg-card/95 px-4 py-2.5 shadow-[0_-8px_24px_-12px_rgba(15,23,42,0.22)] backdrop-blur-xl supports-[backdrop-filter]:bg-card/85 lg:hidden',
+        'fixed inset-x-0 z-40 flex items-center gap-2 border-t border-border/80 bg-card px-4 py-2.5 shadow-[0_-8px_24px_-12px_rgba(15,23,42,0.22)] lg:hidden',
         'bottom-[var(--mobile-bottom-nav-height)] md:bottom-0 md:pb-[max(0.625rem,env(safe-area-inset-bottom))]',
         className,
       )}
@@ -42,4 +42,4 @@ export function MobileFormActions({ children, className }: { children: React.Rea
 
 /** Bottom padding a long form needs so its last field clears `MobileFormActions`; the app shell reserves the navigation height. */
 export const FORM_ACTION_BAR_SPACE =
-  'pb-[4.5rem] md:pb-[calc(5rem+env(safe-area-inset-bottom))] lg:pb-0';
+  'pb-[6.5rem] md:pb-[calc(5rem+env(safe-area-inset-bottom))] lg:pb-0';

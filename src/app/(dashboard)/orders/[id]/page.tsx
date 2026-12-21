@@ -85,8 +85,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         <p className="inline-flex items-center gap-2 text-muted-foreground">
           <Truck className="size-4 shrink-0" aria-hidden />
           <span>
-            <span className="font-medium text-foreground">Dispatched</span>{' '}
-            <span className="tabular-nums">{order.dispatchedAt ? formatDateTime(order.dispatchedAt) : 'Not dispatched yet'}</span>
+            <span className="font-medium text-foreground">Dispatch</span>{' '}
+            <span className="tabular-nums">{order.dispatchedAt ? formatDateTime(order.dispatchedAt) : 'not yet'}</span>
           </span>
         </p>
       </div>
@@ -103,27 +103,49 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           </span>
         }
         description={
-          <span className="flex flex-wrap items-center gap-2 text-sm">
-            <StatusBadge status={order.status} label={internalStatusDisplay} />
-            <span className="text-muted-foreground">Courier</span>
-            <StatusBadge status={order.courierStatus} />
-            <span className="text-muted-foreground">Settlement</span>
-            <StatusBadge status={order.settlementStatus} />
-            <Badge variant="outline">{order.store.name}</Badge>
-            {order.isExchange ? <Badge variant="info">Exchange order</Badge> : null}
-            {isCancelledExchange ? <Badge variant="outline">View only</Badge> : null}
-            {order.status === 'PARTIALLY_EXCHANGED' ? <Badge variant="warning">Partially exchanged</Badge> : null}
-            {order.status === 'EXCHANGED' ? <Badge variant="info">Exchanged</Badge> : null}
+          /*
+           * Three different statuses used to run together on one line —
+           * "Confirmed Courier NOT Booked Settlement NOT Applicable" — so the
+           * words between the badges read like part of the values. Each fact is
+           * now labelled above its badge, which is unambiguous on a phone and
+           * still compact on a desktop row.
+           */
+          <div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2 text-sm">
+            <div className="space-y-1">
+              <p className="text-xs font-medium leading-none text-muted-foreground">Order</p>
+              <StatusBadge status={order.status} label={internalStatusDisplay} />
+            </div>
+            <div className="space-y-1">
+              <p className="text-xs font-medium leading-none text-muted-foreground">Courier</p>
+              <StatusBadge status={order.courierStatus} />
+            </div>
+            <div className="space-y-1">
+              <p className="text-xs font-medium leading-none text-muted-foreground">Settlement</p>
+              <StatusBadge status={order.settlementStatus} />
+            </div>
+            <div className="space-y-1">
+              <p className="text-xs font-medium leading-none text-muted-foreground">Store</p>
+              <Badge variant="outline" className="whitespace-normal break-words">{order.store.name}</Badge>
+            </div>
+            {order.isExchange ? <Badge variant="info" className="self-end">Exchange order</Badge> : null}
+            {isCancelledExchange ? <Badge variant="outline" className="self-end">View only</Badge> : null}
+            {order.status === 'PARTIALLY_EXCHANGED' ? <Badge variant="warning" className="self-end">Partially exchanged</Badge> : null}
+            {order.status === 'EXCHANGED' ? <Badge variant="info" className="self-end">Exchanged</Badge> : null}
             {order.originalOrder ? (
-              <Link href={`/orders/${order.originalOrder.id}`} className="text-xs underline">
+              <Link href={`/orders/${order.originalOrder.id}`} className="self-end text-xs underline">
                 from {order.originalOrder.code}
               </Link>
             ) : null}
-          </span>
+          </div>
         }
         breadcrumbs={[{ label: 'Orders', href: '/orders' }, { label: order.code }]}
         actions={
-          <>
+          /*
+           * On a phone every action used to share one 50% grid cell, so the
+           * destructive cancel sat as large as the next step. The forward action
+           * now spans the row and the secondary actions sit in a 2-up grid.
+           */
+          <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
             {!order.isExchange || (isCancelledExchange && user.isAdministrator) ? (
               <OrderLifecycleActions
                 orderId={order.id}
@@ -152,6 +174,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               <CancelExchangeOrderButton exchangeOrderId={order.id} orderCode={order.code} />
             ) : null}
             {!isCancelledExchange ? (
+              <div className="col-span-2 min-w-0 sm:col-span-1">
               <OrderStatusActions
                 orderId={order.id}
                 currentStatus={order.status}
@@ -162,9 +185,10 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 booked={order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment)}
                 consignmentCancelled={Boolean(order.consignment?.cancelledAt) || order.courierStatus === 'CANCELLED'}
               />
+              </div>
             ) : null}
             {order.attentionNeeded && !isCancelledExchange ? <ResolveAttentionButton orderId={order.id} canResolve={canResolveAttention} /> : null}
-          </>
+          </div>
         }
       />
 

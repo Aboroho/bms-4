@@ -476,7 +476,7 @@ export function PurchaseForm({
               {showCosts ? (
                 <span className="text-right">
                   <span className="font-medium tabular-nums">{formatMoney(summary.value)}</span>
-                  <span className="block text-[11px] text-muted-foreground">Excludes lines without cost</span>
+                  <span className="block text-xs text-muted-foreground">Excludes lines without cost</span>
                 </span>
               ) : null}
             </div>
@@ -506,7 +506,7 @@ export function PurchaseForm({
                   <span className="tabular-nums">{formatMoney(totals.goods)}</span>
                 </div>
                 {summary.missingCost ? (
-                  <p className="text-[11px] text-muted-foreground">Excludes lines without cost.</p>
+                  <p className="text-xs text-muted-foreground">Excludes lines without cost.</p>
                 ) : null}
                 <FormField id="extraCharge" label="Extra charges (৳)" hint="Header-level only — never distributed into item costs." error={errorText(form.watch('extraCharge')) ?? undefined}>
                   <Input id="extraCharge" inputMode="decimal" className="text-right tabular-nums" {...form.register('extraCharge')} />

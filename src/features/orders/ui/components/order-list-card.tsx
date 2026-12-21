@@ -205,21 +205,21 @@ export function OrderListCard({
               row.originalOrderId ? (
                 <Link
                   href={`/orders/${row.originalOrderId}`}
-                  className="inline-flex rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 text-[10px] font-semibold text-info hover:underline"
+                  className="inline-flex rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 text-xs font-semibold text-info hover:underline"
                 >
                   Exchange
                 </Link>
               ) : (
-                <span className="inline-flex rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 text-[10px] font-semibold text-info">
+                <span className="inline-flex rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 text-xs font-semibold text-info">
                   Exchange
                 </span>
               )
             ) : (
-              <span className="inline-flex rounded-full border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
+              <span className="inline-flex rounded-full border border-border bg-muted/40 px-1.5 py-0.5 text-xs font-semibold text-muted-foreground">
                 Regular
               </span>
             )}
-            <span className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">Order</span>
+            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Order</span>
             <StatusBadge
               status={row.status}
               label={row.status === 'PRE_ORDER' && row.preOrderAvailability === 'AVAILABLE' ? 'Pre-order (Available)' : undefined}
@@ -236,7 +236,7 @@ export function OrderListCard({
               {row.customerPhone ? <CopyButton value={row.customerPhone} label="Phone number" /> : null}
             </p>
             {showLocation && location ? (
-              <p className="flex min-w-0 items-start gap-1 text-[11px] leading-tight text-muted-foreground">
+              <p className="flex min-w-0 items-start gap-1 text-xs leading-tight text-muted-foreground">
                 <MapPin className="mt-0.5 size-3 shrink-0" aria-hidden />
                 <span className="min-w-0 break-words">{location}</span>
               </p>
@@ -247,7 +247,7 @@ export function OrderListCard({
         <div className="flex min-w-[7.5rem] max-w-[42vw] flex-col items-end gap-1.5 text-right">
           <div className="flex items-start justify-end gap-2">
             <div className="min-w-0">
-              <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">COD</p>
+              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">COD</p>
               <p className="text-sm font-semibold tabular-nums text-foreground">{codAmount}</p>
             </div>
             {canSelectRow ? (
@@ -263,7 +263,7 @@ export function OrderListCard({
             ) : null}
           </div>
           {showDates ? (
-            <div className="space-y-1 text-[11px] text-muted-foreground">
+            <div className="space-y-1 text-xs text-muted-foreground">
               <p className="flex items-center justify-end gap-1">
                 <CalendarDays className="size-3 shrink-0" aria-hidden />
                 <span className="whitespace-nowrap tabular-nums">{formatDate(row.createdAt)}</span>
@@ -286,14 +286,14 @@ export function OrderListCard({
         {showCourierReference ? (
           <div className="space-y-0.5">
             {row.consignment?.consignmentId ? (
-              <p className="flex min-w-0 items-center gap-1 text-[10px] font-mono">
+              <p className="flex min-w-0 items-center gap-1 text-xs font-mono">
                 <span className="w-16 shrink-0 text-muted-foreground">Consignment</span>
                 <span className="min-w-0 flex-1 truncate" title={row.consignment.consignmentId}>{row.consignment.consignmentId}</span>
                 <CopyButton value={row.consignment.consignmentId} label="Consignment ID" className="size-5" />
               </p>
             ) : null}
             {row.consignment?.trackingCode ? (
-              <p className="flex min-w-0 items-center gap-1 text-[10px] font-mono text-muted-foreground">
+              <p className="flex min-w-0 items-center gap-1 text-xs font-mono text-muted-foreground">
                 <span className="w-16 shrink-0">Tracking</span>
                 <span className="min-w-0 flex-1 truncate" title={row.consignment.trackingCode}>{row.consignment.trackingCode}</span>
                 <CopyButton value={row.consignment.trackingCode} label="Tracking code" className="size-5" />
@@ -303,7 +303,7 @@ export function OrderListCard({
         ) : null}
         {showBookingDate ? (
           <div className="space-y-1">
-            <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <CalendarDays className="size-3 shrink-0" aria-hidden />
               <span className="whitespace-nowrap tabular-nums">{bookingDate ? `Booked ${bookingDate}` : 'Not booked'}</span>
             </p>
@@ -314,7 +314,7 @@ export function OrderListCard({
             {lineStatuses.map((entry) => (
               <span
                 key={entry.status}
-                className="inline-flex items-center rounded-full border bg-muted/30 px-1.5 py-0.5 text-[10px] font-medium text-foreground"
+                className="inline-flex items-center rounded-full border bg-muted/30 px-1.5 py-0.5 text-xs font-medium text-foreground"
               >
                 <span className="text-muted-foreground">{entry.label}</span>
                 <span className="ml-1 tabular-nums">{entry.quantity}</span>
@@ -322,7 +322,7 @@ export function OrderListCard({
             ))}
           </div>
         ) : (
-          <p className="text-[11px] text-muted-foreground">No line items</p>
+          <p className="text-xs text-muted-foreground">No line items</p>
         )}
       </div>
 

@@ -93,9 +93,9 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                     <div className="min-w-0 flex-1">
                       <p className="break-words text-xs font-medium">{line.productTitle}</p>
                       <p className="flex flex-wrap items-center gap-1">
-                        <span className="font-mono text-[10px] text-muted-foreground">{line.sku}</span>
+                        <span className="font-mono text-xs text-muted-foreground">{line.sku}</span>
                         {line.chips.map((chip) => (
-                          <Badge key={chip} variant="secondary" className="text-[10px]">
+                          <Badge key={chip} variant="secondary" className="text-xs">
                             {chip}
                           </Badge>
                         ))}
@@ -105,7 +105,7 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                           selected line as a pre-order.
                         */}
                         {available[line.stockItemId] !== undefined && available[line.stockItemId] < line.quantity ? (
-                          <Badge variant="info" className="text-[10px]">
+                          <Badge variant="info" className="text-xs">
                             Pre-order, short by {line.quantity - Math.max(available[line.stockItemId] ?? 0, 0)}
                           </Badge>
                         ) : null}

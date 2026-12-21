@@ -239,7 +239,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         <div className="min-w-0 space-y-1.5">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <h1 className="text-2xl font-bold leading-tight tracking-[-0.035em] text-foreground sm:text-3xl">Orders</h1>
-            <Badge variant="outline" className="h-6 max-w-full gap-1.5 rounded-full px-2.5 text-[10px] font-medium">
+            <Badge variant="outline" className="h-6 max-w-full gap-1.5 rounded-full px-2.5 text-xs font-medium">
               <Store className="size-3 shrink-0" aria-hidden="true" />
               <span className="truncate">{storeLabel}</span>
             </Badge>
@@ -284,13 +284,13 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
 
       {canSeeNeedsAttention ? (
         <div className="hidden flex-wrap items-center gap-1.5 md:flex">
-          <span className="shrink-0 text-[11px] font-medium text-muted-foreground">Needs attention:</span>
+          <span className="shrink-0 text-xs font-medium text-muted-foreground">Needs attention:</span>
           {FLAGS.map((entry) => (
             <Link
               key={entry.key}
               href={toggleFlag(entry.key)}
               className={cn(
-                'flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                'flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
                 flag === entry.key ? 'border-warning bg-warning/15 text-warning-foreground' : 'bg-card hover:bg-accent',
               )}
             >

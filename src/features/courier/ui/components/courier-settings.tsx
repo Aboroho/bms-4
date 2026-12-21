@@ -84,7 +84,7 @@ export function CourierSettings({
                 {demoAllowed ? ' Development builds can fall back to the simulator.' : ''}
               </p>
             ) : null}
-            <p className="font-mono text-[11px] text-muted-foreground">Webhook endpoint pattern: {webhookPath}/&lt;provider&gt;</p>
+            <p className="font-mono text-xs text-muted-foreground">Webhook endpoint pattern: {webhookPath}/&lt;provider&gt;</p>
           </div>
         </CardContent>
       </Card>
@@ -204,17 +204,17 @@ function ProviderCard({ state, demoAllowed }: { state: ProviderState; demoAllowe
                 maxLength={field.maxLength}
                 autoComplete="off"
               />
-              {field.hint ? <p className="text-[11px] text-muted-foreground">{field.hint}</p> : null}
+              {field.hint ? <p className="text-xs text-muted-foreground">{field.hint}</p> : null}
             </div>
           ))}
 
           {state.supportsPayments ? (
-            <div className="rounded-md border bg-muted/30 p-2 text-[11px] text-muted-foreground">
+            <div className="rounded-md border bg-muted/30 p-2 text-xs text-muted-foreground">
               This provider exposes payment statements to the existing reconciliation workflow.
             </div>
           ) : null}
 
-          {!canBook ? <p className="text-[11px] text-muted-foreground">This provider cannot create courier bookings. Record external/manual parcels from the order instead.</p> : null}
+          {!canBook ? <p className="text-xs text-muted-foreground">This provider cannot create courier bookings. Record external/manual parcels from the order instead.</p> : null}
           <div className="flex flex-wrap items-center gap-4 pt-1">
             <label className="flex items-center gap-2 text-xs">
               <Checkbox checked={isActive} onCheckedChange={(checked) => {

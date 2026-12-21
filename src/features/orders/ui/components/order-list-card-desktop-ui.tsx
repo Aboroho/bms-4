@@ -24,13 +24,13 @@ export function OrderListCardDesktopUI({ data, details, expanded, onToggle }: Or
 
   return (
     <article data-order-list-card-ui="desktop" className="w-full min-w-0 rounded-xl border bg-card shadow-sm shadow-foreground/[0.025]">
-      <div data-order-card-main className="grid min-w-0 grid-cols-4 gap-3 p-3 xl:gap-4 xl:p-4">
+      <div data-order-card-main className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-3 p-3 xl:grid-cols-4 xl:gap-x-4 xl:p-4">
         <section
           data-order-card-section="order"
           aria-label={`Order information for ${data.code}`}
           className="min-w-0 space-y-2 border-r border-border/70 pr-3 xl:pr-4"
         >
-          <p aria-label={`Created ${data.createdAtLabel}`} className="flex min-w-0 items-center gap-1.5 text-[11px] leading-snug text-muted-foreground">
+          <p aria-label={`Created ${data.createdAtLabel}`} className="flex min-w-0 items-center gap-1.5 text-xs leading-snug text-muted-foreground">
             <CalendarDays className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="min-w-0 break-words tabular-nums">{data.createdAtLabel}</span>
           </p>
@@ -38,7 +38,8 @@ export function OrderListCardDesktopUI({ data, details, expanded, onToggle }: Or
           <div data-order-card-order-identity className="flex min-w-0 flex-nowrap items-center gap-0.5">
             <Link
               href={data.orderHref}
-              className="min-w-0 break-all font-mono text-sm font-bold leading-snug text-foreground underline-offset-4 hover:underline focus-visible:underline"
+              data-touch-target="true"
+              className="inline-flex min-w-0 items-center break-all font-mono text-sm font-bold leading-snug text-foreground underline-offset-4 hover:underline focus-visible:underline pointer-coarse:-my-2"
             >
               {data.code}
             </Link>
@@ -46,18 +47,19 @@ export function OrderListCardDesktopUI({ data, details, expanded, onToggle }: Or
             <OrderKindBadge data={data} />
           </div>
 
-          <StatusBadge status={data.status} label={data.statusLabel} className="max-w-full whitespace-normal break-words px-2 py-1 text-[11px]" />
+          <StatusBadge status={data.status} label={data.statusLabel} className="max-w-full whitespace-normal break-words px-2 py-1 text-xs" />
 
-          <p className="flex min-w-0 items-start gap-1.5 text-xs leading-snug">
-            <UserRound className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span className="min-w-0 break-words">
-              <span className="mr-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Creator</span>
-              <span className="text-foreground">{data.creatorName}</span>
-            </span>
-          </p>
+          {data.creatorName && data.creatorName !== 'Not recorded' ? (
+            <p className="flex min-w-0 items-start gap-1.5 text-xs leading-snug">
+              <UserRound className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="min-w-0 break-words text-muted-foreground">
+                Created by <span className="text-foreground">{data.creatorName}</span>
+              </span>
+            </p>
+          ) : null}
 
           {data.holdUntil ? (
-            <p className="flex min-w-0 items-start gap-1.5 text-[11px] leading-snug text-muted-foreground">
+            <p className="flex min-w-0 items-start gap-1.5 text-xs leading-snug text-muted-foreground">
               <CalendarDays className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
               <span className="min-w-0 break-words">Hold until {data.holdUntil}</span>
             </p>
@@ -69,7 +71,7 @@ export function OrderListCardDesktopUI({ data, details, expanded, onToggle }: Or
         <section
           data-order-card-section="customer"
           aria-label={`Customer for ${data.code}`}
-          className="min-w-0 space-y-2 border-r border-border/70 px-3 xl:px-4"
+          className="min-w-0 space-y-2 pl-3 xl:border-r xl:px-4"
         >
           <p className="flex min-w-0 items-start gap-1.5 text-sm font-semibold leading-snug text-foreground">
             <UserRound className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -93,20 +95,20 @@ export function OrderListCardDesktopUI({ data, details, expanded, onToggle }: Or
         <section
           data-order-card-section="courier-payment"
           aria-label={`Courier and payment for ${data.code}`}
-          className="min-w-0 space-y-2 border-r border-border/70 px-3 xl:px-4"
+          className="min-w-0 space-y-2 border-r border-t border-border/70 pr-3 pt-3 xl:border-t-0 xl:px-4 xl:pt-0"
         >
           <div data-payment-summary className="grid min-w-0 grid-cols-2 gap-1.5">
             <div className="min-w-0 space-y-0.5">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">COD</p>
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">COD</p>
               <p className="whitespace-nowrap text-base font-bold leading-tight tabular-nums text-foreground">{data.collectableLabel}</p>
             </div>
             <div className="min-w-0 space-y-0.5">
-              <p className="text-[10px] font-semibold tracking-wide text-muted-foreground">Collected</p>
+              <p className="text-xs font-semibold tracking-wide text-muted-foreground">Collected</p>
               <p className="whitespace-nowrap text-sm font-semibold leading-tight tabular-nums text-foreground">{data.collectedLabel}</p>
             </div>
           </div>
 
-          <div data-order-card-copy-group="consignment" aria-label={`Consignment ID for ${data.code}`} className="flex min-w-0 items-start gap-0 text-[11px] leading-snug">
+          <div data-order-card-copy-group="consignment" aria-label={`Consignment ID for ${data.code}`} className="flex min-w-0 items-start gap-0 text-xs leading-snug">
             {data.consignmentId ? (
               <>
                 {data.courierProvider ? <span className="shrink-0 text-muted-foreground">{data.courierProvider}</span> : null}
@@ -114,21 +116,19 @@ export function OrderListCardDesktopUI({ data, details, expanded, onToggle }: Or
                 <span className="min-w-0 break-all font-mono text-foreground">{data.consignmentId}</span>
                 <CopyButton value={data.consignmentId} label="Consignment ID" compact className="ml-0.5" />
               </>
-            ) : (
-              <span className="text-muted-foreground">-</span>
-            )}
+            ) : null}
           </div>
 
-          <StatusBadge status={data.courierStatus} className="max-w-full whitespace-normal break-words px-2 py-1 text-[10px]" />
+          <StatusBadge status={data.courierStatus} className="max-w-full whitespace-normal break-words px-2 py-1 text-xs" />
           {data.dispatchedAtLabel ? (
-            <p className="flex min-w-0 items-center gap-1.5 text-[11px] leading-snug text-muted-foreground">
+            <p className="flex min-w-0 items-center gap-1.5 text-xs leading-snug text-muted-foreground">
               <Truck className="size-3.5 shrink-0" aria-hidden="true" />
               <span className="min-w-0 break-words tabular-nums">Dispatched {data.dispatchedAtLabel}</span>
             </p>
           ) : null}
 
           {data.warnings.length > 0 ? (
-            <ul className="space-y-1 border-t border-dashed border-border/70 pt-2 text-[11px] leading-snug text-warning-foreground">
+            <ul className="space-y-1 border-t border-dashed border-border/70 pt-2 text-xs leading-snug text-warning-foreground">
               {data.warnings.map((warning) => (
                 <li key={warning} className="flex min-w-0 items-start gap-1.5">
                   <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden="true" />
@@ -142,7 +142,7 @@ export function OrderListCardDesktopUI({ data, details, expanded, onToggle }: Or
         <section
           data-order-card-section="actions"
           aria-label={`Actions for ${data.code}`}
-          className="min-w-0 space-y-2 pl-3 xl:pl-4"
+          className="min-w-0 space-y-2 border-t border-border/70 pl-3 pt-3 xl:border-t-0 xl:pl-4 xl:pt-0"
         >
           {data.canSelect ? (
             <div className="flex justify-end">
@@ -194,11 +194,11 @@ export function OrderListCardDesktopUI({ data, details, expanded, onToggle }: Or
 
 function OrderKindBadge({ data }: { data: OrderListCardData }) {
   if (!data.isExchange) {
-    return <Badge variant="outline" className="shrink-0 px-1 py-0.5 text-[9px]">Regular</Badge>;
+    return null;
   }
   return data.originalOrderHref ? (
-    <Link href={data.originalOrderHref} className="inline-flex shrink-0 items-center rounded-full border border-info/30 bg-info/10 px-1 py-0.5 text-[9px] font-semibold text-info hover:underline">
+    <Link href={data.originalOrderHref} className="inline-flex shrink-0 items-center rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 text-xs font-semibold text-info hover:underline">
       Exchange
     </Link>
-  ) : <Badge variant="info" className="shrink-0 px-1 py-0.5 text-[9px]">Exchange</Badge>;
+  ) : <Badge variant="info" className="shrink-0 px-1.5 py-0.5 text-xs">Exchange</Badge>;
 }

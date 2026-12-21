@@ -51,7 +51,7 @@ export function RackStoreSelector({
     <label className="flex w-full min-w-0 items-center gap-2 rounded-xl border bg-card px-3 py-2 sm:w-auto sm:min-w-64">
       <StoreIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="min-w-0 flex-1">
-        <span className="block text-[11px] font-medium text-muted-foreground">Selected store</span>
+        <span className="block text-xs font-medium text-muted-foreground">Selected store</span>
         <select
           aria-label="Rack store"
           value={selected}

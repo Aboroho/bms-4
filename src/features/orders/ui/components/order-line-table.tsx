@@ -104,20 +104,20 @@ export function OrderLineTable({
                 <div className="min-w-0 flex-1">
                   <p className="break-words text-sm font-medium">{line.title}</p>
                   <p className="flex flex-wrap items-center gap-1">
-                    <span className="break-all font-mono text-[11px] text-muted-foreground">{line.sku}</span>
+                    <span className="break-all font-mono text-xs text-muted-foreground">{line.sku}</span>
                     {line.chips.length > 0
                       ? line.chips.map((chip) => (
-                          <Badge key={chip} variant="secondary" className="text-[10px]">
+                          <Badge key={chip} variant="secondary" className="text-xs">
                             {chip}
                           </Badge>
                         ))
                       : line.variantLabel ? (
-                          <Badge variant="secondary" className="text-[10px]">
+                          <Badge variant="secondary" className="text-xs">
                             {line.variantLabel}
                           </Badge>
                         ) : null}
                   </p>
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">
                     {line.available} available at {storeName}
                   </p>
                 </div>
@@ -134,7 +134,7 @@ export function OrderLineTable({
               </div>
 
               {short > 0 ? (
-                <Badge variant={inStore ? 'warning' : 'info'} className="text-[10px]">
+                <Badge variant={inStore ? 'warning' : 'info'} className="text-xs">
                   {inStore ? `Not on the shelf — short by ${short}` : `Pre-order, short by ${short}`}
                 </Badge>
               ) : null}
@@ -233,21 +233,21 @@ export function OrderLineTable({
                         <span className="font-mono text-xs text-muted-foreground">{line.sku}</span>
                         {line.chips.length > 0
                           ? line.chips.map((chip) => (
-                              <Badge key={chip} variant="secondary" className="text-[10px]">
+                              <Badge key={chip} variant="secondary" className="text-xs">
                                 {chip}
                               </Badge>
                             ))
                           : line.variantLabel ? (
-                              <Badge variant="secondary" className="text-[10px]">
+                              <Badge variant="secondary" className="text-xs">
                                 {line.variantLabel}
                               </Badge>
                             ) : null}
                       </p>
-                      <p className="text-[11px] text-muted-foreground">
+                      <p className="text-xs text-muted-foreground">
                         {line.available} available at {storeName}
                       </p>
                       {short > 0 ? (
-                        <Badge variant={inStore ? 'warning' : 'info'} className="mt-0.5 text-[10px]">
+                        <Badge variant={inStore ? 'warning' : 'info'} className="mt-0.5 text-xs">
                           {inStore ? `Not on the shelf — short by ${short}` : `Pre-order, short by ${short}`}
                         </Badge>
                       ) : null}
@@ -276,7 +276,7 @@ export function OrderLineTable({
                     <p className="text-sm font-medium tabular-nums" aria-label={`Unit price for ${line.sku}`}>
                       {formatMoney(line.unitPrice)}
                     </p>
-                    <p className="text-[10px] text-muted-foreground">fixed price</p>
+                    <p className="text-xs text-muted-foreground">fixed price</p>
                   </div>
                 </TableCell>
                 <TableCell>

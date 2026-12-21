@@ -100,7 +100,7 @@ describe('mobile app navigation', () => {
     const quickNav = screen.getByRole('navigation', { name: 'Quick navigation' });
     const main = screen.getByRole('main');
     expect(quickNav).toHaveClass('mobile-bottom-nav', 'fixed', 'inset-x-0', 'bottom-0');
-    expect(main).toHaveClass('pb-[calc(var(--mobile-bottom-nav-height)_+_1rem)]');
+    expect(main).toHaveClass('pb-[calc(var(--mobile-bottom-nav-height)_+_var(--mobile-fab-clearance))]');
     expect(within(quickNav).getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
 
     const bottomMenu = within(quickNav).getByRole('button', { name: 'Open menu' });

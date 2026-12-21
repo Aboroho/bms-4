@@ -71,7 +71,7 @@ export function ExchangePanel({
           <div className="space-y-2 border-t pt-3">
             <div>
               <p className="text-sm font-medium">Original goods awaiting receipt</p>
-              <p className="text-[11px] text-muted-foreground">Replacement delivery does not close this step. Use Return &amp; Delivery to confirm only after the original goods physically arrive.</p>
+              <p className="text-xs text-muted-foreground">Replacement delivery does not close this step. Use Return &amp; Delivery to confirm only after the original goods physically arrive.</p>
             </div>
             {pendingReceipts.map((receipt) => (
               <div key={receipt.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2">
@@ -84,7 +84,7 @@ export function ExchangePanel({
             ))}
           </div>
         ) : null}
-        <p className="text-[11px] text-muted-foreground">Exchange relationships and receipt history are also listed in Exchange History and Return &amp; Delivery.</p>
+        <p className="text-xs text-muted-foreground">Exchange relationships and receipt history are also listed in Exchange History and Return &amp; Delivery.</p>
       </CardContent>
     </Card>
   );

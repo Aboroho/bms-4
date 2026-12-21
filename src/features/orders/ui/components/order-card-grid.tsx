@@ -12,7 +12,7 @@ export type OrderCardGridItem = {
   details: React.ReactNode;
 };
 
-const DESKTOP_CARD_QUERY = '(min-width: 1280px)';
+const DESKTOP_CARD_QUERY = '(min-width: 768px)';
 
 /**
  * Owns responsive selection and the single-open-card state. The UI variants
@@ -31,7 +31,8 @@ export function OrderCardGrid({
   const [isDesktop, setIsDesktop] = React.useState(false);
 
   React.useEffect(() => {
-    // Keep the component breakpoint aligned with Tailwind's default `xl` size.
+    // From tablet width up the card splits into two columns and earns its fourth
+    // column only at `xl`; a 768 px screen cannot hold four dense columns.
     const query = window.matchMedia(DESKTOP_CARD_QUERY);
     const updateLayout = () => setIsDesktop(query.matches);
     updateLayout();

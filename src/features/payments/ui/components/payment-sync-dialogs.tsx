@@ -294,7 +294,7 @@ export function AddPaymentDialog({ providers }: { providers: Provider[] }) {
                   placeholder="e.g. 98765"
                 />
               </div>
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-xs text-muted-foreground">
                 A failed or incomplete lookup saves only an unverified payment reference; no partial totals or order matches are applied.
               </p>
             </div>

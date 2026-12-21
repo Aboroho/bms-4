@@ -74,7 +74,7 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
                   <span className="min-w-0 flex-1 break-words">
                     {selection.productTitle}
                     {selection.variantLabel ? <span className="text-muted-foreground"> · {selection.variantLabel}</span> : null}
-                    <span className="ml-1.5 font-mono text-[11px] text-muted-foreground">{selection.sku}</span>
+                    <span className="ml-1.5 font-mono text-xs text-muted-foreground">{selection.sku}</span>
                   </span>
                   <span className="tabular-nums">×{selection.quantity}</span>
                 </div>

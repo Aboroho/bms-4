@@ -152,7 +152,7 @@ function RackOutCard({ row, canRackOut }: { row: PendingRackRow; canRackOut: boo
         <button type="button" className="flex min-h-16 w-full items-center gap-3 p-4 text-left hover:bg-accent/30" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
           <ItemImage row={row} />
           <span className="min-w-0 flex-1"><span className="block truncate font-mono text-sm font-semibold">{row.sku}</span><span className="block truncate text-xs text-muted-foreground">{row.title}{row.variantLabel ? ` · ${row.variantLabel}` : ''}</span></span>
-          <span className="shrink-0 text-right"><span className="block font-semibold tabular-nums">{row.pendingOut}</span><span className="text-[11px] text-muted-foreground">pending out</span></span>
+          <span className="shrink-0 text-right"><span className="block font-semibold tabular-nums">{row.pendingOut}</span><span className="text-xs text-muted-foreground">pending out</span></span>
           <ChevronDown className={`size-4 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} aria-hidden="true" />
         </button>
         {notYetRacked > 0 ? <div className="mx-4 mb-3"><Badge className="border-warning/40 bg-warning/10 text-warning-foreground">{notYetRacked} not yet racked</Badge></div> : null}
