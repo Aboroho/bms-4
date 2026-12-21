@@ -4,21 +4,25 @@ import * as React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { ArrowLeft, LockKeyhole, RefreshCw, Trash2, X } from 'lucide-react';
+import { ArrowLeft, LockKeyhole, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import {
+  addPaymentBatchOrdersAction,
   deletePaymentBatchAction,
+  listPaymentBatchCandidatesAction,
   removePaymentBatchOrderAction,
   renamePaymentBatchAction,
   resyncPaymentBatchAction,
 } from '@/features/payment-batches/server/actions';
+import type { PaymentBatchOrderCandidate } from '@/features/payment-batches/ui/components/payment-batches-workspace';
 import { formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 
@@ -62,6 +66,7 @@ export type PaymentBatchDetail = {
   id: string;
   reference: string;
   title: string | null;
+  storeId: string;
   storeName: string;
   totalCollected: string;
   totalCharges: string;
@@ -105,7 +110,64 @@ export function PaymentBatchDetailWorkspace({
   const [renameOpen, setRenameOpen] = React.useState(false);
   const [removeTarget, setRemoveTarget] = React.useState<OrderSnapshot | null>(null);
   const [title, setTitle] = React.useState(batch.title ?? '');
+  const [addOpen, setAddOpen] = React.useState(false);
+  const [candidates, setCandidates] = React.useState<PaymentBatchOrderCandidate[]>([]);
+  const [loadingCandidates, setLoadingCandidates] = React.useState(false);
+  const [selectedOrders, setSelectedOrders] = React.useState<Set<string>>(new Set());
+  const [orderQuery, setOrderQuery] = React.useState('');
   const editable = canManage && !batch.locked;
+
+  const eligibleCandidates = candidates.filter((order) => order.eligible);
+  const visibleCandidates = eligibleCandidates.filter((order) =>
+    `${order.code} ${order.customerName ?? ''}`.toLowerCase().includes(orderQuery.trim().toLowerCase()),
+  );
+  const excludedCandidates = candidates.length - eligibleCandidates.length;
+
+  const loadCandidates = React.useCallback(() => {
+    setLoadingCandidates(true);
+    setSelectedOrders(new Set());
+    void listPaymentBatchCandidatesAction({ storeId: batch.storeId }).then((result) => {
+      setLoadingCandidates(false);
+      if (!result.ok) {
+        setCandidates([]);
+        toast.error(result.error);
+        return;
+      }
+      setCandidates(result.data);
+    });
+  }, [batch.storeId]);
+
+  const openAddOrders = () => {
+    setOrderQuery('');
+    setAddOpen(true);
+    loadCandidates();
+  };
+
+  const toggleOrder = (orderId: string, checked: boolean) => {
+    setSelectedOrders((current) => {
+      const next = new Set(current);
+      if (checked) next.add(orderId);
+      else next.delete(orderId);
+      return next;
+    });
+  };
+
+  const addOrders = () => {
+    if (selectedOrders.size === 0 || pending) return;
+    startTransition(async () => {
+      const result = await addPaymentBatchOrdersAction({ paymentBatchId: batch.id, orderIds: [...selectedOrders] });
+      if (!result.ok) {
+        toast.error(result.error);
+        // The batch may have changed under this dialog: reload the candidates.
+        loadCandidates();
+        return;
+      }
+      toast.success(`${result.data.orderCodes.length} order(s) added to the batch.`);
+      setAddOpen(false);
+      setSelectedOrders(new Set());
+      router.refresh();
+    });
+  };
 
   const resync = () => startTransition(async () => {
     const result = await resyncPaymentBatchAction({ paymentBatchId: batch.id, reason: null });
@@ -157,7 +219,8 @@ export function PaymentBatchDetailWorkspace({
           <>
             <Button asChild variant="outline"><Link href="/payment-batches"><ArrowLeft className="size-4" /> All batches</Link></Button>
             {editable ? <Button variant="outline" onClick={() => { setTitle(batch.title ?? ''); setRenameOpen(true); }}>Rename</Button> : null}
-            {editable ? <Button onClick={() => setResyncOpen(true)}><RefreshCw className="size-4" /> Re-sync</Button> : null}
+            {editable ? <Button onClick={openAddOrders}><Plus className="size-4" /> Add orders</Button> : null}
+            {editable ? <Button variant="outline" onClick={() => setResyncOpen(true)}><RefreshCw className="size-4" /> Re-sync</Button> : null}
             {editable ? <Button variant="destructive-outline" onClick={() => setDeleteOpen(true)}><Trash2 className="size-4" /> Delete batch</Button> : null}
           </>
         )}
@@ -169,7 +232,7 @@ export function PaymentBatchDetailWorkspace({
           <div>
             <p className="font-semibold">Locked by a closed accounting batch.</p>
             <p className="mt-1 text-muted-foreground">
-              {batch.accountingBatch ? <Link href={`/accounting-batches/${batch.accountingBatch.id}`} className="font-mono underline-offset-2 hover:underline">{batch.accountingBatch.reference}</Link> : 'Its accounting batch'} is accounted, so this batch cannot be re-synced, edited, removed from, or deleted. Reopen that accounting batch to make changes.
+              {batch.accountingBatch ? <Link href={`/accounting-batches/${batch.accountingBatch.id}`} className="font-mono underline-offset-2 hover:underline">{batch.accountingBatch.reference}</Link> : 'Its accounting batch'} is accounted, so no order can be added to or removed from this batch and it cannot be re-synced, renamed or deleted. Reopen that accounting batch to make changes.
             </p>
           </div>
         </div>
@@ -201,6 +264,19 @@ export function PaymentBatchDetailWorkspace({
         {batch.staleOrderCount > 0 ? <p className="text-xs font-medium text-warning">{batch.staleOrderCount} snapshot(s) are stale — re-sync to refresh them.</p> : null}
       </div>
 
+      {batch.orders.length === 0 ? (
+        <div className="rounded-xl border border-dashed bg-card px-6 py-10 text-center">
+          <p className="font-semibold">No orders in this batch</p>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {editable
+              ? `Add eligible ${batch.storeName} orders that are not already in a payment batch.`
+              : 'This batch has no order snapshots.'}
+          </p>
+          {editable ? <Button className="mt-4" onClick={openAddOrders}><Plus className="size-4" /> Add orders</Button> : null}
+        </div>
+      ) : null}
+
+      {batch.orders.length > 0 ? (<>
       <div className="hidden overflow-x-auto rounded-xl border bg-card xl:block">
         <table className="w-full text-sm">
           <thead>
@@ -265,10 +341,79 @@ export function PaymentBatchDetailWorkspace({
           </article>
         ))}
       </div>
+      </>) : null}
 
       <div className="rounded-xl border bg-muted/20 p-4 text-xs text-muted-foreground">
         Net received = Σ collections − Σ charges. P/L = net received − refunds − product cost + original exchanged product cost. Received from courier = courier collected − delivery charge − COD charge; those two charges already appear in Σ charges, so they are never subtracted twice.
       </div>
+
+      <ResponsiveDialog
+        open={addOpen}
+        onOpenChange={(next) => { if (!next && !pending) { setAddOpen(false); setSelectedOrders(new Set()); } }}
+        title="Add orders to this batch"
+        description={`Only ${batch.storeName} orders that are eligible for payment batching and not already in a batch can be added. Each one is snapshotted from its current financial records.`}
+        mobileDefaultHeight={0.86}
+        footer={(
+          <>
+            <Button type="button" variant="outline" onClick={() => { setAddOpen(false); setSelectedOrders(new Set()); }} disabled={pending}>Cancel</Button>
+            <Button type="button" onClick={addOrders} loading={pending} disabled={pending || selectedOrders.size === 0}>
+              <Plus className="size-4" /> Add {selectedOrders.size > 0 ? `${selectedOrders.size} ` : ''}order{selectedOrders.size === 1 ? '' : 's'}
+            </Button>
+          </>
+        )}
+      >
+        <div className="space-y-3">
+          <Input
+            value={orderQuery}
+            onChange={(event) => setOrderQuery(event.target.value)}
+            placeholder="Search order number or customer"
+            aria-label="Search eligible orders"
+            maxLength={120}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span>
+              {loadingCandidates ? 'Loading orders…' : `${eligibleCandidates.length} eligible · ${excludedCandidates} not eligible`}
+              {selectedOrders.size > 0 ? ` · ${selectedOrders.size} selected` : ''}
+            </span>
+            <span className="flex gap-2">
+              <button type="button" className="underline underline-offset-2 disabled:opacity-50" disabled={visibleCandidates.length === 0} onClick={() => setSelectedOrders(new Set(eligibleCandidates.map((order) => order.id)))}>Select all</button>
+              <button type="button" className="underline underline-offset-2 disabled:opacity-50" disabled={selectedOrders.size === 0} onClick={() => setSelectedOrders(new Set())}>Clear</button>
+            </span>
+          </div>
+          <div className="max-h-[45vh] space-y-1.5 overflow-y-auto pr-1">
+            {loadingCandidates ? (
+              <p className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">Loading eligible orders…</p>
+            ) : visibleCandidates.length === 0 ? (
+              <p className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
+                {eligibleCandidates.length === 0
+                  ? 'No eligible orders for this store right now. Orders need final line outcomes, a product-cost snapshot and a resolved profit/loss.'
+                  : 'No order matches that search.'}
+              </p>
+            ) : visibleCandidates.map((order) => (
+              <label key={order.id} className="flex items-start gap-3 rounded-lg border p-3 text-sm">
+                <Checkbox
+                  checked={selectedOrders.has(order.id)}
+                  onCheckedChange={(checked) => toggleOrder(order.id, checked === true)}
+                  aria-label={`Select order ${order.code}`}
+                  className="mt-0.5"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                    <span className="font-mono text-sm font-medium">{order.code}</span>
+                    <span className="text-xs tabular-nums text-muted-foreground">Net {formatMoney(order.netReceived)}</span>
+                  </span>
+                  <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                    {order.customerName ?? 'Customer not recorded'} · {formatDateTime(order.orderDate)}
+                  </span>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    Collected {formatMoney(order.totalCollected)} · P/L {order.resolved ? formatMoney(order.profitLoss) : 'Unresolved'}
+                  </span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </div>
+      </ResponsiveDialog>
 
       <ResponsiveDialog
         open={resyncOpen}

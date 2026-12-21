@@ -152,19 +152,48 @@ export function consignmentMoneyTotal(
   return money(sum(consignments.map((row) => dec(row[field]))));
 }
 
-export function apiPaymentLevelCollectedTotal(snapshot: CourierPaymentSnapshot): Prisma.Decimal | null {
-  return snapshot.totalCollected === null || snapshot.totalCollected === undefined
-    ? consignmentMoneyTotal(snapshot.consignments, 'collectedAmount')
-    : money(dec(snapshot.totalCollected));
+/**
+ * Where a payment-level figure came from.
+ *
+ * `PAYMENT_API` is the courier's own payment-level field. `CONSIGNMENT_ROWS` is
+ * the documented fallback for providers that omit that field: the sum of *every*
+ * consignment row in the same response (matched, unmatched and removed alike).
+ * It is never a sum of matched orders.
+ *
+ * `CARRIED_FORWARD` means this response did not report the figure at all, so the
+ * last value the courier did report is kept rather than overwritten with zero.
+ */
+export type PaymentLevelSource = 'PAYMENT_API' | 'CONSIGNMENT_ROWS' | 'CARRIED_FORWARD';
+
+export type PaymentLevelFigure = { amount: Prisma.Decimal | null; source: PaymentLevelSource | null };
+
+function paymentLevelFigure(present: boolean, paymentValue: Prisma.Decimal | null, rowValue: Prisma.Decimal | null): PaymentLevelFigure {
+  if (present && paymentValue !== null) return { amount: paymentValue, source: 'PAYMENT_API' };
+  if (rowValue !== null) return { amount: rowValue, source: 'CONSIGNMENT_ROWS' };
+  return { amount: null, source: null };
 }
 
+/** Payment-level collected: the courier's field, else every consignment row's collection. */
+export function apiPaymentLevelCollectedTotal(snapshot: CourierPaymentSnapshot): PaymentLevelFigure {
+  const present = snapshot.totalCollected !== null && snapshot.totalCollected !== undefined;
+  return paymentLevelFigure(
+    present,
+    present ? money(dec(snapshot.totalCollected)) : null,
+    consignmentMoneyTotal(snapshot.consignments, 'collectedAmount'),
+  );
+}
+
+/** Payment-level fee: the courier's field, else the complete consignment-row sum. */
 export function apiPaymentLevelChargeTotal(
   snapshot: CourierPaymentSnapshot,
   field: Exclude<ConsignmentMoneyField, 'collectedAmount'>,
-): Prisma.Decimal | null {
-  return snapshot[field] === null || snapshot[field] === undefined
-    ? consignmentMoneyTotal(snapshot.consignments, field)
-    : money(dec(snapshot[field]));
+): PaymentLevelFigure {
+  const present = snapshot[field] !== null && snapshot[field] !== undefined;
+  return paymentLevelFigure(
+    present,
+    present ? money(dec(snapshot[field])) : null,
+    consignmentMoneyTotal(snapshot.consignments, field),
+  );
 }
 
 /**

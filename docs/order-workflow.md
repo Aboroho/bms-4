@@ -50,7 +50,7 @@ An exchange atomically creates a normally editable replacement order, links sele
 
 ## Courier and settlement
 
-Courier booking, status sync, cancellation, and provider callbacks operate on the courier dimension. Staff must use the actual warehouse handover and Return & Delivery outcome actions to move inventory and internal line status. Courier settlement is separately updated by automatic exact provider-plus-consignment-ID matches during payment sync. The latest unmatched consignment details are saved with the payment for review, but unmatched rows never become local orders or enter order financial totals; they cannot be added manually.
+Courier booking, status sync, cancellation, and provider callbacks operate on the courier dimension. Staff must use the actual warehouse handover and Return & Delivery outcome actions to move inventory and internal line status. Courier settlement is separately updated by automatic exact provider-plus-consignment-ID matches when a payment is imported by ID (or resynced). The latest unmatched consignment details are saved with the payment for review, but unmatched rows never become local orders or enter order financial totals; they cannot be added manually.
 
 ## Cancellation and permanent deletion
 

@@ -21,6 +21,7 @@ export default async function PaymentBatchDetailPage({ params }: { params: Promi
     id: record.id,
     reference: record.reference,
     title: record.title,
+    storeId: record.store.id,
     storeName: record.store.name,
     totalCollected: record.totalCollected.toString(),
     totalCharges: record.totalCharges.toString(),

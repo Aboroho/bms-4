@@ -38,10 +38,6 @@ export const resyncPaymentSchema = z.object({
 
 export type CourierPaymentInput = z.infer<typeof recordCourierPaymentSchema>;
 
-export const syncPaymentsSchema = z.object({
-  provider: z.string().trim().min(1, 'Choose a courier'),
-});
-
 export const importPaymentSchema = z.object({
   provider: z.string().trim().min(1, 'Choose a courier'),
   paymentId: z.string().trim().min(1, 'Enter the courier payment id').max(80),

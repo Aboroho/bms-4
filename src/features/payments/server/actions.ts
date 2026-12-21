@@ -9,11 +9,10 @@ import {
   recordCourierPaymentSchema,
   resyncPaymentSchema,
   setPaymentOrderIncludedSchema,
-  syncPaymentsSchema,
   unallocatePaymentSchema,
   verifyPaymentSchema,
 } from '@/features/payments/schemas/payments.schema';
-import { importCourierPayment, resyncCourierPayment, syncCourierPayments, verifyCourierPayment } from '@/features/payments/application/commands/payment-sync';
+import { importCourierPayment, resyncCourierPayment, verifyCourierPayment } from '@/features/payments/application/commands/payment-sync';
 import { recordCourierPayment, setPaymentOrderIncluded, unallocatePayment } from '@/features/payments/application/commands/payment-allocation';
 import { addCourierDeliveryCharge, removePaymentOrderMatch } from '@/features/payments/application/commands/payment-charges';
 
@@ -70,15 +69,6 @@ export const removePaymentOrderAction = guardedAction(
     const result = await removePaymentOrderMatch(user, input);
     refresh(result.paymentId);
     revalidatePath(`/orders/${result.orderId}`);
-    return result;
-  },
-);
-
-export const syncCourierPaymentsAction = guardedAction(
-  { permissions: ['payments.sync'], schema: syncPaymentsSchema, module: 'payments', action: 'SYNC', entityType: 'CourierPayment' },
-  async ({ input, user }) => {
-    const result = await syncCourierPayments(user, input.provider);
-    refresh();
     return result;
   },
 );

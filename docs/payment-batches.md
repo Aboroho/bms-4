@@ -33,7 +33,7 @@ stateDiagram-v2
     Open --> [*]: deletePaymentBatch (releases orders)
 ```
 
-- **Open** — snapshots are current, the batch can be re-synced, renamed, have orders removed, or be deleted.
+- **Open** — snapshots are current, the batch can be re-synced, renamed, have orders added or removed, or be deleted.
 - **Stale** — at least one member order's records changed. The header shows `staleOrderCount`; the batch cannot enter or close an accounting batch until it is re-synced.
 - **Locked** — the parent accounting batch is `ACCOUNTED`. Every mutation is refused; the snapshot is historical evidence.
 
@@ -70,11 +70,14 @@ Because the breakdown is sufficient to re-derive every figure, an auditor never 
 | View batches, candidates and orders | `payments.batches.view` | Store-scoped; foreign batches are not found. |
 | Create from selected orders | `payments.batches.create` | Idempotency key required; locks order rows in sorted order to avoid deadlocks. |
 | Re-sync | `payments.batches.manage` | Recalculates every member order, replaces the snapshot, clears staleness, records an activity entry with the optional reason. |
+| Add orders | `payments.batches.manage` | Same-store eligible orders only; each addition gets a fresh snapshot, the totals/resolution/staleness are recalculated and an open parent accounting summary is refreshed. |
 | Remove an order | `payments.batches.manage` | Reason required (≥ 5 characters); totals recalculated; the order becomes eligible again. |
 | Rename | `payments.batches.manage` | Title only; the reference (`PBT-…`) is allocated through `DocumentSequence`. |
 | Delete | `payments.batches.manage` | Detaches from an open accounting batch first; refused while the parent is accounted. |
 
-Re-sync never adds or removes membership. Adding an order to an existing batch is intentionally impossible — the selection is a business decision that must be visible in the audit trail, so a different selection means a new batch.
+Re-sync never adds or removes membership. Membership changes are separate, explicit actions: **Add orders** and **Remove order**. Both run inside a transaction that locks the batch row, re-checks the accounting relationship (`requireOpenBatch`), re-evaluates eligibility with the same `evaluatePaymentBatchEligibility` policy used at creation, and records an activity entry with actor and order references. The accounting relationship is the only editability authority: no accounting batch or a `NOT_ACCOUNTED` parent is editable; an `ACCOUNTED` parent locks every mutation.
+
+A removed order can be added back later. Re-adding never restores the deleted snapshot — the snapshot is rebuilt from the order's current records, so nothing stale survives. The `PaymentBatchOrder.orderId` unique constraint still guarantees one batch membership per order, and a concurrent second addition fails with a clear conflict instead of double-counting.
 
 ## Accounting view
 
@@ -89,7 +92,7 @@ Re-sync never adds or removes membership. Adding an order to an existing batch i
 ## Routes and screens
 
 - `/payment-batches` — list with totals, staleness and accounting state; create workspace with the eligible/rejected order list.
-- `/payment-batches/[id]` — snapshot table, courier metrics, per-order breakdown, re-sync/remove/rename/delete, blockers, accounting link.
+- `/payment-batches/[id]` — snapshot table, courier metrics, per-order breakdown, add-orders picker, re-sync/remove/rename/delete, blockers, accounting link. The picker and the remove buttons disappear when the parent accounting batch is accounted, and the page explains the lock.
 - `/accounting-batches` and `/accounting-batches/[id]` — pick unattached payment batches and unaccounted expenses for one store and one month, finalize, reopen with a reason, or delete an open batch.
 
 See [accounting.md](accounting.md) for the accounting arithmetic and [architecture/money-and-batches.md](architecture/money-and-batches.md) for the data-flow diagrams.

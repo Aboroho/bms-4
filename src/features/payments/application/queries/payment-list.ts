@@ -314,11 +314,22 @@ export function paymentWarnings(payment: {
 
 export type PaymentRow = Awaited<ReturnType<typeof listCourierPayments>>['rows'][number];
 
+export type PaymentLevelSourceLabel = 'PAYMENT_API' | 'CONSIGNMENT_ROWS' | 'CARRIED_FORWARD' | 'MANUAL' | 'NOT_REPORTED';
+
+const PAYMENT_LEVEL_SOURCE_LABELS: Record<PaymentLevelSourceLabel, string> = {
+  PAYMENT_API: 'Courier payment API',
+  CONSIGNMENT_ROWS: 'Courier API consignment rows (payment total not reported)',
+  CARRIED_FORWARD: 'Last reported by the courier (not in the latest response)',
+  MANUAL: 'Entered manually',
+  NOT_REPORTED: 'Not reported',
+};
+
 export async function getCourierPayment(id: string) {
   const payment = await prisma.courierPayment.findUnique({
     where: { id },
     select: {
       ...PAYMENT_SELECT,
+      metadata: true,
       associations: {
         orderBy: { createdAt: 'asc' },
         select: {
@@ -403,6 +414,41 @@ export async function getCourierPayment(id: string) {
   const removedAssociations = associations.filter((association) => !association.isActive);
   const ordersCollected = money(sum(includedAssociations.map((association) => association.financials.totalCollected)));
   const ordersReceived = money(sum(includedAssociations.map((association) => association.amount)));
+
+  /*
+   * Payment-level figures and order-level figures are different sources and are
+   * never blended: the first is what the courier said about the whole payment,
+   * the second is what the matched orders' own financial records add up to.
+   *
+   * `paymentLevelSources` is written when the snapshot is saved. Older rows and
+   * manually recorded payments have no marker, so they fall back to what the row
+   * itself implies: an API status means the courier reported it, otherwise the
+   * amount was typed in by a user.
+   */
+  const metadataObject = payment.metadata && typeof payment.metadata === 'object' && !Array.isArray(payment.metadata)
+    ? (payment.metadata as Prisma.JsonObject)
+    : null;
+  const savedSources = metadataObject?.paymentLevelSources && typeof metadataObject.paymentLevelSources === 'object' && !Array.isArray(metadataObject.paymentLevelSources)
+    ? (metadataObject.paymentLevelSources as Prisma.JsonObject)
+    : null;
+  const reportedByApi = payment.apiStatus !== null;
+  const figure = (
+    key: 'collected' | 'received' | 'deliveryCharge' | 'codCharge' | 'otherCharge' | 'returnCharge',
+    amount: Prisma.Decimal | null,
+  ): { amount: Prisma.Decimal | null; source: PaymentLevelSourceLabel; sourceLabel: string } => {
+    if (amount === null) return { amount: null, source: 'NOT_REPORTED', sourceLabel: 'Not reported by the courier' };
+    const saved = typeof savedSources?.[key] === 'string' ? savedSources[key] as PaymentLevelSourceLabel : null;
+    const source: PaymentLevelSourceLabel = saved ?? (reportedByApi ? 'PAYMENT_API' : 'MANUAL');
+    return { amount, source, sourceLabel: PAYMENT_LEVEL_SOURCE_LABELS[source] };
+  };
+  const paymentLevel = {
+    collected: figure('collected', payment.apiTotalCollected),
+    received: figure('received', payment.apiTotalReceived ?? (reportedByApi ? null : payment.amount)),
+    deliveryCharge: figure('deliveryCharge', payment.deliveryCharge),
+    codCharge: figure('codCharge', payment.codCharge),
+    otherCharge: figure('otherCharge', payment.otherCharge),
+    returnCharge: figure('returnCharge', payment.returnCharge),
+  };
   const replaced = await prisma.orderPaymentAssociation.findMany({
     where: { courierPaymentId: id, isActive: false },
     orderBy: { replacedAt: 'desc' },
@@ -415,6 +461,7 @@ export async function getCourierPayment(id: string) {
     removedOrderCount: Math.max(payment.removedOrderCount ?? 0, removedAssociations.length),
     inactiveAssociations: removedAssociations,
     financialSummary: { ordersCollected, ordersReceived },
+    paymentLevel,
     replaced,
   };
 }

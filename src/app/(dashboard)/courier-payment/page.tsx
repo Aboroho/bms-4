@@ -10,10 +10,10 @@ import { filterInputClass } from '@/components/shared/filters-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { AddPaymentDialog, PaymentWarningChips, SyncPaymentsDialog } from '@/features/payments/ui/components//payment-sync-dialogs';
+import { AddPaymentDialog, PaymentWarningChips } from '@/features/payments/ui/components//payment-sync-dialogs';
 import { listCourierPayments, paymentProviders, paymentQuickCounts, paymentWarnings, type PaymentRow } from '@/features/payments/server';
 import { availableProviders, providerSupportsPayments } from '@/integrations/courier';
-import { formatMoney } from '@/lib/money';
+import { dec, formatMoney } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
 import { cn } from '@/lib/utils';
 
@@ -66,7 +66,6 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
     paymentQuickCounts(),
   ]);
 
-  const canSync = user.isAdministrator || user.permissions.has('payments.sync');
   const canCreate = user.isAdministrator || user.permissions.has('payments.create');
   const paymentProvidersForDialogs = availableProviders().map((entry) => ({
     id: entry.info.id,
@@ -147,8 +146,22 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
       hideOnMobile: true,
       hideInCompact: true,
       cell: (row) => {
-        const charges = Number(row.deliveryCharge ?? 0) + Number(row.codCharge ?? 0) + Number(row.otherCharge ?? 0) + Number(row.returnCharge ?? 0);
-        return <span className="tabular-nums text-muted-foreground">{charges > 0 ? formatMoney(charges) : '—'}</span>;
+        /*
+         * Payment-level charges as the courier reported them. A fee the courier
+         * never reported stays missing instead of being counted as zero, so a
+         * partially reported statement is marked as a lower bound.
+         */
+        const parts = [row.deliveryCharge, row.codCharge, row.otherCharge, row.returnCharge];
+        const reported = parts.filter((value): value is NonNullable<typeof value> => value !== null);
+        if (reported.length === 0) return <span className="tabular-nums text-muted-foreground">—</span>;
+        const total = reported.reduce((running, value) => running.plus(value), dec(0));
+        const partial = reported.length < parts.length;
+        return (
+          <div className="text-right tabular-nums text-muted-foreground">
+            <span>{`${partial ? '≥ ' : ''}${formatMoney(total)}`}</span>
+            <span className="block text-xs">Courier API</span>
+          </div>
+        );
       },
     },
     {
@@ -200,11 +213,10 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
     <div className="space-y-4">
       <PageHeader
         title="Courier Payment"
-        description="Reconcile each provider payment consignment by consignment. Matches use the exact consignment ID; the detail page shows the courier’s own collected COD amount, delivery and COD charges and net received. Order-level P/L belongs to Payment Batches."
+        description="Add a courier payment by the payment ID printed on the courier statement. The app fetches only that payment, then reconciles its consignments by exact consignment ID. Payment totals come from the courier API; order totals belong to Payment Batches."
         breadcrumbs={[{ label: 'Courier Payment' }]}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {canSync ? <SyncPaymentsDialog providers={paymentProvidersForDialogs} /> : null}
             {canCreate ? <AddPaymentDialog providers={paymentProvidersForDialogs} /> : null}
           </div>
         }

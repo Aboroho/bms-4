@@ -1,22 +1,11 @@
 import 'server-only';
 import { DomainError, ForbiddenError } from '@/lib/errors';
-import { checkCourierFraud as runCourierFraudCheck, fetchCourierPayment, getCourierBalance, getCourierParcelsByState, getCourierParcelStates, getCourierPoliceStations, getCourierReturn, getCourierStatistics, listCourierPaymentSummaries, listCourierReturns } from '@/integrations/courier/service';
+import { checkCourierFraud as runCourierFraudCheck, fetchCourierPayment, getCourierBalance, getCourierParcelsByState, getCourierParcelStates, getCourierPoliceStations, getCourierReturn, getCourierStatistics, listCourierReturns } from '@/integrations/courier/service';
 import { type SessionUser } from '@/lib/auth/session';
 import { requireCourierPermission, resolveSpecific } from '../commands/book-consignment';
 import { settingsCourierOperation } from '../commands/courier-pickup';
 
 /** Provider-independent payment reads; payment reconciliation writes stay in the Payments service. */
-export async function fetchCourierPaymentReport(
-  user: SessionUser,
-  providerId: string,
-  input: { startDate?: string; endDate?: string; page?: number; perPage?: number },
-) {
-  if (!user.isAdministrator && !user.permissions.has('payments.view')) throw new ForbiddenError('You need the payments.view permission to read courier statements.');
-  const resolved = await resolveSpecific(providerId.trim().toLowerCase());
-  if (!resolved.provider.isConfigured(resolved.credentials)) throw new DomainError(`${resolved.provider.info.name} is not configured.`, 'COURIER_NOT_CONFIGURED');
-  return listCourierPaymentSummaries(resolved.provider, resolved.credentials, input);
-}
-
 export async function fetchCourierPaymentDetail(user: SessionUser, providerId: string, paymentId: string) {
   if (!user.isAdministrator && !user.permissions.has('payments.view')) throw new ForbiddenError('You need the payments.view permission to read courier payment details.');
   const resolved = await resolveSpecific(providerId.trim().toLowerCase());

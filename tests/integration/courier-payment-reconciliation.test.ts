@@ -8,8 +8,8 @@ import {
   addCourierDeliveryCharge,
   getCourierPayment,
   removePaymentOrderMatch,
+  importCourierPayment,
   resyncCourierPayment,
-  syncCourierPayments,
 } from '@/features/payments/server';
 import { createPaymentBatch, getPaymentBatch } from '@/features/payment-batches/server';
 import { demoPaymentSnapshot, demoProvider } from '@/integrations/courier/demo';
@@ -21,18 +21,11 @@ let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;
 let storeId: string;
 let stockItemId: string;
-const originalDemoListPayments = demoProvider.listPayments;
 const originalDemoFetchPayment = demoProvider.fetchPayment;
 /** Every snapshot registered in the current test, keyed by provider payment ID. */
 let registered = new Map<string, CourierPaymentSnapshot>();
 
 function wireDemoProvider(): void {
-  demoProvider.listPayments = async () => [...registered.values()].map((snapshot) => ({
-    paymentId: snapshot.paymentId,
-    status: snapshot.status,
-    paidAt: snapshot.paidAt,
-    amount: snapshot.totalReceived ?? snapshot.amount,
-  }));
   demoProvider.fetchPayment = async (_credentials, paymentId) => {
     const snapshot = registered.get(paymentId);
     if (!snapshot) throw new Error(`Unexpected payment ${paymentId}`);
@@ -159,8 +152,8 @@ async function syncPayment(input: {
   registered.set(snapshot.paymentId, snapshot);
   wireDemoProvider();
   await ensureDemoCourierAccount();
-  const result = await syncCourierPayments(admin, 'demo');
-  if (!result.applied) throw new Error(`demo sync failed: ${JSON.stringify(result.failed)}`);
+  const result = await importCourierPayment(admin, { provider: 'demo', paymentId });
+  if (!result.verified) throw new Error(`demo payment import failed: ${result.message}`);
   const payment = await prisma.courierPayment.findUniqueOrThrow({
     where: { provider_paymentId: { provider: 'demo', paymentId } },
   });
@@ -198,7 +191,6 @@ describe('courier payment reconciliation money', () => {
   });
 
   afterEach(() => {
-    demoProvider.listPayments = originalDemoListPayments;
     demoProvider.fetchPayment = originalDemoFetchPayment;
   });
 

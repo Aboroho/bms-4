@@ -6,6 +6,7 @@ import { createProduct } from '@/features/catalogue/server';
 import { createOrder, recordCollectedAmount, setCourierStatusFromProvider } from '@/features/orders/server';
 import { withTransaction } from '@/lib/db-utils';
 import {
+  addOrdersToPaymentBatch,
   createPaymentBatch,
   deletePaymentBatch,
   getPaymentBatch,
@@ -300,6 +301,143 @@ describe('payment batch maintenance', () => {
     await expect(getPaymentBatch(foreignViewer, created.id)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(createPaymentBatch(viewer, batchInput([await deliveredOrder()]))).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(getPaymentBatch(await createUserContext(prisma, { storeIds: [storeId] }), created.id))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
+
+describe('payment batch order membership', () => {
+  it('adds a same-store eligible order with a fresh snapshot and refreshes the open accounting summary', async () => {
+    const first = await deliveredOrder();
+    const second = await deliveredOrder({ quantity: 2, amountPaid: '500.00' });
+    const created = await createPaymentBatch(admin, batchInput([first]));
+    const before = await getPaymentBatch(admin, created.id);
+    const accounting = await createAccountingBatch(admin, accountingInput([created.id]));
+
+    const added = await addOrdersToPaymentBatch(admin, { paymentBatchId: created.id, orderIds: [second] });
+    expect(added.orderIds).toEqual([second]);
+
+    const after = await getPaymentBatch(admin, created.id);
+    expect(after.orderCount).toBe(2);
+    const secondSnapshot = after.orders.find((order) => order.orderId === second)!;
+    expect(secondSnapshot.totalCollected.toFixed(2)).toBe('500.00');
+    expect(secondSnapshot.isStale).toBe(false);
+    expect(after.totalCollected.toFixed(2)).toBe(before.totalCollected.plus(secondSnapshot.totalCollected).toFixed(2));
+    expect(after.profitLossAmount.toFixed(2)).toBe(
+      after.orders.reduce((total, order) => total.plus(order.profitLoss), new Prisma.Decimal(0)).toFixed(2),
+    );
+    expect(after.isResolved).toBe(true);
+    expect(after.blockers).toEqual([]);
+
+    // The open parent summary follows the batch in the same transaction.
+    const refreshed = await getAccountingBatch(admin, accounting.id);
+    expect(refreshed.totalPaymentBatchProfitLoss.toFixed(2)).toBe(after.profitLossAmount.toFixed(2));
+    expect(refreshed.accountingStatus).toBe('NOT_ACCOUNTED');
+
+    const activity = await prisma.activityLog.findFirstOrThrow({ where: { action: 'PAYMENT_BATCH_ORDERS_ADDED' } });
+    expect(activity.entityId).toBe(created.id);
+    expect(activity.afterData).toMatchObject({ orderIds: [second] });
+  });
+
+  it('rejects an ineligible order, another store, and an order already in a batch', async () => {
+    const created = await createPaymentBatch(admin, batchInput([await deliveredOrder()]));
+    const incomplete = await pendingOrder();
+    await expect(addOrdersToPaymentBatch(admin, { paymentBatchId: created.id, orderIds: [incomplete] }))
+      .rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(await prisma.paymentBatchOrder.count({ where: { paymentBatchId: created.id } })).toBe(1);
+
+    const foreign = await deliveredOrder({ store: otherStoreId });
+    await expect(addOrdersToPaymentBatch(admin, { paymentBatchId: created.id, orderIds: [foreign] }))
+      .rejects.toThrowError(/belongs to another store/i);
+
+    const batched = await deliveredOrder();
+    await createPaymentBatch(admin, batchInput([batched]));
+    await expect(addOrdersToPaymentBatch(admin, { paymentBatchId: created.id, orderIds: [batched] }))
+      .rejects.toThrowError(/already in another payment batch/i);
+
+    // Re-adding an order that is already inside *this* batch is refused too.
+    const inside = (await getPaymentBatch(admin, created.id)).orders[0]!.orderId;
+    await expect(addOrdersToPaymentBatch(admin, { paymentBatchId: created.id, orderIds: [inside] }))
+      .rejects.toThrowError(/already in this payment batch/i);
+  });
+
+  it('re-adds a removed order with a fresh snapshot instead of restoring the deleted one', async () => {
+    const orderId = await deliveredOrder();
+    const created = await createPaymentBatch(admin, batchInput([orderId]));
+    const original = (await getPaymentBatch(admin, created.id)).orders[0]!;
+    expect(original.totalCollected.toFixed(2)).toBe('0.00');
+
+    await removeOrderFromPaymentBatch(admin, { paymentBatchId: created.id, orderId, reason: 'Picked the wrong order' });
+    expect(await prisma.paymentBatchOrder.count()).toBe(0);
+
+    // The order's money changes while it is outside the batch.
+    await recordCollectedAmount(admin, orderId, '260.00', 'Collected the balance');
+
+    await addOrdersToPaymentBatch(admin, { paymentBatchId: created.id, orderIds: [orderId] });
+    const readded = (await getPaymentBatch(admin, created.id)).orders[0]!;
+    expect(readded.id).not.toBe(original.id);
+    expect(readded.totalCollected.toFixed(2)).toBe('260.00');
+    expect(readded.isStale).toBe(false);
+    expect(readded.staleReason).toBeNull();
+    expect((await getPaymentBatch(admin, created.id)).totalCollected.toFixed(2)).toBe('260.00');
+  });
+
+  it('allows membership changes while the parent is open or absent and locks them once accounted', async () => {
+    const first = await deliveredOrder();
+    const created = await createPaymentBatch(admin, batchInput([first]));
+    const accounting = await createAccountingBatch(admin, accountingInput([created.id]));
+
+    // Open parent: still editable.
+    const second = await deliveredOrder();
+    await addOrdersToPaymentBatch(admin, { paymentBatchId: created.id, orderIds: [second] });
+    expect((await getPaymentBatch(admin, created.id)).orderCount).toBe(2);
+
+    await finalizeAccountingBatch(admin, { batchId: accounting.id });
+    const third = await deliveredOrder();
+    await expect(addOrdersToPaymentBatch(admin, { paymentBatchId: created.id, orderIds: [third] }))
+      .rejects.toThrowError(/closed accounting batch/i);
+    await expect(removeOrderFromPaymentBatch(admin, { paymentBatchId: created.id, orderId: second, reason: 'Try after closing' }))
+      .rejects.toThrowError(/closed accounting batch/i);
+    expect(await prisma.paymentBatchOrder.count()).toBe(2);
+
+    // Reopening restores editability, and so does a batch with no accounting batch at all.
+    await reopenAccountingBatch(admin, { batchId: accounting.id, reason: 'Late correction', confirmed: true });
+    await addOrdersToPaymentBatch(admin, { paymentBatchId: created.id, orderIds: [third] });
+    expect(await prisma.paymentBatchOrder.count()).toBe(3);
+
+    const loose = await createPaymentBatch(admin, batchInput([await deliveredOrder()]));
+    await addOrdersToPaymentBatch(admin, { paymentBatchId: loose.id, orderIds: [await deliveredOrder()] });
+    expect((await getPaymentBatch(admin, loose.id)).orderCount).toBe(2);
+  });
+
+  it('refuses the same order twice when two additions race', async () => {
+    const created = await createPaymentBatch(admin, batchInput([await deliveredOrder()]));
+    const target = await deliveredOrder();
+
+    const results = await Promise.allSettled([
+      addOrdersToPaymentBatch(admin, { paymentBatchId: created.id, orderIds: [target] }),
+      addOrdersToPaymentBatch(admin, { paymentBatchId: created.id, orderIds: [target] }),
+    ]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
+    expect(await prisma.paymentBatchOrder.count({ where: { orderId: target } })).toBe(1);
+    const batch = await getPaymentBatch(admin, created.id);
+    expect(batch.orderCount).toBe(2);
+    expect(batch.totalCollected.toFixed(2)).toBe(batch.orders.reduce((total, order) => total.plus(order.totalCollected), new Prisma.Decimal(0)).toFixed(2));
+  });
+
+  it('requires both the manage permission and access to the batch store', async () => {
+    const created = await createPaymentBatch(admin, batchInput([await deliveredOrder()]));
+    const candidate = await deliveredOrder();
+    const viewer = await createUserContext(prisma, { permissions: ['payments.batches.view'], storeIds: [storeId] });
+    await expect(addOrdersToPaymentBatch(viewer, { paymentBatchId: created.id, orderIds: [candidate] }))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const manager = await createUserContext(prisma, { permissions: ['payments.batches.manage'], storeIds: [storeId] });
+    await expect(addOrdersToPaymentBatch(manager, { paymentBatchId: created.id, orderIds: [candidate] })).resolves.toMatchObject({ orderIds: [candidate] });
+
+    const foreignManager = await createUserContext(prisma, { permissions: ['payments.batches.manage'], storeIds: [otherStoreId] });
+    const another = await deliveredOrder();
+    await expect(addOrdersToPaymentBatch(foreignManager, { paymentBatchId: created.id, orderIds: [another] }))
       .rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });

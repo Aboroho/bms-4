@@ -73,7 +73,26 @@ Order detail shows the courier tracking timeline lazily (loaded when the courier
 
 ## Payment reconciliation and ancillary capabilities
 
-Courier payment APIs return batch-level payment snapshots plus consignment rows and courier-specific deductions. The Payments service validates and normalizes those values, saves the latest unmatched consignment details with the payment, and creates order associations only for an exact provider-plus-consignment-ID match. Unmatched rows are review-only: they do not create local orders or enter order financial totals. Resync replaces the saved unmatched snapshot. The feature lives at **`/courier-payment`** (the internal module and its permission keys keep the `payments` name; old `/payments` links are permanently redirected).
+Payments are imported **one at a time by payment ID**. There is no bulk payment-list sync: staff enter a payment ID on `/courier-payment`, the service fetches that single payment from the provider, validates the response, and imports or reconciles only it. `listCourierPaymentSummaries` remains a provider capability for the courier reporting query, but no payment-list action uses it.
+
+For each payment the service saves the courier's payment-level snapshot and the consignment rows, keeps the latest unmatched consignment details for review, and creates order associations only for an exact provider-plus-consignment-ID match. Unmatched rows are review-only: they do not create local orders or enter order financial totals. Resync replaces the saved unmatched snapshot for that one payment. The feature lives at **`/courier-payment`** (the internal module and its permission keys keep the `payments` name; old `/payments` links are permanently redirected).
+
+### Payment-level figures versus order-level figures
+
+The detail page keeps two independent sets of numbers and never mixes them:
+
+| Figure | Shown as | Source |
+|---|---|---|
+| Courier collected | payment-level | the provider payment's `total_collected` |
+| Orders collected | order-level | Σ `totalCollected` of the matched orders' financial records |
+| Courier received | payment-level | the provider payment's `total_received` |
+| Orders received | order-level | Σ the matched `OrderPaymentAssociation` amounts |
+| Courier delivery charge | payment-level | the provider payment's `delivery_charge` |
+| Courier COD charge | payment-level | the provider payment's `cod_charge` |
+
+Payment-level figures are persisted on the `CourierPayment` (`apiTotalCollected`, `apiTotalReceived`, `deliveryCharge`, `codCharge`). Each one records where it came from in `metadata.paymentLevelSources`: `PAYMENT_API` (reported by the provider for the payment), `CONSIGNMENT_ROWS` (the documented fallback, used only when the payment field is absent and every consignment row in the same response carries the value), `CARRIED_FORWARD` (the provider omitted it this time, so the previously reported value is kept), or `NOT_REPORTED` (nothing to show). The detail page prints that label next to every figure.
+
+Missing is not zero: an omitted payment-level value stays `null` and renders as “Not reported” with its source, while a provider-reported `0` is stored and shown as `0.00`. Unmatched or removed consignments never reduce a payment-level figure, and matched-order sums are never substituted for a missing provider value. A resync whose response is incomplete is rejected (`PAYMENT_SNAPSHOT_INCOMPLETE`) and leaves the saved snapshot untouched.
 
 ### What one consignment's money means
 

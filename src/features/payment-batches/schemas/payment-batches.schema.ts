@@ -19,6 +19,11 @@ export const resyncPaymentBatchSchema = z.object({
   reason: reasonField.optional().nullable(),
 });
 
+export const addPaymentBatchOrdersSchema = z.object({
+  paymentBatchId: z.string().min(1),
+  orderIds,
+});
+
 export const removePaymentBatchOrderSchema = z.object({
   paymentBatchId: z.string().min(1),
   orderId: z.string().min(1),

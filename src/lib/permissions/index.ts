@@ -209,7 +209,7 @@ export const PERMISSIONS: PermissionDefinition[] = [
 
   // Payments
   { key: 'payments.view', label: 'View courier payments', group: 'Payments', adminOnly: false },
-  { key: 'payments.sync', label: 'Sync courier payments', group: 'Payments', adminOnly: false },
+  { key: 'payments.sync', label: 'Resync courier payments', group: 'Payments', adminOnly: false },
   { key: 'payments.create', label: 'Enter courier payment references', group: 'Payments', adminOnly: false },
   { key: 'payments.match', label: 'Match courier payments to orders', group: 'Payments', adminOnly: false },
   { key: 'payments.batches.view', label: 'View payment batches', group: 'Payment Batches', adminOnly: false },

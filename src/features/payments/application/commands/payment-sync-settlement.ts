@@ -12,7 +12,7 @@ import { isValidCourierConsignmentId } from '../queries/payment-summary';
 import { findPaymentBySnapshotId, recomputePaymentTotals, refreshCourierPaymentMatchCounts } from './payment-allocation';
 import type { UnmatchedPaymentReference } from '../queries/payment-reconciliation';
 import { preferredPaymentId, toPaymentStatus } from './payment-sync-normalize';
-import { matchConsignments, apiPaymentLevelCollectedTotal, apiPaymentLevelChargeTotal, validatePaymentSnapshot } from './payment-sync-snapshot';
+import { matchConsignments, apiPaymentLevelCollectedTotal, apiPaymentLevelChargeTotal, validatePaymentSnapshot, type PaymentLevelFigure, type PaymentLevelSource } from './payment-sync-snapshot';
 function toUnmatchedPaymentReference(consignment: CourierPaymentConsignment, reason: string): UnmatchedPaymentReference {
   // Unmatched consignments have no local order, so their COD charge is derived
   // from the courier's own collected amount and delivery charge — never read from
@@ -103,9 +103,50 @@ export async function applyProviderSnapshot(
   const paymentId = existing
     ? preferredPaymentId(providerId, existing.paymentId, snapshot.paymentId)
     : snapshot.paymentId;
-  const apiTotalCollected = apiPaymentLevelCollectedTotal(snapshot);
+  /*
+   * Payment-level figures come from the courier's payment detail, not from the
+   * orders this payment happens to match. Each one records where it came from so
+   * the UI can label it, and a figure the response does not report at all keeps
+   * the previously saved value instead of being wiped to zero by a thinner
+   * response.
+   */
+  const previous = existing
+    ? await tx.courierPayment.findUnique({
+        where: { id: existing.id },
+        select: {
+          apiTotalCollected: true,
+          deliveryCharge: true,
+          codCharge: true,
+          otherCharge: true,
+          returnCharge: true,
+          metadata: true,
+        },
+      })
+    : null;
+  const carryForward = (figure: PaymentLevelFigure, value: Prisma.Decimal | null | undefined): PaymentLevelFigure =>
+    figure.amount === null && value !== null && value !== undefined
+      ? { amount: money(value), source: 'CARRIED_FORWARD' }
+      : figure;
+  const collected = carryForward(apiPaymentLevelCollectedTotal(snapshot), previous?.apiTotalCollected);
+  const delivery = carryForward(apiPaymentLevelChargeTotal(snapshot, 'deliveryCharge'), previous?.deliveryCharge);
+  const cod = carryForward(apiPaymentLevelChargeTotal(snapshot, 'codCharge'), previous?.codCharge);
+  const other = carryForward(apiPaymentLevelChargeTotal(snapshot, 'otherCharge'), previous?.otherCharge);
+  const returns = carryForward(apiPaymentLevelChargeTotal(snapshot, 'returnCharge'), previous?.returnCharge);
+  const apiTotalCollected = collected.amount;
   const apiTotalReceived = money(dec(snapshot.totalReceived ?? snapshot.amount));
   const effectiveTotalReceived = apiTotalReceived;
+  const paymentLevelSources: Partial<Record<'collected' | 'received' | 'deliveryCharge' | 'codCharge' | 'otherCharge' | 'returnCharge', PaymentLevelSource>> = {
+    collected: collected.source ?? undefined,
+    // The adapter requires a documented payment-level total received.
+    received: 'PAYMENT_API',
+    deliveryCharge: delivery.source ?? undefined,
+    codCharge: cod.source ?? undefined,
+    otherCharge: other.source ?? undefined,
+    returnCharge: returns.source ?? undefined,
+  };
+  const previousMetadata = previous?.metadata && typeof previous.metadata === 'object' && !Array.isArray(previous.metadata)
+    ? (previous.metadata as Prisma.JsonObject)
+    : null;
   const data: Prisma.CourierPaymentUpdateInput = {
     paymentId,
     status: toPaymentStatus(snapshot.status),
@@ -119,14 +160,15 @@ export async function applyProviderSnapshot(
     apiTotalCollected,
     apiTotalReceived,
     totalOrderCount: snapshot.totalOrderCount ?? snapshot.consignments.length,
-    deliveryCharge: apiPaymentLevelChargeTotal(snapshot, 'deliveryCharge'),
-    codCharge: apiPaymentLevelChargeTotal(snapshot, 'codCharge'),
-    otherCharge: apiPaymentLevelChargeTotal(snapshot, 'otherCharge'),
-    returnCharge: apiPaymentLevelChargeTotal(snapshot, 'returnCharge'),
+    deliveryCharge: delivery.amount,
+    codCharge: cod.amount,
+    otherCharge: other.amount,
+    returnCharge: returns.amount,
     paidBills: snapshot.paidBills,
     dueBills: snapshot.dueBills ?? null,
     isVerified: true,
     verificationError: null,
+    metadata: { ...(previousMetadata ?? {}), paymentLevelSources } as Prisma.InputJsonValue,
   };
   const paymentSelect = { id: true, provider: true, paymentId: true, paidAt: true, createdAt: true } as const;
   const payment = existing

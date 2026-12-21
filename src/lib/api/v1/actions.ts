@@ -166,7 +166,6 @@ export const API_ACTIONS: Record<string, ApiActionHandler> = {
 
   'payments/record-courier-payment': Payments.recordCourierPaymentAction,
   'payments/unallocate': Payments.unallocatePaymentAction,
-  'payments/sync-provider': Payments.syncCourierPaymentsAction,
   'payments/import-provider-payment': Payments.importCourierPaymentAction,
   'payments/verify-provider-payment': Payments.verifyCourierPaymentAction,
   'payments/resync-provider-payment': Payments.resyncCourierPaymentAction,

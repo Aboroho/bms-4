@@ -78,7 +78,8 @@ describe('consignment money totals', () => {
       totalCollected: '999',
       consignments: [consignment('100'), consignment('50')],
     };
-    expect(apiPaymentLevelCollectedTotal(snapshot as never)!.toFixed(2)).toBe('999.00');
+    expect(apiPaymentLevelCollectedTotal(snapshot as never)).toMatchObject({ source: 'PAYMENT_API' });
+    expect(apiPaymentLevelCollectedTotal(snapshot as never).amount!.toFixed(2)).toBe('999.00');
   });
 
   it('falls back to the consignment sum when the payment-level total is absent', () => {
@@ -86,7 +87,8 @@ describe('consignment money totals', () => {
       totalCollected: null,
       consignments: [consignment('100'), consignment('50')],
     };
-    expect(apiPaymentLevelCollectedTotal(snapshot as never)!.toFixed(2)).toBe('150.00');
+    expect(apiPaymentLevelCollectedTotal(snapshot as never)).toMatchObject({ source: 'CONSIGNMENT_ROWS' });
+    expect(apiPaymentLevelCollectedTotal(snapshot as never).amount!.toFixed(2)).toBe('150.00');
   });
 
   it('stays null (never 0) when neither level reports the amount', () => {
@@ -95,8 +97,8 @@ describe('consignment money totals', () => {
       deliveryCharge: null,
       consignments: [consignment(null, { deliveryCharge: null }), consignment(null, { deliveryCharge: null })],
     };
-    expect(apiPaymentLevelCollectedTotal(snapshot as never)).toBeNull();
-    expect(apiPaymentLevelChargeTotal(snapshot as never, 'deliveryCharge')).toBeNull();
+    expect(apiPaymentLevelCollectedTotal(snapshot as never)).toEqual({ amount: null, source: null });
+    expect(apiPaymentLevelChargeTotal(snapshot as never, 'deliveryCharge')).toEqual({ amount: null, source: null });
   });
 
   it('falls back to consignment charge sums when the payment-level charge is absent', () => {
@@ -104,7 +106,7 @@ describe('consignment money totals', () => {
       deliveryCharge: null,
       consignments: [consignment('0', { deliveryCharge: '10' }), consignment('0', { deliveryCharge: '15' })],
     };
-    expect(apiPaymentLevelChargeTotal(snapshot as never, 'deliveryCharge')!.toFixed(2)).toBe('25.00');
+    expect(apiPaymentLevelChargeTotal(snapshot as never, 'deliveryCharge').amount!.toFixed(2)).toBe('25.00');
   });
 });
 

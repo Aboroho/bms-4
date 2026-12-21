@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { guardedAction } from '@/lib/action-guard';
 import {
+  addPaymentBatchOrdersSchema,
   createPaymentBatchSchema,
   deletePaymentBatchSchema,
   removePaymentBatchOrderSchema,
@@ -12,6 +13,7 @@ import {
 import { z } from 'zod';
 import { listEligiblePaymentBatchOrders } from '@/features/payment-batches/application/queries';
 import {
+  addOrdersToPaymentBatch,
   createPaymentBatch,
   deletePaymentBatch,
   removeOrderFromPaymentBatch,
@@ -50,6 +52,15 @@ export const resyncPaymentBatchAction = guardedAction(
   { permissions: ['payments.batches.manage'], schema: resyncPaymentBatchSchema, module: 'payment_batches', action: 'RESYNC', entityType: 'PaymentBatch' },
   async ({ input, user }) => {
     const result = await resyncPaymentBatch(user, input);
+    refresh(result.id);
+    return result;
+  },
+);
+
+export const addPaymentBatchOrdersAction = guardedAction(
+  { permissions: ['payments.batches.manage'], schema: addPaymentBatchOrdersSchema, module: 'payment_batches', action: 'ADD_ORDERS', entityType: 'PaymentBatch' },
+  async ({ input, user }) => {
+    const result = await addOrdersToPaymentBatch(user, input);
     refresh(result.id);
     return result;
   },

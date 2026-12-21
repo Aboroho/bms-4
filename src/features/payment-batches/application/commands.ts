@@ -16,6 +16,7 @@ import {
   summarizePaymentBatchOrders,
 } from '@/features/payment-batches/domain/payment-batch';
 import {
+  addPaymentBatchOrdersSchema,
   createPaymentBatchSchema,
   deletePaymentBatchSchema,
   removePaymentBatchOrderSchema,
@@ -262,6 +263,108 @@ export async function resyncPaymentBatch(user: SessionUser, raw: unknown): Promi
       afterData: { orderCount: rows.length },
     });
     return { id: batch.id, orderCount: rows.length, staleBefore };
+  });
+}
+
+/**
+ * Adds orders to an existing payment batch.
+ *
+ * The batch is locked first, so its accounting status and membership cannot
+ * change underneath the operation; orders are then locked in id order (the same
+ * order removal and creation use) and re-evaluated with the shared eligibility
+ * policy against their live financial records. Each new membership gets a fresh
+ * snapshot: a previously removed order comes back with today's numbers, not its
+ * old deleted row.
+ */
+export async function addOrdersToPaymentBatch(
+  user: SessionUser,
+  raw: unknown,
+): Promise<{ id: string; orderIds: string[]; orderCodes: string[] }> {
+  requirePaymentBatchPermission(user, 'payments.batches.manage');
+  const input = addPaymentBatchOrdersSchema.parse(raw);
+  return prisma.$transaction(async (tx) => {
+    const batch = await requireOpenBatch(tx, input.paymentBatchId);
+    if (!canAccessStore(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
+
+    const orderIds = [...input.orderIds].sort();
+    for (const orderId of orderIds) {
+      if (!(await lockOrderRow(tx, orderId))) throw new NotFoundError('Order');
+    }
+
+    const entries: Array<{ orderId: string; orderCode: string; snapshot: ReturnType<typeof buildPaymentBatchSnapshot> }> = [];
+    const failures: string[] = [];
+    for (const orderId of orderIds) {
+      const { order, financials, snapshot } = await snapshotOrder(tx, orderId);
+      const membership = order.paymentBatchOrder;
+      if (membership) {
+        failures.push(membership.paymentBatchId === batch.id
+          ? `Order ${order.code} is already in this payment batch.`
+          : `Order ${order.code} is already in another payment batch.`);
+        continue;
+      }
+      const eligibility = evaluatePaymentBatchEligibility({
+        code: order.code,
+        storeId: order.storeId,
+        targetStoreId: batch.storeId,
+        channel: order.channel,
+        lines: order.lines,
+        financials,
+        alreadyBatched: false,
+      });
+      if (!eligibility.eligible) {
+        failures.push(...eligibility.reasons);
+        continue;
+      }
+      entries.push({ orderId: order.id, orderCode: order.code, snapshot });
+    }
+    if (failures.length > 0) {
+      throw new ConflictError(`Some selected orders cannot be added to this batch. ${failures.join(' ')}`);
+    }
+
+    const now = new Date();
+    try {
+      for (const entry of entries) {
+        await tx.paymentBatchOrder.create({
+          data: {
+            paymentBatchId: batch.id,
+            orderId: entry.orderId,
+            orderCode: entry.orderCode,
+            totalCollected: entry.snapshot.totalCollected,
+            totalCharges: entry.snapshot.totalCharges,
+            netReceived: entry.snapshot.netReceived,
+            totalRefunds: entry.snapshot.totalRefunds,
+            productCost: entry.snapshot.productCost,
+            originalExchangedCost: entry.snapshot.originalExchangedCost,
+            profitLoss: entry.snapshot.profitLoss,
+            resolved: entry.snapshot.resolved,
+            breakdown: entry.snapshot.breakdown as unknown as Prisma.InputJsonValue,
+            snapshotAt: now,
+          },
+        });
+      }
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new ConflictError('One of the selected orders was added to another payment batch at the same time. Nothing was changed.');
+      }
+      throw error;
+    }
+
+    await tx.paymentBatch.update({
+      where: { id: batch.id },
+      data: { lastSyncedAt: now, lastSyncedById: user.id, lastSyncedByName: user.name },
+    });
+    await refreshPaymentBatchTotals(tx, batch.id);
+    if (batch.accountingBatchId) await refreshAccountingBatchSummary(tx, batch.accountingBatchId);
+    await recordActivity(tx, user, {
+      module: 'payment_batches',
+      action: 'PAYMENT_BATCH_ORDERS_ADDED',
+      entityType: 'PaymentBatch',
+      entityId: batch.id,
+      entityRef: batch.reference,
+      storeId: batch.storeId,
+      afterData: { orderIds: entries.map((entry) => entry.orderId), orderCodes: entries.map((entry) => entry.orderCode) },
+    });
+    return { id: batch.id, orderIds: entries.map((entry) => entry.orderId), orderCodes: entries.map((entry) => entry.orderCode) };
   });
 }
 

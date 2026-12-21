@@ -51,18 +51,21 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
   const canVerify = user.isAdministrator || user.permissions.has('payments.create');
   const canResync = user.isAdministrator || user.permissions.has('payments.sync');
 
-  const sumReported = (values: Array<Decimal | null>): { total: Decimal | null; complete: boolean } => {
-    const reported = values.filter((value): value is Decimal => value !== null);
-    if (reported.length === 0) return { total: null, complete: true };
-    return { total: money(sumMoney(reported)), complete: reported.length === values.length };
-  };
-  const collected = sumReported(matchedAssociations.map((association) => association.reconciliationDisplay.collected));
-  const netReceived = sumReported(matchedAssociations.map((association) => association.reconciliationDisplay.netReceived));
-  const deliveryCharge = sumReported(matchedAssociations.map((association) => association.reconciliationDisplay.deliveryCharge));
-  const codCharge = sumReported(matchedAssociations.map((association) => association.reconciliationDisplay.codCharge));
-  const otherCharge = sumReported(matchedAssociations.map((association) => money(association.financials.courierOtherCharges)));
-  const returnCharge = sumReported(matchedAssociations.map((association) => money(association.financials.courierReturnCharges)));
-  const chargeTotal = money(sumMoney([deliveryCharge.total, codCharge.total, otherCharge.total, returnCharge.total]));
+  /*
+   * Two different sources, deliberately kept apart:
+   *
+   *  - payment-level figures are what the courier API reported for the whole
+   *    payment and were saved with it (`payment.paymentLevel`);
+   *  - order-level figures are summed from the orders this payment is matched
+   *    to, using their own collection and charge records.
+   *
+   * Neither is used to fill in the other.
+   */
+  const paymentLevel = payment.paymentLevel;
+  const chargeFigures = [paymentLevel.deliveryCharge, paymentLevel.codCharge, paymentLevel.otherCharge, paymentLevel.returnCharge];
+  const reportedCharges = chargeFigures.filter((figure) => figure.amount !== null);
+  const chargeTotal = reportedCharges.length === 0 ? null : money(sumMoney(reportedCharges.map((figure) => figure.amount)));
+  const chargesIncomplete = reportedCharges.length < chargeFigures.length;
   const warnings = paymentWarnings({ ...payment, unmatchedOrderCount: unmatchedCount });
   const provisionalCount = matchedAssociations.filter((association) => association.reconciliationDisplay.deliveryProvisional).length;
 
@@ -119,41 +122,49 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
           title="Collected reconciliation"
           courierLabel="Courier collected"
           ordersLabel="Orders collected"
-          courierValue={collected.total}
+          courierValue={paymentLevel.collected.amount}
           ordersValue={payment.financialSummary.ordersCollected}
-          courierSource={collected.complete ? 'Courier API · per-consignment COD amount' : 'Courier API · some consignments not reported'}
+          courierSource={paymentLevel.collected.sourceLabel}
+          ordersSource="Matched orders · their collection records"
         />
         <ReconciliationCard
-          title="Net received reconciliation"
-          courierLabel="Courier net received"
+          title="Received reconciliation"
+          courierLabel="Courier received"
           ordersLabel="Orders received"
-          courierValue={netReceived.total}
+          courierValue={paymentLevel.received.amount}
           ordersValue={payment.financialSummary.ordersReceived}
-          courierSource={netReceived.complete ? 'Collected − delivery charge − COD charge' : 'Needs every consignment’s delivery and COD charge'}
+          courierSource={paymentLevel.received.sourceLabel}
+          ordersSource="Matched orders · receivable after their charges"
         />
         <Card>
           <CardHeader className="pb-1"><CardTitle className="text-xs font-medium uppercase text-muted-foreground">Courier charges</CardTitle></CardHeader>
           <CardContent className="space-y-1 text-xs">
             {([
-              ['Delivery charge', deliveryCharge, provisionalCount > 0 ? `${provisionalCount} provisional` : 'Courier API'],
-              ['COD charge', codCharge, '1% of (collected − delivery), rounded half-up'],
-              ['Other charge', otherCharge, 'Courier API'],
-              ['Return charge', returnCharge, 'Courier API'],
-            ] as Array<[string, { total: Decimal | null; complete: boolean }, string]>).map(([label, value, note]) => (
+              ['Courier delivery charge', paymentLevel.deliveryCharge],
+              ['Courier COD charge', paymentLevel.codCharge],
+              ['Other charge', paymentLevel.otherCharge],
+              ['Return charge', paymentLevel.returnCharge],
+            ] as Array<[string, { amount: Decimal | null; sourceLabel: string }]>).map(([label, figure]) => (
               <p key={label} className="flex justify-between gap-2">
                 <span className="text-muted-foreground">
                   {label}
-                  <span className="block text-xs">{note}</span>
+                  <span className="block text-xs">{figure.sourceLabel}</span>
                 </span>
-                <span className="tabular-nums">
-                  {value.total === null ? 'Not reported' : `${value.complete ? '' : '≥ '}${formatMoney(value.total)}`}
-                </span>
+                <span className="tabular-nums">{figure.amount === null ? 'Not reported' : formatMoney(figure.amount)}</span>
               </p>
             ))}
             <p className="flex justify-between border-t pt-1 font-medium">
-              <span>Total</span><span className="tabular-nums">{formatMoney(chargeTotal)}</span>
+              <span>Total reported</span>
+              <span className="tabular-nums">{chargeTotal === null ? 'Not reported' : `${chargesIncomplete ? '≥ ' : ''}${formatMoney(chargeTotal)}`}</span>
             </p>
-            <p className="text-xs text-muted-foreground">Only this payment&apos;s consignment charges are shown; a missing value is never treated as zero.</p>
+            <p className="text-xs text-muted-foreground">
+              These are the payment&apos;s own charges as the courier reported them, not a sum of matched orders; a missing fee is never treated as zero.
+            </p>
+            {provisionalCount > 0 ? (
+              <p className="text-xs text-warning">
+                {provisionalCount} matched order(s) carry a provisional manual delivery charge. That per-consignment entry does not change the courier&apos;s payment-level figure above.
+              </p>
+            ) : null}
           </CardContent>
         </Card>
         <Card>
@@ -169,6 +180,48 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
           </CardContent>
         </Card>
       </div>
+
+      <Card>
+        <CardHeader className="pb-1">
+          <CardTitle className="text-base">Where each figure comes from</CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow className="bg-muted/40 hover:bg-muted/40">
+                  <TableHead className="pl-6">Figure</TableHead>
+                  <TableHead>Source</TableHead>
+                  <TableHead>Reported as</TableHead>
+                  <TableHead className="pr-6 text-right">Value</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {([
+                  ['Courier collected', 'Payment-level courier API response', paymentLevel.collected.sourceLabel, paymentLevel.collected.amount],
+                  ['Orders collected', "Matching orders' financial records", 'Matched orders · their collection records', payment.financialSummary.ordersCollected],
+                  ['Courier received', 'Payment-level courier API response', paymentLevel.received.sourceLabel, paymentLevel.received.amount],
+                  ['Orders received', "Matching orders' financial records", 'Matched orders · receivable after their charges', payment.financialSummary.ordersReceived],
+                  ['Courier delivery charge', 'Payment-level courier API response', paymentLevel.deliveryCharge.sourceLabel, paymentLevel.deliveryCharge.amount],
+                  ['Courier COD charge', 'Payment-level courier API response', paymentLevel.codCharge.sourceLabel, paymentLevel.codCharge.amount],
+                ] as Array<[string, string, string, Decimal | null]>).map(([figure, source, reportedAs, value]) => (
+                  <TableRow key={figure}>
+                    <TableCell className="pl-6 text-sm font-medium">{figure}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground">{source}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground">{reportedAs}</TableCell>
+                    <TableCell className="pr-6 text-right tabular-nums">
+                      {value === null ? <span className="text-muted-foreground">Not reported</span> : formatMoney(value)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+          <p className="px-6 py-2 text-xs text-muted-foreground">
+            Payment-level figures are stored with the payment exactly as the courier reported them and never mixed with order totals. Order-level figures stay zero when nothing is matched, even if the courier reported a payment total.
+          </p>
+        </CardContent>
+      </Card>
 
       <Tabs id="match" defaultValue="matched" className="space-y-3">
         <TabsList aria-label="Courier payment orders">
@@ -458,6 +511,7 @@ function ReconciliationCard({
   courierValue,
   ordersValue,
   courierSource,
+  ordersSource,
 }: {
   title: string;
   courierLabel: string;
@@ -465,6 +519,7 @@ function ReconciliationCard({
   courierValue: Decimal | null;
   ordersValue: Decimal;
   courierSource: string;
+  ordersSource: string;
 }) {
   const difference = courierValue === null ? null : money(courierValue.minus(ordersValue));
   const differenceTone = difference === null
@@ -500,6 +555,7 @@ function ReconciliationCard({
           <span className="text-muted-foreground">{ordersLabel}</span>
           <span className="text-right font-semibold tabular-nums">{formatMoney(ordersValue)}</span>
         </div>
+        <p className="-mt-2 text-right text-xs text-muted-foreground">{ordersSource}</p>
         <div className="flex items-start justify-between gap-2 border-t pt-2">
           <span className="text-muted-foreground">Difference · courier − orders</span>
           <span className={`text-right font-semibold tabular-nums ${differenceTone}`}>{differenceText}</span>
