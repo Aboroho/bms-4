@@ -4,7 +4,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { ProductForm } from '@/features/catalogue/ui/components//product-form';
 import { getCatalogueOptions, getProductAttributeAssignments } from '@/features/catalogue/server';
 import { getProductDetail } from '@/features/catalogue/server';
-import { canEditCosts, costVisible } from '@/features/catalogue/shared';
+import { canEditCosts } from '@/features/catalogue/shared';
 import { loadOr404 } from '@/lib/not-found';
 import { activeSupplierOptions } from '@/features/suppliers/server';
 

@@ -139,7 +139,9 @@ export function ProductForm({
   const [images, setImages] = React.useState(initial.images);
   const [variantError, setVariantError] = React.useState<string | undefined>();
   /* Product-specific attribute image priority, keyed by attribute id. */
-  const [attributePriorities, setAttributePriorities] = React.useState<Record<string, number>>(initial.attributePriorities ?? {});
+  // Read-only here: the priority is edited from the product detail page's
+  // attribute-priority dialog, and the form must submit it unchanged.
+  const [attributePriorities] = React.useState<Record<string, number>>(initial.attributePriorities ?? {});
   const [specifications, setSpecifications] = React.useState<Array<{ label: string; value: string }>>(initial.specifications ?? []);
   const [tags, setTags] = React.useState(initial.tags ?? []);
   const [tagDraft, setTagDraft] = React.useState('');

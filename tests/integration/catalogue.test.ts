@@ -666,3 +666,118 @@ describe('current cost', () => {
     ).rejects.toThrow(/changed by another user/i);
   });
 });
+
+describe('focused pricing editors', () => {
+  /*
+   * The product form is not the only way prices change: the detail page has a
+   * base-price dialog and a per-variant dialog. Both write through the same
+   * projection, so a variant that inherits must move with the product and a
+   * variant that overrides must not.
+   */
+  const build = async () => {
+    const category = await createCategory(prisma);
+    const colour = await createAttribute(prisma, 'Colour', ['Black', 'Navy']);
+    const { id } = await createProduct(
+      user,
+      baseInput({
+        categoryId: category.id,
+        productType: 'VARIANT',
+        sellingPrice: '1000.00',
+        attributeIds: [colour.id],
+        variants: [
+          {
+            sku: unique('FP-OWN').toUpperCase(),
+            attributeValueIds: { [colour.id]: colour.values[0]!.id },
+            sellingPrice: '1200.00',
+            cost: null,
+            isActive: true,
+          },
+          {
+            sku: unique('FP-INHERIT').toUpperCase(),
+            attributeValueIds: { [colour.id]: colour.values[1]!.id },
+            sellingPrice: null,
+            cost: null,
+            isActive: true,
+          },
+        ],
+      }),
+    );
+    const items = await prisma.stockItem.findMany({
+      where: { productId: id },
+      select: { id: true, sku: true, sellingPrice: true, discountPrice: true, variantId: true },
+      orderBy: { sku: 'asc' },
+    });
+    return { id, items };
+  };
+
+  it('re-prices every inheriting variant when the product price changes', async () => {
+    const { id, items } = await build();
+    const own = items.find((item) => item.sku.startsWith('FP-OWN'))!;
+    const inheriting = items.find((item) => item.sku.startsWith('FP-INHERIT'))!;
+
+    await updateProductPricing(user, { productId: id, sellingPrice: '1500.00', discountPrice: '1300.00', reason: 'Season sale' });
+
+    const after = await prisma.stockItem.findMany({
+      where: { productId: id },
+      select: { id: true, sellingPrice: true, discountPrice: true },
+    });
+    const byId = new Map(after.map((row) => [row.id, row]));
+    // The override survives, and the inherited 1300 discount is not applied to it
+    // because a discount must undercut the price it would land on.
+    expect(byId.get(own.id)!.sellingPrice.toString()).toBe('1200');
+    expect(byId.get(own.id)!.discountPrice).toBeNull();
+    // The inheriting variant follows the product, discount included.
+    expect(byId.get(inheriting.id)!.sellingPrice.toString()).toBe('1500');
+    expect(byId.get(inheriting.id)!.discountPrice?.toString()).toBe('1300');
+  });
+
+  it('sets an override and clears it back to inheritance', async () => {
+    const { id, items } = await build();
+    const inheriting = items.find((item) => item.sku.startsWith('FP-INHERIT'))!;
+
+    await updateVariantPricing(user, {
+      productId: id,
+      variantId: inheriting.variantId!,
+      sellingPrice: '1400.00',
+      discountPrice: null,
+      discountDisabled: true,
+      reason: 'This colour never goes on sale',
+    });
+    const overriding = await prisma.stockItem.findUniqueOrThrow({ where: { id: inheriting.id } });
+    expect(overriding.sellingPrice.toString()).toBe('1400');
+    expect(overriding.discountPrice).toBeNull();
+
+    await updateVariantPricing(user, {
+      productId: id,
+      variantId: inheriting.variantId!,
+      sellingPrice: null,
+      discountPrice: null,
+      discountDisabled: false,
+      reason: 'Back to the product price',
+    });
+    const inherited = await prisma.stockItem.findUniqueOrThrow({ where: { id: inheriting.id } });
+    expect(inherited.sellingPrice.toString()).toBe('1000');
+    // The variant row keeps nulls, so "inherit" stays visible.
+    const variant = await prisma.productVariant.findUniqueOrThrow({ where: { id: inheriting.variantId! } });
+    expect(variant.sellingPrice).toBeNull();
+    expect(variant.discountDisabled).toBe(false);
+  });
+
+  it('refuses a variant discount that does not undercut its own selling price', async () => {
+    const { id, items } = await build();
+    const own = items.find((item) => item.sku.startsWith('FP-OWN'))!;
+    await expect(
+      updateVariantPricing(user, {
+        productId: id,
+        variantId: own.variantId!,
+        sellingPrice: '1200.00',
+        discountPrice: '1200.00',
+        discountDisabled: false,
+        reason: 'Trying an equal discount',
+      }),
+    ).rejects.toThrow(/lower than the selling price/i);
+    const unchanged = await prisma.stockItem.findUniqueOrThrow({ where: { id: own.id } });
+    expect(unchanged.sellingPrice.toString()).toBe('1200');
+    expect(unchanged.discountPrice).toBeNull();
+  });
+});

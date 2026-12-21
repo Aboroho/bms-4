@@ -55,9 +55,6 @@ async function openRoute(page: Page, path: string, heading: RegExp) {
   await expect(page.locator('main').getByRole('heading', { name: heading }).first()).toBeVisible();
 }
 
-/** Every element that is allowed to scroll sideways on purpose. */
-const SCROLL_CONTAINER_SELECTOR = '.scrollbar-table, .overflow-x-auto, [role="tablist"], pre';
-
 test.describe('@responsive layout geometry', () => {
   test.beforeAll(async ({ browser }) => {
     test.setTimeout(180_000);

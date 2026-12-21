@@ -1,6 +1,5 @@
 import 'server-only';
 
-import { Prisma } from '@prisma/client';
 import { withTransaction } from '@/lib/db-utils';
 import { recordActivity } from '@/lib/activity';
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';

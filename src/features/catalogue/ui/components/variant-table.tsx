@@ -82,13 +82,10 @@ export function VariantTable({
             <TableRow className="bg-muted/40 hover:bg-muted/40">
               <TableHead className="w-8" />
               <TableHead>Variant</TableHead>
-              <TableHead>SKU</TableHead>
-              <TableHead>Barcode</TableHead>
-              <TableHead className="text-right">List</TableHead>
-              <TableHead className="text-right">Sells at</TableHead>
-              <TableHead className="text-right">Price source</TableHead>
-              {showCosts ? <TableHead className="text-right">Cost</TableHead> : null}
-              <TableHead className="text-right">Stock</TableHead>
+              <TableHead className="whitespace-nowrap">SKU / barcode</TableHead>
+              <TableHead className="whitespace-nowrap text-right">Sells at</TableHead>
+              {showCosts ? <TableHead className="whitespace-nowrap text-right">Cost</TableHead> : null}
+              <TableHead className="whitespace-nowrap text-right">Stock</TableHead>
               {canEdit ? <TableHead className="text-right">Actions</TableHead> : null}
             </TableRow>
           </TableHeader>
@@ -113,24 +110,33 @@ export function VariantTable({
                         <Package className="size-3.5" aria-hidden />
                       </span>
                     )}
-                    <span className="font-medium">{variant.label}</span>
+                    <div className="min-w-0">
+                      <p className="whitespace-nowrap font-medium">{variant.label}</p>
+                      {/* Where the price comes from stays visible, just not in a
+                          column of its own: the table has to fit the card. */}
+                      <p className="whitespace-nowrap text-xs text-muted-foreground">{sourceLabel(variant)}</p>
+                    </div>
                     {!variant.isActive ? <Badge variant="muted">Inactive</Badge> : null}
                   </div>
                 </TableCell>
-                <TableCell className="font-mono text-xs">{variant.sku}</TableCell>
-                <TableCell className="font-mono text-xs tabular-nums">{variant.barcode ?? '—'}</TableCell>
-                <TableCell className="text-right tabular-nums">{formatMoney(variant.listPrice)}</TableCell>
-                <TableCell className="text-right tabular-nums">
+                {/*
+                  * A SKU is an identifier, not prose: wrapping it over four lines
+                  * made the column unreadable, while its own column plus a barcode
+                  * column pushed cost and actions off the card. Both live here now,
+                  * and the list price is the struck-through figure under "Sells at".
+                  */}
+                <TableCell className="whitespace-nowrap font-mono text-xs">
+                  <div>{variant.sku}</div>
+                  <div className="text-muted-foreground tabular-nums">{variant.barcode ?? 'No barcode'}</div>
+                </TableCell>
+                <TableCell className="whitespace-nowrap text-right tabular-nums">
                   <span className="font-medium">{formatMoney(variant.effectiveDiscount ?? variant.effectiveSelling)}</span>
                   {variant.effectiveDiscount ? (
-                    <span className="ml-1 text-xs text-muted-foreground line-through">{formatMoney(variant.effectiveSelling)}</span>
+                    <span className="ml-1 whitespace-nowrap text-xs text-muted-foreground line-through">{formatMoney(variant.effectiveSelling)}</span>
                   ) : null}
                 </TableCell>
-                <TableCell className="text-right">
-                  <Badge variant="outline">{sourceLabel(variant)}</Badge>
-                </TableCell>
                 {showCosts ? (
-                  <TableCell className="text-right">
+                  <TableCell className="whitespace-nowrap text-right">
                     <span className="inline-flex items-center gap-1 tabular-nums">
                       {formatMoney(variant.cost)}
                       {canEditCosts && variant.stockItemId ? (
@@ -144,7 +150,7 @@ export function VariantTable({
                     </span>
                   </TableCell>
                 ) : null}
-                <TableCell className="text-right tabular-nums">{variant.stock}</TableCell>
+                <TableCell className="whitespace-nowrap text-right tabular-nums">{variant.stock}</TableCell>
                 {canEdit ? (
                   <TableCell className="text-right">
                     <VariantPricingDialog productId={productId} variant={toDialogVariant(variant)} />
