@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { seededIdentity, signIn } from '../helpers/auth';
 import { ensureRegularProduct, grantOpeningStock, ensureDemoCourierAccount } from '../helpers/fixtures';
 import { one, seedStoresDb } from '../helpers/db';
-import { createShippingOrder, changeOrderStatusViaUi } from '../helpers/ui';
+import { createShippingOrder, changeOrderStatusViaUi, openOrderSection } from '../helpers/ui';
 
 /**
  * Courier booking runs against a DEVELOPMENT-mode server (see header of this
@@ -30,7 +30,7 @@ test.describe('Courier booking (demo provider)', () => {
     await changeOrderStatusViaUi(page, 'Confirmed');
 
     // Booking is only offered from Confirmed onward (canBookNow).
-    await page.getByRole('tab', { name: /customer & courier/i }).click();
+    await openOrderSection(page, /customer & courier/i);
     const sendButton = page.getByRole('button', { name: /send to courier/i });
     await expect(sendButton).toBeVisible({ timeout: 10_000 });
 
@@ -68,7 +68,7 @@ test.describe('Courier booking (demo provider)', () => {
     // UI shows the booked consignment with its tracking code, and the header
     // reflects the derived Ready-to-dispatch state after a reload.
     await page.reload();
-    await page.getByRole('tab', { name: /customer & courier/i }).click();
+    await openOrderSection(page, /customer & courier/i);
     await expect(page.getByText(consignment!.trackingcode!)).toBeVisible();
     // The badge renders as "Ready TO Dispatch".
     await expect(page.getByText(/ready to dispatch/i).first()).toBeVisible();

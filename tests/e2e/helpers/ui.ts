@@ -125,6 +125,29 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/**
+ * Opens one section of the order detail page on either layout.
+ *
+ * From `sm` up the sections are a tab strip; on a phone the same sections are
+ * behind a labelled "Choose an order section" picker, and the tab strip is
+ * still in the DOM but `display: none`. A test that only clicks a tab therefore
+ * hangs on the mobile project, so this helper asks the layout what it offers.
+ */
+export async function openOrderSection(page: Page, name: RegExp): Promise<void> {
+  const tab = page.getByRole('tab', { name });
+  if (await tab.first().isVisible().catch(() => false)) {
+    await tab.first().click();
+    return;
+  }
+  const picker = page.getByLabel(/choose an order section/i);
+  await expect(picker).toBeVisible();
+  await picker.click();
+  const option = page.getByRole('option', { name }).first();
+  await expect(option).toBeVisible();
+  await option.click();
+  await expect(picker).toHaveAttribute('aria-expanded', 'false');
+}
+
 /** Full shipping-order creation; returns the order id from the URL. */
 export async function createShippingOrder(page: Page, input: ShippingOrderInput): Promise<string> {
   await page.goto('/orders/new');

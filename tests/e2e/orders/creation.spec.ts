@@ -184,9 +184,13 @@ test('double-submitting the create form yields exactly one order @orders @idempo
   await submit.click({ noWaitAfter: true }).catch(() => undefined);
   await submit.click({ noWaitAfter: true }).catch(() => undefined);
   try {
-    // `commit` fires as soon as the navigation starts, so a slow first render does
-    // not read as "the form never submitted".
-    await page.waitForURL(/\/orders\/(?!new)[a-z0-9]{15,}/i, { timeout: 120_000, waitUntil: 'commit' });
+    /*
+     * `toHaveURL` polls the address bar. `waitForURL(..., waitUntil: 'commit')`
+     * only completes on a document navigation, and the create flow is a
+     * same-document App Router transition: the URL could already be the new
+     * order while the wait sat there until the test timed out.
+     */
+    await expect(page).toHaveURL(/\/orders\/(?!new)[a-z0-9]{15,}/i, { timeout: 120_000 });
   } catch (error) {
     const body = (await page.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 300);
     throw new Error(`the form never navigated to the new order (url=${page.url()}, body=${body})`, { cause: error });
