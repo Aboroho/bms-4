@@ -2,8 +2,11 @@ import 'server-only';
 
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
+import { ForbiddenError } from '@/lib/errors';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
-import { getAvailability } from '@/features/inventory/server';
+import { getAvailability, getAvailabilityForStores } from '@/features/inventory/server';
+import { resolveStoreScopes } from '@/lib/auth/store-scopes';
+import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * Order product picker data (spec 7.4 C).
@@ -297,5 +300,51 @@ export async function pickerAvailability(stockItemIds: string[], storeId: string
   if (!storeId) return result;
   const availability = await getAvailability(storeId, stockItemIds);
   for (const id of stockItemIds) result[id] = availability.get(id)?.available ?? 0;
+  return result;
+}
+
+/** Availability for one stock item in both scopes the order picker reports. */
+export type PickerStockScope = {
+  /** AVAILABLE in the currently selected order-creation store only. */
+  store: number;
+  /** AVAILABLE across the deduplicated order-creation + stock-visibility union. */
+  visible: number;
+};
+
+/**
+ * Two availability figures per stock item for the order picker.
+ *
+ * The first number is the selected store alone — deliberately NOT the sum of
+ * every order-creation store, because that is the shelf the goods will be
+ * picked from. The second is the combined visible scope the user is permitted
+ * to draw from. Both are resolved and authorized on the server; only AVAILABLE
+ * counts as fulfillable, so booked, in-air and incoming transit never inflate
+ * either figure.
+ */
+export async function pickerStockScopes(
+  user: SessionUser,
+  stockItemIds: string[],
+  storeId: string | null,
+): Promise<Record<string, PickerStockScope>> {
+  const ids = [...new Set(stockItemIds.filter(Boolean))];
+  const result: Record<string, PickerStockScope> = {};
+  if (ids.length === 0) return result;
+  for (const id of ids) result[id] = { store: 0, visible: 0 };
+
+  const scopes = await resolveStoreScopes(user);
+  if (storeId) {
+    // The selected store must be one this user may actually take orders from.
+    if (!scopes.orderStoreIds.includes(storeId)) {
+      throw new ForbiddenError('You are not assigned to that store for order creation.');
+    }
+    const lookup = await getAvailability(storeId, ids);
+    for (const id of ids) result[id]!.store = lookup.get(id)?.available ?? 0;
+  }
+  if (scopes.visibleStoreIds.length > 0) {
+    const lookup = await getAvailabilityForStores(scopes.visibleStoreIds, ids);
+    for (const scopeStoreId of scopes.visibleStoreIds) {
+      for (const id of ids) result[id]!.visible += lookup.get(scopeStoreId, id).available;
+    }
+  }
   return result;
 }

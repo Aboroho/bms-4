@@ -70,6 +70,24 @@ describe('permission catalogue', () => {
     expect(hasRackLink(['inventory.view'], '/inventory/racks')).toBe(false);
   });
 
+  it('defines the Stock page as its own non-admin Inventory permission', () => {
+    expect(PERMISSIONS.find((permission) => permission.key === 'inventory.stock.view')).toMatchObject({
+      label: 'View Stock',
+      group: 'Inventory',
+      adminOnly: false,
+    });
+    expect(ALL_PERMISSION_KEYS).toContain('inventory.stock.view');
+  });
+
+  it('shows the Stock link only to holders of inventory.stock.view, independently of inventory.view', () => {
+    const hasLink = (permissions: string[], href: string) =>
+      visibleGroups(permissions, false).flatMap((group) => group.items).some((item) => item.href === href);
+    expect(hasLink(['inventory.stock.view'], '/stock')).toBe(true);
+    expect(hasLink(['inventory.view'], '/stock')).toBe(false);
+    expect(hasLink(['inventory.stock.view'], '/inventory')).toBe(false);
+    expect(hasLink(['inventory.view'], '/inventory')).toBe(true);
+  });
+
   it('evaluates permission sets and arrays', () => {
     const set = new Set(['orders.view', 'orders.create'] as const) as Set<'orders.view' | 'orders.create'>;
     expect(hasPermission(set, 'orders.view')).toBe(true);

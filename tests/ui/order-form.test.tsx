@@ -37,7 +37,7 @@ vi.mock('@/features/orders/server/actions', () => ({
 }));
 
 vi.mock('@/features/orders/server/picker.actions', () => ({
-  orderPickerAvailabilityAction: vi.fn(async () => ({ ok: true, data: {} })),
+  orderPickerStockScopesAction: vi.fn(async () => ({ ok: true, data: {} })),
 }));
 
 vi.mock('@/features/customers/server/actions', () => ({

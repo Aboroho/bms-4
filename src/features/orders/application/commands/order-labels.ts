@@ -127,6 +127,40 @@ export async function removeSystemOrderLabel(tx: Tx, input: { orderId: string; t
   });
 }
 
+/**
+ * The single system label an operator may dismiss by hand.
+ *
+ * It is raised automatically when another permitted store can cover a
+ * selected-store shortage, and it is removed through this command only — the
+ * generic manual-label removal still refuses every system label, so no other
+ * system annotation becomes deletable by accident. Removing it changes no
+ * status and moves no stock: the order stays On hold until staff run the
+ * normal workflow.
+ */
+export const STORE_TRANSFER_REQUESTED_LABEL = 'Store transfer requested';
+
+export async function removeStoreTransferRequestedLabel(
+  user: SessionUser,
+  input: { orderId: string },
+): Promise<{ removed: boolean }> {
+  requireManualOrderLabelPermission(user);
+  return withTransaction(async (tx) => {
+    const order = await tx.order.findUnique({ where: { id: input.orderId }, select: { id: true, code: true, storeId: true } });
+    if (!order) throw new NotFoundError('Order');
+    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    const existing = await tx.orderLabel.findUnique({
+      where: {
+        orderId_normalizedText: { orderId: order.id, normalizedText: normalizeOrderLabelText(STORE_TRANSFER_REQUESTED_LABEL) },
+      },
+    });
+    // Idempotent: absent, already removed, or a manual label that merely reads
+    // the same all mean "nothing to do" rather than an error.
+    if (!existing || existing.source !== 'SYSTEM') return { removed: false };
+    await removeSystemOrderLabel(tx, { orderId: order.id, text: STORE_TRANSFER_REQUESTED_LABEL });
+    return { removed: true };
+  });
+}
+
 function requireManualOrderLabelPermission(user: SessionUser): void {
   if (!user.isAdministrator && !user.permissions.has('orders.labels.manage')) {
     throw new ForbiddenError('You need the "orders.labels.manage" permission to manage manual order labels.');

@@ -2,7 +2,7 @@
 
 import { requirePermission } from '@/lib/auth/session';
 import { ok, toActionResult, type ActionResult } from '@/lib/errors';
-import { listOrderPickerProducts, orderPickerProduct, pickerAvailability, type PickerProduct } from '@/features/orders/application/queries/picker';
+import { listOrderPickerProducts, orderPickerProduct, pickerAvailability, pickerStockScopes, type PickerProduct, type PickerStockScope } from '@/features/orders/application/queries/picker';
 
 /** Paginated base-product search for the order picker (spec 7.4 C). */
 export async function searchOrderProductsAction(
@@ -49,6 +49,28 @@ export async function orderPickerAvailabilityAction(input: unknown): Promise<Act
     const ids = Array.isArray(payload.stockItemIds) ? payload.stockItemIds.filter((id): id is string => typeof id === 'string').slice(0, 200) : [];
     const storeId = typeof payload.storeId === 'string' && payload.storeId ? payload.storeId : null;
     return ok(await pickerAvailability(ids, storeId));
+  } catch (error) {
+    return toActionResult(error);
+  }
+}
+
+/**
+ * Both availability figures for the order picker: the selected store alone and
+ * the combined visible scope. The store is validated against the user's
+ * order-creation assignment and the union is resolved server-side, so the
+ * client can never widen either scope.
+ */
+export async function orderPickerStockScopesAction(
+  input: unknown,
+): Promise<ActionResult<Record<string, PickerStockScope>>> {
+  try {
+    const user = await requirePermission('products.view', 'orders.create');
+    const payload = (input ?? {}) as { stockItemIds?: unknown; storeId?: unknown };
+    const ids = Array.isArray(payload.stockItemIds)
+      ? payload.stockItemIds.filter((id): id is string => typeof id === 'string').slice(0, 200)
+      : [];
+    const storeId = typeof payload.storeId === 'string' && payload.storeId ? payload.storeId : null;
+    return ok(await pickerStockScopes(user, ids, storeId));
   } catch (error) {
     return toActionResult(error);
   }

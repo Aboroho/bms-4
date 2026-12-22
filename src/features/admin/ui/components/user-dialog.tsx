@@ -26,6 +26,8 @@ export type EditableUser = {
   roleId: string;
   isActive: boolean;
   storeIds: string[];
+  orderStoreIds: string[];
+  stockViewStoreIds: string[];
 };
 
 /**
@@ -51,14 +53,19 @@ export function UserDialog({
   const [phone, setPhone] = React.useState(user?.phone ?? '');
   const [roleId, setRoleId] = React.useState(user?.roleId ?? roles.find((role) => !role.isAdministrator)?.id ?? roles[0]?.id ?? '');
   const [storeIds, setStoreIds] = React.useState<string[]>(user?.storeIds ?? stores.map((store) => store.id));
+  const [orderStoreIds, setOrderStoreIds] = React.useState<string[]>(user?.orderStoreIds ?? stores.map((store) => store.id));
+  const [stockViewStoreIds, setStockViewStoreIds] = React.useState<string[]>(user?.stockViewStoreIds ?? stores.map((store) => store.id));
   const [password, setPassword] = React.useState('');
   const [isActive, setIsActive] = React.useState(user?.isActive ?? true);
   const [mustChange, setMustChange] = React.useState(true);
   const [pending, startTransition] = React.useTransition();
 
-  const toggleStore = (storeId: string) => {
-    setStoreIds((current) => (current.includes(storeId) ? current.filter((id) => id !== storeId) : [...current, storeId]));
+  const toggle = (setter: React.Dispatch<React.SetStateAction<string[]>>) => (storeId: string) => {
+    setter((current) => (current.includes(storeId) ? current.filter((id) => id !== storeId) : [...current, storeId]));
   };
+  const toggleStore = toggle(setStoreIds);
+  const toggleOrderStore = toggle(setOrderStoreIds);
+  const toggleStockViewStore = toggle(setStockViewStoreIds);
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -72,11 +79,13 @@ export function UserDialog({
               phone,
               roleId,
               storeIds,
+              orderStoreIds,
+              stockViewStoreIds,
               primaryStoreId: storeIds[0] ?? null,
               password,
               mustChangePassword: mustChange,
             })
-          : await updateUserAction({ userId: user!.id, name, phone, roleId, storeIds, isActive });
+          : await updateUserAction({ userId: user!.id, name, phone, roleId, storeIds, orderStoreIds, stockViewStoreIds, isActive });
       if (result.ok) {
         toast.success(mode === 'create' ? 'Staff account created.' : 'Staff account updated.');
         setOpen(false);
@@ -186,6 +195,22 @@ export function UserDialog({
               </div>
               <p className="text-xs text-muted-foreground">Leave all unchecked for administrators who only use the all-stores view.</p>
             </div>
+            <StoreScopeField
+              id="staff-order-stores"
+              label="Stores for order creation"
+              hint="The stores this person may take customer orders from. Nothing else in the app uses this list."
+              stores={stores}
+              selected={orderStoreIds}
+              onToggle={toggleOrderStore}
+            />
+            <StoreScopeField
+              id="staff-stock-view-stores"
+              label="Stores for stock visibility"
+              hint="The stores whose stock this person can read on the Stock page and inside the order picker."
+              stores={stores}
+              selected={stockViewStoreIds}
+              onToggle={toggleStockViewStore}
+            />
             {mode === 'create' ? (
               <>
                 <div className="space-y-1.5">
@@ -207,6 +232,42 @@ export function UserDialog({
         </form>
       </ResponsiveDialog>
     </>
+  );
+}
+
+/**
+ * One of the two independent store assignments. Kept as a checklist (rather
+ * than a multi-select) because the general store access control above already
+ * works that way and a person can work across several branches.
+ */
+function StoreScopeField({
+  id,
+  label,
+  hint,
+  stores,
+  selected,
+  onToggle,
+}: {
+  id: string;
+  label: string;
+  hint: string;
+  stores: StoreOption[];
+  selected: string[];
+  onToggle: (storeId: string) => void;
+}) {
+  return (
+    <div className="space-y-1.5 sm:col-span-2">
+      <Label htmlFor={id}>{label}</Label>
+      <div className="grid gap-1 rounded-md border p-2 sm:grid-cols-2">
+        {stores.map((store) => (
+          <label key={store.id} className="flex items-center gap-2 text-sm">
+            <Checkbox checked={selected.includes(store.id)} onCheckedChange={() => onToggle(store.id)} />
+            {store.name}
+          </label>
+        ))}
+      </div>
+      <p className="text-xs text-muted-foreground">{hint}</p>
+    </div>
   );
 }
 

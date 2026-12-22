@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import type { OrderLineStatus } from '@prisma/client';
 import { type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
-import { ValidationError } from '@/lib/errors';
+import { ForbiddenError, ValidationError } from '@/lib/errors';
 import { nextDocumentNumber } from '@/lib/documents';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
@@ -12,7 +12,8 @@ import { businessDateKey, parseBusinessDate } from '@/lib/dates';
 import { isFutureBusinessDate, synchronizeHoldUntilNote } from '@/features/orders/domain/hold-until';
 import { normalizePhone } from '@/lib/validation/phone';
 import { canonicalDistrict } from '@/lib/geo/bd-locations';
-import { getAvailability } from '@/features/inventory/server';
+import { resolveStoreScopes } from '@/lib/auth/store-scopes';
+import { upsertSystemOrderLabel } from '@/features/orders/application/commands/order-labels';
 import { priceOrder } from '@/features/orders/domain/pricing';
 import { deriveOrderStatus } from '@/features/orders/domain/status';
 import { recalculateOrderFinancials, recordOrderCollection, syncOrderCollectable } from '@/features/financials/server';
@@ -51,6 +52,15 @@ export async function createOrder(
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'order.create');
     const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, name: true } });
     if (!store || !store.isActive) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
+    /*
+     * The store has to be one this user may take orders from. The general
+     * UserStore scope is deliberately not consulted: it drives inventory,
+     * purchases and transfers, not order creation.
+     */
+    const scopes = await resolveStoreScopes(user);
+    if (!scopes.orderStoreIds.includes(input.storeId)) {
+      throw new ForbiddenError('You are not assigned to that store for order creation.');
+    }
 
     if (new Set(input.lines.map((line) => line.stockItemId)).size !== input.lines.length) {
       throw new ValidationError('The same item appears twice. Combine quantities into one line.', { lines: ['Duplicate item'] });
@@ -146,10 +156,41 @@ export async function createOrder(
      * deliberate On hold: the user asked to park the order, so it opens On hold
      * even when it is short (and still reserves nothing).
      */
-    const availability = await getAvailability(input.storeId, input.lines.map((line) => line.stockItemId));
+    /*
+     * §9: availability is recalculated here, inside the transaction, from the
+     * two scopes that matter — the selected store alone, and the deduplicated
+     * union of every store this user may draw from. Nothing the client sent is
+     * trusted, and the union never widens through the general UserStore scope.
+     */
+    const lineItemIds = input.lines.map((line) => line.stockItemId);
+    const [selectedRows, visibleRows] = await Promise.all([
+      tx.inventoryBalance.findMany({
+        where: { stockItemId: { in: lineItemIds }, storeId: input.storeId, bucket: 'AVAILABLE' },
+        select: { stockItemId: true, quantity: true },
+      }),
+      scopes.visibleStoreIds.length > 0
+        ? tx.inventoryBalance.findMany({
+            where: { stockItemId: { in: lineItemIds }, storeId: { in: scopes.visibleStoreIds }, bucket: 'AVAILABLE' },
+            select: { stockItemId: true, quantity: true },
+          })
+        : Promise.resolve([]),
+    ]);
+    const selectedAvailable = new Map<string, number>();
+    for (const row of selectedRows) selectedAvailable.set(row.stockItemId, row.quantity);
+    const visibleAvailable = new Map<string, number>();
+    for (const row of visibleRows) {
+      visibleAvailable.set(row.stockItemId, (visibleAvailable.get(row.stockItemId) ?? 0) + row.quantity);
+    }
     const shortLines = inStore
       ? []
-      : input.lines.filter((line) => line.quantity > (availability.get(line.stockItemId)?.available ?? 0));
+      : input.lines.filter((line) => line.quantity > (selectedAvailable.get(line.stockItemId) ?? 0));
+    const combinedShortLines = inStore
+      ? []
+      : input.lines.filter((line) => line.quantity > (visibleAvailable.get(line.stockItemId) ?? 0));
+    const anyShort = shortLines.length > 0;
+    const anyCombinedShort = combinedShortLines.length > 0;
+    const explicitStatus = input.initialStatus ?? 'PENDING';
+
     const requestedStatus: OrderLineStatus = inStore
       ? 'DELIVERED'
       : initialStatus === 'ON_HOLD'
@@ -157,8 +198,30 @@ export async function createOrder(
         : initialStatus === 'PRE_ORDER'
           ? 'PRE_ORDER'
           : 'PENDING';
-    const keepPaused = initialStatus === 'ON_HOLD' || initialStatus === 'PRE_ORDER';
-    const lineStatus: OrderLineStatus = shortLines.length > 0 && !keepPaused ? 'PRE_ORDER' : requestedStatus;
+
+    /*
+     * Whole-order default (spec 9.2). All initial lines share one status:
+     *   - nothing short            -> the existing default, unchanged
+     *   - short here, coverable    -> On hold + "Store transfer requested"
+     *   - short everywhere visible -> Pre-order, and no transfer label, because
+     *     a transfer from another permitted store would not help
+     * An explicit Pre-order always stays a Pre-order with no label, and an
+     * explicit On hold keeps the existing On hold rules.
+     */
+    let lineStatus: OrderLineStatus;
+    let transferRequested = false;
+    if (inStore) {
+      lineStatus = 'DELIVERED';
+    } else if (!anyShort) {
+      lineStatus = requestedStatus;
+    } else if (explicitStatus === 'PRE_ORDER') {
+      lineStatus = 'PRE_ORDER';
+    } else if (anyCombinedShort) {
+      lineStatus = explicitStatus === 'ON_HOLD' ? 'ON_HOLD' : 'PRE_ORDER';
+    } else {
+      lineStatus = 'ON_HOLD';
+      transferRequested = true;
+    }
     const status = deriveOrderStatus(input.lines.map((line) => ({ status: lineStatus, quantity: line.quantity }))) ?? 'PENDING';
 
     const order = await tx.order.create({
@@ -240,6 +303,15 @@ export async function createOrder(
       select: { id: true, code: true, lines: { select: { id: true, stockItemId: true, quantity: true } } },
     });
 
+    /*
+     * The transfer label is a request for attention, not a transfer: it is
+     * raised only when another permitted store actually holds enough Available
+     * stock to cover the shortage, and it is idempotent per order.
+     */
+    if (transferRequested) {
+      await upsertSystemOrderLabel(tx, { orderId: order.id, text: 'Store transfer requested', type: 'attention' });
+    }
+
     // Opening movements for quantities that exist at creation time.
     const openingMovements = inStore
       ? order.lines.map((line) => ({
@@ -277,14 +349,20 @@ export async function createOrder(
       await applyMovements(tx, openingMovements, { actorId: user.id, actorName: user.name, referenceLabel: order.code });
     }
 
-    if (shortLines.length > 0) {
+    if (anyShort) {
       // The alert is raised either way: staff need to know the promise is short
-      // whether the order opened as a Pre-order or was parked On hold.
+      // whether the order opened as a Pre-order or was parked On hold. The
+      // wording separates "covered by another permitted store" from "short
+      // everywhere this user can see".
+      const shortSkus = shortLines.map((line) => stockItems.find((item) => item.id === line.stockItemId)?.sku ?? 'item').join(', ');
+      const detail = transferRequested
+        ? `Opened on hold: ${shortSkus} exceed available stock at this store, but another permitted store can cover them. Nothing was reserved.`
+        : `Opened${lineStatus === 'PRE_ORDER' ? ' as a pre-order' : ' on hold'}: ${shortSkus} exceed available stock. Nothing was reserved.`;
       await tx.orderDeliveryLog.create({
         data: {
           orderId: order.id,
           event: 'PRE_ORDER_SHORTAGE',
-          detail: `Opened${lineStatus === 'PRE_ORDER' ? ' as a pre-order' : ' on hold'}: ${shortLines.map((line) => stockItems.find((item) => item.id === line.stockItemId)?.sku ?? 'item').join(', ')} exceed available stock. Nothing was reserved.`,
+          detail,
           actorId: user.id,
           actorName: user.name,
         },
@@ -296,8 +374,12 @@ export async function createOrder(
       to: status,
       scope: 'ORDER',
       user,
-      reason: shortLines.length > 0
-        ? 'Created as a pre-order (stock short)'
+      reason: anyShort
+        ? transferRequested
+          ? 'Created on hold — stock available in another permitted store'
+          : status === 'ON_HOLD'
+            ? 'Created on hold (stock short)'
+            : 'Created as a pre-order (stock short)'
         : inStore
           ? 'In-store sale'
           : requestedHoldUntil && status === 'ON_HOLD'

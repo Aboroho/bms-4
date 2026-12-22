@@ -11,7 +11,7 @@ import { formatMoney } from '@/lib/money';
 import { cn } from '@/lib/utils';
 import type { OrderProductPickerApi } from '@/features/orders/ui/hooks/use-order-product-picker';
 
-import { StockHint } from './order-picker-stock-hint';
+import { StockHint, StockScopeNote } from './order-picker-stock-hint';
 
 export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) {
   const {
@@ -35,6 +35,7 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
     choices,
     setChoices,
     available,
+    visibleScope,
     panelOpen,
     setPanelOpen,
     toggleProduct,
@@ -105,9 +106,15 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                           selected line as a pre-order.
                         */}
                         {available[line.stockItemId] !== undefined && available[line.stockItemId] < line.quantity ? (
-                          <Badge variant="info" className="text-xs">
-                            Pre-order, short by {line.quantity - Math.max(available[line.stockItemId] ?? 0, 0)}
-                          </Badge>
+                          visibleScope[line.stockItemId] !== undefined && line.quantity > visibleScope[line.stockItemId] ? (
+                            <Badge variant="destructive" className="text-xs">
+                              Pre-order, short everywhere
+                            </Badge>
+                          ) : (
+                            <Badge variant="info" className="text-xs">
+                              On hold · transfer requested
+                            </Badge>
+                          )
                         ) : null}
                       </p>
                     </div>
@@ -260,24 +267,34 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                     {isOpen ? (
                       <div id={`order-picker-product-${product.id}`} className="space-y-3 border-t border-border/70 bg-muted/20 p-4 sm:p-5">
                         {singleVariant ? (
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="text-xs text-muted-foreground">
-                              <span className="font-mono">{singleVariant.sku}</span>
-                              <span className="ml-2 font-medium text-foreground">{formatMoney(singleVariant.unitPrice)}</span>
-                              {/*
-                                Always rendered: the badge itself distinguishes
-                                "still checking" from "not enough stock", which the
-                                caller used to have to guess at.
-                              */}
-                              <StockHint
-                                inStore={inStore}
-                                available={available[singleVariant.stockItemId ?? '']}
-                                requested={(lines.find((line) => line.variantId === singleVariant.id)?.quantity ?? 0) + 1}
-                              />
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="text-xs text-muted-foreground">
+                                <span className="font-mono">{singleVariant.sku}</span>
+                                <span className="ml-2 font-medium text-foreground">{formatMoney(singleVariant.unitPrice)}</span>
+                                {/*
+                                  Always rendered: the badge itself distinguishes
+                                  "still checking" from "not enough stock", which the
+                                  caller used to have to guess at.
+                                */}
+                                <StockHint
+                                  inStore={inStore}
+                                  available={available[singleVariant.stockItemId ?? '']}
+                                  visible={visibleScope[singleVariant.stockItemId ?? '']}
+                                  requested={(lines.find((line) => line.variantId === singleVariant.id)?.quantity ?? 0) + 1}
+                                />
+                              </div>
+                              <Button type="button" size="sm" onClick={() => addVariant(product$, singleVariant)}>
+                                <Plus className="size-4" /> Add
+                              </Button>
                             </div>
-                            <Button type="button" size="sm" onClick={() => addVariant(product$, singleVariant)}>
-                              <Plus className="size-4" /> Add
-                            </Button>
+                            <StockScopeNote
+                              sku={singleVariant.sku}
+                              available={available[singleVariant.stockItemId ?? '']}
+                              visible={visibleScope[singleVariant.stockItemId ?? '']}
+                              requested={(lines.find((line) => line.variantId === singleVariant.id)?.quantity ?? 0) + 1}
+                              inStore={inStore}
+                            />
                           </div>
                         ) : (
                           <div className="space-y-2">
@@ -325,7 +342,8 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                                 </div>
                               </div>
                             ))}
-                            <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2">
+                            <div className="border-t pt-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
                               {resolved ? (
                                 <div className="flex items-center gap-2 text-xs">
                                   {/*
@@ -354,6 +372,7 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                                     <StockHint
                                       inStore={inStore}
                                       available={resolvedAvailable}
+                                      visible={resolved?.stockItemId ? visibleScope[resolved.stockItemId] : undefined}
                                       requested={
                                         (lines.find((line) => line.variantId === resolved.id)?.quantity ?? 0) + 1
                                       }
@@ -375,6 +394,16 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                               >
                                 <Plus className="size-4" /> Add
                               </Button>
+                              </div>
+                              {resolved ? (
+                                <StockScopeNote
+                                  sku={resolved.sku}
+                                  available={resolvedAvailable}
+                                  visible={resolved.stockItemId ? visibleScope[resolved.stockItemId] : undefined}
+                                  requested={(lines.find((line) => line.variantId === resolved.id)?.quantity ?? 0) + 1}
+                                  inStore={inStore}
+                                />
+                              ) : null}
                             </div>
                           </div>
                         )}

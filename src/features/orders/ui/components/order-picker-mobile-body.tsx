@@ -1,5 +1,5 @@
 'use client';
-import {StockHint} from './order-picker-stock-hint';
+import { StockHint, StockScopeNote } from './order-picker-stock-hint';
 
 import { AlertTriangle, Check, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, Loader2, Minus, PackageSearch, Plus, Search, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -20,6 +20,7 @@ import type { OrderProductPickerApi } from '@/features/orders/ui/hooks/use-order
     choices,
     setChoices,
     available,
+    visibleScope,
     ensureDetail,
     resolveVariant,
     addVariant,
@@ -131,13 +132,23 @@ import type { OrderProductPickerApi } from '@/features/orders/ui/hooks/use-order
 
           <div className="mt-auto space-y-2 border-t pt-2">
             {resolved ? (
-              <div className="flex min-w-0 flex-wrap items-center justify-between gap-1 text-xs">
-                <span className="max-w-full break-all font-mono text-muted-foreground">SKU {resolved.sku}</span>
-                <StockHint
-                  inStore={inStore}
+              <div className="space-y-1 text-xs">
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-1">
+                  <span className="max-w-full break-all font-mono text-muted-foreground">SKU {resolved.sku}</span>
+                  <StockHint
+                    inStore={inStore}
+                    available={resolved.stockItemId ? available[resolved.stockItemId] : undefined}
+                    visible={resolved.stockItemId ? visibleScope[resolved.stockItemId] : undefined}
+                    requested={(lines.find((line) => line.variantId === resolved.id)?.quantity ?? 0) + 1}
+                    className="ml-0 max-w-full whitespace-normal break-words"
+                  />
+                </div>
+                <StockScopeNote
+                  sku={resolved.sku}
                   available={resolved.stockItemId ? available[resolved.stockItemId] : undefined}
+                  visible={resolved.stockItemId ? visibleScope[resolved.stockItemId] : undefined}
                   requested={(lines.find((line) => line.variantId === resolved.id)?.quantity ?? 0) + 1}
-                  className="ml-0 max-w-full whitespace-normal break-words"
+                  inStore={inStore}
                 />
               </div>
             ) : (

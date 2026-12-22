@@ -330,6 +330,10 @@ model User {
   primaryStoreId        String?
   primaryStore          Store?          @relation("UserPrimaryStore", fields: [primaryStoreId], references: [id])
   stores                UserStore[]
+  /// Stores this user may create customer orders from (independent of `stores`).
+  orderStores           UserOrderStore[]
+  /// Stores whose stock this user may see (independent of `stores` and `orderStores`).
+  stockViewStores       UserStockViewStore[]
   sessions              Session[]
   accounts              Account[]
   employee              Employee?
@@ -434,6 +438,35 @@ model UserStore {
   @@index([storeId])
 }
 
+/// Stores a user may select when creating customer orders. Independent of the
+/// general `UserStore` scope, which keeps driving inventory, purchases,
+/// transfers and every other store-scoped module.
+model UserOrderStore {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  storeId   String
+  store     Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([userId, storeId])
+  @@index([storeId])
+}
+
+/// Stores whose stock balances a user may read (Stock page, order picker
+/// visible-scope figures). Independent of `UserStore` and `UserOrderStore`.
+model UserStockViewStore {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  storeId   String
+  store     Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([userId, storeId])
+  @@index([storeId])
+}
+
 // ---------------------------------------------------------------------------
 // Stores, employees, settings
 // ---------------------------------------------------------------------------
@@ -465,6 +498,8 @@ model Store {
   transfersIn             Transfer[]                    @relation("TransferToStore")
   userStores              UserStore[]
   primaryForUsers         User[]                        @relation("UserPrimaryStore")
+  userOrderStores         UserOrderStore[]
+  userStockViewStores     UserStockViewStore[]
   adjustments             InventoryAdjustment[]
   receipts                PurchaseReceipt[]
   notifications           Notification[]

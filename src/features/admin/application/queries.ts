@@ -17,6 +17,8 @@ export async function listUsers() {
       createdAt: true,
       role: { select: { id: true, name: true, isAdministrator: true } },
       stores: { select: { store: { select: { id: true, name: true } } } },
+      orderStores: { select: { storeId: true }, orderBy: { storeId: 'asc' } },
+      stockViewStores: { select: { storeId: true }, orderBy: { storeId: 'asc' } },
       employee: { select: { id: true } },
     },
   });

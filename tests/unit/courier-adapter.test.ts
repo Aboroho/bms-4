@@ -10,6 +10,10 @@ import {
 } from '@/integrations/courier/steadfast';
 import type { CourierBookingRequest, CourierCredentials } from '@/integrations/courier/types';
 import { demoProvider } from '@/integrations/courier/demo';
+// The stored Steadfast payment-detail response kept as the API reference for
+// the documented `amount` / `due_bills` / `paid_bills` / `charges` / `total`
+// fields of a real payout batch.
+import steadfastPaymentResponse from '../fixtures/steadfast-payment-response.json';
 
 const credentials: CourierCredentials = {
   apiKey: 'api-secret-123',
@@ -411,8 +415,10 @@ describe('Steadfast payment adapter', () => {
     const snapshot = await steadfastProvider.fetchPayment(credentials, 'SFC-1100');
     expect(snapshot.totalReceived).toBe('1040.00');
     expect(snapshot.totalCollected).toBe('1100.00');
-    expect(snapshot.deliveryCharge).toBeNull();
-    expect(snapshot.codCharge).toBeNull();
+    // The documented batch fields are the payment-level charges: `due_bills`
+    // is the delivery charge and `charges` is the COD charge.
+    expect(snapshot.deliveryCharge).toBe('1100.00');
+    expect(snapshot.codCharge).toBe('60.00');
     expect(snapshot.consignments[0]).toMatchObject({
       codAmount: '1100.00',
       collectedAmount: null,
@@ -548,6 +554,40 @@ describe('Steadfast payment adapter', () => {
     await steadfastProvider.book({ ...credentials, baseUrl: mutableEnv.STEADFAST_API_BASE_URL }, booking);
     expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe('https://api.partner.example/api/v1/create_order');
     expect(new Headers(vi.mocked(fetch).mock.calls[0]?.[1]?.headers).get('Api-Key')).toBe(credentials.apiKey);
+  });
+
+  it('maps the stored payment response: due_bills is the delivery charge and charges is the COD charge', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(steadfastPaymentResponse));
+    const snapshot = await steadfastProvider.fetchPayment(credentials, 'SFC-33988829');
+
+    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe('https://steadfast.example/api/v1/payments/33988829');
+    expect(snapshot).toMatchObject({
+      paymentId: 'SFC-33988829',
+      method: 'Bank',
+      statusLabel: 'paid',
+      // `amount` normalizes as total received, `total` reports the same payout.
+      amount: '68790.00',
+      total: '68790.00',
+      totalCollected: '74570.00',
+      totalReceived: '68790.00',
+      // Documented Steadfast payment-level charges for the whole batch.
+      deliveryCharge: '5085.00',
+      codCharge: '695.00',
+      // The monetary `due_bills` must never become the integer bill count,
+      // while `paid_bills` stays a valid count of zero.
+      dueBills: null,
+      paidBills: 0,
+      totalOrderCount: 1,
+    });
+    expect(snapshot.consignments).toHaveLength(1);
+    expect(snapshot.consignments[0]).toMatchObject({
+      consignmentId: '330671648',
+      invoice: 'MXD-9H0-8T',
+      trackingCode: 'SFR261207ST136AAE1BD',
+      recipientName: 'Example Customer',
+      codAmount: '2000.00',
+      status: 'delivered',
+    });
   });
 });
 

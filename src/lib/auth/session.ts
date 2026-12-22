@@ -20,6 +20,10 @@ export type SessionUser = {
   isAdministrator: boolean;
   permissions: PermissionSet;
   storeIds: string[]; // empty means "all stores" for administrators
+  /** Stores this user may create customer orders from (empty = all, for administrators). */
+  orderStoreIds?: string[];
+  /** Stores whose stock this user may read (empty = all, for administrators). */
+  stockViewStoreIds?: string[];
   primaryStoreId: string | null;
   mustChangePassword: boolean;
   themePreference: string | null;
@@ -63,6 +67,8 @@ async function loadSessionUserFromHeaders(requestHeaders: Headers): Promise<Sess
         },
       },
       stores: { select: { storeId: true } },
+      orderStores: { select: { storeId: true } },
+      stockViewStores: { select: { storeId: true } },
     },
   });
   if (!user || !user.isActive) return null;
@@ -83,6 +89,8 @@ async function loadSessionUserFromHeaders(requestHeaders: Headers): Promise<Sess
     isAdministrator: user.role.isAdministrator,
     permissions,
     storeIds: user.role.isAdministrator ? [] : user.stores.map((s) => s.storeId),
+    orderStoreIds: user.role.isAdministrator ? [] : user.orderStores.map((s) => s.storeId),
+    stockViewStoreIds: user.role.isAdministrator ? [] : user.stockViewStores.map((s) => s.storeId),
     primaryStoreId: user.primaryStoreId,
     mustChangePassword: user.mustChangePassword,
     themePreference: user.themePreference,

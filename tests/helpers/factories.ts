@@ -33,6 +33,8 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
     'ProductAttributeValue', 'ProductVariantAttribute', 'ProductAttribute', 'ProductImage',
     'StockItem', 'ProductVariant', 'Product', 'AttributeValue', 'Attribute', 'Category', 'Brand',
     'CustomerAddress', 'Customer', 'CourierPayment', 'CourierAccount',
+    // The two new assignments reference both User and Store, so they go first.
+    'UserOrderStore', 'UserStockViewStore',
     'StoreDeliveryChargeDistrict', 'StoreDeliveryChargeGroup', 'Store',
     'BarcodeSequence', 'IdempotencyKey', 'DocumentSequence', 'ReportExport', 'ActivityLog', 'AppSetting',
     'Employee', 'UserStore', 'Session', 'Account', 'Verification', 'User', 'RolePermission', 'Permission', 'Role',
@@ -112,6 +114,10 @@ export async function createUserContext(
   });
   for (const storeId of options.storeIds ?? []) {
     await prisma.userStore.create({ data: { userId: user.id, storeId } });
+    // New accounts start with both new assignments mirroring the general scope,
+    // exactly like the migration did for existing users.
+    await prisma.userOrderStore.create({ data: { userId: user.id, storeId } });
+    await prisma.userStockViewStore.create({ data: { userId: user.id, storeId } });
   }
   return {
     id: user.id,
@@ -125,6 +131,8 @@ export async function createUserContext(
     isAdministrator: options.isAdministrator ?? false,
     permissions: new Set((options.permissions ?? []) as never),
     storeIds: options.storeIds ?? [],
+    orderStoreIds: options.storeIds ?? [],
+    stockViewStoreIds: options.storeIds ?? [],
     primaryStoreId: options.storeIds?.[0] ?? null,
     mustChangePassword: false,
     themePreference: null,

@@ -15,10 +15,11 @@ import {
   recordLineStatusChangesSchema,
   resolveDeliveryAttentionSchema,
   removeOrderLabelSchema,
+  removeStoreTransferRequestedLabelSchema,
   transitionOrderLineAllocationSchema,
   updateOrderSchema,
 } from '@/features/orders/schemas/orders.schema';
-import { addManualOrderLabel, removeManualOrderLabel } from '@/features/orders/application/commands/order-labels';
+import { addManualOrderLabel, removeManualOrderLabel, removeStoreTransferRequestedLabel } from '@/features/orders/application/commands/order-labels';
 import { assertOrderEditable, updateOrder } from '@/features/orders/application/commands/update-order';
 import { changeOrderStatus } from '@/features/orders/application/commands/change-order-status';
 import { createOrder } from '@/features/orders/application/commands/create-order';
@@ -80,6 +81,27 @@ export const removeOrderLabelAction = guardedAction(
     revalidatePath('/orders');
     revalidatePath(`/orders/${input.orderId}`);
     return { id: input.labelId };
+  },
+);
+
+/**
+ * Removes exactly one system label — "Store transfer requested" — and nothing
+ * else. Manual labels keep using `removeOrderLabelAction`, which still refuses
+ * every system label, so this command cannot be pointed at another annotation.
+ */
+export const removeStoreTransferRequestedLabelAction = guardedAction(
+  {
+    permissions: ['orders.labels.manage'],
+    schema: removeStoreTransferRequestedLabelSchema,
+    module: 'orders',
+    action: 'LABEL_REMOVE',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => {
+    const result = await removeStoreTransferRequestedLabel(user, input);
+    revalidatePath('/orders');
+    revalidatePath(`/orders/${input.orderId}`);
+    return result;
   },
 );
 

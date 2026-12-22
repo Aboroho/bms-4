@@ -3,8 +3,8 @@
 import * as React from 'react';
 import { toast } from 'sonner';
 import { useIsMobile } from '@/components/shared/responsive-dialog';
-import { orderPickerAvailabilityAction, searchOrderProductsAction } from '@/features/orders/server/picker.actions';
-import type { PickerProduct, PickerVariant } from '@/features/orders/application/queries/picker';
+import { orderPickerStockScopesAction, searchOrderProductsAction } from '@/features/orders/server/picker.actions';
+import type { PickerProduct, PickerStockScope, PickerVariant } from '@/features/orders/application/queries/picker';
 
 export type PickedOrderLine = {
   /** Variant id is the identity: adding the same variant merges quantities. */
@@ -45,11 +45,12 @@ export type OrderProductPickerProps = {
   categories: Array<{ id: string; name: string }>;
   brands: Array<{ id: string; name: string }>;
   /**
-   * Reports the availability the picker has just fetched. The form keeps this so
-   * that a line's "short by X" is based on real stock rather than on a number
-   * that was never loaded — which is what made every line look like a pre-order.
+   * Reports both availability figures the picker has just fetched: the selected
+   * store and the combined visible scope. The form keeps them so that a line's
+   * "short by X" and its On hold / Pre-order default are based on real stock
+   * rather than on a number that was never loaded.
    */
-  onAvailabilityChange?: (availability: Record<string, number>) => void;
+  onStockScopesChange?: (scopes: Record<string, PickerStockScope>) => void;
 };
 
 export function useOrderProductPicker({
@@ -61,7 +62,7 @@ export function useOrderProductPicker({
   onLinesChange,
   categories,
   brands,
-  onAvailabilityChange,
+  onStockScopesChange,
 }: OrderProductPickerProps) {
   const inStore = channel === 'IN_STORE';
   const isMobile = useIsMobile();
@@ -81,9 +82,23 @@ export function useOrderProductPicker({
   const [detail, setDetail] = React.useState<Record<string, PickerProduct>>({});
   const [choices, setChoices] = React.useState<Record<string, Record<string, string>>>({});
   const [available, setAvailable] = React.useState<Record<string, number>>({});
+  /** AVAILABLE across the deduplicated order-creation + stock-visibility union. */
+  const [visibleScope, setVisibleScope] = React.useState<Record<string, number>>({});
   const [panelOpen, setPanelOpen] = React.useState(true);
-  const onAvailabilityChangeRef = React.useRef(onAvailabilityChange);
-  onAvailabilityChangeRef.current = onAvailabilityChange;
+  const onStockScopesChangeRef = React.useRef(onStockScopesChange);
+  onStockScopesChangeRef.current = onStockScopesChange;
+
+  const applyScopes = React.useCallback((reported: Record<string, PickerStockScope>) => {
+    const storeFigures: Record<string, number> = {};
+    const visibleFigures: Record<string, number> = {};
+    for (const [id, figure] of Object.entries(reported)) {
+      storeFigures[id] = figure.store;
+      visibleFigures[id] = figure.visible;
+    }
+    setAvailable((current) => ({ ...current, ...storeFigures }));
+    setVisibleScope((current) => ({ ...current, ...visibleFigures }));
+    onStockScopesChangeRef.current?.(reported);
+  }, []);
 
   React.useEffect(() => {
     const handle = setTimeout(() => setDebounced(query.trim()), 220);
@@ -141,15 +156,14 @@ export function useOrderProductPicker({
     const ids = lineIdsKey ? lineIdsKey.split(',') : [];
     if (ids.length === 0) return;
     let cancelled = false;
-    void orderPickerAvailabilityAction({ stockItemIds: ids, storeId }).then((result) => {
+    void orderPickerStockScopesAction({ stockItemIds: ids, storeId }).then((result) => {
       if (cancelled || !result.ok) return;
-      setAvailable((current) => ({ ...current, ...result.data }));
-      onAvailabilityChangeRef.current?.(result.data);
+      applyScopes(result.data);
     });
     return () => {
       cancelled = true;
     };
-  }, [open, lineIdsKey, storeId]);
+  }, [open, lineIdsKey, storeId, applyScopes]);
 
   // Reopening clears transient UI but keeps the caller's selection intact.
   React.useEffect(() => {
@@ -173,11 +187,8 @@ export function useOrderProductPicker({
     }));
     const ids = product.variants.map((variant) => variant.stockItemId).filter((id): id is string => Boolean(id));
     if (ids.length > 0) {
-      void orderPickerAvailabilityAction({ stockItemIds: ids, storeId }).then((result) => {
-        if (result.ok) {
-          setAvailable((current) => ({ ...current, ...result.data }));
-          onAvailabilityChangeRef.current?.(result.data);
-        }
+      void orderPickerStockScopesAction({ stockItemIds: ids, storeId }).then((result) => {
+        if (result.ok) applyScopes(result.data);
       });
     }
     return product;
@@ -322,9 +333,11 @@ export function useOrderProductPicker({
     setChoices,
     available,
     setAvailable,
+    visibleScope,
+    applyScopes,
     panelOpen,
     setPanelOpen,
-    onAvailabilityChangeRef,
+    onStockScopesChangeRef,
     lineIdsKey,
     ensureDetail,
     toggleProduct,

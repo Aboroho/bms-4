@@ -14,6 +14,7 @@ export type PermissionKey =
   | 'costs.edit'
   | 'catalog_settings.manage'
   | 'inventory.view'
+  | 'inventory.stock.view'
   | 'inventory.racks.view'
   | 'inventory.racks.manage'
   | 'inventory.racks.in'
@@ -136,6 +137,7 @@ export const PERMISSIONS: PermissionDefinition[] = [
 
   // Inventory
   { key: 'inventory.view', label: 'View inventory balances', group: 'Inventory', adminOnly: false },
+  { key: 'inventory.stock.view', label: 'View Stock', group: 'Inventory', adminOnly: false },
   { key: 'inventory.racks.view', label: 'View rack stock and pending rack work', group: 'Inventory', adminOnly: false },
   { key: 'inventory.racks.manage', label: 'Create, renumber and delete racks', group: 'Inventory', adminOnly: false },
   { key: 'inventory.racks.in', label: 'Move stock to racks (rack-in)', group: 'Inventory', adminOnly: false },

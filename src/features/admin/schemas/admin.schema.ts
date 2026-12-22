@@ -20,6 +20,10 @@ export const createUserSchema = z.object({
   phone: z.string().trim().max(30).nullish().transform((value) => (value ? value : null)),
   roleId: z.string().min(1, 'Choose a role'),
   storeIds: z.array(z.string().min(1)).default([]),
+  /** Stores this person may take customer orders from. Independent of `storeIds`. */
+  orderStoreIds: z.array(z.string().min(1)).default([]),
+  /** Stores whose stock this person may read. Independent of `storeIds`. */
+  stockViewStoreIds: z.array(z.string().min(1)).default([]),
   primaryStoreId: z.string().trim().nullish().transform((value) => (value ? value : null)),
   password: passwordSchema,
   mustChangePassword: z.boolean().default(true),
@@ -31,6 +35,9 @@ export const updateUserSchema = z.object({
   phone: z.string().trim().max(30).nullish().transform((value) => (value ? value : null)),
   roleId: z.string().min(1),
   storeIds: z.array(z.string().min(1)).default([]),
+  /** Omitted keys keep the stored assignment: editing one never clears the other. */
+  orderStoreIds: z.array(z.string().min(1)).optional(),
+  stockViewStoreIds: z.array(z.string().min(1)).optional(),
   isActive: z.boolean(),
 });
 

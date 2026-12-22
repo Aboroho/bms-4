@@ -1,0 +1,33 @@
+{
+  "status": 1,
+  "alertClass": "success",
+  "message": "Fetched successfully!",
+  "payment": {
+    "payment_id": "SFC-33988829",
+    "amount": 74570,
+    "method": "Bank",
+    "due_bills": 5085,
+    "paid_bills": 0,
+    "charges": 695,
+    "total": 68790,
+    "status_label": "paid",
+    "created_at": "2026-12-18 01:30:25",
+    "ready_at": "2026-12-18 10:46:57",
+    "paid_at": "2026-12-18 10:51:46",
+    "consignments": [
+      {
+        "consignment_id": 330671648,
+        "invoice": "MXD-9H0-8T",
+        "tracking_code": "SFR261207ST136AAE1BD",
+        "recipient_name": "Example Customer",
+        "recipient_phone": "01612465143",
+        "total_lot": 1,
+        "cod_amount": 2000,
+        "exchange": false,
+        "status": "delivered",
+        "created_at": "2026-12-07T13:19:05.000000Z",
+        "updated_at": "2026-12-17T19:30:25.000000Z"
+      }
+    ]
+  }
+}

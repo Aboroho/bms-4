@@ -14,6 +14,28 @@ import type { SteadfastProvider } from './steadfast-transport';
 import { SteadfastBody } from './steadfast-transport';
 import { normalizeSteadfastPaymentId } from './steadfast-normalize';
 
+/**
+ * Bill counts are whole numbers. A count alias that carries anything else
+ * (a fractional or negative amount) is ignored rather than stored in the
+ * integer `dueBills` / `paidBills` columns or failing the whole import.
+ */
+function billCount(value: unknown): number | null {
+  const count = asFiniteNumber(value);
+  return count !== null && Number.isInteger(count) && count >= 0 ? count : null;
+}
+
+/**
+ * Payment-level charge aliases, in priority order.
+ *
+ * Explicit charge fields win; Steadfast's documented payment fields are the
+ * fallback: `due_bills` is the payment's courier **delivery** charge and
+ * `charges` is its **COD** charge. Both are money for the entire payment and
+ * are never derived from matched orders. The monetary `due_bills` deliberately
+ * does not appear in the count aliases below.
+ */
+const PAYMENT_DELIVERY_CHARGE_KEYS = ['delivery_charge', 'deliveryCharge', 'delivery_fee', 'deliveryFee', 'due_bills'];
+const PAYMENT_COD_CHARGE_KEYS = ['cod_charge', 'codCharge', 'cod_fee', 'codFee', 'charges'];
+
 export const steadfastPaymentOps: Pick<SteadfastProvider, 'listPayments' | 'fetchPayment'> & ThisType<SteadfastProvider> = {
   async listPayments(credentials: CourierCredentials, options: CourierPaymentListOptions = {}): Promise<CourierPaymentSummary[]> {
     const payments: CourierPaymentSummary[] = [];
@@ -47,8 +69,8 @@ export const steadfastPaymentOps: Pick<SteadfastProvider, 'listPayments' | 'fetc
           totalCollected: paymentMoney(row, ['total_collected', 'totalCollected', 'total_collection', 'totalCollection', 'total_amount', 'totalAmount', 'collected_amount', 'collectedAmount', 'amount_collected', 'amountCollected', 'amount']),
           totalReceived: paymentMoney(row, ['total_received', 'totalReceived', 'received_amount', 'receivedAmount', 'total', 'amount']),
           totalOrderCount: asFiniteNumber(row.total_order_count ?? row.totalOrderCount ?? row.total_orders ?? row.totalOrders ?? row.consignment_count ?? row.consignmentCount),
-          dueBills: asFiniteNumber(row.due_bill_count ?? row.dueBillCount ?? row.due_bills_count ?? row.dueBillsCount),
-          paidBills: asFiniteNumber(row.paid_bill_count ?? row.paidBillCount ?? row.paid_bills_count ?? row.paidBillsCount),
+          dueBills: billCount(row.due_bill_count ?? row.dueBillCount ?? row.due_bills_count ?? row.dueBillsCount),
+          paidBills: billCount(row.paid_bill_count ?? row.paidBillCount ?? row.paid_bills_count ?? row.paidBillsCount ?? row.paid_bills),
           responsePayload: row,
         });
       }
@@ -136,11 +158,15 @@ export const steadfastPaymentOps: Pick<SteadfastProvider, 'listPayments' | 'fetc
       ]),
       totalReceived,
       totalOrderCount: asFiniteNumber(body.total_order_count ?? body.totalOrderCount ?? body.total_orders ?? body.totalOrders ?? body.consignment_count ?? body.consignmentCount) ?? parcelRows.length,
-      dueBills: asFiniteNumber(body.due_bill_count ?? body.dueBillCount ?? body.due_bills_count ?? body.dueBillsCount),
-      paidBills: asFiniteNumber(body.paid_bill_count ?? body.paidBillCount ?? body.paid_bills_count ?? body.paidBillsCount),
-      // Generic `due_bills` and `charges` are not mapped to specific fee buckets.
-      deliveryCharge: paymentMoney(body, ['delivery_charge', 'deliveryCharge', 'delivery_fee', 'deliveryFee']),
-      codCharge: paymentMoney(body, ['cod_charge', 'codCharge', 'cod_fee', 'codFee']),
+      /*
+       * Counts stay counts: `due_bills` in this response is money (mapped to
+       * `deliveryCharge` below) and must never reach the integer `dueBills`.
+       */
+      dueBills: billCount(body.due_bill_count ?? body.dueBillCount ?? body.due_bills_count ?? body.dueBillsCount),
+      paidBills: billCount(body.paid_bill_count ?? body.paidBillCount ?? body.paid_bills_count ?? body.paidBillsCount ?? body.paid_bills),
+      // Payment-level charges as the courier reported them for the whole payment.
+      deliveryCharge: paymentMoney(body, PAYMENT_DELIVERY_CHARGE_KEYS),
+      codCharge: paymentMoney(body, PAYMENT_COD_CHARGE_KEYS),
       otherCharge: paymentMoney(body, ['other_charge', 'otherCharge', 'additional_charge', 'additionalCharge']),
       returnCharge: paymentMoney(body, ['return_charge', 'returnCharge']),
       consignments,

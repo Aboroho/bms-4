@@ -13,6 +13,16 @@ export const metadata: Metadata = { title: 'Staff accounts' };
 
 type UserRow = Awaited<ReturnType<typeof listUsers>>[number];
 
+/** Resolves assignment ids to store names using the loaded store list. */
+function storeNames(ids: string[], row: UserRow): string {
+  const known = new Map(storesOf(row).map((entry) => [entry.id, entry.name]));
+  return ids.map((id) => known.get(id) ?? id).join(', ');
+}
+
+function storesOf(row: UserRow): Array<{ id: string; name: string }> {
+  return (row as unknown as { stores: Array<{ store: { id: string; name: string } }> }).stores.map((entry) => entry.store);
+}
+
 export default async function UsersPage() {
   const viewer = await requirePermission('users.manage');
   const [users, roles, stores] = await Promise.all([listUsers(), listRoles(), listStores()]);
@@ -51,10 +61,14 @@ export default async function UsersPage() {
       hideOnMobile: true,
       hideInCompact: true,
       cell: (row) =>
-        row.stores.length === 0 ? (
+        row.role.isAdministrator || row.stores.length === 0 ? (
           <span className="text-xs text-muted-foreground">All stores (admin)</span>
         ) : (
-          <span className="text-xs text-muted-foreground">{row.stores.map((entry) => entry.store.name).join(', ')}</span>
+          <div className="space-y-0.5 text-xs text-muted-foreground">
+            <span>{row.stores.map((entry) => entry.store.name).join(', ') || '—'}</span>
+            <span className="block">Order creation: {storeNames(row.orderStores.map((entry) => entry.storeId), row) || 'None'}</span>
+            <span className="block">Stock visibility: {storeNames(row.stockViewStores.map((entry) => entry.storeId), row) || 'None'}</span>
+          </div>
         ),
     },
     {
@@ -80,7 +94,23 @@ export default async function UsersPage() {
       align: 'right',
       cell: (row) => (
         <div className="flex justify-end gap-1">
-          <UserDialog mode="edit" roles={roleOptions} stores={storeOptions} user={{ id: row.id, name: row.name, email: row.email, username: row.username, phone: row.phone, roleId: row.role.id, isActive: row.isActive, storeIds: row.stores.map((entry) => entry.store.id) }} />
+          <UserDialog
+            mode="edit"
+            roles={roleOptions}
+            stores={storeOptions}
+            user={{
+              id: row.id,
+              name: row.name,
+              email: row.email,
+              username: row.username,
+              phone: row.phone,
+              roleId: row.role.id,
+              isActive: row.isActive,
+              storeIds: row.stores.map((entry) => entry.store.id),
+              orderStoreIds: row.orderStores.map((entry) => entry.storeId),
+              stockViewStoreIds: row.stockViewStores.map((entry) => entry.storeId),
+            }}
+          />
           <ResetPasswordDialog userId={row.id} name={row.name} />
         </div>
       ),
@@ -132,7 +162,23 @@ export default async function UsersPage() {
               <span className="truncate">{row.stores.length === 0 ? 'All stores' : row.stores.map((entry) => entry.store.name).join(', ')}</span>
             </div>
             <div className="flex flex-wrap gap-1 pt-1">
-              <UserDialog mode="edit" roles={roleOptions} stores={storeOptions} user={{ id: row.id, name: row.name, email: row.email, username: row.username, phone: row.phone, roleId: row.role.id, isActive: row.isActive, storeIds: row.stores.map((entry) => entry.store.id) }} />
+              <UserDialog
+                mode="edit"
+                roles={roleOptions}
+                stores={storeOptions}
+                user={{
+                  id: row.id,
+                  name: row.name,
+                  email: row.email,
+                  username: row.username,
+                  phone: row.phone,
+                  roleId: row.role.id,
+                  isActive: row.isActive,
+                  storeIds: row.stores.map((entry) => entry.store.id),
+                  orderStoreIds: row.orderStores.map((entry) => entry.storeId),
+                  stockViewStoreIds: row.stockViewStores.map((entry) => entry.storeId),
+                }}
+              />
               <ResetPasswordDialog userId={row.id} name={row.name} />
             </div>
           </div>

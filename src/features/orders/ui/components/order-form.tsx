@@ -34,7 +34,6 @@ export function OrderForm(props: OrderFormProps) {
     setEditReason,
     lines,
     picked,
-    applyAvailability,
     pickerOpen,
     setPickerOpen,
     scanOpen,
@@ -55,12 +54,13 @@ export function OrderForm(props: OrderFormProps) {
     pending,
     submitIntent,
     chooseIntent,
-    initialStatus,
     setInitialStatus,
+    effectiveInitialStatus,
     forceCreateRef,
     form,
     storeId,
     totals,
+    applyScopes,
     applyPicked,
     applyLines,
     handleScanAdd,
@@ -68,6 +68,10 @@ export function OrderForm(props: OrderFormProps) {
     inStore,
     holdUntilValue,
     shortLines,
+    combinedShort,
+    transferResolvable,
+    visibleLoaded,
+    visibleScope,
     unlinkCustomer,
     pickCustomer,
     sendOrder,
@@ -192,19 +196,17 @@ export function OrderForm(props: OrderFormProps) {
               <FormField
                 id="initialStatus"
                 label="Start as"
-                description={shortLines.length > 0 && !holdUntilValue
-                  ? 'Pre-order is forced while any line is short. Your previous selection will return when all lines are available.'
-                  : holdUntilValue
-                    ? 'A Hold until date starts the order On hold unless you explicitly choose Pre-order. On hold and Pre-order reserve no stock.'
-                    : 'Choose Pending, On hold or Pre-order. Pre-orders do not reserve stock or confirm automatically.'}
+                description={combinedShort
+                  ? 'Pre-order: a line cannot be covered from any store you may draw stock from. No stock is reserved.'
+                  : transferResolvable
+                    ? 'On hold: the selected store is short but another of your stores can cover it, so a Store transfer requested label is attached. On hold reserves nothing.'
+                    : holdUntilValue
+                      ? 'A Hold until date starts the order On hold unless you explicitly choose Pre-order. On hold and Pre-order reserve no stock.'
+                      : 'Choose Pending, On hold or Pre-order. Pre-orders do not reserve stock or confirm automatically.'}
               >
                 <Select
-                  value={shortLines.length > 0 && !holdUntilValue
-                    ? 'PRE_ORDER'
-                    : holdUntilValue && initialStatus !== 'PRE_ORDER'
-                      ? 'ON_HOLD'
-                      : initialStatus}
-                  onValueChange={(value) => setInitialStatus(value as typeof initialStatus)}
+                  value={effectiveInitialStatus}
+                  onValueChange={(value) => setInitialStatus(value as 'PENDING' | 'PRE_ORDER' | 'ON_HOLD')}
                   disabled={shortLines.length > 0 && !holdUntilValue}
                 >
                   <SelectTrigger id="initialStatus" disabled={shortLines.length > 0 && !holdUntilValue}>
@@ -290,22 +292,36 @@ export function OrderForm(props: OrderFormProps) {
               always describes the basket in front of you.
             */}
             {shortLines.length > 0 ? (
-              <div className="flex items-start gap-2 rounded-md border border-info/40 bg-info/10 px-3 py-2 text-xs" role="status">
-                <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-info" aria-hidden />
+              <div
+                className={`flex items-start gap-2 rounded-md border px-3 py-2 text-xs ${combinedShort ? 'border-destructive/40 bg-destructive/10' : 'border-info/40 bg-info/10'}`}
+                role="status"
+              >
+                <AlertTriangle className={`mt-0.5 size-3.5 shrink-0 ${combinedShort ? 'text-destructive' : 'text-info'}`} aria-hidden />
                 <div className="min-w-0">
                   <p>
                     <span className="font-semibold">
-                      {shortLines.length} line item{shortLines.length === 1 ? '' : 's'} exceed available stock.
+                      {shortLines.length} line item{shortLines.length === 1 ? '' : 's'} exceed available stock
+                      {combinedShort ? ' anywhere you can draw stock from' : ' at this store'}.
                     </span>{' '}
-                    The order will be created as <span className="font-medium">Pre-order</span>; status selection is locked until every line is covered.
+                    {!visibleLoaded ? (
+                      <>Checking stock across your assigned stores; the server decides the opening status.</>
+                    ) : combinedShort ? (
+                      <>The order will be created as <span className="font-medium">Pre-order</span> — no other store of yours can cover it, and nothing is reserved.</>
+                    ) : (
+                      <>The order will start <span className="font-medium">On hold</span> with a <span className="font-medium">Store transfer requested</span> label, because another of your stores holds the stock. On hold reserves nothing.</>
+                    )}
                   </p>
                   <ul className="mt-1 list-disc pl-4">
                     {shortLines.map((line) => {
                       const required = Number(line.quantity) || 0;
                       const availableNow = Math.max(0, line.available);
+                      const visibleNow = visibleScope[line.stockItemId];
+                      const combined = visibleNow !== undefined
+                        ? `${visibleNow} across your assigned stores`
+                        : 'checking other stores';
                       return (
                         <li key={line.key}>
-                          {line.title} ({line.sku}): required {required}, available {availableNow}, short by {Math.max(0, required - availableNow)}.
+                          {line.title} ({line.sku}): required {required}, {availableNow} here ({combined}).
                         </li>
                       );
                     })}
@@ -347,7 +363,7 @@ export function OrderForm(props: OrderFormProps) {
         channel={channel}
         lines={picked}
         onLinesChange={applyPicked}
-        onAvailabilityChange={applyAvailability}
+        onStockScopesChange={applyScopes}
         categories={categories}
         brands={brands}
       />

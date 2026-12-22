@@ -147,6 +147,11 @@ export const removeOrderLabelSchema = z.object({
   labelId: z.string().min(1),
 });
 
+/** Narrow command: removes only the Store transfer requested system label. */
+export const removeStoreTransferRequestedLabelSchema = z.object({
+  orderId: z.string().min(1),
+});
+
 export const cancelOrderSchema = z.object({
   orderId: z.string().min(1),
   reason: reasonField,

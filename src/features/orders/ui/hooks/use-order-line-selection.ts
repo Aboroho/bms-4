@@ -4,7 +4,8 @@ import * as React from 'react';
 import type { OrderDraftLine } from '@/features/orders/ui/components//order-line-table';
 import type { PickedOrderLine } from '@/features/orders/ui/components//order-product-picker';
 import type { ScannedVariantResult } from '@/features/pos/server';
-import { orderPickerAvailabilityAction } from '@/features/orders/server/picker.actions';
+import { orderPickerStockScopesAction } from '@/features/orders/server/picker.actions';
+import type { PickerStockScope } from '@/features/orders/application/queries/picker';
 
 type LineHookDeps = {
   initialLines: OrderDraftLine[];
@@ -43,8 +44,25 @@ export function useOrderLineSelection({ initialLines, inStore, storeId, setError
    * order looked like a pre-order no matter what was on the shelf.
    */
   const [available, setAvailable] = React.useState<Record<string, number>>({});
+  /**
+   * The second figure the picker reports: AVAILABLE across the deduplicated
+   * order-creation + stock-visibility union. A line is only "short everywhere"
+   * once this figure has actually arrived — an unanswered call is unknown, not
+   * zero.
+   */
+  const [visibleScope, setVisibleScope] = React.useState<Record<string, number>>({});
   const applyAvailability = React.useCallback((reported: Record<string, number>) => {
     setAvailable((current) => ({ ...current, ...reported }));
+  }, []);
+  const applyScopes = React.useCallback((reported: Record<string, PickerStockScope>) => {
+    const storeFigures: Record<string, number> = {};
+    const visibleFigures: Record<string, number> = {};
+    for (const [id, figure] of Object.entries(reported)) {
+      storeFigures[id] = figure.store;
+      visibleFigures[id] = figure.visible;
+    }
+    setAvailable((current) => ({ ...current, ...storeFigures }));
+    setVisibleScope((current) => ({ ...current, ...visibleFigures }));
   }, []);
   /*
    * Lines carry the availability they were added with, which is a snapshot. Once
@@ -197,6 +215,22 @@ export function useOrderLineSelection({ initialLines, inStore, storeId, setError
   // Spec 7.4 F: online orders may exceed stock, but the consequence must be on
   // screen before saving, not discovered afterwards.
   const shortLines = inStore ? [] : lines.filter((line) => Number(line.quantity) > line.available);
+  /*
+   * Short across every store this user may draw from. Requires the visible
+   * figure for every line: without it the server — which recalculates both
+   * scopes inside the transaction — is the only authority, so the form does not
+   * guess.
+   */
+  const visibleLoaded = lines.length > 0 && lines.every((line) => visibleScope[line.stockItemId] !== undefined);
+  const shortVisibleLines = inStore
+    ? []
+    : lines.filter((line) => {
+        const visible = visibleScope[line.stockItemId];
+        return visible !== undefined && Number(line.quantity) > visible;
+      });
+  const combinedShort = visibleLoaded && shortVisibleLines.length > 0;
+  /** Short at the selected store but covered by the combined visible scope. */
+  const transferResolvable = visibleLoaded && shortLines.length > 0 && shortVisibleLines.length === 0;
   // Recheck against the server whenever the basket, a quantity, or the store
   // changes. Picker availability is only a snapshot; another order may reserve
   // stock while this form is open.
@@ -205,13 +239,13 @@ export function useOrderLineSelection({ initialLines, inStore, storeId, setError
     if (!storeId || !stockCheckKey) return;
     let current = true;
     const stockItemIds = [...new Set(stockCheckKey.split('|').map((entry) => entry.split(':')[0]!).filter(Boolean))];
-    void orderPickerAvailabilityAction({ stockItemIds, storeId }).then((result) => {
-      if (current && result.ok) applyAvailability(result.data);
+    void orderPickerStockScopesAction({ stockItemIds, storeId }).then((result) => {
+      if (current && result.ok) applyScopes(result.data);
     });
     return () => {
       current = false;
     };
-  }, [storeId, stockCheckKey, applyAvailability]);
+  }, [storeId, stockCheckKey, applyScopes]);
 
   /** Empties the basket after a completed sale. */
   const resetLines = () => setLines([]);
@@ -223,11 +257,17 @@ export function useOrderLineSelection({ initialLines, inStore, storeId, setError
     setPicked,
     available,
     setAvailable,
+    visibleScope,
     applyAvailability,
+    applyScopes,
     applyPicked,
     applyLines,
     handleScanAdd,
     shortLines,
+    shortVisibleLines,
+    visibleLoaded,
+    combinedShort,
+    transferResolvable,
     stockCheckKey,
     resetLines,
   };

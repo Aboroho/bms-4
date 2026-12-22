@@ -37,6 +37,10 @@ type SubmissionDeps = {
   setInStoreConfirmed: React.Dispatch<React.SetStateAction<boolean>>;
   setShowInStoreDialog: React.Dispatch<React.SetStateAction<boolean>>;
   holdUntilValue: string;
+  /** Short across every store the user may draw from — visible figures loaded. */
+  combinedShort: boolean;
+  /** Short at the selected store, but covered by the combined visible scope. */
+  transferResolvable: boolean;
   initial?: OrderFormInitial;
   exchange?: ExchangeContext | null;
   requiresEditReason: boolean;
@@ -66,6 +70,8 @@ export function useOrderSubmission({
   setInStoreConfirmed,
   setShowInStoreDialog,
   holdUntilValue,
+  combinedShort,
+  transferResolvable,
   initial,
   exchange,
   requiresEditReason,
@@ -113,6 +119,20 @@ export function useOrderSubmission({
    * the shop and there is nothing to hold or await.
    */
   const [initialStatus, setInitialStatus] = React.useState<'PENDING' | 'PRE_ORDER' | 'ON_HOLD'>('PENDING');
+  /**
+   * What the order will actually open as (spec 9.2/9.3).
+   *
+   * An explicit choice always wins. Otherwise availability decides, but only
+   * from figures that have really arrived: an unanswered visible-scope call
+   * leaves the default alone and lets the server — which recalculates both
+   * scopes inside the transaction — make the call.
+   */
+  const effectiveInitialStatus: 'PENDING' | 'PRE_ORDER' | 'ON_HOLD' = React.useMemo(() => {
+    if (initialStatus === 'ON_HOLD' || initialStatus === 'PRE_ORDER') return initialStatus;
+    if (combinedShort) return 'PRE_ORDER';
+    if (transferResolvable) return 'ON_HOLD';
+    return holdUntilValue ? 'ON_HOLD' : 'PENDING';
+  }, [initialStatus, combinedShort, transferResolvable, holdUntilValue]);
   /** Set only after staff have seen the open-order warning and chosen to proceed. */
   const forceCreateRef = React.useRef(false);
   const [idempotencyKey] = React.useState(() => generateIdempotencyKey());
@@ -198,11 +218,7 @@ export function useOrderSubmission({
             saveCustomer: customer.id ? false : customer.saveCustomer,
             amountPaid: values.amountPaid || null,
             // Ignored by the service for a counter sale, which cannot be held.
-            initialStatus: inStore
-              ? undefined
-              : holdUntilValue && initialStatus !== 'PRE_ORDER'
-                ? 'ON_HOLD'
-                : initialStatus,
+            initialStatus: inStore ? undefined : effectiveInitialStatus,
             idempotencyKey,
           });
 
@@ -433,6 +449,7 @@ export function useOrderSubmission({
     chooseIntent,
     initialStatus,
     setInitialStatus,
+    effectiveInitialStatus,
     forceCreateRef,
     idempotencyKey,
     validate,

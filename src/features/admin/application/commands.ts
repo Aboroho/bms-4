@@ -15,6 +15,8 @@ export async function createUser(
     phone: string | null;
     roleId: string;
     storeIds: string[];
+    orderStoreIds?: string[];
+    stockViewStoreIds?: string[];
     primaryStoreId: string | null;
     password: string;
     mustChangePassword: boolean;
@@ -32,6 +34,11 @@ export async function createUser(
     const found = await prisma.store.count({ where: { id: { in: storeIds } } });
     if (found !== storeIds.length) throw new ValidationError('One of the chosen stores no longer exists.');
   }
+  // A brand-new account starts with the general scope mirrored into both new
+  // assignments, exactly like the migration did for existing users; from here
+  // they are edited independently.
+  const orderStoreIds = await resolveAssignmentStores(actor, input.orderStoreIds ?? storeIds, 'order creation');
+  const stockViewStoreIds = await resolveAssignmentStores(actor, input.stockViewStoreIds ?? storeIds, 'stock visibility');
   const primaryStoreId = input.primaryStoreId && storeIds.includes(input.primaryStoreId) ? input.primaryStoreId : storeIds[0] ?? null;
   const userId = crypto.randomUUID().replace(/-/g, '');
 
@@ -49,6 +56,8 @@ export async function createUser(
         mustChangePassword: input.mustChangePassword,
         accounts: { create: { accountId: userId, providerId: 'credential', password: await hashPassword(input.password) } },
         stores: { create: storeIds.map((storeId) => ({ storeId, isPrimary: storeId === primaryStoreId })) },
+        orderStores: { create: orderStoreIds.map((storeId) => ({ storeId })) },
+        stockViewStores: { create: stockViewStoreIds.map((storeId) => ({ storeId })) },
       },
       select: { id: true, name: true },
     });
@@ -58,7 +67,13 @@ export async function createUser(
       entityType: 'User',
       entityId: user.id,
       entityRef: input.email,
-      afterData: { name: input.name, role: role.name, stores: storeIds.length },
+      afterData: {
+        name: input.name,
+        role: role.name,
+        stores: storeIds.length,
+        orderStores: orderStoreIds.length,
+        stockViewStores: stockViewStoreIds.length,
+      },
     });
     return user;
   });
@@ -67,7 +82,17 @@ export async function createUser(
 
 export async function updateUser(
   actor: SessionUser,
-  input: { userId: string; name: string; phone: string | null; roleId: string; storeIds: string[]; isActive: boolean },
+  input: {
+    userId: string;
+    name: string;
+    phone: string | null;
+    roleId: string;
+    storeIds: string[];
+    /** `undefined` keeps the stored assignment; `[]` clears it. */
+    orderStoreIds?: string[];
+    stockViewStoreIds?: string[];
+    isActive: boolean;
+  },
 ) {
   const current = await prisma.user.findUnique({
     where: { id: input.userId },
@@ -90,6 +115,8 @@ export async function updateUser(
   }
 
   const storeIds = uniqueIds(input.storeIds);
+  const orderStoreIds = input.orderStoreIds === undefined ? null : await resolveAssignmentStores(actor, input.orderStoreIds, 'order creation');
+  const stockViewStoreIds = input.stockViewStoreIds === undefined ? null : await resolveAssignmentStores(actor, input.stockViewStoreIds, 'stock visibility');
   await prisma.$transaction(async (tx) => {
     await tx.user.update({
       where: { id: current.id },
@@ -99,6 +126,18 @@ export async function updateUser(
     if (storeIds.length > 0) {
       await tx.userStore.createMany({ data: storeIds.map((storeId, index) => ({ userId: current.id, storeId, isPrimary: index === 0 })) });
     }
+    /*
+     * The two new assignments are written only when the caller supplied them,
+     * so an edit that touches one scope can never silently wipe the other.
+     */
+    if (orderStoreIds !== null) {
+      await tx.userOrderStore.deleteMany({ where: { userId: current.id } });
+      if (orderStoreIds.length > 0) await tx.userOrderStore.createMany({ data: orderStoreIds.map((storeId) => ({ userId: current.id, storeId })) });
+    }
+    if (stockViewStoreIds !== null) {
+      await tx.userStockViewStore.deleteMany({ where: { userId: current.id } });
+      if (stockViewStoreIds.length > 0) await tx.userStockViewStore.createMany({ data: stockViewStoreIds.map((storeId) => ({ userId: current.id, storeId })) });
+    }
     await tx.user.update({ where: { id: current.id }, data: { primaryStoreId: storeIds[0] ?? null } });
     await recordActivity(tx, actor, {
       module: 'users',
@@ -107,9 +146,35 @@ export async function updateUser(
       entityId: current.id,
       entityRef: current.email,
       beforeData: { roleId: current.roleId, isActive: current.isActive },
-      afterData: { roleId: nextRole.id, role: nextRole.name, isActive: input.isActive, stores: storeIds.length },
+      afterData: {
+        roleId: nextRole.id,
+        role: nextRole.name,
+        isActive: input.isActive,
+        stores: storeIds.length,
+        ...(orderStoreIds !== null ? { orderStores: orderStoreIds.length } : {}),
+        ...(stockViewStoreIds !== null ? { stockViewStores: stockViewStoreIds.length } : {}),
+      },
     });
   });
+}
+
+/**
+ * Rejects a store that does not exist or that the acting administrator cannot
+ * reach themselves, so a user-management form can never widen access beyond
+ * what the person doing the editing already holds.
+ */
+async function resolveAssignmentStores(actor: SessionUser, values: string[], scopeLabel: string): Promise<string[]> {
+  const ids = uniqueIds(values);
+  if (ids.length === 0) return [];
+  const found = await prisma.store.findMany({ where: { id: { in: ids }, isActive: true }, select: { id: true } });
+  if (found.length !== ids.length) throw new ValidationError(`One of the stores chosen for ${scopeLabel} no longer exists or is inactive.`);
+  if (!actor.isAdministrator) {
+    const allowed = new Set(actor.storeIds);
+    if (ids.some((id) => !allowed.has(id))) {
+      throw new ValidationError(`You cannot assign a store for ${scopeLabel} that you do not have access to yourself.`);
+    }
+  }
+  return ids;
 }
 
 export async function resetUserPassword(actor: SessionUser, input: { userId: string; password: string; mustChangePassword: boolean }) {

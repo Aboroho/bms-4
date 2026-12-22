@@ -17,7 +17,21 @@ order discount   = discount over sum of line totals after line discounts
 customer collectable = line totals − order discount + customer delivery charge
 ```
 
-For a normal online order, every requested item must be available at the selected store to create Pending and reserve it (`AVAILABLE → BOOKED`). One short line makes the whole order a Pre-order and no partial basket reservation is made. An intentional On hold/Pre-order also holds no stock. Confirmation rechecks available stock. In-store orders cannot be Pre-order/On hold: they are immediately Delivered/Settled, the till amount is recorded, and items move `AVAILABLE → COMPLETE`.
+For a normal online order the service resolves two scopes inside the creation transaction — the store the order ships from, and the deduplicated union of every store the operator may draw stock from — and compares the **requested quantity** against the `AVAILABLE` bucket of each. Only `AVAILABLE` counts: booked, incoming transit and in-air stock never make a line look covered.
+
+| Selected store | Combined visible scope | Opening status | `Store transfer requested` label |
+|---|---|---|---|
+| covered | covered | default (`Pending`, or `On hold` from a Hold-until date) | no |
+| short | covered | `On hold` | **yes** |
+| short | short | `Pre-order` | no |
+
+- The same status applies to every line — there is never a mixed basket.
+- An explicit choice still wins where the rules allow it: an explicit `Pre-order` never gets the label, an explicit `On hold` follows the existing explicit-hold rules, and `Pending` is never forced when the server's recalculation says otherwise.
+- The label is a system label written in the same transaction; it creates **no transfer, no movement and no balance change**, and it can be removed only through the narrow `removeStoreTransferRequestedLabel` command (`orders.labels.manage`), which never touches any other system label and changes no status.
+- An `On hold` order reserves **nothing**, at any store; so does a `Pre-order`. Only `Pending` reserves, and it reserves at the selected store only (`AVAILABLE → BOOKED`). Confirmation rechecks available stock.
+- In-store orders cannot be Pre-order/On hold: they are immediately Delivered/Settled, the till amount is recorded, and items move `AVAILABLE → COMPLETE`. Their availability check stays store-local — the wider scope never makes a counter sale look fulfillable from another branch.
+
+Full notation and scope definitions: [`stock-visibility.md`](stock-visibility.md).
 
 ## Pre-dispatch lifecycle
 
