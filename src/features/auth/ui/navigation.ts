@@ -6,6 +6,8 @@ export type NavItem = {
   icon: string;
   permission: PermissionKey | PermissionKey[];
   exact?: boolean;
+  /** Hidden unless the user holds at least one order-creation store assignment. */
+  requiresOrderStore?: boolean;
 };
 
 export type NavGroup = {
@@ -22,7 +24,7 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Orders',
     items: [
-      { label: 'Create Order', href: '/orders/new', icon: 'PlusCircle', permission: 'orders.create' },
+      { label: 'Create Order', href: '/orders/new', icon: 'PlusCircle', permission: 'orders.create', requiresOrderStore: true },
       { label: 'Orders', href: '/orders', icon: 'ShoppingBag', permission: 'orders.view', exact: true },
       { label: 'Returns', href: '/returns', icon: 'RotateCcw', permission: 'returns.manage' },
     ],
@@ -87,14 +89,20 @@ export const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-export function visibleGroups(permissions: ReadonlySet<PermissionKey> | string[], isAdministrator: boolean): NavGroup[] {
+export function visibleGroups(
+  permissions: ReadonlySet<PermissionKey> | string[],
+  isAdministrator: boolean,
+  /** False when the user holds no order-creation store assignment (spec 4). */
+  canCreateOrders = true,
+): NavGroup[] {
   const set = permissions instanceof Set ? permissions : new Set(permissions);
   const has = (permission: PermissionKey | PermissionKey[]) => {
     if (isAdministrator) return true;
     const keys = Array.isArray(permission) ? permission : [permission];
     return keys.some((key) => set.has(key));
   };
-  return NAV_GROUPS.map((group) => ({ ...group, items: group.items.filter((item) => has(item.permission)) })).filter(
-    (group) => group.items.length > 0,
-  );
+  return NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => has(item.permission) && (!item.requiresOrderStore || canCreateOrders)),
+  })).filter((group) => group.items.length > 0);
 }

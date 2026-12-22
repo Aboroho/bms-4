@@ -88,6 +88,19 @@ describe('permission catalogue', () => {
     expect(hasLink(['inventory.view'], '/inventory')).toBe(true);
   });
 
+  it('hides the Create Order navigation entry without an order-creation store assignment', () => {
+    const hasCreateOrder = (permissions: string[], canCreateOrders: boolean) =>
+      visibleGroups(permissions, false, canCreateOrders).flatMap((group) => group.items).some((item) => item.href === '/orders/new');
+    expect(hasCreateOrder(['orders.create'], true)).toBe(true);
+    expect(hasCreateOrder(['orders.create'], false)).toBe(false);
+    // The rest of the Orders group stays put.
+    expect(
+      visibleGroups(['orders.view', 'orders.create'], false, false).flatMap((group) => group.items).some((item) => item.href === '/orders'),
+    ).toBe(true);
+    // An administrator still needs an order-creation store assignment.
+    expect(visibleGroups([], true, false).flatMap((group) => group.items).some((item) => item.href === '/orders/new')).toBe(false);
+  });
+
   it('evaluates permission sets and arrays', () => {
     const set = new Set(['orders.view', 'orders.create'] as const) as Set<'orders.view' | 'orders.create'>;
     expect(hasPermission(set, 'orders.view')).toBe(true);

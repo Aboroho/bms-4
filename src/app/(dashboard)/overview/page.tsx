@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
+import { resolveStoreScopes } from '@/lib/auth/store-scopes';
 import { getOrderWarnings, getInventoryWarnings } from '@/lib/warnings';
 import { getOverviewOrderStats } from '@/features/orders/server';
 import { countActiveProducts } from '@/features/catalogue/server';
@@ -26,6 +27,8 @@ export default async function OverviewPage() {
   // so the overview budget is measured before tuning individual queries.
   const requestStartedAt = performance.now();
   const user = await requirePermission('orders.view');
+  const orderScopes = await resolveStoreScopes(user);
+  const canCreateOrders = (user.isAdministrator || user.permissions.has('orders.create')) && orderScopes.orderStoreIds.length > 0;
   const context = await getStoreContext();
   const storeIds = context.isAllStores ? null : [context.activeStoreId];
 
@@ -44,7 +47,7 @@ export default async function OverviewPage() {
         title="Overview"
         description={`Operational snapshot for ${context.isAllStores ? 'all stores' : context.stores.find((s) => s.id === context.activeStoreId)?.name ?? 'your store'} · ${formatDateTime(new Date())}`}
         actions={
-          user.permissions.has('orders.create') || user.isAdministrator ? (
+          canCreateOrders ? (
             <Button asChild className="hidden md:inline-flex">
               <Link href="/orders/new">
                 <ShoppingBag className="size-4" /> New order
@@ -149,7 +152,7 @@ export default async function OverviewPage() {
             { href: '/courier-payment', label: 'Reconcile payments', permission: 'payments.view' },
             { href: '/reports', label: 'Reports', permission: 'reports.view' },
           ]
-            .filter((link) => user.isAdministrator || user.permissions.has(link.permission as never))
+            .filter((link) => (user.isAdministrator || user.permissions.has(link.permission as never)) && (link.href !== '/orders/new' || canCreateOrders))
             .map((link) => (
               <Button key={link.href} asChild variant="outline" size="sm">
                 <Link href={link.href}>{link.label}</Link>
@@ -159,7 +162,7 @@ export default async function OverviewPage() {
       </Card>
       <MobileCreateFab
         label="Create order"
-        items={user.isAdministrator || user.permissions.has('orders.create') ? [{ href: '/orders/new', label: 'Create order' }] : []}
+        items={canCreateOrders ? [{ href: '/orders/new', label: 'Create order' }] : []}
       />
     </div>
   );

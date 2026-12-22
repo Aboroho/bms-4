@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Pagination } from '@/components/shared/pagination';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
+import { resolveStoreScopes } from '@/lib/auth/store-scopes';
 import { hasOrderStatusOverride } from '@/lib/permissions';
 import { cn } from '@/lib/utils';
 import { listOrders, orderStatusCountsFor, prepareOrderListScope, type OrderListRow } from '@/features/orders/server';
@@ -110,7 +111,10 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     canPrintInvoices ? getPrintDocumentSettings('courier-label') : Promise.resolve(null),
   ]);
 
-  const canCreate = user.isAdministrator || user.permissions.has('orders.create');
+  // Spec 4: without an order-creation store assignment there is nothing to
+  // create from, so the entry is hidden rather than shown and then refused.
+  const orderScopes = await resolveStoreScopes(user);
+  const canCreate = (user.isAdministrator || user.permissions.has('orders.create')) && orderScopes.orderStoreIds.length > 0;
   const canBookCourier = user.isAdministrator || user.permissions.has('orders.courier');
   const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
   // The bulk status workflow supports normal order transitions, dispatch, and
@@ -312,22 +316,10 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         }}
       />
 
-      {canSendAllVisibleConfirmed ? (
-        <div className="hidden flex-wrap items-center justify-between gap-2 rounded-lg border border-success/30 bg-success/5 px-3 py-2 md:flex">
-          <p className="text-xs text-muted-foreground">
-            Booking every confirmed order books each parcel and moves it to Ready to Dispatch.
-          </p>
-          <SendAllToCourier
-            count={totalsByStatus.CONFIRMED}
-            filterQ={q || undefined}
-            district={district || undefined}
-            demoCourierActive={demoCourierActive}
-          />
-        </div>
-      ) : null}
-
       {canSelectOrders && selectableOrderIds.length > 0 ? (
-        <div className="hidden rounded-xl border bg-card px-3 py-3 shadow-sm shadow-foreground/[0.025] md:block">
+        // Always rendered, at every width: the bar used to be `hidden md:block`,
+        // so phones never showed the bulk actions at all.
+        <div className="rounded-xl border bg-card px-3 py-3 shadow-sm shadow-foreground/[0.025]">
           <OrderBulkBar
             orderIds={selectableOrderIds}
             currentStatuses={currentStatuses}
@@ -338,6 +330,16 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
             canOverride={canOverride}
             allowedTargets={allowedTargets}
             activeStatusLabel={activeStatusLabel}
+            sendAll={
+              canSendAllVisibleConfirmed ? (
+                <SendAllToCourier
+                  count={totalsByStatus.CONFIRMED}
+                  filterQ={q || undefined}
+                  district={district || undefined}
+                  demoCourierActive={demoCourierActive}
+                />
+              ) : undefined
+            }
           />
         </div>
       ) : null}

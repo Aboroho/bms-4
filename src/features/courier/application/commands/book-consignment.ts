@@ -72,6 +72,22 @@ export async function bookConsignmentsBulk(
     }
   }
 
+  /*
+   * Preparation is the eligibility pass: every reason above was found before a
+   * single external call, so one ineligible order rejects the whole submitted
+   * set instead of silently booking the rest. Failures found *during* booking
+   * are reported afterwards — the courier's own API is not transactional, and
+   * pretending otherwise would be worse than saying so.
+   */
+  if (failed.length > 0) {
+    const sample = failed.slice(0, 5).map((entry) => entry.reason).join(' ');
+    const remainder = failed.length > 5 ? ` (+${failed.length - 5} more)` : '';
+    throw new DomainError(
+      `No parcels were booked: ${failed.length} of ${orderIds.length} selected orders are not eligible for courier booking. ${sample}${remainder}`,
+      'BULK_COURIER_INELIGIBLE',
+    );
+  }
+
   const groups = new Map<string, PreparedBooking[]>();
   for (const item of prepared) {
     const providerKey = item.resolved.provider.info.id;

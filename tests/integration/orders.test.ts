@@ -10,7 +10,7 @@ import { bookConsignment, cancelConsignment } from '@/features/courier/server';
 import { loadCourierInvoicePrintRows, searchCourierInvoiceOrders } from '@/features/pos/server';
 import { withTransaction } from '@/lib/db-utils';
 import { businessDateKey, parseBusinessDate } from '@/lib/dates';
-import { bulkChangeStatus, bulkBookCourier, commonTargets, overridePreview, previewBulkStatus } from '@/features/orders/server';
+import { bulkBookAllConfirmed, bulkChangeStatus, bulkBookCourier, commonTargets, overridePreview, previewBulkStatus } from '@/features/orders/server';
 import { canTransitionLine, deriveOrderStatusFromLines, permissionForTransition } from '@/features/orders/shared';
 import { addManualOrderLabel, assertOrderEditable, changeOrderStatus, createOrder, deleteCancelledOrder, getOrderDetail, listOrders, orderStatusCountsFor, markOrderDispatched, recordCollectedAmount, recordLineStatusChanges, removeManualOrderLabel, removeSystemOrderLabel, setCourierStatusFromProvider, upsertSystemOrderLabel, stockShortagesFor, updateOrder } from '@/features/orders/server';
 
@@ -1151,21 +1151,23 @@ describe('bulk order actions (spec 7.2)', () => {
     expect(preview.blocked[0]?.reason).toContain('cancellation is not allowed after dispatch');
   });
 
-  it('updates eligible orders and reports the rest without rolling back', async () => {
+  it('rejects the whole selection when any order is incompatible, changing nothing', async () => {
     const a = await createOrder(clerk, baseOrder());
     const b = await createOrder(clerk, baseOrder());
     const tooLate = await createOrder(clerk, baseOrder());
     await dispatchOrder(tooLate.id);
 
-    const result = await bulkChangeStatus(clerk, { orderIds: [a.id, b.id, tooLate.id], target: 'CANCELLED', reason: 'customer changed mind' });
-    expect(result.updated.map((entry) => entry.orderId).sort()).toEqual([a.id, b.id].sort());
-    expect(result.failed).toHaveLength(1);
-    expect(result.failed[0]?.orderId).toBe(tooLate.id);
+    await expect(
+      bulkChangeStatus(clerk, { orderIds: [a.id, b.id, tooLate.id], target: 'CANCELLED', reason: 'customer changed mind' }),
+    ).rejects.toMatchObject({
+      code: 'BULK_INELIGIBLE',
+      message: expect.stringContaining('cancellation is not allowed after dispatch'),
+    });
 
-    const cancelled = await prisma.order.findMany({ where: { id: { in: [a.id, b.id] } }, select: { status: true, cancelReason: true } });
-    expect(cancelled.every((order) => order.status === 'CANCELLED')).toBe(true);
-    expect(cancelled.every((order) => order.cancelReason === 'customer changed mind')).toBe(true);
-    // The blocked order is untouched.
+    // Not even the two eligible orders move: a bulk action either takes the
+    // whole submitted set or none of it.
+    const statuses = await prisma.order.findMany({ where: { id: { in: [a.id, b.id, tooLate.id] } }, select: { status: true } });
+    expect(statuses.filter((order) => order.status === 'CANCELLED')).toHaveLength(0);
     expect((await prisma.order.findUniqueOrThrow({ where: { id: tooLate.id } })).status).toBe('DISPATCHED');
   });
 
@@ -1173,9 +1175,7 @@ describe('bulk order actions (spec 7.2)', () => {
     const order = await createOrder(clerk, baseOrder());
     const preview = await previewBulkStatus(clerk, { orderIds: [order.id], target: 'CANCELLED' });
     expect(preview.eligible).toHaveLength(1);
-    const result = await bulkChangeStatus(clerk, { orderIds: [order.id], target: 'CANCELLED' });
-    expect(result.updated).toHaveLength(0);
-    expect(result.failed[0]?.reason).toMatch(/cancellation reason/i);
+    await expect(bulkChangeStatus(clerk, { orderIds: [order.id], target: 'CANCELLED' })).rejects.toThrow(/cancellation reason/i);
     expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('PENDING');
   });
 
@@ -1209,24 +1209,25 @@ describe('bulk order actions (spec 7.2)', () => {
     expect(overridePreviewResult.eligible).toHaveLength(0);
     expect(overridePreviewResult.blocked[0]?.reason).toContain('stock-aware standard workflow');
 
-    const result = await bulkChangeStatus(clerk, { orderIds: [ready.id, notBooked.id, cancelledBooking.id], target: 'DISPATCHED', reason: 'Loaded on the pickup van', confirmRackOutWarning: true });
-    expect(result.updated.map((entry) => entry.orderId)).toEqual([ready.id]);
-    expect(result.failed).toHaveLength(2);
-    const dispatched = await prisma.order.findUniqueOrThrow({ where: { id: ready.id }, include: { lines: true } });
-    expect(dispatched.status).toBe('DISPATCHED');
-    expect(dispatched.lines[0]!.status).toBe('DISPATCHED');
-    // Two other orders still hold the rest of the stock: the confirmed one and
-    // the Ready order whose courier booking was cancelled.
-    expect(await balanceOf()).toMatchObject({ onHand: 8, booked: 4, outgoingTransit: 2 });
+    await expect(
+      bulkChangeStatus(clerk, { orderIds: [ready.id, notBooked.id, cancelledBooking.id], target: 'DISPATCHED', reason: 'Loaded on the pickup van', confirmRackOutWarning: true }),
+    ).rejects.toMatchObject({ code: 'BULK_INELIGIBLE' });
+
+    // The one eligible order is not dispatched either, and no stock moved.
+    const readyAfter = await prisma.order.findUniqueOrThrow({ where: { id: ready.id }, include: { lines: true } });
+    expect(readyAfter.status).toBe('READY_TO_DISPATCH');
+    expect(readyAfter.lines[0]!.status).toBe('READY_TO_DISPATCH');
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 6, outgoingTransit: 0 });
     expect((await prisma.order.findUniqueOrThrow({ where: { id: notBooked.id } })).status).toBe('CONFIRMED');
   });
 
   it('refuses courier booking for orders that are not confirmed', async () => {
     const order = await createOrder(clerk, baseOrder());
     const courierClerk = await createUserContext(prisma, { permissions: ['orders.courier'], storeIds: [storeId] });
-    const result = await bulkBookCourier(courierClerk, { orderIds: [order.id] });
-    expect(result.updated).toHaveLength(0);
-    expect(result.failed[0]?.reason).toContain('Must be Confirmed before courier booking');
+    await expect(bulkBookCourier(courierClerk, { orderIds: [order.id] })).rejects.toMatchObject({
+      code: 'BULK_COURIER_INELIGIBLE',
+      message: expect.stringContaining('Must be Confirmed before courier booking'),
+    });
   });
 });
 
@@ -1673,5 +1674,79 @@ describe('integration database reset regression', () => {
     expect(await prisma.ecommerceOrder.count()).toBe(0);
     expect(await prisma.ecommerceSite.count()).toBe(0);
     expect(await prisma.rolePermission.count()).toBe(0);
+  });
+});
+
+/*
+ * All-or-nothing guardrails (spec sections 3, 5 and 11): a bulk request is
+ * validated as a set, the Confirmed sweep rebuilds its own scope, and a parcel
+ * that already exists is never booked twice.
+ */
+describe('bulk order guardrails (spec 3 / 11)', () => {
+  it('refuses a bulk status change that includes an order from a store the caller cannot access', async () => {
+    const own = await createOrder(clerk, baseOrder());
+    const manipulated = await createOrder(clerk, baseOrder());
+    const otherStore = await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' });
+    // A stale or tampered request points at a store outside the caller's scope.
+    await prisma.order.update({ where: { id: manipulated.id }, data: { storeId: otherStore.id } });
+
+    await expect(
+      bulkChangeStatus(clerk, { orderIds: [own.id, manipulated.id], target: 'CANCELLED', reason: 'cross store attempt' }),
+    ).rejects.toMatchObject({
+      code: 'BULK_INELIGIBLE',
+      message: expect.stringContaining('do not have access'),
+    });
+
+    // The accessible order in the same request did not move either.
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: own.id } })).status).toBe('PENDING');
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: manipulated.id } })).status).toBe('PENDING');
+  });
+
+  it('rejects a courier selection that mixes an eligible and an ineligible order without booking either', async () => {
+    const confirmed = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(clerk, { orderId: confirmed.id, status: 'CONFIRMED' });
+    const pending = await createOrder(clerk, baseOrder());
+
+    await expect(bulkBookCourier(clerk, { orderIds: [confirmed.id, pending.id] })).rejects.toMatchObject({
+      code: 'BULK_COURIER_INELIGIBLE',
+    });
+    expect(await prisma.courierConsignment.count({ where: { orderId: { in: [confirmed.id, pending.id] } } })).toBe(0);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: confirmed.id } })).status).toBe('CONFIRMED');
+  });
+
+  it('prevents a duplicate courier booking for an order that already has a parcel', async () => {
+    const order = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(clerk, { orderId: order.id, status: 'CONFIRMED' });
+    await bulkBookCourier(clerk, { orderIds: [order.id], consignmentIds: { [order.id]: unique('DEMO-C') } });
+    expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(1);
+
+    await expect(
+      bulkBookCourier(clerk, { orderIds: [order.id], consignmentIds: { [order.id]: unique('DEMO-C') } }),
+    ).rejects.toMatchObject({ code: 'BULK_COURIER_INELIGIBLE' });
+    expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(1);
+  });
+
+  it('refuses Send All for an order that is not inside the eligible Confirmed scope', async () => {
+    const pending = await createOrder(clerk, baseOrder());
+
+    await expect(bulkBookAllConfirmed(clerk, { storeId: null, orderIds: [pending.id] })).rejects.toMatchObject({
+      code: 'BULK_COURIER_SCOPE',
+    });
+    expect(await prisma.courierConsignment.count({ where: { orderId: pending.id } })).toBe(0);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: pending.id } })).status).toBe('PENDING');
+  });
+
+  it('books every confirmed candidate when the sweep is given no client list at all', async () => {
+    const confirmed = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(clerk, { orderId: confirmed.id, status: 'CONFIRMED' });
+    const pending = await createOrder(clerk, baseOrder());
+
+    const result = await bulkBookAllConfirmed(clerk, {
+      storeId: null,
+      consignmentIds: { [confirmed.id]: unique('DEMO-C') },
+    });
+    expect(result.updated.map((entry) => entry.orderId)).toContain(confirmed.id);
+    expect(result.updated.map((entry) => entry.orderId)).not.toContain(pending.id);
+    expect(await prisma.courierConsignment.count({ where: { orderId: pending.id } })).toBe(0);
   });
 });

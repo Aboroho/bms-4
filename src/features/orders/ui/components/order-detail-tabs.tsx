@@ -20,7 +20,7 @@ export function OrderDetailTabs(props: OrderDetailTabProps) {
   const { order, isCancelledExchange, can, canRecordDelivery, canCancelExchange, returnStores, pendingExchangeReceipts, defaultReturnStoreId, exchangeEligibleLines, lineOutcomeAllocations, previousExchangeOrder, createdExchangeOrders, canViewFinancialSummary } = props;
 
   const sections = [
-    { value: 'line-items', label: 'Line items' },
+    { value: 'line-items', label: 'Overview and Items' },
     { value: 'customer-courier', label: 'Customer & courier' },
     { value: 'return-delivery', label: 'Return & delivery' },
     { value: 'exchange', label: 'Exchange' },

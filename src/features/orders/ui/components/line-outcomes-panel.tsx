@@ -223,6 +223,8 @@ export function LineOutcomesPanel({
    * than the one line that usually needs changing.
    */
   const [transitionsOpen, setTransitionsOpen] = React.useState(false);
+  /* Product history per allocation starts collapsed; each line opens on its own. */
+  const [openHistory, setOpenHistory] = React.useState<Record<string, boolean>>({});
 
   const activeAllocation = allocations.find((allocation) => allocation.id === activeAllocationId) ?? null;
   const activeDraft = activeAllocation ? drafts[activeAllocation.id] : undefined;
@@ -557,24 +559,32 @@ export function LineOutcomesPanel({
                 </div>
 
                 <div className="mt-3 border-t pt-3">
-                  <p className="mb-2 text-xs font-medium">Status transition history</p>
+                  <button
+                    type="button"
+                    onClick={() => setOpenHistory((current) => ({ ...current, [allocation.id]: !current[allocation.id] }))}
+                    aria-expanded={Boolean(openHistory[allocation.id])}
+                    aria-controls={`allocation-history-${allocation.id}`}
+                    className="flex w-full items-center justify-between gap-2 rounded-md px-1 py-1 text-left text-xs font-medium text-foreground hover:bg-muted/40"
+                  >
+                    <span>Status transition history ({allocation.history.length})</span>
+                    <ChevronDown
+                      className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${openHistory[allocation.id] ? 'rotate-180' : ''}`}
+                      aria-hidden
+                    />
+                  </button>
+                  {openHistory[allocation.id] ? (
+                  <div id={`allocation-history-${allocation.id}`} className="mt-2">
                   {allocation.history.length === 0 ? (
                     <p className="text-xs text-muted-foreground">No dispatched-or-later transition has been recorded for this allocation.</p>
                   ) : (
                     <ol className="space-y-2">
-                      {allocation.history.map((event, index) => (
+                      {allocation.history.map((event) => (
                         <li key={event.id} className="flex min-w-0 flex-col gap-1 rounded-md bg-muted/30 px-2.5 py-2 text-xs sm:flex-row sm:items-start sm:justify-between sm:gap-3">
                           <div className="min-w-0 space-y-1">
                             <p className="flex flex-wrap items-center gap-1.5">
-                              {index === 0 && event.toStatus === 'DISPATCHED' ? (
-                                <StatusBadge status="DISPATCHED" label={RETURN_DELIVERY_STATUS_LABELS.DISPATCHED} />
-                              ) : (
-                                <>
-                                  {event.fromStatus && STATUS_SET.has(event.fromStatus) ? <StatusBadge status={event.fromStatus} label={labelFor(event.fromStatus)} /> : null}
-                                  {event.fromStatus && STATUS_SET.has(event.fromStatus) ? <ArrowRight className="size-3 shrink-0 text-muted-foreground" aria-hidden /> : null}
-                                  <StatusBadge status={event.toStatus} label={labelFor(event.toStatus)} />
-                                </>
-                              )}
+                              {event.fromStatus && STATUS_SET.has(event.fromStatus) ? <StatusBadge status={event.fromStatus} label={labelFor(event.fromStatus)} /> : null}
+                              {event.fromStatus && STATUS_SET.has(event.fromStatus) ? <ArrowRight className="size-3 shrink-0 text-muted-foreground" aria-hidden /> : null}
+                              <StatusBadge status={event.toStatus} label={labelFor(event.toStatus)} />
                               {event.quantity !== null ? <span className="text-muted-foreground">· {event.quantity} unit(s)</span> : null}
                             </p>
                             {event.reason ? <p className="break-words text-muted-foreground">Reason: {event.reason}</p> : null}
@@ -587,6 +597,8 @@ export function LineOutcomesPanel({
                       ))}
                     </ol>
                   )}
+                  </div>
+                  ) : null}
                 </div>
               </article>
             );

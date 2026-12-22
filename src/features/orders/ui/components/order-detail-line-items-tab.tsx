@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { TabsContent } from '@/components/ui/tabs';
 import { dec, formatMoney } from '@/lib/money';
 import { OrderLineEditor } from '@/features/orders/ui/components//order-line-editor';
+import { OrderActivityTimeline } from '@/features/orders/ui/components//order-activity-timeline';
 
 export function OrderDetailLineItemsTab({
   order,
@@ -15,6 +16,7 @@ export function OrderDetailLineItemsTab({
   catalogueOptions,
   orderEditorLines,
   exchangeRelationshipBlocks,
+  activityTimeline,
 }: OrderDetailTabProps) {
   return (
         <TabsContent value="line-items" className="space-y-4">
@@ -73,7 +75,7 @@ export function OrderDetailLineItemsTab({
                           <StatusBadge status={line.status} />
                         </div>
 
-                        <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+                        <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
                           <div>
                             <dt className="text-xs uppercase tracking-wide text-muted-foreground">Unit price (after line discount)</dt>
                             <dd className="mt-0.5 font-medium tabular-nums text-foreground">{formatMoney(effectiveUnit)}</dd>
@@ -86,10 +88,6 @@ export function OrderDetailLineItemsTab({
                             <dt className="text-xs uppercase tracking-wide text-muted-foreground">Total (after line discount)</dt>
                             <dd className="mt-0.5 font-medium tabular-nums text-foreground">{formatMoney(line.lineTotal)}</dd>
                           </div>
-                          <div>
-                            <dt className="text-xs uppercase tracking-wide text-muted-foreground">Line status</dt>
-                            <dd className="mt-1"><StatusBadge status={line.status} /></dd>
-                          </div>
                         </dl>
                         {line.splitFromPosition ? <p className="mt-2 text-xs text-muted-foreground">Split from line {line.splitFromPosition}</p> : null}
                       </div>
@@ -99,6 +97,8 @@ export function OrderDetailLineItemsTab({
               })}
             </CardContent>
           </Card>
+
+          <OrderActivityTimeline entries={activityTimeline} />
 
           {exchangeRelationshipBlocks.length > 0 ? (
             <Card>

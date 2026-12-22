@@ -17,6 +17,7 @@ import type { OrderLabelDisplay } from '@/features/orders/ui/components//order-l
 import { getCatalogueOptions } from '@/features/catalogue/server';
 import { hasOrderStatusOverride } from '@/lib/permissions';
 import { POST_DISPATCH_ORDER_STATUSES, RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/features/orders/shared';
+import { COURIER_STATUS_LABELS, ORDER_STATUS_LABELS } from '@/features/orders/domain/policies/order-status.policy';
 
 /**
  * A replacement item on the linked exchange order, with the price it was sold
@@ -263,7 +264,9 @@ export async function loadOrderDetailPage(id: string) {
     }
 
     return [...new Map(events.map((event) => [event.id, event])).values()]
-      .sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime() || left.id.localeCompare(right.id))
+      // Newest first, with the id as a stable tiebreak so two events recorded
+      // inside the same transaction never swap places between renders.
+      .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime() || right.id.localeCompare(left.id))
       .map((event) => ({
         id: event.id,
         fromStatus: event.fromStatus,
@@ -616,6 +619,48 @@ export async function loadOrderDetailPage(id: string) {
     })),
   ].sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
 
+  /*
+   * One combined timeline for the Overview and Items tab (spec 7.2): order-level
+   * status moves and the courier's own status updates, both read straight from
+   * the persisted status history. Line-level quantity outcomes belong to the
+   * Return & delivery panel and are deliberately not mixed in here, and nothing
+   * is invented — a row that has no previous status simply shows the new one.
+   */
+  const webhookLogKeys = new Set(
+    (
+      await prisma.orderDeliveryLog.findMany({
+        where: { orderId: id, courierEventId: { not: null } },
+        select: { event: true, createdAt: true },
+      })
+    ).map((entry) => `${entry.event}|${entry.createdAt.toISOString()}`),
+  );
+  const activityTimeline = order.statusHistory
+    .filter((entry) => entry.scope === 'ORDER' || entry.scope === 'COURIER')
+    .map((entry) => {
+      const isCourier = entry.scope === 'COURIER';
+      return {
+        id: entry.id,
+        kind: (isCourier ? 'courier' : 'order') as 'courier' | 'order',
+        fromStatus: entry.fromStatus,
+        toStatus: entry.toStatus,
+        fromLabel: entry.fromStatus
+          ? (isCourier ? COURIER_STATUS_LABELS[entry.fromStatus as keyof typeof COURIER_STATUS_LABELS] ?? humanize(entry.fromStatus) : ORDER_STATUS_LABELS[entry.fromStatus as keyof typeof ORDER_STATUS_LABELS] ?? humanize(entry.fromStatus))
+          : null,
+        toLabel: isCourier
+          ? COURIER_STATUS_LABELS[entry.toStatus as keyof typeof COURIER_STATUS_LABELS] ?? humanize(entry.toStatus)
+          : ORDER_STATUS_LABELS[entry.toStatus as keyof typeof ORDER_STATUS_LABELS] ?? humanize(entry.toStatus),
+        reason: entry.reason,
+        actorName: entry.actorName,
+        source: isCourier
+          ? `${entry.actorName ?? 'Courier'} · ${webhookLogKeys.has(`COURIER_${entry.toStatus}|${entry.createdAt.toISOString()}`) ? 'Webhook' : 'API'}`
+          : (entry.actorName ?? 'System'),
+        isSystem: entry.isSystem,
+        createdAt: entry.createdAt,
+      };
+    })
+    // Newest first, id as a stable tiebreak so same-transaction rows never swap.
+    .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime() || right.id.localeCompare(left.id));
+
   // The same alarms the list surfaces, spelled out for the detail view.
   const warnings: string[] = [];
   if (order.courierSyncStatus === 'REQUIRED') warnings.push('Courier Sync Required');
@@ -677,6 +722,7 @@ export async function loadOrderDetailPage(id: string) {
     dispatchedCost,
     exchangeRelationshipBlocks,
     relatedActivity,
+    activityTimeline,
     warnings,
   };
 }

@@ -129,4 +129,105 @@ describe('order bulk bar', () => {
     }));
     expect(await screen.findByText('1 updated, 0 failed')).toBeVisible();
   });
+
+  it('keeps every bulk action visible but disabled, with its reason, when nothing is selected', () => {
+    render(
+      <>
+        <input type="checkbox" data-bulk-form="orders-bulk" value="order-1" aria-label="Select ORD-001" />
+        <OrderBulkBar
+          orderIds={['order-1']}
+          currentStatuses={{ 'order-1': 'PENDING' }}
+          orderCodes={{ 'order-1': 'ORD-001' }}
+          demoCourierActive={false}
+          canBookCourier
+          canChangeStatus
+          canOverride={false}
+          allowedTargets={['CONFIRMED']}
+          activeStatusLabel="All statuses"
+        />
+      </>,
+    );
+
+    expect(screen.getByRole('button', { name: /Change Status/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Send to Courier/ })).toBeDisabled();
+    expect(screen.getByText('Select orders on this page to use bulk actions.')).toBeInTheDocument();
+    // The actions are on screen, not hidden — the bar used to disappear.
+    expect(screen.getByRole('checkbox', { name: 'Select every selectable order on this page' })).toBeInTheDocument();
+  });
+
+  it('disables Send to Courier when one selected order is not courier-eligible, and says why', async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <input type="checkbox" data-bulk-form="orders-bulk" value="order-1" aria-label="Select ORD-001" />
+        <input type="checkbox" data-bulk-form="orders-bulk" value="order-2" aria-label="Select ORD-002" />
+        <OrderBulkBar
+          orderIds={['order-1', 'order-2']}
+          currentStatuses={{ 'order-1': 'CONFIRMED', 'order-2': 'PENDING' }}
+          orderCodes={{ 'order-1': 'ORD-001', 'order-2': 'ORD-002' }}
+          demoCourierActive={false}
+          canBookCourier
+          canChangeStatus
+          canOverride={false}
+          allowedTargets={['CONFIRMED', 'ON_HOLD']}
+          activeStatusLabel="All statuses"
+        />
+      </>,
+    );
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select ORD-001' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select ORD-002' }));
+
+    expect(screen.getByRole('button', { name: /Send to Courier/ })).toBeDisabled();
+    expect(screen.getByText('One or more selected orders are not eligible for courier booking.')).toBeInTheDocument();
+  });
+
+  it('disables Change Status when the selection has no permitted common target', async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <input type="checkbox" data-bulk-form="orders-bulk" value="order-1" aria-label="Select ORD-001" />
+        <OrderBulkBar
+          orderIds={['order-1']}
+          currentStatuses={{ 'order-1': 'PENDING' }}
+          orderCodes={{ 'order-1': 'ORD-001' }}
+          demoCourierActive={false}
+          canBookCourier={false}
+          canChangeStatus
+          canOverride={false}
+          allowedTargets={[]}
+          activeStatusLabel="Pending"
+        />
+      </>,
+    );
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select ORD-001' }));
+
+    expect(screen.getByRole('button', { name: /Change Status/ })).toBeDisabled();
+    expect(screen.getByText('All selected orders must support this status change.')).toBeInTheDocument();
+  });
+
+  it('renders the Confirmed-filter sweep in the same bar as the other bulk actions', () => {
+    render(
+      <>
+        <input type="checkbox" data-bulk-form="orders-bulk" value="order-1" aria-label="Select ORD-001" />
+        <OrderBulkBar
+          orderIds={['order-1']}
+          currentStatuses={{ 'order-1': 'CONFIRMED' }}
+          orderCodes={{ 'order-1': 'ORD-001' }}
+          demoCourierActive={false}
+          canBookCourier
+          canChangeStatus
+          canOverride={false}
+          allowedTargets={['ON_HOLD']}
+          activeStatusLabel="Confirmed"
+          sendAll={<button type="button">Send all to courier (3)</button>}
+        />
+      </>,
+    );
+
+    expect(screen.getByRole('button', { name: 'Send all to courier (3)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Change Status/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Send to Courier/ })).toBeInTheDocument();
+  });
 });

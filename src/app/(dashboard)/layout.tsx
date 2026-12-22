@@ -2,6 +2,7 @@ import { requireUser, getStoreContext } from '@/lib/auth/session';
 import { getSettings } from '@/lib/settings';
 import { AppShell } from '@/components/layout/app-shell';
 import { visibleGroups } from '@/features/auth/ui/navigation';
+import { resolveStoreScopes } from '@/lib/auth/store-scopes';
 import { unresolvedNotificationCount } from '@/features/notifications/server';
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
@@ -12,7 +13,8 @@ export default async function DashboardLayout({ children }: { children: React.Re
     unresolvedNotificationCount(user),
   ]);
 
-  const groups = visibleGroups(user.permissions, user.isAdministrator);
+  const scopes = await resolveStoreScopes(user);
+  const groups = visibleGroups(user.permissions, user.isAdministrator, scopes.orderStoreIds.length > 0);
   if (groups.length === 0 && !user.isAdministrator) {
     return (
       <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center px-4 py-10 text-center">

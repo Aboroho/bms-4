@@ -223,7 +223,7 @@ describe('responsive layout', () => {
     const tabs = [...tabSource.matchAll(/\{ value: '([^']+)', label: '([^']+)' \}/g)]
       .map((match) => [match[1], match[2]]);
     expect(tabs).toEqual([
-      ['line-items', 'Line items'],
+      ['line-items', 'Overview and Items'],
       ['customer-courier', 'Customer & courier'],
       ['return-delivery', 'Return & delivery'],
       ['exchange', 'Exchange'],
@@ -231,11 +231,12 @@ describe('responsive layout', () => {
       ['related-activity', 'Related activity'],
       ['exchange-history', 'Exchange history'],
     ]);
-    // Phones get a labelled picker; the tab strip stays from `sm` up.
-    expect(tabShell).toContain('<Select');
-    expect(tabShell).toContain('sm:hidden');
+    // One horizontally scrollable strip at every width: no picker that hid the
+    // tabs on a phone, and no second row of wrapped tabs.
     expect(tabShell).toContain('<TabsTrigger');
-    expect(tabShell).not.toContain('overflow-x-auto');
+    expect(tabShell).toContain('overflow-x-auto');
+    expect(tabShell).not.toContain('<Select');
+    expect(tabShell).toContain("strip.querySelector<HTMLElement>('[data-state=\"active\"]')");
     expect(page.match(/<RefundsPanel\b/g)).toHaveLength(1);
     expect(page).not.toContain('ExchangeChainTimeline');
     expect(page).not.toContain('getExchangeChainTimeline');
@@ -244,7 +245,10 @@ describe('responsive layout', () => {
     const lineItems = page.split('<TabsContent value="line-items"')[1]?.split('</TabsContent>')[0] ?? '';
     expect(lineItems).toContain('Unit price (after line discount)');
     expect(lineItems).toContain('Total (after line discount)');
-    expect(lineItems).toContain('Line status');
+    // The line status is presented exactly once per line item (spec 7.1).
+    expect(lineItems).not.toContain('Line status');
+    expect((lineItems.match(/<StatusBadge status=\{line\.status\}/g) ?? [])).toHaveLength(1);
+    expect(lineItems).toContain('<OrderActivityTimeline entries={activityTimeline} />');
     expect(lineItems).not.toContain('line.productTitle');
     expect(lineItems).not.toContain('Each row is a persisted quantity split');
     expect(lineItems).not.toContain('Financial Summary');

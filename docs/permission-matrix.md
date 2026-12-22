@@ -7,6 +7,8 @@
 - Administrators bypass permission checks. Store assignment is separate: a non-admin still needs access to every store named in a mutation or selected for a store-scoped read.
 - `adminOnly: true` keys cannot be granted to a non-administrator role. The administrator role itself is protected by the role administration service.
 - Hiding a menu item is UX, not security. A mutation must remain guarded even if its button is absent.
+- `orders.create` alone does not make order creation possible: it must be combined with at least one **order-creation store assignment** (`UserOrderStore`, resolved by `resolveStoreScopes`). With no assignment the Create Order navigation entry and the Orders/Overview buttons are hidden, `/orders/new` refuses with an explanatory message, and `createOrder` throws `ForbiddenError`. Legacy `UserStore` rows, `primaryStoreId` and the store-selection cookie are never consulted for this scope.
+- Stock visibility (`inventory.stock.view`) and order creation (`orders.create` + `UserOrderStore`) are separate assignments; neither substitutes for the other, and `inventory.view` does not grant the Stock page.
 - `orders.status_override` is a legacy persisted key accepted for compatibility; new grants use `orders.status.override`.
 
 ## Permission catalogue

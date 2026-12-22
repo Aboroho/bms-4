@@ -7,7 +7,7 @@ import { changeOrderStatus } from '@/features/orders/application/commands/change
 import { stockShortagesFor } from '@/features/orders/application/queries/order-detail';
 import { allowedOrderTransitions, lineStatusHoldsReservation, MANUAL_ORDER_STATUSES, ORDER_STATUS_LABELS } from '@/features/orders/domain/status';
 import { canAccessStore } from '@/lib/auth/session';
-import { DomainError, NotFoundError } from '@/lib/errors';
+import { DomainError, NotFoundError, ValidationError } from '@/lib/errors';
 
 /**
  * Bulk order operations (spec 7.2).
@@ -15,8 +15,9 @@ import { DomainError, NotFoundError } from '@/lib/errors';
  * Two rules shape this module:
  *   1. Every selected order is validated before anything is written, and the
  *      preview reports exactly which orders are blocked and why.
- *   2. A blocked order never prevents the others: eligible orders are updated
- *      and the failures are reported back individually.
+ *   2. The operation is all-or-nothing: one blocked order rejects the whole
+ *      submitted set. Nobody should discover after the fact that two thirds of
+ *      their selection moved and the rest did not.
  */
 
 export type BulkBlockReason = { orderId: string; code: string; reason: string; from: OrderStatus };
@@ -348,22 +349,49 @@ export type BulkResult = {
 };
 
 /**
- * Applies the target status to each eligible order independently (spec 7.2).
+ * Applies the target status to the whole selection, or to none of it (spec 7.2).
  *
- * Deliberately NOT one big transaction: a single blocked order must not roll
- * back the ones that succeeded. Each order uses the same service the detail
- * page uses, so stock, history and activity stay identical.
+ * Eligibility is re-checked here, at execution time, not trusted from the
+ * preview the client saw earlier: a selection that has gone stale since the
+ * preview is refused before a single row moves. Each order still uses the same
+ * service the detail page uses, so stock, history and activity stay identical.
  */
 export async function bulkChangeStatus(
   user: SessionUser,
   input: { orderIds: string[]; target: OrderStatus; reason?: string | null; override?: boolean; confirmRackOutWarning?: boolean },
 ): Promise<BulkResult> {
   const preview = await previewBulkStatus(user, input);
+
+  /*
+   * All-or-nothing (spec 7.2): a selection that mixes eligible and blocked
+   * orders is refused outright, so a partly-applied bulk move cannot happen.
+   * The message names the offending orders with the same reasons the preview
+   * showed — it never exposes an order the caller could not already see.
+   */
+  if (input.orderIds.length > 0 && preview.blocked.length > 0) {
+    const sample = preview.blocked.slice(0, 5).map((entry) => entry.reason).join(' ');
+    const remainder = preview.blocked.length > 5 ? ` (+${preview.blocked.length - 5} more)` : '';
+    throw new DomainError(
+      `No orders were changed: ${preview.blocked.length} of ${input.orderIds.length} selected orders cannot take this action. ${sample}${remainder}`,
+      'BULK_INELIGIBLE',
+    );
+  }
+
+  // The service's own reason requirements, checked before anything is written
+  // so a missing reason can never stop the run halfway through the selection.
+  const reasonText = input.reason?.trim() ?? '';
+  if (input.target === 'CANCELLED' && reasonText.length < 5) {
+    throw new ValidationError('A cancellation reason of at least 5 characters is required.', { reason: ['Required'] });
+  }
+  if (input.override && reasonText.length < 5) {
+    throw new ValidationError('An override reason of at least 5 characters is required.', { reason: ['Required'] });
+  }
+
   if (input.target === 'DISPATCHED' && preview.eligible.some((entry) => entry.from === 'READY_TO_DISPATCH') && !input.confirmRackOutWarning) {
     throw new DomainError('Confirm the rack-out warning before bulk-dispatching Ready-to-dispatch orders.', 'RACK_OUT_CONFIRMATION_REQUIRED');
   }
   const updated: BulkResult['updated'] = [];
-  const failed: BulkResult['failed'] = preview.blocked.map((entry) => ({ orderId: entry.orderId, code: entry.code, reason: entry.reason }));
+  const failed: BulkResult['failed'] = []; // Any blocked order already rejected the whole set above.
 
   for (const entry of preview.eligible) {
     try {
@@ -392,7 +420,8 @@ export async function bulkChangeStatus(
  *
  * Each order is booked through the same `bookConsignment` path as the detail
  * page, so consignment records, provider payloads and courier flags stay in
- * one place. Orders that cannot be booked are reported, never skipped silently.
+ * one place. One order that cannot be booked rejects the whole selection
+ * before any provider is called.
  */
 export async function bulkBookCourier(
   user: SessionUser,
@@ -450,8 +479,9 @@ export async function confirmedCourierCandidates(
  * on purpose — the caller's store access, plus any filter the list is showing —
  * so it can never sweep another branch's orders.
  *
- * Same per-order rules as a selection: an unbookable order is reported, never
- * forced, and the rest still go.
+ * The client list is never proof of anything: the eligible Confirmed scope is
+ * rebuilt here from the caller's stores and filters, and a request naming an
+ * order outside that scope is refused outright rather than quietly narrowed.
  */
 export async function bulkBookAllConfirmed(
   user: SessionUser,
@@ -465,22 +495,20 @@ export async function bulkBookAllConfirmed(
     const candidates = await confirmedCourierCandidates(user, input);
     const eligibleIds = new Set(candidates.map((candidate) => candidate.id));
     const requestedIds = [...new Set(input.orderIds)];
-    const orderIds = requestedIds.filter((orderId) => eligibleIds.has(orderId));
-    const result = orderIds.length > 0
+    const outsideScope = requestedIds.filter((orderId) => !eligibleIds.has(orderId));
+    if (outsideScope.length > 0) {
+      throw new DomainError(
+        `No parcels were booked: ${outsideScope.length} of ${requestedIds.length} requested orders are not in the eligible Confirmed list for the current filters. Refresh the list and try again.`,
+        'BULK_COURIER_SCOPE',
+      );
+    }
+    return requestedIds.length > 0
       ? await bulkBookCourier(user, {
-          orderIds,
+          orderIds: requestedIds,
           provider: input.provider,
           consignmentIds: input.consignmentIds,
         })
       : { updated: [], failed: [] };
-    const noLongerEligible = requestedIds
-      .filter((orderId) => !eligibleIds.has(orderId))
-      .map((orderId) => ({
-        orderId,
-        code: orderId,
-        reason: 'This order is no longer in the eligible confirmed order list.',
-      }));
-    return { ...result, failed: [...result.failed, ...noLongerEligible] };
   }
   const candidates = await confirmedCourierCandidates(user, input);
   if (candidates.length === 0) return { updated: [], failed: [] };

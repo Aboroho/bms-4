@@ -24,9 +24,11 @@ const BULK_WORKFLOW_ONLY_TARGETS = new Set<OrderStatus>([
 /**
  * Bulk order bar (spec 7.2).
  *
- * The Change Status dialog is a preview, not a promise: it shows what is
- * eligible and what is blocked *before* anything is written, then reports per
- * order afterwards. Blocked orders never stop the others.
+ * Every bulk action lives in this one bar and stays visible: an action the
+ * current selection cannot perform is disabled with the reason next to it,
+ * never hidden. The Change Status dialog is a preview, not a promise — it
+ * reports what is eligible and what is blocked *before* anything is written,
+ * and the backend refuses the whole set when any selected order is blocked.
  */
 export function OrderBulkBar({
   orderIds,
@@ -38,6 +40,7 @@ export function OrderBulkBar({
   canOverride,
   allowedTargets,
   activeStatusLabel,
+  sendAll,
 }: {
   orderIds: string[];
   /** Status of every selectable order, so the target list is never empty before a preview. */
@@ -53,6 +56,8 @@ export function OrderBulkBar({
   allowedTargets: OrderStatus[];
   /** Status scope of the currently displayed results, for clear toolbar context. */
   activeStatusLabel: string;
+  /** Confirmed-filter sweep rendered alongside the other bulk actions. */
+  sendAll?: React.ReactNode;
 }) {
   const router = useRouter();
   const [selected, setSelected] = React.useState<string[]>([]);
@@ -258,9 +263,32 @@ export function OrderBulkBar({
 
   if ((!canBookCourier && !canChangeStatus) || orderIds.length === 0) return null;
 
+  /*
+   * An action the current selection cannot perform stays on screen, disabled,
+   * with the reason beside it. Hiding it left people unable to tell whether the
+   * feature existed, and a partly-executed bulk action was never acceptable.
+   */
+  const statusDisabledReason = !canChangeStatus
+    ? 'You do not have permission to change order status.'
+    : selected.length === 0
+      ? 'Select orders on this page to use bulk actions.'
+      : !canChangeSelectedStatus
+        ? 'All selected orders must support this status change.'
+        : null;
+  const courierDisabledReason = !canBookCourier
+    ? 'You do not have permission to book couriers.'
+    : selected.length === 0
+      ? 'Select orders on this page to use bulk actions.'
+      : bookableSelected < selected.length
+        ? 'One or more selected orders are not eligible for courier booking.'
+        : null;
+  const disabledReasons = [...new Set(
+    [statusDisabledReason, courierDisabledReason].filter((entry): entry is string => Boolean(entry)),
+  )];
+
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 items-center gap-2.5">
           <input
             type="checkbox"
@@ -278,50 +306,47 @@ export function OrderBulkBar({
           </div>
         </div>
 
-        {selected.length > 0 ? (
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {canBookCourier && bookableSelected > 0 ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={booking}
-                onClick={startCourierBooking}
-                className="h-9 min-h-9 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs sm:min-h-0"
-                title={demoCourierActive
-                  ? `Enter a courier consignment ID for each of the ${bookableSelected} confirmed orders`
-                  : `Send ${bookableSelected} selected confirmed order${bookableSelected === 1 ? '' : 's'} to the courier`}
-              >
-                {booking ? <Loader2 className="size-3.5 animate-spin" /> : <Truck className="size-3.5" />}
-                Send to Courier <span className="tabular-nums">({bookableSelected})</span>
-              </Button>
-            ) : null}
-            {canChangeSelectedStatus ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-9 min-h-9 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs sm:min-h-0"
-                onClick={() => {
-                  setResult(null);
-                  setStatusOpen(true);
-                }}
-              >
-                <Send className="size-3.5" /> Change Status
-              </Button>
-            ) : null}
+        <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={Boolean(statusDisabledReason)}
+            title={statusDisabledReason ?? undefined}
+            className="h-9 min-h-9 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs sm:min-h-0"
+            onClick={() => {
+              setResult(null);
+              setStatusOpen(true);
+            }}
+          >
+            <Send className="size-3.5" /> Change Status
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={Boolean(courierDisabledReason) || booking}
+            title={courierDisabledReason ?? undefined}
+            className="h-9 min-h-9 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs sm:min-h-0"
+            onClick={startCourierBooking}
+          >
+            {booking ? <Loader2 className="size-3.5 animate-spin" /> : <Truck className="size-3.5" />}
+            Send to Courier <span className="tabular-nums">({bookableSelected})</span>
+          </Button>
+          {sendAll}
+          {selected.length > 0 ? (
             <Button type="button" size="sm" variant="ghost" className="h-9 min-h-9 px-2 text-xs sm:min-h-0" onClick={clearSelection}>
               Clear
             </Button>
-          </div>
-        ) : (
-          <p className="text-xs text-muted-foreground">Select orders to see the actions available for this set.</p>
-        )}
+          ) : null}
+        </div>
       </div>
-      {selected.length > bookableSelected && bookableSelected > 0 ? (
-        <p className="mt-2 text-xs text-muted-foreground">
-          Courier booking will include only the {bookableSelected} selected Confirmed {bookableSelected === 1 ? 'order' : 'orders'}; other selected statuses stay unchanged.
-        </p>
+      {disabledReasons.length > 0 ? (
+        <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          {disabledReasons.map((entry) => (
+            <li key={entry}>{entry}</li>
+          ))}
+        </ul>
       ) : null}
 
       {/* Compact action dialog on mobile (not full screen). */}
@@ -348,7 +373,7 @@ export function OrderBulkBar({
             <Button
               type="button"
               loading={applying}
-              disabled={!preview || preview.eligible.length === 0 || (reasonRequired && reason.trim().length < 5) || (requiresRackOutConfirmation && !rackOutConfirmed)}
+              disabled={!preview || preview.eligible.length === 0 || preview.blocked.length > 0 || (reasonRequired && reason.trim().length < 5) || (requiresRackOutConfirmation && !rackOutConfirmed)}
               onClick={apply}
             >
               Apply to {preview?.eligible.length ?? 0} eligible {preview?.eligible.length === 1 ? 'order' : 'orders'}

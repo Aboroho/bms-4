@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeftRight } from 'lucide-react';
 import { requirePermission, getStoreContext } from '@/lib/auth/session';
+import { resolveStoreScopes } from '@/lib/auth/store-scopes';
 import { PageHeader } from '@/components/shared/page-header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -16,7 +17,28 @@ export const metadata: Metadata = { title: 'Create order' };
 export default async function NewOrderPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requirePermission('orders.create');
   const context = await getStoreContext();
-  const stores = context.stores.filter((store) => user.isAdministrator || user.storeIds.includes(store.id));
+  /*
+   * Spec 4: order creation is authorised only by the dedicated order-creation
+   * store assignments. Legacy UserStore membership, the primary store and the
+   * store-selection cookie are all ignored here — they decide which store is
+   * *shown*, never which stores may be used.
+   */
+  const scopes = await resolveStoreScopes(user);
+  const stores = context.stores.filter((store) => scopes.orderStoreIds.includes(store.id));
+  if (stores.length === 0) {
+    return (
+      <div className="flex min-h-[50vh] flex-col items-center justify-center px-4 text-center">
+        <h1 className="text-xl font-semibold text-foreground">No store assigned for order creation</h1>
+        <p className="mt-2 max-w-md text-sm text-muted-foreground">
+          Your account does not have an order-creation store assignment, so orders cannot be created here. Ask an
+          administrator to assign you a store under People → Users.
+        </p>
+        <Link href="/orders" className="mt-4 text-sm font-medium text-primary underline-offset-4 hover:underline">
+          Back to orders
+        </Link>
+      </div>
+    );
+  }
   const filters = await purchasePickerFilters();
   const deliveryRateCards = await listStoreDeliveryConfigs(stores.map((store) => store.id));
   const params = await searchParams;
@@ -88,7 +110,9 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
 
       <OrderForm
         stores={stores.map((store) => ({ id: store.id, name: store.name }))}
-        activeStoreId={context.isAllStores ? '' : context.activeStoreId}
+        activeStoreId={
+          !context.isAllStores && scopes.orderStoreIds.includes(context.activeStoreId) ? context.activeStoreId : ''
+        }
         categories={filters.categories}
         brands={filters.brands}
         canPrintInvoice={user.isAdministrator || user.permissions.has('invoices.print')}

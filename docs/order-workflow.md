@@ -41,6 +41,46 @@ A Confirmed order shows a Next step strip at the top of its detail page: a promi
 
 Successful courier booking is the only ordinary path into Ready to dispatch. The booking establishes a provider consignment/courier status; it does not assert that the parcel has left the store. Ready Parcel adds an order-only Packaged state after an atomic batch confirmation moves its rack-picked units from Booked to Outgoing transit. Packaged is not yet courier-dispatched; delivery outcomes remain blocked until handoff. `markOrderDispatched` is a distinct action from Ready to dispatch or Packaged: the ordinary path transitions lines to Dispatched and moves Booked units to Outgoing transit, while the Packaged path records the courier handoff without a duplicate inventory movement. A Packaged order can only proceed through dispatch/delivery workflow; it cannot be cancelled through the pre-dispatch status action. Because Ready Parcel has already moved its stock to Outgoing transit, the application also blocks cancellation of its courier booking so the handoff remains possible; carrier exceptions require administrator handling.
 
+## Bulk actions on the order list
+
+The order list keeps **Change Status**, **Send to Courier** and **Send All to Courier** in one action bar. The bar is rendered at every viewport width (it used to be hidden below `md`), and an action the current selection cannot perform is **disabled with its reason next to it** — never hidden:
+
+- Change Status is disabled with *"All selected orders must support this status change."* when the selected orders share no permitted target.
+- Send to Courier is disabled with *"One or more selected orders are not eligible for courier booking."* when any selected order is not bookable.
+- Send All to Courier appears **only while the Confirmed filter is active** (visibility follows the filter, not the statuses of the selected rows) and is independent of the selection.
+
+Both selected-set actions are **all-or-nothing**:
+
+- `previewBulkStatus` re-derives eligibility per order at execution time from the same transition matrix the detail page uses (store access, courier state, stock, line-quantity states). `bulkChangeStatus` refuses the whole submitted set with `BULK_INELIGIBLE` if a single order is blocked — nothing is partially applied and nothing is silently skipped.
+- The Change Status confirmation disables its Apply button while any order in the preview is blocked, so a partly-eligible set cannot be submitted from the UI either.
+- `bulkBookCourier` runs the existing prepare phase first; if any order fails preparation the whole request is rejected with `BULK_COURIER_INELIGIBLE` **before a single provider call**. Failures that happen *during* booking (the courier API is not transactional) are still reported per order afterwards — this is deliberately not claimed to be a fully atomic external operation.
+- Send All rebuilds its own scope server-side (`confirmedCourierCandidates`: Confirmed + no parcel + the caller's stores + the filters the list is showing). A request naming an order outside that scope is rejected with `BULK_COURIER_SCOPE` rather than quietly narrowed, and the client list is never treated as proof of eligibility. The established 200-order bound and the demo-consignment-ID dialog are unchanged.
+
+Courier side effects keep the project's existing orchestration and per-consignment idempotency; an order that already has a parcel is refused on a second submission.
+
+## Order detail: Overview and Items
+
+The first order-detail tab is **Overview and Items** (it was *Line items*). It shows:
+
+- the line items, with the line status presented **once** per item (the redundant right-hand *Line status* cell was removed; the header badge stays);
+- a single **Activity timeline**, newest first, combining the two authoritative persisted sources:
+  - `OrderStatusHistory` rows with `scope = ORDER` — previous status → new status, with actor and reason where they were recorded;
+  - `OrderStatusHistory` rows with `scope = COURIER` — the courier's own status updates, labelled with the provider and whether the change arrived through a webhook or an API/poll sync (matched against the `CourierEvent`-linked delivery log written in the same transaction).
+
+  Nothing is synthesised: a row with no previous status simply shows the new one, the current order status is never restated as an event, and no raw provider payload is exposed. Line-level quantity outcomes stay in Return & delivery and are not mixed into this timeline.
+
+The tab strip is one horizontally scrollable row at every width — no phone-only section picker, no wrapped second row — and the selected tab is scrolled into view inside the strip, so the page itself never gains a horizontal scrollbar.
+
+In Return & delivery, each allocation's **Status transition history** is collapsed by default and expands independently per line. Events are ordered newest first by the real `createdAt` timestamp with `id` as a stable tiebreak (never by a formatted string).
+
+## Order-creation store scope
+
+Order creation is authorised only by the dedicated **order-creation store assignments** (`UserOrderStore`, resolved by `resolveStoreScopes` → `orderStoreIds`). Legacy `UserStore` membership, `primaryStoreId` and the store-selection cookie never grant order-creation access, and `inventory.view` never substitutes for stock visibility. See [`stock-visibility.md`](stock-visibility.md) for the three-scope model.
+
+- `/orders/new` lists only assigned stores, defaults the store selector to an assigned store, and renders a clear refusal instead of the form when the account has no order-creation store.
+- The Create Order entries (sidebar navigation, Orders header, Overview quick links and mobile FAB) are hidden when there is no order-creation store assignment.
+- `createOrder` independently enforces `orders.create` **and** `scopes.orderStoreIds.includes(input.storeId)`; a zero-assignment account cannot create an order through any path.
+
 ## Post-dispatch outcomes
 
 Normal line transition policy includes:

@@ -1127,9 +1127,10 @@ describe('cancelled exchange read-only policy', () => {
     const bulk = await previewBulkStatus(admin, { orderIds: [created.orderId], target: 'PENDING' });
     expect(bulk.eligible).toHaveLength(0);
     expect(bulk.blocked[0]?.reason).toContain('view-only');
-    const bulkResult = await bulkChangeStatus(admin, { orderIds: [created.orderId], target: 'PENDING' });
-    expect(bulkResult.updated).toHaveLength(0);
-    expect(bulkResult.failed[0]?.reason).toContain('view-only');
+    await expect(bulkChangeStatus(admin, { orderIds: [created.orderId], target: 'PENDING' })).rejects.toMatchObject({
+      code: 'BULK_INELIGIBLE',
+      message: expect.stringContaining('view-only'),
+    });
 
     const staffWithDeleteGrant = await createUserContext(prisma, { permissions: ['orders.delete'], storeIds: [storeId] });
     await expect(deleteCancelledOrder(staffWithDeleteGrant, { orderId: created.orderId, reason: 'Remove cancelled exchange' }))

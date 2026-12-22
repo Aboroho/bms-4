@@ -225,4 +225,41 @@ describe('Return & Delivery line transitions', () => {
     expect(receiveAction).not.toHaveBeenCalled();
     expect(cancelExchangeAction).not.toHaveBeenCalled();
   });
+
+  it('keeps each line history collapsed by default, independently expandable and newest first', async () => {
+    const user = userEvent.setup();
+    const history = [
+      { id: 'h-new', fromStatus: 'DISPATCHED', toStatus: 'RETURNED', quantity: 1, reason: null, note: null, actorName: 'Admin', createdAt: '2026-01-05T10:00:00.000Z' },
+      { id: 'h-old', fromStatus: null, toStatus: 'DISPATCHED', quantity: 2, reason: null, note: null, actorName: 'Admin', createdAt: '2026-01-01T10:00:00.000Z' },
+    ];
+    renderPanel({
+      allocations: [
+        { ...returnProcessingAllocations[0]!, id: 'line-a', history },
+        { ...returnProcessingAllocations[0]!, id: 'line-b', sku: 'OTHER-SKU', history: [] },
+      ],
+    });
+
+    const toggles = screen.getAllByRole('button', { name: /Status transition history/ });
+    expect(toggles).toHaveLength(2);
+    // Collapsed by default: the history itself is not in the document yet.
+    for (const toggle of toggles) {
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      expect(document.getElementById(toggle.getAttribute('aria-controls')!)).toBeNull();
+    }
+
+    await user.click(toggles[0]!);
+    expect(toggles[0]).toHaveAttribute('aria-expanded', 'true');
+    const openPanel = document.getElementById(toggles[0]!.getAttribute('aria-controls')!);
+    expect(openPanel).not.toBeNull();
+    // Expanding one line does not open the other.
+    expect(toggles[1]).toHaveAttribute('aria-expanded', 'false');
+    expect(document.getElementById(toggles[1]!.getAttribute('aria-controls')!)).toBeNull();
+
+    // Newest first: the later transition renders above the earlier one.
+    const rows = Array.from(openPanel!.querySelectorAll('li'));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).toContain('Returned');
+    expect(rows[1]!.textContent).not.toContain('Returned');
+    expect(rows[1]!.textContent).toContain('Dispatched');
+  });
 });

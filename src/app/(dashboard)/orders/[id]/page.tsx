@@ -71,6 +71,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     dispatchedCost,
     exchangeRelationshipBlocks,
     relatedActivity,
+    activityTimeline,
     warnings,
   } = await loadOrderDetailPage(id);
   return (
@@ -308,6 +309,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         dispatchedCost={dispatchedCost}
         exchangeRelationshipBlocks={exchangeRelationshipBlocks}
         relatedActivity={relatedActivity}
+        activityTimeline={activityTimeline}
       />
     </div>
   );
