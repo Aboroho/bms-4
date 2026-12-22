@@ -699,6 +699,27 @@ function legacyTagShape(value: unknown) {
   };
 }
 
+/**
+ * Client-side summary of schema issues, used by the customization workspace to
+ * refuse an invalid save *before* it reaches the server (the server runs the
+ * same schema, so both sides reject exactly the same values).
+ */
+export function formatPrintSettingsIssues(error: {
+  issues: readonly { path: readonly PropertyKey[]; message: string }[];
+}): string {
+  const issues = error.issues;
+  if (issues.length === 0) return 'The printing settings are not valid.';
+  const shown = issues
+    .slice(0, 3)
+    .map((issue) => {
+      const path = issue.path.map(String).join('.');
+      return path ? `${path}: ${issue.message}` : issue.message;
+    })
+    .join('; ');
+  const extra = issues.length > 3 ? ` (+${issues.length - 3} more)` : '';
+  return `Invalid printing settings — ${shown}${extra}`;
+}
+
 /** Input for saving exactly one document's configuration. */
 export const savePrintDocumentSettingsSchema = z.discriminatedUnion('document', [
   z.object({ document: z.literal('thermal-invoice'), settings: printDocumentSchemas['thermal-invoice'] }),

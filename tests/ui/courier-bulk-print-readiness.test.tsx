@@ -8,6 +8,22 @@ import type { CourierInvoicePrintRow } from '@/features/pos/application/queries/
 
 const printDocumentMock = vi.fn<(job: unknown) => Promise<void>>(async () => {});
 
+/**
+ * Simulates a transient barcode failure for one preparation pass: the failure
+ * is injected, then cleared, and the dialog's "Retry preparation" must recover.
+ */
+const barcodeState = vi.hoisted(() => ({ fail: false }));
+vi.mock('@/features/pos/ui/components/print-documents/barcodes', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/features/pos/ui/components/print-documents/barcodes')>();
+  return {
+    ...actual,
+    renderCode128Svg: (value: string) =>
+      barcodeState.fail
+        ? { svg: null, modules: 0, moduleWidthMm: 0, warning: null, error: 'Temporary barcode failure.' }
+        : actual.renderCode128Svg(value),
+  };
+});
+
 vi.mock('@/features/pos/ui/components/printing/print-document', () => ({
   printDocument: (job: unknown) => printDocumentMock(job as never),
 }));
@@ -60,6 +76,7 @@ async function openDialog(user: ReturnType<typeof userEvent.setup>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  barcodeState.fail = false;
   window.sessionStorage.clear();
   searchCourierInvoiceOrdersAction.mockResolvedValue({ ok: false, error: 'not used' });
 });
@@ -148,27 +165,143 @@ describe('bulk courier printing', () => {
     expect(printDocumentMock).not.toHaveBeenCalled();
   });
 
-  it('never prints a partial batch when one order fails to load', async () => {
+  it('names the failed order, keeps the selection and prints after a successful retry', async () => {
     const user = userEvent.setup();
-    window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify(['order-1', 'order-2']));
-    loadCourierInvoicePrintBatchAction.mockResolvedValue({
-      ok: false,
-      error: 'ORD-2 is no longer ready to dispatch.',
+    const ids = ['order-1', 'order-2', 'order-3'];
+    window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify(ids));
+    loadCourierInvoicePrintBatchAction.mockImplementation(async (input: { orderIds: string[] }) => {
+      if (input.orderIds.includes('order-2')) {
+        // The batch fails, and so does the per-order isolation request that
+        // identifies *which* document is affected.
+        return input.orderIds.length > 1
+          ? { ok: false, error: 'One or more selected orders are no longer eligible.' }
+          : { ok: false, error: 'ORD-2 is no longer eligible for courier-label printing.' };
+      }
+      return { ok: true, data: input.orderIds.map(printRow) };
     });
 
     renderDialog();
     await openDialog(user);
-    const continueButton = await screen.findByRole('button', { name: 'Continue with 2 orders' });
-    await waitFor(() => expect(continueButton).toBeEnabled());
-    await user.click(continueButton);
+    const start = await screen.findByRole('button', { name: 'Continue with 3 orders' });
+    await waitFor(() => expect(start).toBeEnabled());
+    await user.click(start);
 
-    // Back to the selection step with a message, not a half-filled preview.
-    await waitFor(() =>
-      expect(screen.getByRole('heading', { name: 'Select ready-to-dispatch orders' })).toBeInTheDocument(),
-    );
-    expect(await screen.findByText('ORD-2 is no longer ready to dispatch.')).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Courier label preview' })).not.toBeInTheDocument();
+    // The job stays in the preview: identified, blocked, nothing printed.
+    expect(await screen.findByRole('heading', { name: 'Courier label preview' })).toBeInTheDocument();
+    const failures = await screen.findByTestId('bulk-load-failures');
+    expect(failures).toHaveTextContent('1 of 3 orders could not be loaded');
+    expect(failures).toHaveTextContent('order-2: ORD-2 is no longer eligible for courier-label printing.');
+    expect(screen.getByTestId('print-bulk-labels')).toBeDisabled();
     expect(printDocumentMock).not.toHaveBeenCalled();
+
+    // The selection is intact and the two healthy orders stay loaded.
+    await waitFor(() => expect(screen.getByText(/3 orders selected/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/2\/3 loaded/)).toBeInTheDocument());
+
+    // Retry only the failed document; already loaded rows are kept.
+    loadCourierInvoicePrintBatchAction.mockImplementation(async (input: { orderIds: string[] }) => ({
+      ok: true,
+      data: input.orderIds.map(printRow),
+    }));
+    await user.click(screen.getByRole('button', { name: /Retry failed orders/ }));
+    await waitFor(() => expect(screen.getByTestId('print-bulk-labels')).toBeEnabled());
+    await user.click(screen.getByTestId('print-bulk-labels'));
+
+    await waitFor(() => expect(printDocumentMock).toHaveBeenCalledTimes(1));
+    const labels = (printDocumentMock.mock.calls[0]![0] as { node: { props: TypedLabelSheetProps } }).node.props.labels;
+    expect(labels.map((label) => label.id)).toEqual(ids);
+  });
+
+  it('blocks printing while a barcode cannot be prepared and recovers on retry', async () => {
+    const user = userEvent.setup();
+    window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify(['order-1']));
+    loadCourierInvoicePrintBatchAction.mockResolvedValue({ ok: true, data: [printRow('order-1')] });
+
+    barcodeState.fail = true;
+    renderDialog();
+    await openDialog(user);
+    const start = await screen.findByRole('button', { name: 'Continue with 1 order' });
+    await waitFor(() => expect(start).toBeEnabled());
+    await user.click(start);
+
+    // Preparation failed for exactly one document: it is named, printing is
+    // blocked, and the selection is not lost.
+    const errors = await screen.findByTestId('bulk-preparation-errors');
+    expect(errors).toHaveTextContent('ORD-order-1: Temporary barcode failure.');
+    expect(screen.getByTestId('print-bulk-labels')).toBeDisabled();
+    expect(screen.getByText(/1 order selected/)).toBeInTheDocument();
+    expect(printDocumentMock).not.toHaveBeenCalled();
+
+    // The failure clears (a transient fault), retry re-runs the pass.
+    barcodeState.fail = false;
+    await user.click(screen.getByRole('button', { name: 'Retry preparation' }));
+    await waitFor(() => expect(screen.getByTestId('print-bulk-labels')).toBeEnabled(), { timeout: 5000 });
+    await user.click(screen.getByTestId('print-bulk-labels'));
+    await waitFor(() => expect(printDocumentMock).toHaveBeenCalledTimes(1));
+    const labels = (printDocumentMock.mock.calls[0]![0] as { node: { props: TypedLabelSheetProps } }).node.props.labels;
+    expect(labels.map((label) => label.id)).toEqual(['order-1']);
+  });
+
+  it('bulk prints 105 orders in selection order with no truncation', async () => {
+    const user = userEvent.setup();
+    const ids = Array.from({ length: 105 }, (_, index) => `order-${String(index + 1).padStart(3, '0')}`);
+    window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify(ids));
+
+    // Realistic variety: long addresses, many line items (continuation pages),
+    // barcodes on every label.
+    loadCourierInvoicePrintBatchAction.mockImplementation(async (input: { orderIds: string[] }) => ({
+      ok: true,
+      data: input.orderIds.map((id, index) => ({
+        ...printRow(id),
+        customerAddress:
+          index % 7 === 0
+            ? 'Flat 9-B, Rahman Tower, Holding 147/2, Ward 12, Sutrapur Bazar Road, Near Govt. High School, Bogura Sadar, Rajshahi Division, Bangladesh'
+            : printRow(id).customerAddress,
+        items:
+          index % 13 === 0
+            ? Array.from({ length: 30 }, (_, item) => ({ sku: `SKU-${item + 1}-ABCDEFGHIJ`, quantity: item + 1 }))
+            : printRow(id).items,
+      })),
+    }));
+
+    renderDialog();
+    await openDialog(user);
+    const start = await screen.findByRole('button', { name: 'Continue with 105 orders' });
+    await waitFor(() => expect(start).toBeEnabled());
+    await user.click(start);
+
+    expect(await screen.findByRole('heading', { name: 'Courier label preview' })).toBeInTheDocument();
+
+    // Five internal batches of 25/25/25/25/5 — a transport detail, not a limit.
+    await waitFor(() => expect(loadCourierInvoicePrintBatchAction).toHaveBeenCalledTimes(5));
+    const requested = loadCourierInvoicePrintBatchAction.mock.calls.map(
+      (call) => (call[0] as { orderIds: string[] }).orderIds,
+    );
+    expect(requested.map((batch) => batch.length)).toEqual([25, 25, 25, 25, 5]);
+    expect(requested.flat()).toEqual(ids);
+
+    // Total selected count and preparation progress are visible.
+    const progress = screen.getByTestId('bulk-progress');
+    expect(progress).toHaveAttribute('aria-valuemax', '105');
+    await waitFor(() => expect(screen.getByText(/105 orders selected/)).toBeInTheDocument());
+
+    // Nothing prints until every label is prepared.
+    const printButton = screen.getByTestId('print-bulk-labels');
+    expect(printButton).toBeDisabled();
+    expect(printDocumentMock).not.toHaveBeenCalled();
+    await waitFor(() => expect(printButton).toBeEnabled(), { timeout: 10_000 });
+    expect(printButton).toHaveTextContent('Print 105 labels');
+    expect(progress).toHaveAttribute('aria-valuenow', '105');
+
+    await user.click(printButton);
+    await waitFor(() => expect(printDocumentMock).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+
+    const labels = (printDocumentMock.mock.calls[0]![0] as { node: { props: TypedLabelSheetProps } }).node.props.labels;
+    // Every document, in the order the user selected them — no skips, no dupes.
+    expect(labels).toHaveLength(105);
+    expect(labels.map((label) => label.id)).toEqual(ids);
+    // Continuation pages are produced instead of dropping overflow items.
+    expect(labels.filter((label) => label.pages.length > 1).length).toBeGreaterThan(0);
   });
 
   it('shows long recipient data without blocking the print once preparation completes', async () => {

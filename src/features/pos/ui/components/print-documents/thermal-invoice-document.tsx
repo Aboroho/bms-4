@@ -34,8 +34,12 @@ export function ThermalInvoiceDocument({
       data-print-field={field}
       style={{ display: 'flex', justifyContent: 'space-between', gap: '2mm', marginBottom: `${s.rowSpacingMm / 2}mm` }}
     >
-      <span>{label}</span>
-      <span style={{ textAlign: 'right', whiteSpace: 'nowrap', fontWeight: strong ? 700 : undefined }}>{value}</span>
+      <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{label}</span>
+      {/* Long customer names and dates wrap inside the roll instead of
+          pushing the receipt wider than the paper. */}
+      <span style={{ minWidth: 0, textAlign: 'right', overflowWrap: 'anywhere', fontWeight: strong ? 700 : undefined }}>
+        {value}
+      </span>
     </div>
   );
 
@@ -52,6 +56,7 @@ export function ThermalInvoiceDocument({
         data-print-document="thermal-invoice"
         data-testid="thermal-invoice-document"
         style={{
+          boxSizing: 'border-box',
           width: `${s.paperWidthMm}mm`,
           maxWidth: `${s.paperWidthMm}mm`,
           padding: `${s.marginTopMm}mm ${sidePadding}mm ${s.marginBottomMm}mm`,
@@ -125,6 +130,7 @@ export function ThermalInvoiceDocument({
               data-print-field="items"
               style={{
                 width: '100%',
+                tableLayout: 'fixed',
                 borderCollapse: 'collapse',
                 fontSize: `${s.itemFontSizePt}pt`,
                 fontWeight: Number(s.itemWeight),
@@ -140,7 +146,7 @@ export function ThermalInvoiceDocument({
                         textAlign: column.align,
                         padding: `${s.rowSpacingMm}mm 0`,
                         fontWeight: 700,
-                        whiteSpace: 'nowrap',
+                        overflowWrap: 'anywhere',
                         width: column.width,
                       }}
                     >
@@ -152,7 +158,7 @@ export function ThermalInvoiceDocument({
               <tbody>
                 {invoice.items.map((item) => (
                   <tr key={item.id} style={{ verticalAlign: 'top' }}>
-                    <td style={{ padding: `${s.rowSpacingMm}mm 1mm ${s.rowSpacingMm}mm 0` }}>
+                    <td style={{ padding: `${s.rowSpacingMm}mm 1mm ${s.rowSpacingMm}mm 0`, overflowWrap: 'anywhere' }}>
                       <div style={{ fontWeight: 600 }}>{item.name}</div>
                       {s.itemsShowSku ? (
                         <div data-print-field="itemSku" style={{ fontSize: '0.9em' }}>
@@ -170,10 +176,14 @@ export function ThermalInvoiceDocument({
                       <td style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: `${s.rowSpacingMm}mm 0` }}>{item.quantity}</td>
                     ) : null}
                     {s.itemsShowUnitPrice ? (
-                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: `${s.rowSpacingMm}mm 0` }}>{item.unitPrice}</td>
+                      <td style={{ textAlign: 'right', overflowWrap: 'anywhere', padding: `${s.rowSpacingMm}mm 0` }}>
+                        {item.unitPrice}
+                      </td>
                     ) : null}
                     {s.itemsShowLineTotal ? (
-                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: `${s.rowSpacingMm}mm 0` }}>{item.lineTotal}</td>
+                      <td style={{ textAlign: 'right', overflowWrap: 'anywhere', padding: `${s.rowSpacingMm}mm 0` }}>
+                        {item.lineTotal}
+                      </td>
                     ) : null}
                   </tr>
                 ))}
@@ -200,8 +210,8 @@ export function ThermalInvoiceDocument({
                     fontSize: row.emphasis ? `${s.totalsFontSizePt * 1.05}pt` : undefined,
                   }}
                 >
-                  <span>{row.label}</span>
-                  <span style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                  <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{row.label}</span>
+                  <span style={{ minWidth: 0, textAlign: 'right', overflowWrap: 'anywhere' }}>
                     {row.negative ? '-' : ''}
                     {row.value}
                   </span>

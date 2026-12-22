@@ -32,8 +32,10 @@ export function InvoicePrintView({
   const [current, setCurrent] = React.useState<'thermal' | 'normal'>(format);
   const [ready, setReady] = React.useState(false);
   const receiptRef = React.useRef<HTMLDivElement>(null);
+  // The receipt rule starts explicit (`auto` is ignored by Chromium) and is
+  // replaced by the measured height as soon as the document lays out.
   const [printCss, setPrintCss] = React.useState(() =>
-    current === 'thermal' ? printPageCss('thermal-invoice', settings.thermal) : printPageCss('normal-invoice', settings.normal),
+    current === 'thermal' ? thermalPrintPageCss(settings.thermal, 0) : printPageCss('normal-invoice', settings.normal),
   );
 
   const documentNode = React.useMemo(

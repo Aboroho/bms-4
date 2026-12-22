@@ -155,7 +155,104 @@ New tests:
 
 No page-size variation, no overlapping pages, no trailing blank page.
 
-## 11. Remaining limitations
+## 11. Second pass: bulk-print limits and thermal paper width
+
+### 11.1 Bulk printing without an application-level limit
+
+The selection ceiling (`MAX_SELECTED = 500`) is gone — from the toggle, from
+"select all" and from the stored selection. A print job can now be as large as
+the user can select; batching stays an internal transport detail:
+
+- **Loading** requests 25 orders per call with a concurrency of 3 (bounded,
+  never uncontrolled), and results are stored **by order id**, so the printed
+  order always follows the selection no matter how the batches resolve.
+- **Completeness** is checked after every pass: each selected id must have a
+  row. A missing id becomes a named failure instead of a silent gap, and
+  printing stays disabled until the set is complete.
+- **Failure identification**: a failed batch is re-requested order by order, so
+  the panel names the *specific* document (`ORD-2041: …`) rather than the whole
+  job. If every batch failed (an outage), the batch error is reported once
+  instead of firing a request per order.
+- **Recovery**: `Retry failed orders` re-requests only the failures and keeps
+  the rows that already loaded; `Exclude them and keep the rest` is an explicit,
+  user-initiated removal that changes the visible count (nothing is dropped
+  silently); `Back to selection` never loses the selection.
+- **Preparation** is chunked (20 labels per animation tick), and a preparation
+  error names the label, blocks printing and offers `Retry preparation`
+  (`useCourierLabelPreparation(…, attempt)` re-runs the pass).
+- **Progress**: the preview header shows `N orders selected · x/N loaded
+  (b/T data batches) · p/P labels prepared`, above a `role="progressbar"`
+  indicator; the interactive preview still renders at most 24 labels while the
+  print document receives all of them.
+
+Verified with **105 selected orders** (long addresses, 30-item continuation
+pages, barcodes on every label): 5 batches of 25/25/25/25/5, all 105 rows
+loaded in selection order, 123 prepared pages (9 labels overflow onto a second
+page), print enabled only after the last label finished, and a real Chromium PDF
+with **123 pages of exactly 100 × 50 mm**, first page = first selected order.
+
+### 11.2 Adjustable thermal paper width
+
+- **Input**: a numeric `Paper width` field (40–120 mm, validated) plus
+  one-click presets for the common rolls — **58 mm, 72 mm, 80 mm, 110 mm**
+  (`THERMAL_PAPER_WIDTH_PRESETS`), with the active preset shown as pressed.
+- **Content re-fit**: every width or side-margin change runs
+  `clampThermalContentWidth()`, so the text column always leaves the side
+  margins (`58 mm` paper with 2 mm margins → 54 mm content) and can never be
+  saved wider than the paper.
+- **Validation**: the same `thermalInvoiceSettingsSchema` runs in the browser
+  (the workspace parses the payload with `savePrintDocumentSettingsSchema`
+  before calling the action and reports `formatPrintSettingsIssues`, e.g.
+  `paperWidthMm: Maximum 120 mm`) and on the server (strict save). Values such
+  as `500` or `39` are refused on both sides; `58`, `80` and `105` are accepted.
+- **Rendering**: the receipt root is explicitly `border-box`, long customer
+  names, totals and money cells wrap (`overflow-wrap: anywhere`) instead of
+  forcing `nowrap`, and the item table uses `table-layout: fixed` with wrappable
+  headers, so a 58 mm roll cannot be widened by its content.
+- **Height** is unchanged: the page is measured from the rendered receipt, so
+  it grows with the content (Chromium ignores `size: … auto`).
+- **Preview = print**: the preview frame is sized from
+  `thermalPageSize(settings)` and the print job writes
+  `thermalPrintPageCss(settings, measuredHeight)` with the same width.
+  Thermal documents no longer embed their own `@page` rule — the print job or
+  the print route owns it, so a measured rule can never compete with an `auto`
+  one.
+- **Persistence/legacy**: stored in `thermalInvoice.paperWidthMm`, default
+  `80`, legacy `thermalPaperWidthMm` mapped read-only (58 stays 58).
+
+Verified in Chromium with the long-value sample: receipts lay out at exactly
+**58.0 / 80.0 / 105.0 mm** with `scrollWidth == clientWidth` (no horizontal
+overflow at any supported width), and the printed PDFs are **57.83 / 80.09 /
+105.16 mm** wide (rounding of the point-based media box) with content-driven
+heights of 996.6 / 736.6 / 736.6 mm — one continuous page each.
+
+### 11.3 Verification executed for this pass
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Types | `npx tsc --noEmit` | passed, no output |
+| Lint | `npx eslint . --ext .ts,.tsx` | **0 errors, 9 warnings** (pre-existing) |
+| Unit | `npx vitest run` | **66 files passed, 1 skipped — 479 passed, 1 skipped** |
+| UI | `npx vitest run --config vitest.ui.config.mts` | **31 files, 148 tests passed** |
+| Integration | `npx vitest run --config vitest.integration.config.ts` | **25 files, 466 tests passed** |
+| Build | `npx next build` | compiled, route table generated, `BUILD_ID` written |
+
+New or extended tests:
+
+- `tests/ui/courier-bulk-print-readiness.test.tsx` (6): ordered batching, the
+  105-document job with long data and continuation pages, load failure →
+  identification + retained selection + successful retry, preparation failure →
+  blocked print + `Retry preparation` recovery, no premature printing.
+- `tests/ui/printing-workspace.test.tsx` (12): 58 mm preset re-fits the content
+  column and saves it, custom 105 mm width with preview/print agreement, an
+  out-of-range width refused before the server call, border-box/fixed-table
+  overflow guards.
+- `tests/unit/print-documents.test.ts` (15): width-following page rules for
+  58/80/105, presets, `clampThermalContentWidth`.
+- `tests/unit/printing-settings.test.ts` (19): schema acceptance/rejection of
+  widths on the shared schema, `formatPrintSettingsIssues`.
+
+## 12. Remaining limitations
 
 - The application-level E2E suite (`scripts/e2e-browser.mjs`) was **not** run; it rebuilds the app and provisions its own database. Print verification was done at the document/PDF level in Chromium instead, which is where the geometry is decided.
 - Physical printers were not exercised. Barcode density is validated numerically (minimum 0.15 mm per module, warning below 0.25 mm, ≥ 2 mm quiet zone) but a real scanner should confirm small labels on the target printer.

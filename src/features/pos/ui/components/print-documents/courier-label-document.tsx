@@ -172,6 +172,11 @@ export function useCourierLabelPreparation(
   orders: readonly CourierInvoicePrintRow[],
   settings: CourierLabelSettings,
   chunkSize = 20,
+  /**
+   * Explicit re-run counter: bumping it restarts the pass for the same input,
+   * which is how the bulk dialog offers “Retry preparation” after an error.
+   */
+  attempt = 0,
 ): CourierPreparationState {
   const key = React.useMemo(() => courierPreparationKey(orders, settings), [orders, settings]);
   const [state, setState] = React.useState<CourierPreparationState>(IDLE_STATE);
@@ -222,7 +227,7 @@ export function useCourierLabelPreparation(
     return () => {
       cancelled = true;
     };
-  }, [chunkSize, key, orders, settings]);
+  }, [attempt, chunkSize, key, orders, settings]);
 
   if (orders.length === 0) return { ...IDLE_STATE, total: 0, ready: false };
   return stateKey === key ? state : { ...IDLE_STATE, total: orders.length };

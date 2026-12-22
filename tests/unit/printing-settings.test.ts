@@ -3,7 +3,9 @@ import {
   DEFAULT_PRINTING_SETTINGS,
   PRINT_DOCUMENTS,
   PRINT_SETTINGS_KEYS,
+  clampThermalContentWidth,
   defaultPrintDocumentSettings,
+  formatPrintSettingsIssues,
   getPrintDocument,
   mergePrintDocument,
   parsePrintDocumentSettings,
@@ -175,6 +177,47 @@ describe('legacy compatibility', () => {
 });
 
 describe('validation', () => {
+  it('validates the thermal paper width on the schema both sides share', () => {
+    const thermal = defaultPrintDocumentSettings('thermal-invoice');
+    const schema = printDocumentSchemas['thermal-invoice'];
+
+    // Common rolls and a custom width are all accepted once the text column
+    // has been re-fitted to the paper (which is what the panel does).
+    for (const width of [58, 80, 105]) {
+      const contentWidthMm = clampThermalContentWidth(thermal, width);
+      expect(schema.safeParse({ ...thermal, paperWidthMm: width, contentWidthMm }).success).toBe(true);
+    }
+    // Impractical dimensions are refused — never silently corrected.
+    for (const width of [0, 39, 121, 500]) {
+      const parsed = schema.safeParse({ ...thermal, paperWidthMm: width });
+      expect(parsed.success).toBe(false);
+    }
+    expect(schema.safeParse({ ...thermal, paperWidthMm: 'wide' }).success).toBe(false);
+
+    // The workspace validates the exact payload it is about to send.
+    expect(
+      savePrintDocumentSettingsSchema.safeParse({
+        document: 'thermal-invoice',
+        settings: { ...thermal, paperWidthMm: 58, contentWidthMm: clampThermalContentWidth(thermal, 58) },
+      }).success,
+    ).toBe(true);
+    expect(
+      savePrintDocumentSettingsSchema.safeParse({ document: 'thermal-invoice', settings: { ...thermal, paperWidthMm: 200 } })
+        .success,
+    ).toBe(false);
+  });
+
+  it('names the offending field when a save is refused', () => {
+    const thermal = defaultPrintDocumentSettings('thermal-invoice');
+    const parsed = printDocumentSchemas['thermal-invoice'].safeParse({ ...thermal, paperWidthMm: 500 });
+    expect(parsed.success).toBe(false);
+    if (parsed.success) return;
+    const message = formatPrintSettingsIssues(parsed.error);
+    expect(message).toContain('Invalid printing settings');
+    expect(message).toContain('paperWidthMm');
+    expect(message).toContain('Maximum 120 mm');
+  });
+
   it('rejects a thermal content column wider than the paper', () => {
     const result = printDocumentSchemas['thermal-invoice'].safeParse({
       paperWidthMm: 58,

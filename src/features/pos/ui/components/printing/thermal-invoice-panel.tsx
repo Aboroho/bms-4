@@ -1,6 +1,8 @@
 'use client';
 
+import { Button } from '@/components/ui/button';
 import type { ThermalInvoiceSettings } from '@/features/pos/schemas/printing-settings.schema';
+import { THERMAL_PAPER_WIDTH_PRESETS, clampThermalContentWidth } from '@/features/pos/domain/print-documents';
 import {
   ALIGN_OPTIONS,
   ColorControl,
@@ -16,6 +18,9 @@ import {
   WEIGHT_OPTIONS,
 } from './controls';
 
+const MIN_PAPER_MM = 40;
+const MAX_PAPER_MM = 120;
+
 export function ThermalInvoicePanel({
   settings: s,
   onChange,
@@ -26,15 +31,66 @@ export function ThermalInvoicePanel({
   const setLabel = (key: keyof ThermalInvoiceSettings['labels'], value: string) =>
     onChange({ labels: { ...s.labels, [key]: value } });
 
+  // The paper width is a *roll*: type any width in range or use a preset.
+  // Every change re-fits the text column so the content can never outgrow the
+  // physical paper (the value itself is validated 40–120 mm by the schema).
+  const setPaperWidth = (width: number) => {
+    const patch: Partial<ThermalInvoiceSettings> = { paperWidthMm: width };
+    // Only re-fit once the typed value is inside the valid range, so a
+    // half-typed "5" or "10" does not destroy the configured content width.
+    if (width >= MIN_PAPER_MM && width <= MAX_PAPER_MM) {
+      patch.contentWidthMm = clampThermalContentWidth(s, width);
+    }
+    onChange(patch);
+  };
+
   return (
     <SettingsGroups defaultValue={['page']}>
       <SettingsGroupItem value="page" title="Page and spacing" description="Paper width, text column, margins and row spacing in millimetres.">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <NumberControl id="thermal-paper-width" label="Paper width" value={s.paperWidthMm} onChange={(v) => onChange({ paperWidthMm: v })} min={40} max={120} suffix="mm" />
-          <NumberControl id="thermal-content-width" label="Content width" value={s.contentWidthMm} onChange={(v) => onChange({ contentWidthMm: v })} min={30} max={120} suffix="mm" hint="58 mm paper: keep the content at 48–54 mm." />
+          <NumberControl
+            id="thermal-paper-width"
+            label="Paper width"
+            value={s.paperWidthMm}
+            onChange={setPaperWidth}
+            min={MIN_PAPER_MM}
+            max={MAX_PAPER_MM}
+            step={1}
+            suffix="mm"
+            hint={`Roll width. 58 mm and 80 mm are the common sizes; custom values are ${MIN_PAPER_MM}–${MAX_PAPER_MM} mm.`}
+          />
+          <div className="flex flex-wrap items-center gap-2 sm:col-span-2 lg:col-span-3">
+            <span className="text-xs text-muted-foreground">Common rolls:</span>
+            {THERMAL_PAPER_WIDTH_PRESETS.map((width) => (
+              <Button
+                key={width}
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 px-2 text-xs"
+                aria-label={`Set paper width to ${width} millimetres`}
+                aria-pressed={s.paperWidthMm === width}
+                onClick={() => setPaperWidth(width)}
+              >
+                {width} mm
+              </Button>
+            ))}
+          </div>
+          <NumberControl id="thermal-content-width" label="Content width" value={s.contentWidthMm} onChange={(v) => onChange({ contentWidthMm: v })} min={30} max={120} suffix="mm" hint="Printable text column; it shrinks automatically when the paper gets narrower." />
           <NumberControl id="thermal-margin-top" label="Top margin" value={s.marginTopMm} onChange={(v) => onChange({ marginTopMm: v })} min={0} max={20} step={0.5} suffix="mm" />
           <NumberControl id="thermal-margin-bottom" label="Bottom margin" value={s.marginBottomMm} onChange={(v) => onChange({ marginBottomMm: v })} min={0} max={30} step={0.5} suffix="mm" />
-          <NumberControl id="thermal-margin-x" label="Side margin" value={s.marginXMm} onChange={(v) => onChange({ marginXMm: v })} min={0} max={20} step={0.5} suffix="mm" />
+          <NumberControl
+            id="thermal-margin-x"
+            label="Side margin"
+            value={s.marginXMm}
+            onChange={(v) =>
+              onChange({ marginXMm: v, contentWidthMm: clampThermalContentWidth({ ...s, marginXMm: v }, s.paperWidthMm) })
+            }
+            min={0}
+            max={20}
+            step={0.5}
+            suffix="mm"
+          />
           <NumberControl id="thermal-section-spacing" label="Section spacing" value={s.sectionSpacingMm} onChange={(v) => onChange({ sectionSpacingMm: v })} min={0} max={10} step={0.5} suffix="mm" />
           <NumberControl id="thermal-row-spacing" label="Row spacing" value={s.rowSpacingMm} onChange={(v) => onChange({ rowSpacingMm: v })} min={0} max={6} step={0.25} suffix="mm" />
           <SelectControl

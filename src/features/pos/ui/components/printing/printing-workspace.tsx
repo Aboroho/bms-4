@@ -13,8 +13,10 @@ import {
   PRINT_DOCUMENTS,
   PRINT_DOCUMENT_LABELS,
   defaultPrintDocumentSettings,
+  formatPrintSettingsIssues,
   getPrintDocument,
   mergePrintDocument,
+  savePrintDocumentSettingsSchema,
   type PrintDocumentId,
   type PrintDocumentSettingsMap,
   type PrintingSettings,
@@ -101,8 +103,19 @@ export function PrintingWorkspace({
   );
 
   const save = async () => {
+    // Client-side validation with the same schema the server enforces: an
+    // out-of-range paper width (or any other invalid value) never leaves the
+    // browser, and the message names the offending field.
+    const parsed = savePrintDocumentSettingsSchema.safeParse({
+      document,
+      settings: getPrintDocument(drafts, document),
+    });
+    if (!parsed.success) {
+      toast.error(formatPrintSettingsIssues(parsed.error));
+      return;
+    }
     setPending(true);
-    const result = await savePrintSettingsAction({ document, settings: getPrintDocument(drafts, document) });
+    const result = await savePrintSettingsAction(parsed.data);
     setPending(false);
     if (!result.ok) {
       toast.error(result.error);

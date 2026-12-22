@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   PRINT_BREAK_CSS,
+  THERMAL_PAPER_WIDTH_PRESETS,
+  clampThermalContentWidth,
   courierPageSize,
   mmToPx,
   normalPageSize,
@@ -30,6 +32,34 @@ describe('physical page sizes', () => {
     const thermal = defaultPrintDocumentSettings('thermal-invoice');
     expect(thermalPageSize(thermal)).toEqual({ widthMm: 80, heightMm: null });
     expect(thermalPageSize({ ...thermal, paperWidthMm: 58 })).toEqual({ widthMm: 58, heightMm: null });
+  });
+
+  it('follows the configured roll width for every supported thermal size', () => {
+    const thermal = defaultPrintDocumentSettings('thermal-invoice');
+    // 58 mm and 80 mm are the common rolls; a custom width behaves the same.
+    for (const width of [58, 80, 105]) {
+      const settings = { ...thermal, paperWidthMm: width };
+      expect(thermalPageSize(settings)).toEqual({ widthMm: width, heightMm: null });
+      expect(pageSizeCaption('thermal-invoice', settings)).toContain(`${width} mm wide`);
+      // Preview and print must agree on the physical width.
+      expect(thermalPrintPageCss(settings, 1000)).toContain(`size: ${width}mm`);
+      expect(printPageCss('thermal-invoice', settings)).toContain(`size: ${width}mm`);
+    }
+    expect(THERMAL_PAPER_WIDTH_PRESETS).toContain(58);
+    expect(THERMAL_PAPER_WIDTH_PRESETS).toContain(80);
+  });
+
+  it('re-fits the thermal content column when the roll gets narrower', () => {
+    const thermal = defaultPrintDocumentSettings('thermal-invoice');
+    expect(thermal.contentWidthMm).toBe(72);
+
+    // 58 mm roll with 2 mm side margins leaves 54 mm of printable content.
+    expect(clampThermalContentWidth(thermal, 58)).toBe(54);
+    // Widening the roll never grows the content column on its own.
+    expect(clampThermalContentWidth(thermal, 110)).toBe(72);
+    // Extra side margins shrink it further, but never below the schema minimum.
+    expect(clampThermalContentWidth({ ...thermal, marginXMm: 10 }, 58)).toBe(38);
+    expect(clampThermalContentWidth({ ...thermal, marginXMm: 30 }, 40)).toBe(30);
   });
 
   it('uses the configured label size for courier labels', () => {
@@ -122,6 +152,8 @@ describe('print page CSS', () => {
     // height must be stated explicitly or the receipt prints on A4/Letter.
     const css = thermalPrintPageCss(thermal, 760.5 * (96 / 25.4));
     expect(css).toContain('size: 80mm 761.5mm');
+    // The measured rule carries the configured width, not a hardcoded one.
+    expect(thermalPrintPageCss({ ...thermal, paperWidthMm: 58 }, 760.5 * (96 / 25.4))).toContain('size: 58mm');
     expect(css).toContain('margin: 0');
     expect(css).not.toContain('auto');
 

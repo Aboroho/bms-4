@@ -38,10 +38,33 @@ type SearchData = Extract<SearchResponse, { ok: true }>['data'];
 const BATCH_SIZE = 25;
 /** Data batches loaded at once. Results are stored by index, so order holds. */
 const LOAD_CONCURRENCY = 3;
-const MAX_SELECTED = 500;
+/**
+ * There is deliberately **no maximum selection size**: batching is an internal
+ * transport detail, never a user-facing document limit. The job is loaded in
+ * batches of `BATCH_SIZE`, prepared in chunks and capped only in the
+ * *interactive* preview; the print document always receives every label.
+ */
 /** The interactive preview is capped; the print document gets every label. */
 const PREVIEW_LABEL_LIMIT = 6;
 const MAX_PREVIEW_LABEL_LIMIT = 24;
+
+type LoadFailure = { id: string; reason: string };
+
+/** Runs `task` for indexes `0..count-1` with at most `limit` in flight. */
+async function runPool(count: number, limit: number, task: (index: number) => Promise<void>): Promise<void> {
+  if (count === 0) return;
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, count) }, async () => {
+      for (;;) {
+        const index = cursor;
+        cursor += 1;
+        if (index >= count) return;
+        await task(index);
+      }
+    }),
+  );
+}
 
 function readSelection(): string[] {
   try {
@@ -53,7 +76,8 @@ function readSelection(): string[] {
       : parsed && typeof parsed === 'object' && 'ids' in parsed && Array.isArray(parsed.ids)
         ? parsed.ids
         : [];
-    return [...new Set(candidates.filter((id): id is string => typeof id === 'string'))].slice(0, MAX_SELECTED);
+    // No cap: the selection is the user's, complete and in the order chosen.
+    return [...new Set(candidates.filter((id): id is string => typeof id === 'string'))];
   } catch {
     return [];
   }
@@ -89,8 +113,13 @@ export function CourierInvoiceBulkPrintDialog({
   const [totalBatches, setTotalBatches] = React.useState(0);
   const [previewLimit, setPreviewLimit] = React.useState(PREVIEW_LABEL_LIMIT);
   const [printing, setPrinting] = React.useState(false);
+  const [loadingRows, setLoadingRows] = React.useState(false);
+  const [loadFailures, setLoadFailures] = React.useState<LoadFailure[]>([]);
+  const [prepAttempt, setPrepAttempt] = React.useState(0);
   const searchRequest = React.useRef(0);
   const batchRequest = React.useRef(0);
+  /** Order codes seen while searching, so a failed load can name the document. */
+  const codeById = React.useRef<Record<string, string>>({});
   const selectAllRef = React.useRef<HTMLInputElement>(null);
   const mobileSelectAllRef = React.useRef<HTMLInputElement>(null);
 
@@ -144,15 +173,25 @@ export function CourierInvoiceBulkPrintDialog({
   }, [open, page, previewing, query, storeId]);
 
   const visibleRows = React.useMemo(() => result?.rows ?? [], [result]);
+  React.useEffect(() => {
+    for (const row of visibleRows) codeById.current[row.id] = row.code;
+  }, [visibleRows]);
   const selectedVisible = visibleRows.filter((row) => selection.includes(row.id)).length;
   const allVisibleSelected = visibleRows.length > 0 && selectedVisible === visibleRows.length;
   /*
    * One preparation pass for the whole job: pages, item fitting, barcode
-   * artwork and overflow warnings. It is chunked so a 500-label batch stays
+   * artwork and overflow warnings. It is chunked so a 100+-label batch stays
    * responsive, and `ready` is derived from completed work — never a delay.
+   * `prepAttempt` only re-runs the pass on an explicit retry.
    */
-  const preparation = useCourierLabelPreparation(previewRows, settings);
-  const allRowsLoaded = previewRows.length > 0 && previewRows.length === selection.length;
+  const preparation = useCourierLabelPreparation(previewRows, settings, 20, prepAttempt);
+  const loadedIdSet = React.useMemo(() => new Set(previewRows.map((row) => row.id)), [previewRows]);
+  /* Every selected id must have a row — a missing one blocks printing. */
+  const allRowsLoaded =
+    selection.length > 0 &&
+    loadFailures.length === 0 &&
+    previewRows.length === selection.length &&
+    selection.every((id) => loadedIdSet.has(id));
   const canPrint = allRowsLoaded && preparation.ready && !printing;
 
   React.useEffect(() => {
@@ -168,10 +207,6 @@ export function CourierInvoiceBulkPrintDialog({
       const next = current.filter((id) => id !== row.id);
       selectionRef.current = next;
       setSelection(next);
-      return;
-    }
-    if (current.length >= MAX_SELECTED) {
-      toast.error(`Select up to ${MAX_SELECTED} orders per print job.`);
       return;
     }
     const next = [...current, row.id];
@@ -190,10 +225,9 @@ export function CourierInvoiceBulkPrintDialog({
       setSelection(next);
       return;
     }
+    // Every visible order is added: there is no selection ceiling.
     const additions = visibleRows.filter((row) => !current.includes(row.id));
-    const availableSlots = Math.max(0, MAX_SELECTED - current.length);
-    if (additions.length > availableSlots) toast.error(`Selection is limited to ${MAX_SELECTED} orders.`);
-    const next = [...current, ...additions.slice(0, availableSlots).map((row) => row.id)];
+    const next = [...current, ...additions.map((row) => row.id)];
     selectionRef.current = next;
     setSelection(next);
   }, [visibleRows]);
@@ -205,74 +239,165 @@ export function CourierInvoiceBulkPrintDialog({
     setPreviewing(false);
     setPreviewRows([]);
     setLoadedOrders(0);
+    setLoadedBatches(0);
+    setLoadFailures([]);
     setPreviewLimit(PREVIEW_LABEL_LIMIT);
   }, []);
 
+  /**
+   * Loads `ids` in bounded-concurrency batches. A failed batch is isolated
+   * order by order so the *specific* documents that failed can be named, and
+   * the pass never drops an id: whatever is missing comes back as a failure.
+   */
+  const loadRows = React.useCallback(
+    async (ids: string[], requestId: number): Promise<{ rows: Map<string, CourierInvoicePrintRow>; failures: LoadFailure[] }> => {
+      const rows = new Map<string, CourierInvoicePrintRow>();
+      const failures: LoadFailure[] = [];
+      const position = new Map(ids.map((id, index) => [id, index]));
+      const batches: string[][] = [];
+      for (let offset = 0; offset < ids.length; offset += BATCH_SIZE) {
+        batches.push(ids.slice(offset, offset + BATCH_SIZE));
+      }
+      setTotalBatches(batches.length);
+      const failedBatches: { batch: string[]; reason: string }[] = [];
+
+      // Bounded concurrency: independent batches load in parallel and are
+      // stored by id, so the printed order always follows the selection.
+      await runPool(batches.length, LOAD_CONCURRENCY, async (index) => {
+        if (batchRequest.current !== requestId) return;
+        const batch = batches[index]!;
+        try {
+          const response = await loadCourierInvoicePrintBatchAction({ orderIds: batch });
+          if (batchRequest.current !== requestId) return;
+          if (!response.ok) {
+            failedBatches.push({ batch, reason: response.error || 'One or more selected orders could not be loaded.' });
+            return;
+          }
+          for (const row of response.data) rows.set(row.id, row);
+          setLoadedBatches((current) => current + 1);
+          setLoadedOrders(rows.size);
+        } catch {
+          if (batchRequest.current !== requestId) return;
+          failedBatches.push({ batch, reason: 'Could not load the selected courier labels. Please try again.' });
+        }
+      });
+      if (batchRequest.current !== requestId) return { rows, failures };
+
+      if (failedBatches.length > 0) {
+        if (failedBatches.length === batches.length && batches.length > 1) {
+          // Every batch failed: per-order retries would only add traffic to an
+          // already failing service. Report once for the whole selection.
+          const reason = failedBatches[0]!.reason;
+          for (const id of ids) if (!rows.has(id)) failures.push({ id, reason });
+        } else {
+          // Isolate: ask for the failed orders one by one so the affected
+          // documents are identified instead of failing the whole job blindly.
+          const pending = failedBatches
+            .flatMap((entry) => entry.batch)
+            .filter((id) => !rows.has(id))
+            .sort((a, b) => (position.get(a) ?? 0) - (position.get(b) ?? 0));
+          await runPool(pending.length, LOAD_CONCURRENCY, async (index) => {
+            const id = pending[index]!;
+            if (batchRequest.current !== requestId) return;
+            try {
+              const response = await loadCourierInvoicePrintBatchAction({ orderIds: [id] });
+              if (batchRequest.current !== requestId) return;
+              const row = response.ok ? response.data[0] : undefined;
+              if (row) rows.set(id, row);
+              else failures.push({ id, reason: (!response.ok && response.error) || 'This order could not be loaded.' });
+            } catch {
+              failures.push({ id, reason: 'This order could not be loaded.' });
+            }
+          });
+        }
+      }
+
+      // Defensive completeness check: a selection is never silently truncated.
+      for (const id of ids) {
+        if (!rows.has(id) && !failures.some((failure) => failure.id === id)) {
+          failures.push({ id, reason: 'The server did not return this order.' });
+        }
+      }
+      failures.sort((a, b) => (position.get(a.id) ?? 0) - (position.get(b.id) ?? 0));
+      return { rows, failures };
+    },
+    [],
+  );
+
   const continueToPreview = React.useCallback(async () => {
-    if (selection.length === 0) return;
+    if (selectionRef.current.length === 0) return;
+    const ids = [...selectionRef.current];
     const requestId = ++batchRequest.current;
     setPreviewRows([]);
     setLoadedOrders(0);
     setLoadedBatches(0);
+    setLoadFailures([]);
     setPreviewLimit(PREVIEW_LABEL_LIMIT);
     setPreviewing(true);
     setSelectionNotice('');
-
-    const batches: string[][] = [];
-    for (let offset = 0; offset < selection.length; offset += BATCH_SIZE) {
-      batches.push(selection.slice(offset, offset + BATCH_SIZE));
-    }
-    setTotalBatches(batches.length);
-
-    // Bounded concurrency: independent batches load in parallel, results are
-    // placed back by batch index so the printed order is the selected order.
-    const results: CourierInvoicePrintRow[][] = new Array(batches.length);
-    let cursor = 0;
-    let failure: string | null = null;
-
-    const worker = async () => {
-      while (failure === null) {
-        const index = cursor;
-        cursor += 1;
-        if (index >= batches.length) return;
-        try {
-          const response = await loadCourierInvoicePrintBatchAction({ orderIds: batches[index]! });
-          if (batchRequest.current !== requestId) return;
-          if (!response.ok) {
-            failure = response.error || 'One or more selected orders could not be loaded.';
-            return;
-          }
-          results[index] = response.data;
-          setLoadedBatches((current) => current + 1);
-          setLoadedOrders((current) => current + response.data.length);
-        } catch {
-          failure = 'Could not load the selected courier labels. Please try again.';
-          return;
-        }
+    setLoadingRows(true);
+    try {
+      const { rows, failures } = await loadRows(ids, requestId);
+      if (batchRequest.current !== requestId) return;
+      // Selection order, never batch resolution order.
+      setPreviewRows(ids.map((id) => rows.get(id)).filter((row): row is CourierInvoicePrintRow => row !== undefined));
+      setLoadedOrders([...rows.keys()].length);
+      setLoadFailures(failures);
+      if (failures.length > 0) {
+        toast.error(`${failures.length} of ${ids.length} orders could not be loaded.`);
       }
-    };
-
-    await Promise.all(
-      Array.from({ length: Math.min(LOAD_CONCURRENCY, batches.length) }, () => worker()),
-    );
-    if (batchRequest.current !== requestId) return;
-    if (failure !== null) {
-      // Never show or print a partial batch.
-      setPreviewRows([]);
-      setLoadedOrders(0);
-      setPreviewing(false);
-      setSelectionNotice(failure);
-      toast.error(failure);
-      return;
+    } finally {
+      if (batchRequest.current === requestId) setLoadingRows(false);
     }
-    setPreviewRows(results.flat());
-  }, [selection]);
+  }, [loadRows]);
+
+  /** Re-requests only the orders that failed; already loaded rows are kept. */
+  const retryFailedLoads = React.useCallback(async () => {
+    const ids = loadFailures.map((failure) => failure.id);
+    if (ids.length === 0) return;
+    const requestId = ++batchRequest.current;
+    setLoadingRows(true);
+    try {
+      const { rows, failures } = await loadRows(ids, requestId);
+      if (batchRequest.current !== requestId) return;
+      setPreviewRows((current) => {
+        const merged = new Map(current.map((row) => [row.id, row]));
+        for (const [id, row] of rows) merged.set(id, row);
+        return selectionRef.current
+          .map((id) => merged.get(id))
+          .filter((row): row is CourierInvoicePrintRow => row !== undefined);
+      });
+      setLoadedOrders((current) => Math.max(current, rows.size));
+      setLoadFailures(failures);
+      if (failures.length === 0) toast.success('Every selected order loaded.');
+      else toast.error(`${failures.length} order${failures.length === 1 ? '' : 's'} still could not be loaded.`);
+    } finally {
+      if (batchRequest.current === requestId) setLoadingRows(false);
+    }
+  }, [loadFailures, loadRows]);
+
+  /**
+   * Explicit, user-initiated removal of orders the server refuses. Nothing is
+   * dropped silently: the selection count changes on screen and the user still
+   * has to press Print.
+   */
+  const excludeFailedLoads = React.useCallback(() => {
+    const failed = new Set(loadFailures.map((failure) => failure.id));
+    const next = selectionRef.current.filter((id) => !failed.has(id));
+    selectionRef.current = next;
+    setSelection(next);
+    setPreviewRows((current) => current.filter((row) => !failed.has(row.id)));
+    setLoadedOrders((current) => Math.max(0, current - failed.size));
+    setLoadFailures([]);
+    toast.message(`Removed ${failed.size} unavailable order${failed.size === 1 ? '' : 's'} from this print job.`);
+  }, [loadFailures]);
 
   const backToSelection = React.useCallback(() => {
     batchRequest.current++;
     setPreviewing(false);
     setPreviewRows([]);
     setLoadedOrders(0);
+    setLoadFailures([]);
     setPreviewLimit(PREVIEW_LABEL_LIMIT);
   }, []);
 
@@ -458,7 +583,7 @@ export function CourierInvoiceBulkPrintDialog({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="text-sm" aria-live="polite">
                   <span className="font-semibold">{selection.length}</span> selected
-                  <span className="text-muted-foreground"> (max {MAX_SELECTED})</span>
+                  <span className="text-muted-foreground"> · no selection limit</span>
                   {result ? <span className="ml-2 text-muted-foreground">{result.total} eligible total</span> : null}
                 </div>
                 <div className="flex items-center gap-2">
@@ -484,10 +609,34 @@ export function CourierInvoiceBulkPrintDialog({
               <DialogHeader className="no-print">
                 <DialogTitle>Courier label preview</DialogTitle>
                 <DialogDescription>
-                  {selection.length} selected · {loadedOrders} loaded ({loadedBatches}/
-                  {totalBatches} data batches) · {preparation.processed}/{preparation.total} labels
-                  prepared{preparation.ready ? ' · ready to print' : '…'}
+                  {selection.length} order{selection.length === 1 ? '' : 's'} selected · {previewRows.length}/
+                  {selection.length} loaded ({loadedBatches}/{totalBatches} data batches) ·{' '}
+                  {preparation.processed}/{preparation.total} labels prepared
+                  {preparation.ready && allRowsLoaded ? ' · ready to print' : '…'}
                 </DialogDescription>
+                <div
+                  className="mt-1 h-2 w-full overflow-hidden rounded-full bg-muted"
+                  role="progressbar"
+                  aria-label="Print job progress"
+                  aria-valuemin={0}
+                  aria-valuemax={selection.length}
+                  aria-valuenow={allRowsLoaded ? preparation.processed : previewRows.length}
+                  data-testid="bulk-progress"
+                >
+                  <div
+                    className={`h-full rounded-full transition-all ${allRowsLoaded ? 'bg-primary' : 'bg-primary/50'}`}
+                    style={{
+                      width: `${
+                        selection.length === 0
+                          ? 0
+                          : Math.round(
+                              ((allRowsLoaded ? preparation.processed : previewRows.length) / (selection.length * 2)) * 100 +
+                                (allRowsLoaded ? 50 : 0),
+                            )
+                      }%`,
+                    }}
+                  />
+                </div>
               </DialogHeader>
               <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 p-3">
                 <Button type="button" variant="outline" onClick={backToSelection}>
@@ -497,19 +646,63 @@ export function CourierInvoiceBulkPrintDialog({
                   <span className="text-xs text-muted-foreground">
                     Labels print in selection order, one exactly-sized page each.
                   </span>
-                  <Button type="button" disabled={!canPrint} onClick={() => void print()} data-testid="print-bulk-labels">
+                  <Button type="button" disabled={!canPrint || loadingRows} onClick={() => void print()} data-testid="print-bulk-labels">
                     {printing ? <LoaderCircle className="size-4 animate-spin" /> : <Printer className="size-4" />}
                     Print {preparation.labels.length > 0 ? `${preparation.labels.length} label` : 'labels'}
                     {preparation.labels.length === 1 ? '' : 's'}
                   </Button>
                 </div>
               </div>
-              {preparation.errors.length > 0 ? (
-                <div className="no-print rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">
-                  <p className="font-medium">Resolve these labels before printing:</p>
-                  <ul className="mt-1 list-disc pl-5">
-                    {preparation.errors.slice(0, 5).map((error) => <li key={error}>{error}</li>)}
+              {loadFailures.length > 0 ? (
+                <div
+                  className="no-print rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive"
+                  role="alert"
+                  data-testid="bulk-load-failures"
+                >
+                  <p className="font-medium">
+                    {loadFailures.length} of {selection.length} orders could not be loaded — nothing is printed
+                    until every selected order is present.
+                  </p>
+                  <ul className="mt-1 max-h-32 list-disc overflow-auto pl-5">
+                    {loadFailures.slice(0, 20).map((failure) => (
+                      <li key={failure.id}>
+                        {codeById.current[failure.id] ?? failure.id}: {failure.reason}
+                      </li>
+                    ))}
+                    {loadFailures.length > 20 ? <li>…and {loadFailures.length - 20} more</li> : null}
                   </ul>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Button type="button" size="sm" variant="outline" disabled={loadingRows} onClick={() => void retryFailedLoads()}>
+                      {loadingRows ? <LoaderCircle className="size-4 animate-spin" /> : null} Retry failed orders
+                    </Button>
+                    <Button type="button" size="sm" variant="outline" disabled={loadingRows} onClick={excludeFailedLoads}>
+                      Exclude them and keep the rest
+                    </Button>
+                    <Button type="button" size="sm" variant="ghost" onClick={backToSelection}>
+                      Back to selection
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+              {preparation.errors.length > 0 ? (
+                <div
+                  className="no-print rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive"
+                  role="alert"
+                  data-testid="bulk-preparation-errors"
+                >
+                  <p className="font-medium">Resolve these labels before printing:</p>
+                  <ul className="mt-1 max-h-32 list-disc overflow-auto pl-5">
+                    {preparation.errors.slice(0, 20).map((error) => <li key={error}>{error}</li>)}
+                    {preparation.errors.length > 20 ? <li>…and {preparation.errors.length - 20} more</li> : null}
+                  </ul>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Button type="button" size="sm" variant="outline" onClick={() => setPrepAttempt((current) => current + 1)}>
+                      Retry preparation
+                    </Button>
+                    <Button type="button" size="sm" variant="ghost" onClick={backToSelection}>
+                      Back to selection
+                    </Button>
+                  </div>
                 </div>
               ) : null}
               {preparation.warnings.length > 0 ? (

@@ -34,6 +34,29 @@ export function thermalPageSize(settings: ThermalInvoiceSettings): PageSizeMm {
   return { widthMm: settings.paperWidthMm, heightMm: null };
 }
 
+/**
+ * Roll widths offered as one-click presets in the customization workspace.
+ * Any other width can be typed as a custom value and is validated by
+ * `thermalInvoiceSettingsSchema` (40–120 mm) on both the client and the server.
+ */
+export const THERMAL_PAPER_WIDTH_PRESETS = [58, 72, 80, 110] as const;
+
+/** Smallest content column the thermal schema allows. */
+export const THERMAL_MIN_CONTENT_MM = 30;
+
+/**
+ * Widest content column that still leaves the configured side margins on
+ * `paperWidthMm`. Used when the paper width changes so the text column always
+ * adapts to the physical roll instead of silently outgrowing it.
+ */
+export function clampThermalContentWidth(
+  settings: Pick<ThermalInvoiceSettings, 'contentWidthMm' | 'marginXMm'>,
+  paperWidthMm: number,
+): number {
+  const room = paperWidthMm - settings.marginXMm * 2;
+  return Math.max(THERMAL_MIN_CONTENT_MM, Math.min(settings.contentWidthMm, Math.max(THERMAL_MIN_CONTENT_MM, room)));
+}
+
 export function normalPageSize(settings: NormalInvoiceSettings): PageSizeMm {
   const paper = paperSizeMm(settings.paperSize);
   return settings.orientation === 'landscape'
@@ -98,6 +121,9 @@ export function thermalPrintPageCss(settings: ThermalInvoiceSettings, contentHei
 export function printPageCss(document: 'thermal-invoice' | 'normal-invoice' | 'courier-label' | 'price-tag', settings: unknown): string {
   switch (document) {
     case 'thermal-invoice': {
+      // Preview/fallback rule only. Chromium drops `size: … auto` entirely
+      // (it would print on the printer's default paper), so every *print* job
+      // for a receipt uses `thermalPrintPageCss()` with a measured height.
       const s = settings as ThermalInvoiceSettings;
       return `@page { size: ${s.paperWidthMm}mm auto; margin: 0; }`;
     }

@@ -20,9 +20,16 @@ vi.mock('@/features/pos/server/actions', () => ({
   savePrintSettingsAction: (input: { document: string }) => savePrintSettingsAction(input),
 }));
 
-const printDocumentMock = vi.fn(async () => {});
+const toastMock = vi.hoisted(() => ({
+  error: vi.fn<(message: string) => void>(),
+  success: vi.fn<(message: string) => void>(),
+  message: vi.fn<(message: string) => void>(),
+}));
+vi.mock('sonner', () => ({ toast: toastMock }));
+
+const printDocumentMock = vi.fn<(job: unknown) => Promise<void>>(async () => {});
 vi.mock('@/features/pos/ui/components/printing/print-document', () => ({
-  printDocument: (...args: unknown[]) => printDocumentMock(...(args as [])),
+  printDocument: (...args: unknown[]) => printDocumentMock(...(args as [unknown])),
 }));
 
 function openGroup(group: string) {
@@ -123,6 +130,88 @@ describe('printing workspace', () => {
     };
     expect(payload.document).toBe('thermal-invoice');
     expect(payload.settings.fontSizePt).toBe(DEFAULT_PRINTING_SETTINGS.thermalInvoice.fontSizePt);
+  });
+
+  it('fits the receipt to the selected roll width and saves it', async () => {
+    const user = userEvent.setup();
+    render(<PrintingWorkspace initialSettings={DEFAULT_PRINTING_SETTINGS} initialDocument="thermal-invoice" />);
+
+    const widthInput = await openControl(user, 'page', 'Paper width');
+    expect(widthInput).toHaveValue(DEFAULT_PRINTING_SETTINGS.thermalInvoice.paperWidthMm);
+
+    // 58 mm is offered as a one-click common roll.
+    await user.click(screen.getByRole('button', { name: 'Set paper width to 58 millimetres' }));
+
+    // The preview renders the real physical width and re-fits the text column.
+    await waitFor(() => expect(screen.getByTestId('thermal-invoice-document').style.width).toBe('58mm'));
+    // Width includes the side padding, so the receipt can never exceed the roll,
+    // and long values wrap instead of widening it.
+    expect(screen.getByTestId('thermal-invoice-document').style.boxSizing).toBe('border-box');
+    expect(screen.getByTestId('thermal-invoice-document').style.overflowWrap).toBe('anywhere');
+    const itemsTable = within(screen.getByTestId('thermal-invoice-document')).getByRole('table');
+    expect(itemsTable.style.tableLayout).toBe('fixed');
+    expect(screen.getByLabelText('Content width')).toHaveValue(54);
+    expect(screen.getByTestId('preview-size-caption')).toHaveTextContent('58 mm wide');
+    expect(screen.getByRole('button', { name: 'Set paper width to 58 millimetres' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    await user.click(screen.getByTestId('save-print-settings'));
+    await waitFor(() => expect(savePrintSettingsAction).toHaveBeenCalledTimes(1));
+    const payload = savePrintSettingsAction.mock.calls[0]![0] as unknown as {
+      document: string;
+      settings: Record<string, number>;
+    };
+    expect(payload.document).toBe('thermal-invoice');
+    expect(payload.settings.paperWidthMm).toBe(58);
+    expect(payload.settings.contentWidthMm).toBe(54);
+  });
+
+  it('accepts a custom thermal width and keeps preview and print at the same size', async () => {
+    const user = userEvent.setup();
+    render(<PrintingWorkspace initialSettings={DEFAULT_PRINTING_SETTINGS} initialDocument="thermal-invoice" />);
+
+    const widthInput = await openControl(user, 'page', 'Paper width');
+    await user.clear(widthInput);
+    await user.type(widthInput, '105');
+
+    await waitFor(() => expect(screen.getByTestId('thermal-invoice-document').style.width).toBe('105mm'));
+    expect(screen.getByTestId('preview-size-caption')).toHaveTextContent('105 mm wide');
+    // Widening the roll never grows the text column by itself.
+    expect(screen.getByLabelText('Content width')).toHaveValue(
+      DEFAULT_PRINTING_SETTINGS.thermalInvoice.contentWidthMm,
+    );
+
+    // The printed document uses the same physical width as the preview.
+    await user.click(screen.getByRole('button', { name: /Print test page/ }));
+    await waitFor(() => expect(printDocumentMock).toHaveBeenCalledTimes(1));
+    const job = printDocumentMock.mock.calls[0]![0] as unknown as { pageCss: (root: HTMLElement) => string };
+    expect(typeof job.pageCss).toBe('function');
+    const measured = job.pageCss({ getBoundingClientRect: () => ({ height: 300 }) } as HTMLElement);
+    expect(measured).toContain('size: 105mm');
+    expect(measured).not.toContain('auto');
+
+    await user.click(screen.getByTestId('save-print-settings'));
+    await waitFor(() => expect(savePrintSettingsAction).toHaveBeenCalledTimes(1));
+    const payload = savePrintSettingsAction.mock.calls[0]![0] as unknown as { settings: Record<string, number> };
+    expect(payload.settings.paperWidthMm).toBe(105);
+  });
+
+  it('refuses an out-of-range thermal width before it reaches the server', async () => {
+    const user = userEvent.setup();
+    render(<PrintingWorkspace initialSettings={DEFAULT_PRINTING_SETTINGS} initialDocument="thermal-invoice" />);
+
+    const widthInput = await openControl(user, 'page', 'Paper width');
+    await user.clear(widthInput);
+    await user.type(widthInput, '500');
+
+    await user.click(screen.getByTestId('save-print-settings'));
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalled());
+    expect(String(toastMock.error.mock.calls[0]![0])).toContain('paperWidthMm');
+    // Nothing was sent and nothing was refreshed.
+    expect(savePrintSettingsAction).not.toHaveBeenCalled();
+    expect(refreshMock).not.toHaveBeenCalled();
   });
 
   it('hides a field in the preview when its toggle is switched off', async () => {

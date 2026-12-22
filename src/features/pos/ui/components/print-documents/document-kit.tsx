@@ -59,7 +59,14 @@ export function PrintDocumentRoot({
   style?: React.CSSProperties;
   children: React.ReactNode;
 }) {
-  const css = `${pageCss ?? printPageCss(document, settings)}\n${PRINT_BREAK_CSS}\n${extraCss ?? ''}`;
+  /*
+   * A thermal page has no fixed length and Chromium ignores `size: … auto`,
+   * so the receipt's `@page` rule is *measured* by the print job (or by the
+   * print route) and never embedded here — an embedded `auto` rule would only
+   * compete with the measured one.
+   */
+  const effectivePageCss = pageCss ?? (document === 'thermal-invoice' ? '' : printPageCss(document, settings));
+  const css = `${effectivePageCss}\n${PRINT_BREAK_CSS}\n${extraCss ?? ''}`;
   return (
     <div className={className} data-print-document={document} style={style}>
       <style>{css}</style>
